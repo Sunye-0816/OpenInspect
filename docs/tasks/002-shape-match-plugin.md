@@ -34,8 +34,8 @@
    MIPP、Eigen、OpenCV 和 zlib）。在 `plugins/CMakeLists.txt` 的 `if(OI_WITH_OPENCV)` 里加 `add_subdirectory`；
    图像转换用 `oi/cv_bridge.h`（`oi_add_plugin(... LIBS oi::cv_bridge ...)`），不要自己拷贝像素。
 4. **参数**：模板图路径、角度范围、缩放范围、最低得分、最多目标数。
-   - 现在的 OpenCV 只带内置图片格式（BMP、PGM/PPM），读不了 PNG/JPEG。模板图先用 BMP；需要 PNG 就在 PR 里提出，
-     由 Claude 另开契约 PR。
+   - 模板图路径是 UTF-8，用 `oi/cv_imgio.h` 的 `readImageFile` 读取（插件链接 `oi::cv_imgio`），支持 PNG、JPEG、BMP；
+     不要用 `cv::imread`，它在 Windows 上打不开中文路径。
 5. **测试**：在代码里合成图像（不提交图片），已知平移和旋转，检查位置误差 < 0.1 像素、角度误差 < 0.1°。
 
 ## 不做

@@ -21,6 +21,10 @@ if(TARGET oi::cv_bridge)
   add_executable(oi_cv_bridge_tests opencv/test_cv_bridge.cpp)
   target_link_libraries(oi_cv_bridge_tests PRIVATE oi::cv_bridge opencv_imgproc opencv_calib3d)
   add_test(NAME oi_cv_bridge_tests COMMAND oi_cv_bridge_tests)
+
+  add_executable(oi_cv_imgio_tests opencv/test_cv_imgio.cpp)
+  target_link_libraries(oi_cv_imgio_tests PRIVATE oi::cv_imgio)
+  add_test(NAME oi_cv_imgio_tests COMMAND oi_cv_imgio_tests)
 endif()
 
 if(TARGET oi::eigen)

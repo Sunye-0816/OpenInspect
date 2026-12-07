@@ -50,6 +50,11 @@ void testLicensePolicy() {
     CHECK(evaluateLicense("Apache-2.0 AND AGPL-3.0-only") == LicenseDecision::kDenied);
     CHECK(evaluateLicense("") == LicenseDecision::kDenied);
     CHECK(evaluateLicense("LicenseRef-Roboflow-PML-1.0") == LicenseDecision::kDenied);
+    // OpenCV 的 PNG、JPEG 编解码库，以及形状匹配插件要声明的组合许可证。
+    CHECK(evaluateLicense("libpng-2.0") == LicenseDecision::kAllowed);
+    CHECK(evaluateLicense("IJG AND BSD-3-Clause AND Zlib") == LicenseDecision::kAllowed);
+    CHECK(evaluateLicense("Apache-2.0 AND BSD-2-Clause AND BSD-3-Clause AND MIT AND Zlib AND "
+                          "MPL-2.0") == LicenseDecision::kAllowed);
 }
 
 void testContext() {

@@ -42,7 +42,7 @@ add_subdirectory(core)
 # 核心不依赖 OpenCV 和 Eigen；只有打开 OI_WITH_OPENCV 时才查找它们（都来自 vcpkg.json 的 opencv
 # feature），供插件和相关测试使用。
 if(OI_WITH_OPENCV)
-  find_package(OpenCV CONFIG REQUIRED COMPONENTS core imgproc calib3d)
+  find_package(OpenCV CONFIG REQUIRED COMPONENTS core imgproc imgcodecs calib3d)
   message(STATUS "OpenCV ${OpenCV_VERSION}: ${OpenCV_DIR}")
   find_package(Eigen3 CONFIG REQUIRED)
   message(STATUS "Eigen ${Eigen3_VERSION}: ${Eigen3_DIR}")

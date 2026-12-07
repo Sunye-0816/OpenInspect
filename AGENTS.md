@@ -88,7 +88,7 @@ OpenInspect 是一套开源的机器视觉标准检测软件：C++17 核心框�
 |---|---|
 | `core/` | 核心框架：数据结构、算子接口、注册表、插件加载、许可证闸门。共享库 `oi_core` |
 | `plugins/<名称>/` | 每个插件一个目录，编译成 `oi_plugin_<名称>.dll/.dylib/.so`。`example_threshold` 是模板 |
-| `plugins/common/` | 插件共用的代码（不是插件）。`oi/cv_bridge.h`：`oi::Image` 与 `cv::Mat` 零拷贝互转，CMake 目标 `oi::cv_bridge`；Eigen 用 `oi::eigen` |
+| `plugins/common/` | 插件共用的代码（不是插件）。`oi/cv_bridge.h`：`oi::Image` 与 `cv::Mat` 零拷贝互转，CMake 目标 `oi::cv_bridge`；`oi/cv_imgio.h`：按 UTF-8 路径读写图片，目标 `oi::cv_imgio`；Eigen 用 `oi::eigen` |
 | `apps/` | 可执行程序。目前只有 `oi_cli`（加载插件并列出算子） |
 | `python/oi_tools/` | 训练、导出、`model.json`。依赖写在 `python/pyproject.toml` 的可选依赖里 |
 | `tests/` | C++ 测试（零依赖的迷你框架，退出码 = 失败数） |
@@ -179,8 +179,11 @@ ctest --preset dev-opencv
 Windows 上把 `VCPKG_ROOT` 设成 vcpkg 目录，用 `windows-msvc-opencv` 预设。
 
 - OpenCV 版本由 `vcpkg.json` 的 `builtin-baseline` 固定（目前 OpenCV 4.14.0、Eigen 5.0.1），启用的模块和特性
-  也写在 `vcpkg.json` 的 `opencv` feature 里。插件用 `oi::cv_bridge` 和 `opencv_<模块>` 目标链接，例如
+  也写在 `vcpkg.json` 的 `opencv` feature 里，图片格式支持 PNG、JPEG 和 BMP/PGM/PPM 等内置格式。
+  插件用 `oi::cv_bridge` 和 `opencv_<模块>` 目标链接，例如
   `oi_add_plugin(locate_shape_match SOURCES ... LIBS oi::cv_bridge opencv_imgproc)`。
+- 按路径读写图片用 `oi/cv_imgio.h` 的 `readImageFile` / `writeImageFile`（链接 `oi::cv_imgio`），不要直接用
+  `cv::imread` / `cv::imwrite`：它们在 Windows 上打不开中文路径。
 - 需要 Eigen 时链接 `oi::eigen`（它定义了 `EIGEN_MPL2_ONLY`），不要直接链接 `Eigen3::Eigen`，也不要改 Eigen 的源码。
 - 需要新的 OpenCV 模块或特性、升级版本、新增 vcpkg 依赖：先登记 `dependencies.json`，再单独提契约 PR 改 `vcpkg.json`。
 
