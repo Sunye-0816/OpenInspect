@@ -152,7 +152,7 @@ python3 tools/check_licenses.py
 ```
 
 ```bat
-:: Windows（Visual Studio 2022）
+:: Windows（Visual Studio 2022 或更新版本，预设会自动选用本机最新的 Visual Studio）
 cmake --preset windows-msvc
 cmake --build --preset windows-msvc
 ctest --preset windows-msvc

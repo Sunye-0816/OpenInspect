@@ -22,9 +22,9 @@
     },
     {
       "name": "windows-msvc",
-      "displayName": "Windows MSVC x64 (Visual Studio 2022)",
+      "displayName": "Windows MSVC x64 (newest installed Visual Studio)",
+      "description": "No generator pinned: CMake picks the newest Visual Studio on the machine (VS 2022 on dev PCs, VS 2026 on GitHub runners).",
       "inherits": "base",
-      "generator": "Visual Studio 17 2022",
       "architecture": "x64",
       "condition": { "type": "equals", "lhs": "${hostSystemName}", "rhs": "Windows" }
     },
