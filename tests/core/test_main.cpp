@@ -5,6 +5,7 @@
 #include <cstring>
 #include <iostream>
 
+#include "oi/flow.h"  // 先只检查契约头文件能在三个平台上编译，实现见任务 001 的后续 PR
 #include "oi/license_policy.h"
 #include "oi/plugin_loader.h"
 

@@ -9,6 +9,7 @@
 | `oi/operator.h` | `IOperator`：`info()` 声明名称、版本、许可证、端口、参数；`init()` 加载；`run()` 执行 |
 | `oi/inference.h` | `IInferenceBackend`：TensorRT / OpenVINO / ONNX Runtime 插件实现它 |
 | `oi/registry.h` | 算子注册表；`add()` 时检查许可证 |
+| `oi/flow.h` | 流程：从 JSON 加载算子图，校验后按拓扑序执行，记录每个节点的耗时 |
 | `oi/plugin_api.h` | 插件导出的两个 C 符号和 ABI 版本号 |
 | `oi/plugin_loader.h` | 跨平台加载 `.dll/.dylib/.so` |
 | `oi/license_policy.h` | SPDX 许可证判定 |
@@ -35,9 +36,70 @@
 `cmake/OiThirdParty.cmake` 里的 `oi_add_third_party_library` 编译成静态库再链接进插件：它关闭第三方代码的警告，
 并把头文件作为系统头文件导出，这样本项目自己的代码仍然按警告即错误编译。需要 Eigen 的代码链接 `oi::eigen`。
 
+## 流程 JSON（格式版本 1）
+
+一条检测流程是由算子节点组成的有向无环图，存成 UTF-8 编码的 JSON 文件，由 `oi::Flow`（`oi/flow.h`）加载和执行。
+
+```json
+{
+  "format": "openinspect.flow",
+  "version": 1,
+  "name": "亮点计数示例",
+  "inputs": [{"name": "image", "type": "Image"}],
+  "nodes": [
+    {
+      "id": "count",
+      "op": "example.threshold_count",
+      "params": {"threshold": 100, "max_count": 10},
+      "inputs": {"image": "input.image"}
+    }
+  ],
+  "outputs": ["count.measurements"]
+}
+```
+
+顶层的键：
+
+| 键 | 必填 | 说明 |
+|---|---|---|
+| `format` | 是 | 固定为 `"openinspect.flow"` |
+| `version` | 是 | 格式版本，目前只有 `1` |
+| `name` | 否 | 流程名称 |
+| `description` | 否 | 给人看的说明，执行器不读 |
+| `inputs` | 否 | 流程输入，每项是 `{"name": 名称, "type": 类型}`。调用方在运行前把数据放进 `Context` 的 `input.<名称>` |
+| `nodes` | 是 | 节点数组，至少一个 |
+| `outputs` | 否 | 流程对外给出的结果，每项写成 `<节点ID>.<端口名>`；不写表示全部节点的全部输出端口 |
+| `ui` | 否 | 留给图形界面保存节点位置等信息，可以是任意 JSON，执行器不读 |
+
+节点的键：
+
+| 键 | 必填 | 说明 |
+|---|---|---|
+| `id` | 是 | 节点 ID：字母、数字、下划线，不以数字开头，流程内唯一；`input` 是保留字 |
+| `op` | 是 | 算子名，例如 `locate.shape_match`，必须已在注册表里 |
+| `params` | 否 | 参数对象；没写的参数由算子用自己的默认值 |
+| `inputs` | 视算子而定 | 算子的每个输入端口都必须连上，写成 `"端口名": "来源键"`；来源键是 `<节点ID>.<端口名>` 或 `input.<名称>` |
+| `description`、`ui` | 否 | 同顶层 |
+
+规则：
+
+- 节点的输出端口不用写：算子 `info().outputs` 里的每个端口都写到 `<节点ID>.<端口名>`。
+- 端口类型按字符串完全相等比较，写法见 `oi/operator.h` 里 `PortDef::type` 的注释（C++ 类型名去掉 `oi::`）。
+- 参数按算子 `info().params` 里默认值的类型转换：整数参数只接受整数；浮点参数接受整数和小数；布尔、字符串参数只接受同类型的值。
+  声明了范围（`min < max`）的数值参数超出范围就报错；写了算子没有声明的参数名也报错，防止拼错。
+- 名字以 `_path` 结尾的字符串参数如果是相对路径，按流程文件所在的目录解析成绝对路径，这样流程文件和模板图可以放在一起整体搬动。
+- 加载时检查：JSON 语法（报行号和列号）、未知的键、重复的节点 ID、算子不存在、参数不合法、端口没连或连到不存在的来源、
+  两端类型不一致、有环。任何一项不通过都不会得到流程对象，错误信息写明位置。
+- 加载时为每个节点创建一个算子实例并调用一次 `init()`；`init()` 失败同样报错并带节点 ID。
+- 执行顺序是拓扑序，互不依赖的节点按它们在 `nodes` 里的先后执行。版本 1 只在调用线程里顺序执行，不并行。
+- 运行时先检查流程输入是否齐全、类型是否正确，再逐个调用算子的 `run()`，并检查它是否按声明的类型写出了全部输出端口。
+  某个节点出错就停止，返回的错误带节点 ID；`FlowRunReport` 里有每个节点的耗时。
+- `Flow` 和算子实例一样不是线程安全的，多条流水线各自加载一份。每次检测用一个新的 `Context`，或者先 `clear()`。
+- 解析 JSON 用核心自带的只读解析器（`core/src/`，不在契约头文件里），核心仍然不依赖第三方库。
+- 以后加新功能（条件执行、并行、子流程等）时提高 `version`；执行器拒绝不认识的版本。
+
 ## 待定（后续任务单）
 
-- 流程图（DAG）的 JSON 格式和执行器
 - Python 插件宿主（pybind11 嵌入式解释器）
 - 标定数据存储（`Image::calibration_id` 指向的内容）
 - 图形界面技术选型
