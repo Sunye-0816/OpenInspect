@@ -170,6 +170,8 @@ OpenCV 和 Eigen 都由 vcpkg 提供。
 git clone https://github.com/microsoft/vcpkg ~/vcpkg
 ~/vcpkg/bootstrap-vcpkg.sh -disableMetrics
 export VCPKG_ROOT=~/vcpkg
+# 没有 Homebrew 的 Mac 还需要 pkg-config（vcpkg 处理部分库时要用），例如
+# python3 -m pip install --user pkgconf（自带 pkg-config 命令，确认它在 PATH 里），或自己编译 pkgconf
 
 cmake --preset dev-opencv          # 第一次会从源码编译 OpenCV，需要十几到几十分钟，之后走缓存
 cmake --build --preset dev-opencv
@@ -184,6 +186,8 @@ Windows 上把 `VCPKG_ROOT` 设成 vcpkg 目录，用 `windows-msvc-opencv` 预�
   `oi_add_plugin(locate_shape_match SOURCES ... LIBS oi::cv_bridge opencv_imgproc)`。
 - 按路径读写图片用 `oi/cv_imgio.h` 的 `readImageFile` / `writeImageFile`（链接 `oi::cv_imgio`），不要直接用
   `cv::imread` / `cv::imwrite`：它们在 Windows 上打不开中文路径。
+- 链接了 `opencv_imgcodecs`（包括通过 `oi::cv_imgio`）的插件，`OperatorInfo::license` 里要加上
+  `libpng-2.0 AND IJG`（PNG、JPEG 编解码库 libpng、libjpeg-turbo，macOS 和 Linux 上是静态链接进插件的）。
 - 需要 Eigen 时链接 `oi::eigen`（它定义了 `EIGEN_MPL2_ONLY`），不要直接链接 `Eigen3::Eigen`，也不要改 Eigen 的源码。
 - 需要新的 OpenCV 模块或特性、升级版本、新增 vcpkg 依赖：先登记 `dependencies.json`，再单独提契约 PR 改 `vcpkg.json`。
 
