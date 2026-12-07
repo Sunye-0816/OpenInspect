@@ -107,20 +107,27 @@ public:
         oi::OperatorInfo i;
         i.name = "locate.shape_match";
         i.version = "0.1.0";
-        i.license = "Apache-2.0 AND BSD-2-Clause AND BSD-3-Clause AND MIT AND Zlib AND MPL-2.0";
-        i.summary = "Subpixel 2D shape-based template matching (line2Dup + ICP)";
+        i.license =
+            "Apache-2.0 AND BSD-2-Clause AND BSD-3-Clause AND MIT AND Zlib AND MPL-2.0 AND "
+            "libpng-2.0 AND IJG";
+        i.summary =
+            "Subpixel 2D shape-based template matching (line2Dup + ICP); "
+            "(x_px, y_px) is the position of template point (w/2, h/2) in the image, "
+            "angle_deg is CCW-positive in image coordinates (same as cv::getRotationMatrix2D); "
+            "template point p maps to (x_px, y_px) + scale * R(angle_deg) * (p - (w/2, h/2)) "
+            "where R is the rotation part of cv::getRotationMatrix2D";
         i.inputs = {{"image", "Image"}};
         i.outputs = {{"poses", "std::vector<Pose2D>"}};
         i.params = {
-            {"template_path", "Template image path (UTF-8; PNG/JPEG/BMP supported)", std::string{},
-             0.0, 0.0},
+            {"template_path", "Template image path (UTF-8; PNG/JPEG/BMP/PGM/PPM supported)",
+             std::string{}, 0.0, 0.0},
             {"angle_min", "Minimum rotation angle in degrees (CCW positive)", 0.0, -360.0, 360.0},
             {"angle_max", "Maximum rotation angle in degrees (CCW positive)", 0.0, -360.0, 360.0},
             {"angle_step", "Coarse rotation step in degrees", 5.0, 0.1, 180.0},
             {"scale_min", "Minimum scale factor", 1.0, 0.1, 10.0},
             {"scale_max", "Maximum scale factor", 1.0, 0.1, 10.0},
             {"scale_step", "Coarse scale step", 0.1, 0.01, 2.0},
-            {"min_score", "Minimum match similarity score (0-100)", 70.0, 0.0, 100.0},
+            {"min_score", "Minimum match similarity score (0-1)", 0.7, 0.0, 1.0},
             {"max_matches", "Maximum number of matched poses to return", std::int64_t{1}, 1.0,
              1000.0},
             {"num_features", "Number of template gradient features", std::int64_t{128}, 16.0,
@@ -155,7 +162,7 @@ public:
             if (!st.ok()) return st;
             st = readDoubleParam(params, "scale_step", 0.1, &scale_step_);
             if (!st.ok()) return st;
-            st = readDoubleParam(params, "min_score", 70.0, &min_score_);
+            st = readDoubleParam(params, "min_score", 0.7, &min_score_);
             if (!st.ok()) return st;
             st = readIntParam(params, "max_matches", 1, &max_matches_);
             if (!st.ok()) return st;
@@ -174,8 +181,8 @@ public:
             if (scale_min_ <= 0.0 || scale_min_ > scale_max_ || scale_step_ <= 0.0) {
                 return {oi::StatusCode::kInvalidArgument, "invalid scale range or scale_step"};
             }
-            if (min_score_ < 0.0 || min_score_ > 100.0) {
-                return {oi::StatusCode::kInvalidArgument, "min_score must be in [0, 100]"};
+            if (min_score_ < 0.0 || min_score_ > 1.0) {
+                return {oi::StatusCode::kInvalidArgument, "min_score must be in [0, 1]"};
             }
             if (max_matches_ < 1) {
                 return {oi::StatusCode::kInvalidArgument, "max_matches must be >= 1"};
@@ -317,8 +324,9 @@ public:
             }
 
             const std::vector<std::string> class_ids{kClassId};
+            // line2Dup 内部相似度阈值为 0~100，外部参数 min_score_ 为 0~1。
             std::vector<line2Dup::Match> raw_matches =
-                detector_->match(work_img, static_cast<float>(min_score_), class_ids);
+                detector_->match(work_img, static_cast<float>(min_score_ * 100.0), class_ids);
 
             if (raw_matches.empty()) {
                 ctx.set(output_keys[0], std::vector<oi::Pose2D>{});
@@ -448,7 +456,7 @@ private:
         pose.y_px = cand.coarse_y;
         pose.angle_deg = cand.angle_deg;
         pose.scale = cand.scale;
-        pose.score = static_cast<double>(cand.match.similarity);
+        pose.score = static_cast<double>(cand.match.similarity) / 100.0;
         pose.has_physical = false;
 
         std::vector<::Vec2f> model_pcd;
@@ -509,7 +517,7 @@ private:
     double scale_min_ = 1.0;
     double scale_max_ = 1.0;
     double scale_step_ = 0.1;
-    double min_score_ = 70.0;
+    double min_score_ = 0.7;
     std::int64_t max_matches_ = 1;
     std::int64_t num_features_ = 128;
     double weak_threshold_ = 30.0;

@@ -144,7 +144,8 @@ void testMetadataAndErrorHandling(oi::Registry& reg) {
     const oi::OperatorInfo info = op->info();
     CHECK(info.name == "locate.shape_match");
     CHECK(info.license ==
-          "Apache-2.0 AND BSD-2-Clause AND BSD-3-Clause AND MIT AND Zlib AND MPL-2.0");
+          "Apache-2.0 AND BSD-2-Clause AND BSD-3-Clause AND MIT AND Zlib AND MPL-2.0 AND "
+          "libpng-2.0 AND IJG");
     CHECK(info.inputs.size() == 1 && info.inputs[0].type == "Image");
     CHECK(info.outputs.size() == 1 && info.outputs[0].type == "std::vector<Pose2D>");
 
@@ -158,11 +159,13 @@ void testMetadataAndErrorHandling(oi::Registry& reg) {
     CHECK(op->init({{"template_path", std::string("/nonexistent/openinspect_missing_tmpl.bmp")}})
               .code() == oi::StatusCode::kNotFound);
 
-    // 非法角度范围应报错
+    // 非法角度范围与非法得分阈值应报错
     CHECK(
         op->init(
               {{"template_path", std::string("x.bmp")}, {"angle_min", 30.0}, {"angle_max", -30.0}})
             .code() == oi::StatusCode::kInvalidArgument);
+    CHECK(op->init({{"template_path", std::string("x.bmp")}, {"min_score", 1.5}}).code() ==
+          oi::StatusCode::kInvalidArgument);
 }
 
 void testSingleTargetSubpixelAccuracy(oi::Registry& reg, const std::string& tmpl_path) {
@@ -177,7 +180,7 @@ void testSingleTargetSubpixelAccuracy(oi::Registry& reg, const std::string& tmpl
         {"angle_step", 5.0},
         {"scale_min", 1.0},
         {"scale_max", 1.0},
-        {"min_score", 70.0},
+        {"min_score", 0.7},
         {"max_matches", std::int64_t{1}},
     });
     if (!init_st.ok()) std::cerr << "init failed: " << init_st.message() << "\n";
@@ -222,7 +225,7 @@ void testSingleTargetSubpixelAccuracy(oi::Registry& reg, const std::string& tmpl
                   << " deg, score=" << p.score << "\n";
         CHECK(err_pos < 0.1);
         CHECK(err_ang < 0.1);
-        CHECK(p.score >= 70.0);
+        CHECK(p.score >= 0.7 && p.score <= 1.0);
         CHECK(!p.has_physical);
     }
 
@@ -260,7 +263,7 @@ void testMultiTargetAndScale(oi::Registry& reg, const std::string& tmpl_path) {
                            {"angle_min", -30.0},
                            {"angle_max", 30.0},
                            {"angle_step", 5.0},
-                           {"min_score", 70.0},
+                           {"min_score", 0.7},
                            {"max_matches", std::int64_t{2}},
                        })
                   .ok());
@@ -310,7 +313,7 @@ void testMultiTargetAndScale(oi::Registry& reg, const std::string& tmpl_path) {
                            {"scale_min", 0.9},
                            {"scale_max", 1.1},
                            {"scale_step", 0.1},
-                           {"min_score", 70.0},
+                           {"min_score", 0.7},
                            {"max_matches", std::int64_t{1}},
                        })
                   .ok());
@@ -375,7 +378,7 @@ int main() {
                         {"angle_min", -10.0},
                         {"angle_max", 10.0},
                         {"angle_step", 5.0},
-                        {"min_score", 70.0}})
+                        {"min_score", 0.7}})
                   .ok());
         const TargetSpec gt{200.35, 170.62, 6.25, 1.0};
         cv::Mat scene_mat = renderSyntheticScene(384, 352, {gt});
