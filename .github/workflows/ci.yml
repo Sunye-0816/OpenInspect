@@ -46,6 +46,62 @@ jobs:
       - run: ${{ matrix.build }}
       - run: ${{ matrix.test }}
 
+  # 打开 OI_WITH_OPENCV，用 vcpkg 编译 OpenCV。vcpkg 固定在 vcpkg.json 的 builtin-baseline，
+  # 编好的二进制包用 actions/cache 缓存，只有第一次（或 vcpkg.json 改动后）需要从源码编译 OpenCV。
+  cpp-opencv:
+    name: cpp-opencv (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            preset: windows-msvc-opencv
+          - os: macos-latest
+            preset: dev-opencv
+          - os: ubuntu-latest
+            preset: dev-opencv
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Fetch vcpkg at the builtin-baseline
+        shell: bash
+        run: |
+          set -euo pipefail
+          root="$RUNNER_TEMP/vcpkg"
+          cache="$RUNNER_TEMP/vcpkg-archives"
+          if [ "$RUNNER_OS" = "Windows" ]; then
+            root="$(cygpath -m "$root")"
+            cache="$(cygpath -m "$cache")"
+          fi
+          baseline="$(sed -n 's/.*"builtin-baseline": *"\([0-9a-f]*\)".*/\1/p' vcpkg.json)"
+          test -n "$baseline"
+          git init -q "$root"
+          git -C "$root" fetch -q --depth 1 https://github.com/microsoft/vcpkg.git "$baseline"
+          git -C "$root" checkout -q FETCH_HEAD
+          mkdir -p "$cache"
+          echo "VCPKG_ROOT=$root" >> "$GITHUB_ENV"
+          echo "VCPKG_DEFAULT_BINARY_CACHE=$cache" >> "$GITHUB_ENV"
+      - name: Bootstrap vcpkg (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: '& "$env:VCPKG_ROOT/bootstrap-vcpkg.bat" -disableMetrics'
+      - name: Bootstrap vcpkg (macOS / Linux)
+        if: runner.os != 'Windows'
+        run: '"$VCPKG_ROOT/bootstrap-vcpkg.sh" -disableMetrics'
+      - name: Cache vcpkg binary packages
+        uses: actions/cache@v4
+        with:
+          path: ${{ env.VCPKG_DEFAULT_BINARY_CACHE }}
+          key: vcpkg-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('vcpkg.json') }}
+          restore-keys: |
+            vcpkg-${{ runner.os }}-${{ runner.arch }}-
+      - name: Install Ninja
+        if: runner.os != 'Windows'
+        run: ${{ runner.os == 'macOS' && 'brew install ninja' || 'sudo apt-get update && sudo apt-get install -y ninja-build' }}
+      - run: cmake --preset ${{ matrix.preset }}
+      - run: cmake --build --preset ${{ matrix.preset }}
+      - run: ctest --preset ${{ matrix.preset }}
+
   python:
     runs-on: ubuntu-latest
     steps:

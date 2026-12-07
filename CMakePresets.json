@@ -9,9 +9,10 @@
       "cacheVariables": { "OI_WARNINGS_AS_ERRORS": "ON" }
     },
     {
-      "name": "vcpkg",
+      "name": "vcpkg-opencv",
       "hidden": true,
-      "toolchainFile": "$env{VCPKG_ROOT}/scripts/buildsystems/vcpkg.cmake"
+      "toolchainFile": "$env{VCPKG_ROOT}/scripts/buildsystems/vcpkg.cmake",
+      "cacheVariables": { "VCPKG_MANIFEST_FEATURES": "opencv", "OI_WITH_OPENCV": "ON" }
     },
     {
       "name": "dev",
@@ -29,26 +30,43 @@
       "condition": { "type": "equals", "lhs": "${hostSystemName}", "rhs": "Windows" }
     },
     {
-      "name": "windows-msvc-vcpkg",
-      "displayName": "Windows MSVC x64 + vcpkg (OpenCV etc.)",
-      "inherits": ["windows-msvc", "vcpkg"]
+      "name": "dev-opencv",
+      "displayName": "Dev + OpenCV (Ninja, Debug, OpenCV from vcpkg; macOS / Linux)",
+      "inherits": ["dev", "vcpkg-opencv"],
+      "condition": { "type": "notEquals", "lhs": "${hostSystemName}", "rhs": "Windows" }
     },
     {
-      "name": "macos-vcpkg",
-      "displayName": "macOS Ninja Debug + vcpkg",
-      "inherits": ["dev", "vcpkg"],
-      "condition": { "type": "equals", "lhs": "${hostSystemName}", "rhs": "Darwin" }
+      "name": "windows-msvc-opencv",
+      "displayName": "Windows MSVC x64 + OpenCV from vcpkg",
+      "inherits": ["windows-msvc", "vcpkg-opencv"]
     }
   ],
   "buildPresets": [
     { "name": "dev", "configurePreset": "dev" },
-    { "name": "windows-msvc", "configurePreset": "windows-msvc", "configuration": "Release" }
+    { "name": "windows-msvc", "configurePreset": "windows-msvc", "configuration": "Release" },
+    { "name": "dev-opencv", "configurePreset": "dev-opencv" },
+    {
+      "name": "windows-msvc-opencv",
+      "configurePreset": "windows-msvc-opencv",
+      "configuration": "Release"
+    }
   ],
   "testPresets": [
     { "name": "dev", "configurePreset": "dev", "output": { "outputOnFailure": true } },
     {
       "name": "windows-msvc",
       "configurePreset": "windows-msvc",
+      "configuration": "Release",
+      "output": { "outputOnFailure": true }
+    },
+    {
+      "name": "dev-opencv",
+      "configurePreset": "dev-opencv",
+      "output": { "outputOnFailure": true }
+    },
+    {
+      "name": "windows-msvc-opencv",
+      "configurePreset": "windows-msvc-opencv",
       "configuration": "Release",
       "output": { "outputOnFailure": true }
     }

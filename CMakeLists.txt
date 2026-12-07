@@ -10,6 +10,7 @@ option(OI_BUILD_TESTS "Build unit tests" ON)
 option(OI_BUILD_PLUGINS "Build bundled plugins" ON)
 option(OI_BUILD_APPS "Build command-line tools" ON)
 option(OI_WARNINGS_AS_ERRORS "Treat compiler warnings as errors" OFF)
+option(OI_WITH_OPENCV "Build OpenCV-based plugins and tests (OpenCV from vcpkg, see AGENTS.md)" OFF)
 
 set(CMAKE_RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/bin)
 set(CMAKE_LIBRARY_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/bin)
@@ -36,6 +37,12 @@ list(APPEND CMAKE_MODULE_PATH ${CMAKE_CURRENT_SOURCE_DIR}/cmake)
 include(OiPlugin)
 
 add_subdirectory(core)
+
+# 核心不依赖 OpenCV；只有打开 OI_WITH_OPENCV 时才查找它，供插件和相关测试使用。
+if(OI_WITH_OPENCV)
+  find_package(OpenCV CONFIG REQUIRED COMPONENTS core imgproc calib3d)
+  message(STATUS "OpenCV ${OpenCV_VERSION}: ${OpenCV_DIR}")
+endif()
 
 if(OI_BUILD_PLUGINS)
   add_custom_target(oi_plugins)

@@ -86,6 +86,7 @@ OpenInspect 是一套开源的机器视觉标准检测软件：C++17 核心框�
 |---|---|
 | `core/` | 核心框架：数据结构、算子接口、注册表、插件加载、许可证闸门。共享库 `oi_core` |
 | `plugins/<名称>/` | 每个插件一个目录，编译成 `oi_plugin_<名称>.dll/.dylib/.so`。`example_threshold` 是模板 |
+| `plugins/common/` | 插件共用的代码（不是插件）。`oi/cv_bridge.h`：`oi::Image` 与 `cv::Mat` 零拷贝互转，CMake 目标 `oi::cv_bridge` |
 | `apps/` | 可执行程序。目前只有 `oi_cli`（加载插件并列出算子） |
 | `python/oi_tools/` | 训练、导出、`model.json`。依赖写在 `python/pyproject.toml` 的可选依赖里 |
 | `tests/` | C++ 测试（零依赖的迷你框架，退出码 = 失败数） |
@@ -158,8 +159,26 @@ cmake --build --preset windows-msvc
 ctest --preset windows-msvc
 ```
 
-需要 OpenCV 等第三方库时用 vcpkg：设置环境变量 `VCPKG_ROOT`，用 `macos-vcpkg` 或 `windows-msvc-vcpkg`
-预设，并在 `vcpkg.json` 的对应 feature 里加依赖（先登记 `dependencies.json`）。
+**需要 OpenCV 的部分**：依赖 OpenCV 的插件和测试只在 `OI_WITH_OPENCV=ON` 时编译，OpenCV 由 vcpkg 从源码编译。
+用带 `-opencv` 的预设：
+
+```sh
+# 只需做一次：安装 vcpkg，并把 VCPKG_ROOT 写进 ~/.zshrc
+git clone https://github.com/microsoft/vcpkg ~/vcpkg
+~/vcpkg/bootstrap-vcpkg.sh -disableMetrics
+export VCPKG_ROOT=~/vcpkg
+
+cmake --preset dev-opencv          # 第一次会从源码编译 OpenCV，需要十几到几十分钟，之后走缓存
+cmake --build --preset dev-opencv
+ctest --preset dev-opencv
+```
+
+Windows 上把 `VCPKG_ROOT` 设成 vcpkg 目录，用 `windows-msvc-opencv` 预设。
+
+- OpenCV 版本由 `vcpkg.json` 的 `builtin-baseline` 固定（目前 4.14.0），启用的模块和特性也写在 `vcpkg.json` 的
+  `opencv` feature 里。插件用 `oi::cv_bridge` 和 `opencv_<模块>` 目标链接，例如
+  `oi_add_plugin(locate_shape_match SOURCES ... LIBS oi::cv_bridge opencv_imgproc)`。
+- 需要新的 OpenCV 模块或特性、升级版本、新增 vcpkg 依赖：先登记 `dependencies.json`，再单独提契约 PR 改 `vcpkg.json`。
 
 **跨平台规则**：
 
