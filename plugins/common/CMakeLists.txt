@@ -3,3 +3,10 @@ add_library(oi_cv_bridge INTERFACE)
 add_library(oi::cv_bridge ALIAS oi_cv_bridge)
 target_include_directories(oi_cv_bridge INTERFACE ${CMAKE_CURRENT_SOURCE_DIR}/include)
 target_link_libraries(oi_cv_bridge INTERFACE oi::core opencv_core)
+
+# oi::eigen：Eigen（MPL-2.0，只有头文件）。统一定义 EIGEN_MPL2_ONLY，保证不会用到 Eigen 里非 MPL-2.0 的代码。
+# 插件和第三方代码需要 Eigen 时都链接这个目标，不要直接链接 Eigen3::Eigen。
+add_library(oi_eigen INTERFACE)
+add_library(oi::eigen ALIAS oi_eigen)
+target_link_libraries(oi_eigen INTERFACE Eigen3::Eigen)
+target_compile_definitions(oi_eigen INTERFACE EIGEN_MPL2_ONLY)
