@@ -8,6 +8,12 @@ if(OI_BUILD_PLUGINS)
 endif()
 add_test(NAME oi_core_tests COMMAND oi_core_tests)
 
+# 核心内部的 JSON 解析器（core/src/json.h 不是公开头文件，测试直接包含它）。
+add_executable(oi_json_tests core/test_json.cpp)
+target_link_libraries(oi_json_tests PRIVATE oi::core)
+target_include_directories(oi_json_tests PRIVATE ${PROJECT_SOURCE_DIR}/core/src)
+add_test(NAME oi_json_tests COMMAND oi_json_tests)
+
 # 检查 oi_add_third_party_library：noisy/ 里故意有警告，打开警告即错误时也必须能编译。
 oi_add_third_party_library(oi_test_noisy_third_party
   SOURCES third_party_build/noisy/noisy.cpp
