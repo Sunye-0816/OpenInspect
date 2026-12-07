@@ -40,4 +40,11 @@ if(TARGET oi_plugin_locate_shape_match)
   target_compile_definitions(oi_shape_match_tests PRIVATE
     OI_SHAPE_MATCH_PLUGIN_PATH="$<TARGET_FILE:oi_plugin_locate_shape_match>")
   add_test(NAME oi_shape_match_tests COMMAND oi_shape_match_tests)
+
+  # 性能基准程序：手动运行以评估大图耗时与内存，不加入 ctest（CI 不执行）。
+  add_executable(oi_shape_match_bench opencv/bench_shape_match.cpp)
+  target_link_libraries(oi_shape_match_bench PRIVATE oi::core oi::cv_bridge oi::cv_imgio)
+  add_dependencies(oi_shape_match_bench oi_plugin_locate_shape_match)
+  target_compile_definitions(oi_shape_match_bench PRIVATE
+    OI_SHAPE_MATCH_PLUGIN_PATH="$<TARGET_FILE:oi_plugin_locate_shape_match>")
 endif()

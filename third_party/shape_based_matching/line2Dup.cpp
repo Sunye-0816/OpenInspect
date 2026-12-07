@@ -14,9 +14,13 @@ public:
         return std::chrono::duration_cast<second_>
             (clock_::now() - beg_).count(); }
     void out(std::string message = ""){
+#ifdef OI_SBM_TIMING  // OpenInspect: suppress per-match stdout timing logs by default
         double t = elapsed();
         std::cout << message << "\nelasped time:" << t << "s\n" << std::endl;
         reset();
+#else
+        (void)message;
+#endif
     }
 private:
     typedef std::chrono::high_resolution_clock clock_;

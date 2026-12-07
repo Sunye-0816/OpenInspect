@@ -205,8 +205,9 @@ freely, subject to the following restrictions:
 
 ## 6. OpenInspect 跨平台编译修改记录
 
-上游源码保持原样，仅做以下 3 处 OpenCV 4 / 无 `highgui` 编译必需的最小改动（每处源码中均标有 `// OpenInspect:` 注释）：
+上游源码保持原样，仅做以下 4 处编译与运行必需的最小改动（每处源码中均标有 `// OpenInspect:` 注释）：
 
 1. `line2Dup.h`：移除未使用的 `#include <opencv2/highgui/highgui.hpp>`（OpenInspect 的 OpenCV 构建不启用 `highgui`）。
 2. `cuda_icp/scene/common.h`：移除未使用的 `#include <opencv2/highgui/highgui.hpp>`（同上）。
 3. `cuda_icp/scene/edge_scene/edge_scene.cpp`：将已移除的 OpenCV 3 宏 `CV_BGR2GRAY` 替换为 `cv::COLOR_BGR2GRAY`。
+4. `line2Dup.cpp`：在 `Timer::out` 中以 `#ifdef OI_SBM_TIMING` 控制计时日志输出，默认关闭每次 `match()` 往标准输出打印耗时。
