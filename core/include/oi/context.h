@@ -18,6 +18,12 @@ public:
 
     bool has(const std::string& key) const { return slots_.count(key) != 0; }
 
+    // 不关心类型时用：键不存在时返回 nullptr。流程用它检查端口类型，oi_cli 用它打印结果。
+    const Value* find(const std::string& key) const {
+        auto it = slots_.find(key);
+        return it == slots_.end() ? nullptr : &it->second;
+    }
+
     // 键不存在或存放的是其它类型时返回 nullptr。
     template <typename T>
     const T* get(const std::string& key) const {

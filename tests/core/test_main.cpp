@@ -66,6 +66,8 @@ void testContext() {
     CHECK(*ctx.get<std::int64_t>("a.count") == 42);
     CHECK(ctx.get<double>("a.count") == nullptr);  // 类型不对
     CHECK(ctx.get<std::int64_t>("missing") == nullptr);
+    CHECK(ctx.find("a.count") != nullptr && ctx.find("a.count")->index() == 2);
+    CHECK(ctx.find("missing") == nullptr);
 }
 
 void testRegistryLicenseGate() {
