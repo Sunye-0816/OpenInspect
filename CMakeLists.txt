@@ -1,0 +1,52 @@
+cmake_minimum_required(VERSION 3.21)
+project(OpenInspect VERSION 0.1.0 LANGUAGES CXX)
+
+set(CMAKE_CXX_STANDARD 17)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+set(CMAKE_CXX_EXTENSIONS OFF)
+set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
+
+option(OI_BUILD_TESTS "Build unit tests" ON)
+option(OI_BUILD_PLUGINS "Build bundled plugins" ON)
+option(OI_BUILD_APPS "Build command-line tools" ON)
+option(OI_WARNINGS_AS_ERRORS "Treat compiler warnings as errors" OFF)
+
+set(CMAKE_RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/bin)
+set(CMAKE_LIBRARY_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/bin)
+set(OI_PLUGIN_OUTPUT_DIR ${CMAKE_BINARY_DIR}/bin/plugins)
+foreach(cfg Debug Release RelWithDebInfo MinSizeRel)
+  string(TOUPPER ${cfg} CFG)
+  set(CMAKE_RUNTIME_OUTPUT_DIRECTORY_${CFG} ${CMAKE_BINARY_DIR}/bin)
+  set(CMAKE_LIBRARY_OUTPUT_DIRECTORY_${CFG} ${CMAKE_BINARY_DIR}/bin)
+endforeach()
+
+if(MSVC)
+  add_compile_options(/W4 /utf-8 /permissive-)
+  if(OI_WARNINGS_AS_ERRORS)
+    add_compile_options(/WX)
+  endif()
+else()
+  add_compile_options(-Wall -Wextra -Wpedantic)
+  if(OI_WARNINGS_AS_ERRORS)
+    add_compile_options(-Werror)
+  endif()
+endif()
+
+list(APPEND CMAKE_MODULE_PATH ${CMAKE_CURRENT_SOURCE_DIR}/cmake)
+include(OiPlugin)
+
+add_subdirectory(core)
+
+if(OI_BUILD_PLUGINS)
+  add_custom_target(oi_plugins)
+  add_subdirectory(plugins)
+endif()
+
+if(OI_BUILD_APPS)
+  add_subdirectory(apps/oi_cli)
+endif()
+
+if(OI_BUILD_TESTS)
+  enable_testing()
+  add_subdirectory(tests)
+endif()

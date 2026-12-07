@@ -1,0 +1,24 @@
+{
+  "$schema": "https://raw.githubusercontent.com/microsoft/vcpkg-tool/main/docs/vcpkg.schema.json",
+  "name": "openinspect",
+  "version": "0.1.0",
+  "description": "Third-party C++ dependencies. Every entry must also be listed in third_party/dependencies.json.",
+  "dependencies": [],
+  "features": {
+    "opencv": {
+      "description": "OpenCV for vision plugins",
+      "dependencies": [
+        {
+          "name": "opencv4",
+          "default-features": false
+        }
+      ]
+    },
+    "python": {
+      "description": "Embedded Python host for Python plugins",
+      "dependencies": [
+        "pybind11"
+      ]
+    }
+  }
+}

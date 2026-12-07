@@ -1,0 +1,90 @@
+// Copyright 2026 The OpenInspect Authors
+// SPDX-License-Identifier: Apache-2.0
+//
+// 算子之间传递的共享数据结构。本文件是契约文件：
+// 修改它就会改变插件 ABI（见 AGENTS.md 第 3 节）。
+#pragma once
+
+#include <cstdint>
+#include <memory>
+#include <string>
+#include <variant>
+#include <vector>
+
+namespace oi {
+
+enum class PixelDepth : std::uint8_t { kU8, kU16, kF32 };
+
+// 图像缓冲区。核心不依赖 OpenCV，插件内部用零拷贝的 cv::Mat 视图转换。
+struct Image {
+    std::shared_ptr<std::uint8_t[]> data;
+    int width = 0;
+    int height = 0;
+    int channels = 1;
+    PixelDepth depth = PixelDepth::kU8;
+    std::size_t stride = 0;  // 每行字节数
+    std::int64_t timestamp_ns = 0;
+    std::string camera_id;
+    std::string calibration_id;  // 标定数据的键；为空表示未标定
+
+    bool empty() const { return !data || width <= 0 || height <= 0; }
+    static std::size_t bytesPerSample(PixelDepth d) {
+        return d == PixelDepth::kU8 ? 1 : (d == PixelDepth::kU16 ? 2 : 4);
+    }
+    static Image allocate(int w, int h, int c, PixelDepth d);
+};
+
+struct Point2D {
+    double x = 0.0;
+    double y = 0.0;
+};
+
+// 感兴趣区域（ROI）：正矩形、旋转矩形、多边形或掩膜。
+struct Region {
+    enum class Kind : std::uint8_t { kRect, kRotatedRect, kPolygon, kMask };
+    Kind kind = Kind::kRect;
+    double cx = 0.0, cy = 0.0, width = 0.0, height = 0.0, angle_deg = 0.0;  // 矩形 / 旋转矩形
+    std::vector<Point2D> polygon;                                           // 多边形
+    Image mask;                                                             // U8 掩膜，0/255
+};
+
+// 二维位姿。像素坐标总有值；物理坐标只在图像已标定时有值。
+struct Pose2D {
+    double x_px = 0.0, y_px = 0.0;
+    double x_mm = 0.0, y_mm = 0.0;
+    bool has_physical = false;
+    double angle_deg = 0.0;
+    double scale = 1.0;
+    double score = 0.0;
+};
+
+struct Detection {
+    int class_id = -1;
+    std::string class_name;
+    float confidence = 0.0f;
+    Region box;  // kRect 或 kRotatedRect
+    Image mask;  // 可选的实例掩膜（未做分割时为空）
+};
+
+enum class Verdict : std::uint8_t { kUnknown, kPass, kFail };
+
+struct Measurement {
+    std::string name;
+    double value = 0.0;
+    std::string unit;  // "px"、"mm"、"deg" 等
+    double lower = 0.0;
+    double upper = 0.0;
+    Verdict verdict = Verdict::kUnknown;
+};
+
+struct AnomalyResult {
+    float score = 0.0f;  // 图像级异常分数
+    Image heatmap;       // F32，与输入同尺寸或缩小后的尺寸
+};
+
+// 能放进 Context 槽位或算子端口的全部类型。
+using Value = std::variant<std::monostate, bool, std::int64_t, double, std::string, Image, Region,
+                           Pose2D, std::vector<Pose2D>, std::vector<Detection>,
+                           std::vector<Measurement>, AnomalyResult>;
+
+}  // namespace oi

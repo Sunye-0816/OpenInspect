@@ -1,0 +1,21 @@
+{
+  "comment": "OpenInspect（开源版和闭源商用版）允许使用哪些许可证，以本文件为准。core/src/license_policy.cpp 中有一份相同的清单，tools/check_licenses.py 会检查两者一致。修改本文件需要 Max 批准（见 AGENTS.md 第 3 节）。",
+  "allowed": [
+    "Apache-2.0", "MIT", "BSD-2-Clause", "BSD-3-Clause", "ISC", "Zlib", "BSL-1.0",
+    "MPL-2.0", "PSF-2.0", "Unlicense", "CC0-1.0",
+    "LicenseRef-OpenInspect-Commercial", "LicenseRef-NVIDIA-TensorRT"
+  ],
+  "dynamic_only": [
+    "LGPL-2.1-only", "LGPL-2.1-or-later", "LGPL-3.0-only", "LGPL-3.0-or-later"
+  ],
+  "tooling_only": [
+    "LicenseRef-Meta-SAM"
+  ],
+  "banned_python_packages": ["ultralytics", "yolov5", "deimv2"],
+  "banned_source_patterns": [
+    "import ultralytics",
+    "from ultralytics",
+    "github.com/ultralytics/",
+    "Intellindust-AI-Lab/DEIMv2"
+  ]
+}
