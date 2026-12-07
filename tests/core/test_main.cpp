@@ -72,6 +72,18 @@ void testRegistryLicenseGate() {
     CHECK(reg.list().size() == 1);
 }
 
+void testPluginDirectoryScan() {
+#ifdef OI_TEST_PLUGIN_DIR
+    // Catches file-name mismatches between the build (oi_add_plugin) and the loader.
+    oi::Registry reg;
+    oi::PluginLoader loader;
+    auto failures = loader.loadDirectory(OI_TEST_PLUGIN_DIR, reg);
+    for (const auto& st : failures) std::cerr << st.message() << "\n";
+    CHECK(failures.empty());
+    CHECK(reg.create("example.threshold_count") != nullptr);
+#endif
+}
+
 void testPluginLoad() {
 #ifdef OI_TEST_PLUGIN_PATH
     oi::Registry reg;
@@ -104,6 +116,7 @@ int main() {
     testContext();
     testRegistryLicenseGate();
     testPluginLoad();
+    testPluginDirectoryScan();
     std::cout << (g_failures == 0 ? "all tests passed" : "FAILED") << " (" << g_failures
               << " failures)\n";
     return g_failures;
