@@ -9,7 +9,6 @@
 #include <cmath>
 #include <cstdint>
 #include <filesystem>
-#include <fstream>
 #include <iostream>
 #include <memory>
 #include <opencv2/core.hpp>
@@ -19,6 +18,7 @@
 #include <vector>
 
 #include "oi/cv_bridge.h"
+#include "oi/cv_imgio.h"
 #include "oi/plugin_loader.h"
 
 namespace {
@@ -113,32 +113,26 @@ cv::Mat renderSyntheticScene(int width, int height, const std::vector<TargetSpec
     return img;
 }
 
-// 将灰度图以 BMP 格式写入 UTF-8 临时路径，测试结束后负责清理。
-bool writeBmpUtf8(const std::filesystem::path& path, const cv::Mat& img) {
-    std::vector<std::uint8_t> buf;
-    if (!cv::imencode(".bmp", img, buf)) return false;
-    std::ofstream ofs(path, std::ios::binary);
-    if (!ofs.is_open()) return false;
-    ofs.write(reinterpret_cast<const char*>(buf.data()), static_cast<std::streamsize>(buf.size()));
-    return ofs.good();
-}
-
-// 封装临时 BMP 文件的 RAII 守卫，保证测试退出时删除临时文件。
-class TempBmpFile {
+// 封装临时测试目录的 RAII 守卫，保证测试退出时清理所有临时模板图。
+class TempTestDir {
 public:
-    TempBmpFile(const std::string& filename, const cv::Mat& img)
-        : path_(std::filesystem::temp_directory_path() / std::filesystem::u8path(filename)) {
-        ok_ = writeBmpUtf8(path_, img);
-    }
-    ~TempBmpFile() {
+    explicit TempTestDir(const std::string& utf8_name)
+        : dir_(std::filesystem::temp_directory_path() / std::filesystem::u8path(utf8_name)) {
         std::error_code ec;
-        std::filesystem::remove(path_, ec);
+        std::filesystem::remove_all(dir_, ec);
+        ok_ = std::filesystem::create_directories(dir_, ec);
+    }
+    ~TempTestDir() {
+        std::error_code ec;
+        std::filesystem::remove_all(dir_, ec);
     }
     bool ok() const { return ok_; }
-    std::string utf8Path() const { return path_.u8string(); }
+    std::string fileUtf8(const std::string& utf8_filename) const {
+        return (dir_ / std::filesystem::u8path(utf8_filename)).u8string();
+    }
 
 private:
-    std::filesystem::path path_;
+    std::filesystem::path dir_;
     bool ok_ = false;
 };
 
@@ -358,13 +352,50 @@ int main() {
 
     // 合成 160x160 模板图（零件中心精确位于 (80.0, 80.0)，与 getRotationMatrix2D 中心一致）
     const cv::Mat tmpl_mat = renderSyntheticScene(160, 160, {{80.0, 80.0, 0.0, 1.0}});
-    TempBmpFile tmpl_file("oi_test_shape_match_template.bmp", tmpl_mat);
-    CHECK(tmpl_file.ok());
-    if (!tmpl_file.ok()) return g_failures;
+    TempTestDir temp_dir("oi_形状匹配测试");
+    CHECK(temp_dir.ok());
+    if (!temp_dir.ok()) return g_failures;
+
+    // 使用中文 UTF-8 路径保存 PNG 模板，覆盖 PNG 解码与跨平台中文路径读取
+    const std::string png_tmpl_path = temp_dir.fileUtf8("模板_零件.png");
+    CHECK(oi::writeImageFile(png_tmpl_path, tmpl_mat).ok());
 
     testMetadataAndErrorHandling(reg);
-    testSingleTargetSubpixelAccuracy(reg, tmpl_file.utf8Path());
-    testMultiTargetAndScale(reg, tmpl_file.utf8Path());
+    testSingleTargetSubpixelAccuracy(reg, png_tmpl_path);
+    testMultiTargetAndScale(reg, png_tmpl_path);
+
+    // 验证 BMP 与 JPEG 模板同样可通过 oi::readImageFile 正常加载并匹配
+    for (const std::string& name : {std::string("模板_零件.bmp"), std::string("模板_零件.jpg")}) {
+        const std::string path = temp_dir.fileUtf8(name);
+        CHECK(oi::writeImageFile(path, tmpl_mat).ok());
+        auto op = reg.create("locate.shape_match");
+        CHECK(op != nullptr);
+        if (!op) continue;
+        CHECK(op->init({{"template_path", path},
+                        {"angle_min", -10.0},
+                        {"angle_max", 10.0},
+                        {"angle_step", 5.0},
+                        {"min_score", 70.0}})
+                  .ok());
+        const TargetSpec gt{200.35, 170.62, 6.25, 1.0};
+        cv::Mat scene_mat = renderSyntheticScene(384, 352, {gt});
+        oi::Image scene_img;
+        CHECK(oi::fromMat(scene_mat, &scene_img).ok());
+        oi::Context ctx;
+        ctx.set("cam.image", scene_img);
+        CHECK(op->run(ctx, {"cam.image"}, {"locate.poses"}).ok());
+        const auto* poses = ctx.get<std::vector<oi::Pose2D>>("locate.poses");
+        CHECK(poses != nullptr && poses->size() == 1);
+        if (poses && !poses->empty()) {
+            const double err_pos =
+                std::hypot(poses->front().x_px - gt.cx, poses->front().y_px - gt.cy);
+            const double err_ang = std::abs(angleDiffDeg(poses->front().angle_deg, gt.angle_deg));
+            std::cout << "format " << name << ": err_pos=" << err_pos << " px, err_ang=" << err_ang
+                      << " deg\n";
+            CHECK(err_pos < 0.1);
+            CHECK(err_ang < 0.1);
+        }
+    }
 
     std::cout << "locate.shape_match: " << (g_failures == 0 ? "all tests passed" : "FAILED") << " ("
               << g_failures << " failures)\n";

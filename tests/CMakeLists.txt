@@ -35,7 +35,7 @@ endif()
 
 if(TARGET oi_plugin_locate_shape_match)
   add_executable(oi_shape_match_tests opencv/test_shape_match.cpp)
-  target_link_libraries(oi_shape_match_tests PRIVATE oi::core oi::cv_bridge opencv_imgproc opencv_imgcodecs)
+  target_link_libraries(oi_shape_match_tests PRIVATE oi::core oi::cv_bridge oi::cv_imgio opencv_imgproc)
   add_dependencies(oi_shape_match_tests oi_plugin_locate_shape_match)
   target_compile_definitions(oi_shape_match_tests PRIVATE
     OI_SHAPE_MATCH_PLUGIN_PATH="$<TARGET_FILE:oi_plugin_locate_shape_match>")

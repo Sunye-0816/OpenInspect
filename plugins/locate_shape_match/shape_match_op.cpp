@@ -9,9 +9,6 @@
 #include <cmath>
 #include <cstdint>
 #include <exception>
-#include <filesystem>
-#include <fstream>
-#include <iterator>
 #include <memory>
 #include <opencv2/core.hpp>
 #include <opencv2/imgcodecs.hpp>
@@ -22,6 +19,7 @@
 #include "cuda_icp/icp.h"
 #include "line2Dup.h"
 #include "oi/cv_bridge.h"
+#include "oi/cv_imgio.h"
 #include "oi/plugin_api.h"
 
 namespace {
@@ -49,33 +47,6 @@ double computeIoU(const cv::Rect2d& a, const cv::Rect2d& b) {
     if (inter_area <= 0.0) return 0.0;
     const double union_area = a.area() + b.area() - inter_area;
     return union_area > 0.0 ? (inter_area / union_area) : 0.0;
-}
-
-// 从 UTF-8 路径读取灰度图像。通过 std::filesystem::u8path 读入字节流再解码，
-// 避免 Windows 上 cv::imread 对非 ASCII（中文）路径的编码问题。
-oi::Status loadGrayImageUtf8(const std::string& utf8_path, cv::Mat* out) {
-    if (utf8_path.empty()) {
-        return {oi::StatusCode::kInvalidArgument, "template_path is empty"};
-    }
-    const std::filesystem::path fs_path = std::filesystem::u8path(utf8_path);
-    std::ifstream ifs(fs_path, std::ios::binary);
-    if (!ifs.is_open()) {
-        return {oi::StatusCode::kNotFound, "failed to open template image: " + utf8_path};
-    }
-    const std::vector<std::uint8_t> bytes((std::istreambuf_iterator<char>(ifs)),
-                                          std::istreambuf_iterator<char>());
-    if (bytes.empty()) {
-        return {oi::StatusCode::kInvalidArgument, "template image file is empty: " + utf8_path};
-    }
-    cv::Mat decoded = cv::imdecode(bytes, cv::IMREAD_GRAYSCALE);
-    if (decoded.empty()) {
-        return {oi::StatusCode::kInvalidArgument,
-                "failed to decode template image (only built-in formats such as BMP/PGM/PPM are "
-                "supported): " +
-                    utf8_path};
-    }
-    *out = std::move(decoded);
-    return oi::Status::Ok();
 }
 
 // 读取 double 参数，兼容调用方以整数传入数值参数的情况；类型不匹配时返回错误。
@@ -141,7 +112,7 @@ public:
         i.inputs = {{"image", "Image"}};
         i.outputs = {{"poses", "std::vector<Pose2D>"}};
         i.params = {
-            {"template_path", "Template image path (UTF-8; BMP/PGM/PPM supported)", std::string{},
+            {"template_path", "Template image path (UTF-8; PNG/JPEG/BMP supported)", std::string{},
              0.0, 0.0},
             {"angle_min", "Minimum rotation angle in degrees (CCW positive)", 0.0, -360.0, 360.0},
             {"angle_max", "Maximum rotation angle in degrees (CCW positive)", 0.0, -360.0, 360.0},
@@ -220,8 +191,12 @@ public:
                 return {oi::StatusCode::kInvalidArgument, "nms_iou must be in [0, 1]"};
             }
 
+            if (template_path.empty()) {
+                return {oi::StatusCode::kInvalidArgument, "template_path is empty"};
+            }
             cv::Mat tmpl_gray;
-            st = loadGrayImageUtf8(template_path, &tmpl_gray);
+            // 通过 oi::readImageFile 按 UTF-8 路径读取模板图，支持 PNG/JPEG/BMP 与中文路径。
+            st = oi::readImageFile(template_path, &tmpl_gray, cv::IMREAD_GRAYSCALE);
             if (!st.ok()) return st;
             if (tmpl_gray.cols < 8 || tmpl_gray.rows < 8) {
                 return {oi::StatusCode::kInvalidArgument,

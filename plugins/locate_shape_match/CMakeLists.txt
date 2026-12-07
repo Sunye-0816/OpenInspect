@@ -22,6 +22,6 @@ oi_add_plugin(locate_shape_match
     shape_match_op.cpp
   LIBS
     oi::cv_bridge
+    oi::cv_imgio
     oi_shape_based_matching_tp
-    opencv_imgproc
-    opencv_imgcodecs)
+    opencv_imgproc)
