@@ -9,7 +9,7 @@
 namespace oi {
 namespace {
 
-// Keep in sync with third_party/license_policy.json (tools/check_licenses.py verifies this).
+// 必须与 third_party/license_policy.json 一致（tools/check_licenses.py 会检查）。
 // BEGIN-ALLOWED
 const std::set<std::string> kAllowed = {
     "Apache-2.0",
@@ -58,12 +58,12 @@ std::vector<std::string> split(const std::string& s, const std::string& sep) {
 LicenseDecision single(const std::string& id) {
     if (kAllowed.count(id)) return LicenseDecision::kAllowed;
     if (kDynamicOnly.count(id)) return LicenseDecision::kAllowedDynamicOnly;
-    return LicenseDecision::kDenied;  // AGPL, GPL, SSPL, *-NC-*, unknown, empty ...
+    return LicenseDecision::kDenied;  // AGPL、GPL、SSPL、*-NC-*、未知、空字符串等
 }
 
 }  // namespace
 
-// Supports flat "A OR B" and "A AND B" expressions (no nesting).
+// 支持单层的 "A OR B" 和 "A AND B" 表达式（不支持嵌套）。
 LicenseDecision evaluateLicense(const std::string& spdx_expression) {
     const std::string expr = trim(spdx_expression);
     if (expr.empty()) return LicenseDecision::kDenied;

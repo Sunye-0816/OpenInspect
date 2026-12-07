@@ -57,7 +57,7 @@ Status PluginLoader::load(const std::string& path, Registry& registry) {
     }
     Status st;
     reg(&registry, &st);
-    return st;  // library intentionally never unloaded
+    return st;  // 有意不卸载动态库
 }
 
 std::vector<Status> PluginLoader::loadDirectory(const std::string& dir, Registry& registry) {

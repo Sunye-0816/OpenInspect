@@ -1,17 +1,17 @@
 #!/usr/bin/env python3
 # Copyright 2026 The OpenInspect Authors
 # SPDX-License-Identifier: Apache-2.0
-"""License gate for OpenInspect. Run before every PR; CI runs it on every push.
+"""OpenInspect 的许可证检查。每次提 PR 前运行；CI 在每次推送时也会运行。
 
-Checks:
-  1. core/src/license_policy.cpp matches third_party/license_policy.json.
-  2. Every approved entry in third_party/dependencies.json has an allowed license
-     (LGPL only with use=link-dynamic; tooling-only licenses only with use=tooling-only).
-  3. Every vcpkg.json dependency and every python/pyproject.toml dependency is approved there.
-  4. No banned package or source pattern appears in the tree.
-  5. Every source file carries an SPDX-License-Identifier header.
+检查内容：
+  1. core/src/license_policy.cpp 与 third_party/license_policy.json 一致。
+  2. third_party/dependencies.json 中每个 approved 条目的许可证都被允许
+     （LGPL 只能 use=link-dynamic；仅限工具链的许可证只能 use=tooling-only）。
+  3. vcpkg.json 和 python/pyproject.toml 中的每个依赖都已在登记表中 approved。
+  4. 代码里没有出现被禁用的包或代码片段。
+  5. 每个源文件都带有 SPDX-License-Identifier 文件头。
 
-Usage:  python3 tools/check_licenses.py [--notices OUT_FILE]
+用法：python3 tools/check_licenses.py [--notices 输出文件]
 """
 from __future__ import annotations
 
@@ -125,7 +125,7 @@ def check_manifests(policy: dict, deps: list[dict]) -> None:
                 err(f"python/pyproject.toml requires '{n}', which is not approved in {DEPS_FILE}")
 
 
-# Development-only tools that never ship (test runners, linters).
+# 只在开发时使用、不随产品发布的工具（测试框架、代码检查）。
 PY_DEV_TOOLS = {"pytest", "ruff"}
 
 

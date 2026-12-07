@@ -1,5 +1,5 @@
 {
-  "comment": "Every third-party library, runtime or model weight must be listed here BEFORE it is used. status: approved | excluded | pending. use: link-static | link-dynamic | runtime-load | python-runtime | training-only | tooling-only | weights.",
+  "comment": "所有第三方库、运行时和模型权重都必须先在这里登记再使用。status 取值：approved（已批准）| excluded（已排除）| pending（待确认）。use 取值：link-static | link-dynamic | runtime-load | python-runtime | training-only | tooling-only | weights。",
   "dependencies": [
     {"name": "opencv4", "kind": "cpp", "license": "Apache-2.0", "use": "link-dynamic", "status": "approved", "url": "https://github.com/opencv/opencv", "layer": "preprocess, calibration"},
     {"name": "pybind11", "kind": "cpp", "license": "BSD-3-Clause", "use": "link-static", "status": "approved", "url": "https://github.com/pybind/pybind11", "layer": "python plugin host"},

@@ -1,12 +1,12 @@
 # oi_add_plugin(<name> SOURCES <files...> [LIBS <targets...>])
-# Builds a shared library named oi_plugin_<name> into ${OI_PLUGIN_OUTPUT_DIR}.
+# 编译名为 oi_plugin_<name> 的动态库，输出到 ${OI_PLUGIN_OUTPUT_DIR}。
 function(oi_add_plugin name)
   cmake_parse_arguments(ARG "" "" "SOURCES;LIBS" ${ARGN})
   set(target oi_plugin_${name})
   add_library(${target} MODULE ${ARG_SOURCES})
   target_link_libraries(${target} PRIVATE oi::core ${ARG_LIBS})
-  # Same file name pattern on every platform: oi_plugin_<name>.dll / .dylib / .so
-  # (CMake's default MODULE suffix on macOS is .so, which the loader would skip).
+  # 各平台统一命名为 oi_plugin_<name>.dll / .dylib / .so
+  # （CMake 在 macOS 上默认给 MODULE 库加 .so 后缀，加载器会找不到）。
   set_target_properties(${target} PROPERTIES
     PREFIX ""
     SUFFIX "${CMAKE_SHARED_LIBRARY_SUFFIX}"

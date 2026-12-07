@@ -7,15 +7,15 @@
 
 namespace oi {
 
-// Error codes. Exceptions never cross a plugin boundary; every fallible call returns Status.
+// 错误码。异常不得跨越插件边界，所有可能失败的调用都返回 Status。
 enum class StatusCode {
     kOk = 0,
     kInvalidArgument,
     kNotFound,
     kAlreadyExists,
     kFailedPrecondition,
-    kPermissionDenied,  // e.g. a plugin whose license is not allowed
-    kUnavailable,       // e.g. GPU / backend missing at runtime
+    kPermissionDenied,  // 例如插件的许可证不被允许
+    kUnavailable,       // 例如运行时缺少 GPU 或推理后端
     kInternal,
 };
 

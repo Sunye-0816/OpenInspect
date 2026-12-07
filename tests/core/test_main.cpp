@@ -1,7 +1,7 @@
 // Copyright 2026 The OpenInspect Authors
 // SPDX-License-Identifier: Apache-2.0
 //
-// Dependency-free test runner. Exit code = number of failed checks.
+// 零依赖的测试程序。退出码 = 失败的检查数。
 #include <cstring>
 #include <iostream>
 
@@ -58,7 +58,7 @@ void testContext() {
     CHECK(ctx.has("a.count"));
     CHECK(ctx.get<std::int64_t>("a.count") != nullptr);
     CHECK(*ctx.get<std::int64_t>("a.count") == 42);
-    CHECK(ctx.get<double>("a.count") == nullptr);  // wrong type
+    CHECK(ctx.get<double>("a.count") == nullptr);  // 类型不对
     CHECK(ctx.get<std::int64_t>("missing") == nullptr);
 }
 
@@ -74,7 +74,7 @@ void testRegistryLicenseGate() {
 
 void testPluginDirectoryScan() {
 #ifdef OI_TEST_PLUGIN_DIR
-    // Catches file-name mismatches between the build (oi_add_plugin) and the loader.
+    // 用来发现构建（oi_add_plugin）和加载器之间的文件名不一致。
     oi::Registry reg;
     oi::PluginLoader loader;
     auto failures = loader.loadDirectory(OI_TEST_PLUGIN_DIR, reg);
@@ -97,7 +97,7 @@ void testPluginLoad() {
     CHECK(op->init({{"threshold", std::int64_t{100}}, {"max_count", std::int64_t{10}}}).ok());
 
     oi::Image img = oi::Image::allocate(8, 4, 1, oi::PixelDepth::kU8);
-    for (int i = 0; i < 6; ++i) img.data[i] = 200;  // 6 bright pixels
+    for (int i = 0; i < 6; ++i) img.data[i] = 200;  // 6 个亮像素
     oi::Context ctx;
     ctx.set("cam.image", img);
     CHECK(op->run(ctx, {"cam.image"}, {"thr.measurements"}).ok());

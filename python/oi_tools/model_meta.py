@@ -1,9 +1,9 @@
 # Copyright 2026 The OpenInspect Authors
 # SPDX-License-Identifier: Apache-2.0
-"""model.json: the metadata file shipped next to every exported ONNX model.
+"""model.json：随每个导出的 ONNX 模型一起发布的元数据文件。
 
-The C++ inference plugins read this file to know input size, normalization and class names.
-Its format is a CONTRACT shared with C++ (see AGENTS.md section 3).
+C++ 推理插件读取它来获得输入尺寸、归一化参数和类别名。
+它的格式是 C++ 和 Python 共用的契约（见 AGENTS.md 第 3 节）。
 """
 from __future__ import annotations
 
@@ -18,9 +18,9 @@ TASKS = ("detect", "segment", "anomaly", "classify")
 @dataclass
 class ModelMeta:
     name: str
-    task: str                       # one of TASKS
-    architecture: str               # e.g. "rf-detr-l", "dinomaly2-l"
-    license: str                    # SPDX id of the weights, e.g. "Apache-2.0"
+    task: str                       # TASKS 中的一项
+    architecture: str               # 例如 "rf-detr-l"、"dinomaly2-l"
+    license: str                    # 权重的 SPDX 许可证，例如 "Apache-2.0"
     input_width: int
     input_height: int
     input_channels: int = 3

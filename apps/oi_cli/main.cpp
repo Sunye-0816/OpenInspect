@@ -1,8 +1,8 @@
 // Copyright 2026 The OpenInspect Authors
 // SPDX-License-Identifier: Apache-2.0
 //
-// oi_cli: load plugins and list the operators they provide.
-//   oi_cli [plugin_dir]     (default: ./plugins next to the executable's working dir)
+// oi_cli：加载插件并列出它们提供的算子。
+//   oi_cli [插件目录]     （默认为当前工作目录下的 plugins）
 #include <iostream>
 
 #include "oi/plugin_loader.h"

@@ -1,7 +1,7 @@
 // Copyright 2026 The OpenInspect Authors
 // SPDX-License-Identifier: Apache-2.0
 //
-// Operator interface. This file is a CONTRACT (see AGENTS.md section 3).
+// 算子接口。本文件是契约文件（见 AGENTS.md 第 3 节）。
 #pragma once
 
 #include <map>
@@ -22,34 +22,33 @@ struct ParamDef {
     std::string name;
     std::string description;
     ParamValue default_value;
-    double min = 0.0;  // numeric params only; min == max means unbounded
+    double min = 0.0;  // 仅用于数值参数；min == max 表示不限范围
     double max = 0.0;
 };
 
 struct PortDef {
     std::string name;
-    std::string type;  // one of the Value alternatives, e.g. "Image", "Pose2D"
+    std::string type;  // Value 中的一种类型，例如 "Image"、"Pose2D"
 };
 
 struct OperatorInfo {
-    std::string name;     // unique, e.g. "locate.shape_match"
-    std::string version;  // semver of the plugin
-    std::string license;  // SPDX id of the plugin AND everything it links/loads, e.g. "Apache-2.0"
+    std::string name;     // 唯一名称，例如 "locate.shape_match"
+    std::string version;  // 插件的语义化版本号
+    std::string license;  // 插件及其链接、加载的全部组件的 SPDX 许可证，如 "Apache-2.0"
     std::string summary;
     std::vector<PortDef> inputs;
     std::vector<PortDef> outputs;
     std::vector<ParamDef> params;
 };
 
-// One processing step. An instance is NOT thread-safe; each pipeline thread owns its instances.
+// 一个处理步骤。实例不是线程安全的，每个流水线线程持有自己的实例。
 class IOperator {
 public:
     virtual ~IOperator() = default;
     virtual OperatorInfo info() const = 0;
-    // Load models, build templates. Called once before run().
+    // 加载模型、建立模板。在 run() 之前调用一次。
     virtual Status init(const Params& params) = 0;
-    // Read inputs from ctx under input_keys, write outputs under output_keys (same order as
-    // info()).
+    // 从 ctx 中按 input_keys 读取输入，按 output_keys 写出输出（顺序与 info() 的端口一致）。
     virtual Status run(Context& ctx, const std::vector<std::string>& input_keys,
                        const std::vector<std::string>& output_keys) = 0;
 };

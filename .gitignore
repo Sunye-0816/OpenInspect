@@ -1,4 +1,4 @@
-# Build output
+# 编译产物
 /build/
 /out/
 /cmake-build-*/
@@ -6,7 +6,7 @@
 CMakeUserPresets.json
 vcpkg_installed/
 
-# Models, datasets and images are never committed (see AGENTS.md section 7)
+# 模型、数据集和图片一律不提交（见 AGENTS.md 第 7 节）
 /models/**
 !/models/README.md
 /datasets/
@@ -26,7 +26,7 @@ __pycache__/
 .ruff_cache/
 .pytest_cache/
 
-# IDE / OS
+# IDE 和操作系统生成的文件
 .idea/
 .vscode/*
 !.vscode/extensions.json

@@ -9,16 +9,16 @@
 
 namespace oi {
 
-// Key-value store shared by all operators during one inspection run.
-// Upstream operators write their output ports, downstream operators read them.
-// Keys are "<node_id>.<port>", e.g. "locate.pose".
+// 一次检测过程中所有算子共享的键值表。
+// 上游算子写入自己的输出端口，下游算子读取。
+// 键名格式为 "<节点ID>.<端口名>"，例如 "locate.pose"。
 class Context {
 public:
     void set(const std::string& key, Value value) { slots_[key] = std::move(value); }
 
     bool has(const std::string& key) const { return slots_.count(key) != 0; }
 
-    // Returns nullptr when the key is missing or holds another type.
+    // 键不存在或存放的是其它类型时返回 nullptr。
     template <typename T>
     const T* get(const std::string& key) const {
         auto it = slots_.find(key);

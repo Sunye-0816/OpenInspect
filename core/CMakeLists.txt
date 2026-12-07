@@ -1,4 +1,4 @@
-# oi_core is a shared library so that the host and every plugin share one copy of the registry.
+# oi_core 编译成动态库，这样宿主程序和所有插件共用同一份注册表。
 add_library(oi_core SHARED
   src/image.cpp
   src/license_policy.cpp

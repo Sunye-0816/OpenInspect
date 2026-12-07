@@ -1,8 +1,8 @@
 // Copyright 2026 The OpenInspect Authors
 // SPDX-License-Identifier: Apache-2.0
 //
-// Reference plugin: counts U8 pixels above a threshold and judges the count against limits.
-// Copy this folder to start a new C++ plugin.
+// 示例插件：统计高于阈值的 U8 像素个数，并按上下限判定。
+// 新建 C++ 插件时，复制本目录作为起点。
 #include <memory>
 
 #include "oi/plugin_api.h"

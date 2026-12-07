@@ -11,10 +11,10 @@
 
 namespace oi {
 
-// Holds every operator type known to the process. Plugins add to it from their entry point.
+// 保存本进程已知的全部算子类型。插件在入口函数里向它注册。
 class Registry {
 public:
-    // Rejects duplicates and operators whose declared license fails the license policy.
+    // 拒绝重名的算子，以及声明的许可证不符合许可证策略的算子。
     Status add(OperatorFactory factory);
 
     std::unique_ptr<IOperator> create(const std::string& name) const;
