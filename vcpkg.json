@@ -7,7 +7,7 @@
   "dependencies": [],
   "features": {
     "opencv": {
-      "description": "OpenCV (core, imgproc, imgcodecs, calib3d ...; SIMD and threading on, no GUI, no codecs beyond the built-in ones) and Eigen for vision plugins",
+      "description": "OpenCV (core, imgproc, imgcodecs with PNG and JPEG, calib3d ...; SIMD and threading on, no GUI) and Eigen for vision plugins",
       "dependencies": [
         {
           "name": "opencv4",
@@ -16,6 +16,8 @@
             "calib3d",
             "fs",
             "intrinsics",
+            "jpeg",
+            "png",
             "thread"
           ]
         },

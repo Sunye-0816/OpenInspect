@@ -23,6 +23,8 @@ const std::set<std::string> kAllowed = {
     "PSF-2.0",
     "Unlicense",
     "CC0-1.0",
+    "IJG",
+    "libpng-2.0",
     "LicenseRef-OpenInspect-Commercial",
     "LicenseRef-NVIDIA-TensorRT",
 };

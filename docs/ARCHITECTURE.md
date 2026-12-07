@@ -29,6 +29,7 @@
 
 需要 OpenCV 的插件通过 `plugins/common/include/oi/cv_bridge.h` 在 `oi::Image` 和 `cv::Mat` 之间转换，两个方向都不拷贝像素：
 `toMat()` 返回指向原图的视图，`fromMat()` 让 `oi::Image` 持有 `cv::Mat` 的引用。
+按路径读写图片文件用 `oi/cv_imgio.h`：先用 `std::filesystem` 读写字节再编解码，Windows 上的中文路径也能用。
 
 需要随源码一起编译的第三方代码（例如 shape_based_matching）放在 `third_party/<名称>/`，用
 `cmake/OiThirdParty.cmake` 里的 `oi_add_third_party_library` 编译成静态库再链接进插件：它关闭第三方代码的警告，
