@@ -4,4 +4,5 @@ add_subdirectory(example_threshold)
 # 依赖 OpenCV 的部分只在 OI_WITH_OPENCV=ON 时编译。
 if(OI_WITH_OPENCV)
   add_subdirectory(common)
+  add_subdirectory(locate_shape_match)
 endif()
