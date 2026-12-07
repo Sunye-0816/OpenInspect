@@ -1,0 +1,123 @@
+// Copyright 2026 The OpenInspect Authors
+// SPDX-License-Identifier: Apache-2.0
+//
+// oi_cli 读取 PGM/PPM 的代码（apps/oi_cli/netpbm.h）的测试。退出码 = 失败的检查数。
+#include <cstdint>
+#include <filesystem>
+#include <fstream>
+#include <iostream>
+#include <string>
+
+#include "netpbm.h"
+
+namespace fs = std::filesystem;
+
+namespace {
+int g_failures = 0;
+#define CHECK(cond)                                                                    \
+    do {                                                                               \
+        if (!(cond)) {                                                                 \
+            ++g_failures;                                                              \
+            std::cerr << __FILE__ << ":" << __LINE__ << ": CHECK failed: " #cond "\n"; \
+        }                                                                              \
+    } while (0)
+
+bool contains(const std::string& s, const std::string& sub) {
+    return s.find(sub) != std::string::npos;
+}
+
+// 测试文件放在临时目录下的中文目录里，顺便检查中文路径。
+fs::path testDir() { return fs::temp_directory_path() / fs::u8path("oi_cli_图片测试"); }
+
+// 把 bytes 写成测试目录里的文件，返回它的 UTF-8 路径。
+std::string writeFile(const std::string& name, const std::string& bytes) {
+    fs::create_directories(testDir());
+    const fs::path path = testDir() / fs::u8path(name);
+    std::ofstream file(path, std::ios::binary);
+    file << bytes;
+    return path.u8string();
+}
+
+std::uint8_t at(const oi::Image& img, int x, int y, int c = 0) {
+    const std::size_t offset =
+        static_cast<std::size_t>(y) * img.stride +
+        static_cast<std::size_t>(x) * static_cast<std::size_t>(img.channels) +
+        static_cast<std::size_t>(c);
+    return img.data.get()[offset];
+}
+
+// 读取 bytes 应当失败，返回错误信息。
+std::string readError(const std::string& name, const std::string& bytes) {
+    oi::Image img;
+    const oi::Status st = oi::cli::readNetpbm(writeFile(name, bytes), &img);
+    CHECK(!st.ok());
+    return st.message();
+}
+
+void testGray() {
+    oi::Image img;
+    // P2（文本），带注释。
+    CHECK(oi::cli::readNetpbm(writeFile("灰度.pgm", "P2\n# 注释\n3 2\n255\n0 1 2\n3 4 255\n"), &img)
+              .ok());
+    CHECK(img.width == 3 && img.height == 2 && img.channels == 1);
+    CHECK(img.depth == oi::PixelDepth::kU8);
+    CHECK(at(img, 0, 0) == 0 && at(img, 2, 0) == 2 && at(img, 0, 1) == 3 && at(img, 2, 1) == 255);
+
+    // P5（二进制）：头部最后一个数字后面恰好一个空白，之后的字节都是像素，包括 0x0A（换行）。
+    CHECK(oi::cli::readNetpbm(
+              writeFile("gray.pgm", std::string("P5 2 2 255\n\x0a\x7f\x80\xff", 15)), &img)
+              .ok());
+    CHECK(img.width == 2 && img.height == 2 && img.channels == 1);
+    CHECK(at(img, 0, 0) == 0x0a && at(img, 1, 0) == 0x7f && at(img, 0, 1) == 0x80 &&
+          at(img, 1, 1) == 0xff);
+
+    // maxval 不是 255 时按比例换算到 0~255。
+    CHECK(oi::cli::readNetpbm(writeFile("scaled.pgm", "P2 3 1 15\n0 7 15\n"), &img).ok());
+    CHECK(at(img, 0, 0) == 0 && at(img, 1, 0) == 119 && at(img, 2, 0) == 255);
+}
+
+void testColor() {
+    oi::Image img;
+    // P3：文件里是 RGB，读出来是 BGR（与 OpenCV 相同）。
+    CHECK(oi::cli::readNetpbm(writeFile("color.ppm", "P3 2 1 255\n255 0 0  1 2 3\n"), &img).ok());
+    CHECK(img.width == 2 && img.height == 1 && img.channels == 3);
+    CHECK(at(img, 0, 0, 0) == 0 && at(img, 0, 0, 1) == 0 && at(img, 0, 0, 2) == 255);
+    CHECK(at(img, 1, 0, 0) == 3 && at(img, 1, 0, 1) == 2 && at(img, 1, 0, 2) == 1);
+
+    // P6
+    CHECK(oi::cli::readNetpbm(writeFile("彩色.ppm", "P6\n1 1\n255\n\x10\x20\x30"), &img).ok());
+    CHECK(img.channels == 3 && at(img, 0, 0, 0) == 0x30 && at(img, 0, 0, 2) == 0x10);
+}
+
+void testErrors() {
+    oi::Image img;
+    const oi::Status missing =
+        oi::cli::readNetpbm((testDir() / fs::u8path("不存在.pgm")).u8string(), &img);
+    CHECK(missing.code() == oi::StatusCode::kNotFound);
+    CHECK(contains(missing.message(), "cannot open image file"));
+
+    CHECK(contains(readError("empty.pgm", ""), "not a PGM/PPM file"));
+    CHECK(contains(readError("p7.pam", "P7\nWIDTH 1\n"), "not a PGM/PPM file"));
+    CHECK(contains(readError("zero.pgm", "P2 0 1 255\n"), "bad PGM/PPM header"));
+    CHECK(contains(readError("nomaxval.pgm", "P2 1 1\n"), "bad PGM/PPM header"));
+    CHECK(contains(readError("eof.pgm", "P5 1 1 255"), "bad PGM/PPM header"));
+    CHECK(contains(readError("16bit.pgm", std::string("P5 1 1 65535\n\x00\x01", 15)), "8-bit"));
+    CHECK(contains(readError("short.pgm", std::string("P5 2 2 255\n\x00\x01", 13)), "truncated"));
+    CHECK(contains(readError("text.pgm", "P2 2 1 255\n1 x\n"), "bad pixel data"));
+    CHECK(contains(readError("over.pgm", "P2 1 1 10\n11\n"), "bad pixel data"));
+    CHECK(contains(readError("short.ppm", "P3 1 1 255\n1 2\n"), "bad pixel data"));
+    CHECK(contains(readError("huge.pgm", "P5 999999999 999999999 255\n"), "too large"));
+}
+
+}  // namespace
+
+int main() {
+    testGray();
+    testColor();
+    testErrors();
+    std::error_code ec;
+    fs::remove_all(testDir(), ec);
+    std::cout << (g_failures == 0 ? "all tests passed" : "FAILED") << " (" << g_failures
+              << " failures)\n";
+    return g_failures;
+}

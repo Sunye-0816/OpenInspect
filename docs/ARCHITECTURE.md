@@ -98,6 +98,22 @@
 - 解析 JSON 用核心自带的只读解析器（`core/src/`，不在契约头文件里），核心仍然不依赖第三方库。
 - 以后加新功能（条件执行、并行、子流程等）时提高 `version`；执行器拒绝不认识的版本。
 
+## 命令行工具 oi_cli
+
+- `oi_cli [插件目录]`：列出插件提供的算子。插件目录默认是当前工作目录下的 `plugins`。
+- `oi_cli run <流程.json> <图片> [--plugins <插件目录>]`：加载插件，用一张图片运行流程，打印流程的各个输出、
+  每个节点的耗时和总判定。流程必须有且只有一个 `Image` 类型的输入。
+
+```sh
+./build/dev/bin/oi_cli run tests/data/cli/count_bright.json tests/data/cli/bright6.pgm --plugins build/dev/bin/plugins
+```
+
+- 总判定只看流程输出里的测量：有一项 FAIL 就是 FAIL，否则有 PASS 就是 PASS，都没有时为 `-`。
+- 退出码：0 表示运行成功且总判定不是 FAIL，1 表示出错，2 表示总判定为 FAIL，方便脚本调用。
+- 不带 OpenCV 编译时只能读 PGM/PPM；用 `-opencv` 预设编译时还能读 PNG、JPEG、BMP 等。
+- Windows 上命令行参数按 UTF-8 传入（见 `apps/oi_cli/oi_cli.manifest`，需要 Windows 10 1903 或更新），
+  中文路径可以直接用；要在控制台里正常显示中文输出，先执行 `chcp 65001`。
+
 ## 待定（后续任务单）
 
 - Python 插件宿主（pybind11 嵌入式解释器）
