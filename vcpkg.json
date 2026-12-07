@@ -3,14 +3,21 @@
   "name": "openinspect",
   "version": "0.1.0",
   "description": "Third-party C++ dependencies. Every entry must also be listed in third_party/dependencies.json.",
+  "builtin-baseline": "9eec002df1cd109f8f104cd966a763daf9751489",
   "dependencies": [],
   "features": {
     "opencv": {
-      "description": "OpenCV for vision plugins",
+      "description": "OpenCV for vision plugins (core, imgproc, imgcodecs, calib3d ...), SIMD and threading on, no GUI, no codecs beyond the built-in ones",
       "dependencies": [
         {
           "name": "opencv4",
-          "default-features": false
+          "default-features": false,
+          "features": [
+            "calib3d",
+            "fs",
+            "intrinsics",
+            "thread"
+          ]
         }
       ]
     },

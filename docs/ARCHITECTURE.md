@@ -27,6 +27,9 @@
 插件可能各自依赖不同版本的 OpenCV 或推理运行时；核心只用标准库，就不会把任何第三方版本强加给插件，
 也让闭源商用版的发行包更容易做许可证清单。
 
+需要 OpenCV 的插件通过 `plugins/common/include/oi/cv_bridge.h` 在 `oi::Image` 和 `cv::Mat` 之间转换，两个方向都不拷贝像素：
+`toMat()` 返回指向原图的视图，`fromMat()` 让 `oi::Image` 持有 `cv::Mat` 的引用。
+
 ## 待定（后续任务单）
 
 - 流程图（DAG）的 JSON 格式和执行器
