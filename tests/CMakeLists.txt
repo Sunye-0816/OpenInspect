@@ -8,9 +8,23 @@ if(OI_BUILD_PLUGINS)
 endif()
 add_test(NAME oi_core_tests COMMAND oi_core_tests)
 
+# 检查 oi_add_third_party_library：noisy/ 里故意有警告，打开警告即错误时也必须能编译。
+oi_add_third_party_library(oi_test_noisy_third_party
+  SOURCES third_party_build/noisy/noisy.cpp
+  INCLUDE_DIRS ${CMAKE_CURRENT_SOURCE_DIR}/third_party_build/noisy)
+add_executable(oi_third_party_build_tests third_party_build/test_third_party_build.cpp)
+target_link_libraries(oi_third_party_build_tests PRIVATE oi_test_noisy_third_party)
+add_test(NAME oi_third_party_build_tests COMMAND oi_third_party_build_tests)
+
 # 只有打开 OI_WITH_OPENCV 时才编译 OpenCV 相关测试。
 if(TARGET oi::cv_bridge)
   add_executable(oi_cv_bridge_tests opencv/test_cv_bridge.cpp)
   target_link_libraries(oi_cv_bridge_tests PRIVATE oi::cv_bridge opencv_imgproc opencv_calib3d)
   add_test(NAME oi_cv_bridge_tests COMMAND oi_cv_bridge_tests)
+endif()
+
+if(TARGET oi::eigen)
+  add_executable(oi_eigen_tests eigen/test_eigen.cpp)
+  target_link_libraries(oi_eigen_tests PRIVATE oi::eigen)
+  add_test(NAME oi_eigen_tests COMMAND oi_eigen_tests)
 endif()

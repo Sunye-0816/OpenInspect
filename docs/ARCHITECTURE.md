@@ -30,6 +30,10 @@
 需要 OpenCV 的插件通过 `plugins/common/include/oi/cv_bridge.h` 在 `oi::Image` 和 `cv::Mat` 之间转换，两个方向都不拷贝像素：
 `toMat()` 返回指向原图的视图，`fromMat()` 让 `oi::Image` 持有 `cv::Mat` 的引用。
 
+需要随源码一起编译的第三方代码（例如 shape_based_matching）放在 `third_party/<名称>/`，用
+`cmake/OiThirdParty.cmake` 里的 `oi_add_third_party_library` 编译成静态库再链接进插件：它关闭第三方代码的警告，
+并把头文件作为系统头文件导出，这样本项目自己的代码仍然按警告即错误编译。需要 Eigen 的代码链接 `oi::eigen`。
+
 ## 待定（后续任务单）
 
 - 流程图（DAG）的 JSON 格式和执行器
