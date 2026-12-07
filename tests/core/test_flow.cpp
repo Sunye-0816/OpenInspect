@@ -1,0 +1,492 @@
+// Copyright 2026 The OpenInspect Authors
+// SPDX-License-Identifier: Apache-2.0
+//
+// 流程（oi/flow.h）的测试。退出码 = 失败的检查数。
+#include <cstdint>
+#include <filesystem>
+#include <fstream>
+#include <iostream>
+#include <memory>
+#include <stdexcept>
+#include <string>
+#include <vector>
+
+#include "oi/flow.h"
+#include "oi/plugin_loader.h"
+
+namespace {
+int g_failures = 0;
+#define CHECK(cond)                                                                    \
+    do {                                                                               \
+        if (!(cond)) {                                                                 \
+            ++g_failures;                                                              \
+            std::cerr << __FILE__ << ":" << __LINE__ << ": CHECK failed: " #cond "\n"; \
+        }                                                                              \
+    } while (0)
+
+bool contains(const std::string& s, const std::string& sub) {
+    return s.find(sub) != std::string::npos;
+}
+
+// ---------- 测试用的算子 ----------
+
+oi::OperatorInfo baseInfo(const char* name) {
+    oi::OperatorInfo i;
+    i.name = name;
+    i.version = "0.0.1";
+    i.license = "Apache-2.0";
+    return i;
+}
+
+// 没有输入，输出参数 value。
+class ConstIntOp : public oi::IOperator {
+public:
+    oi::OperatorInfo info() const override {
+        auto i = baseInfo("test.const_int");
+        i.outputs = {{"value", "std::int64_t"}};
+        i.params = {{"value", "", std::int64_t{0}, 0, 0}};
+        return i;
+    }
+    oi::Status init(const oi::Params& p) override {
+        auto it = p.find("value");
+        if (it != p.end()) value_ = std::get<std::int64_t>(it->second);
+        return oi::Status::Ok();
+    }
+    oi::Status run(oi::Context& ctx, const std::vector<std::string>&,
+                   const std::vector<std::string>& out) override {
+        ctx.set(out[0], value_);
+        return oi::Status::Ok();
+    }
+
+private:
+    std::int64_t value_ = 0;
+};
+
+class AddOp : public oi::IOperator {
+public:
+    oi::OperatorInfo info() const override {
+        auto i = baseInfo("test.add");
+        i.inputs = {{"a", "std::int64_t"}, {"b", "std::int64_t"}};
+        i.outputs = {{"sum", "std::int64_t"}};
+        return i;
+    }
+    oi::Status init(const oi::Params&) override { return oi::Status::Ok(); }
+    oi::Status run(oi::Context& ctx, const std::vector<std::string>& in,
+                   const std::vector<std::string>& out) override {
+        ctx.set(out[0], *ctx.get<std::int64_t>(in[0]) + *ctx.get<std::int64_t>(in[1]));
+        return oi::Status::Ok();
+    }
+};
+
+// y = x * factor；factor 是带范围的浮点参数。
+class ScaleOp : public oi::IOperator {
+public:
+    oi::OperatorInfo info() const override {
+        auto i = baseInfo("test.scale");
+        i.inputs = {{"x", "std::int64_t"}};
+        i.outputs = {{"y", "double"}};
+        i.params = {{"factor", "", 1.0, 0.0, 10.0}, {"count", "", std::int64_t{1}, 1, 5}};
+        return i;
+    }
+    oi::Status init(const oi::Params& p) override {
+        auto it = p.find("factor");
+        if (it != p.end()) factor_ = std::get<double>(it->second);
+        return oi::Status::Ok();
+    }
+    oi::Status run(oi::Context& ctx, const std::vector<std::string>& in,
+                   const std::vector<std::string>& out) override {
+        ctx.set(out[0], static_cast<double>(*ctx.get<std::int64_t>(in[0])) * factor_);
+        return oi::Status::Ok();
+    }
+
+private:
+    double factor_ = 1.0;
+};
+
+// 把字符串参数原样输出，用来检查 _path 参数的解析。
+class StringsOp : public oi::IOperator {
+public:
+    oi::OperatorInfo info() const override {
+        auto i = baseInfo("test.strings");
+        i.outputs = {{"path", "std::string"}, {"label", "std::string"}};
+        i.params = {{"template_path", "", std::string{}, 0, 0},
+                    {"label", "", std::string{}, 0, 0},
+                    {"enabled", "", true, 0, 0}};
+        return i;
+    }
+    oi::Status init(const oi::Params& p) override {
+        if (p.count("template_path")) path_ = std::get<std::string>(p.at("template_path"));
+        if (p.count("label")) label_ = std::get<std::string>(p.at("label"));
+        return oi::Status::Ok();
+    }
+    oi::Status run(oi::Context& ctx, const std::vector<std::string>&,
+                   const std::vector<std::string>& out) override {
+        ctx.set(out[0], path_);
+        ctx.set(out[1], label_);
+        return oi::Status::Ok();
+    }
+
+private:
+    std::string path_;
+    std::string label_;
+};
+
+class ImageMeanOp : public oi::IOperator {
+public:
+    oi::OperatorInfo info() const override {
+        auto i = baseInfo("test.image_mean");
+        i.inputs = {{"image", "Image"}};
+        i.outputs = {{"mean", "double"}};
+        return i;
+    }
+    oi::Status init(const oi::Params&) override { return oi::Status::Ok(); }
+    oi::Status run(oi::Context& ctx, const std::vector<std::string>&,
+                   const std::vector<std::string>& out) override {
+        ctx.set(out[0], 0.0);
+        return oi::Status::Ok();
+    }
+};
+
+// 行为异常的算子：mode 参数决定怎么出错。
+class FaultyOp : public oi::IOperator {
+public:
+    static int runs;
+    oi::OperatorInfo info() const override {
+        auto i = baseInfo("test.faulty");
+        i.inputs = {{"x", "std::int64_t"}};
+        i.outputs = {{"y", "std::int64_t"}};
+        i.params = {{"mode", "", std::string("ok"), 0, 0}};
+        return i;
+    }
+    oi::Status init(const oi::Params& p) override {
+        if (p.count("mode")) mode_ = std::get<std::string>(p.at("mode"));
+        if (mode_ == "init_fail") return {oi::StatusCode::kNotFound, "template missing"};
+        return oi::Status::Ok();
+    }
+    oi::Status run(oi::Context& ctx, const std::vector<std::string>&,
+                   const std::vector<std::string>& out) override {
+        ++runs;
+        if (mode_ == "fail") return {oi::StatusCode::kInternal, "boom"};
+        if (mode_ == "throw") throw std::runtime_error("kaboom");
+        if (mode_ == "wrong_type") ctx.set(out[0], 1.5);
+        if (mode_ == "ok") ctx.set(out[0], std::int64_t{7});
+        return oi::Status::Ok();  // "silent" 什么也不写
+    }
+
+private:
+    std::string mode_ = "ok";
+};
+int FaultyOp::runs = 0;
+
+template <typename T>
+std::unique_ptr<oi::IOperator> make() {
+    return std::make_unique<T>();
+}
+
+oi::Registry makeRegistry() {
+    oi::Registry reg;
+    CHECK(reg.add(&make<ConstIntOp>).ok());
+    CHECK(reg.add(&make<AddOp>).ok());
+    CHECK(reg.add(&make<ScaleOp>).ok());
+    CHECK(reg.add(&make<StringsOp>).ok());
+    CHECK(reg.add(&make<ImageMeanOp>).ok());
+    CHECK(reg.add(&make<FaultyOp>).ok());
+    return reg;
+}
+
+// 拼一个流程 JSON：extra 是写在 "nodes" 前面的其它顶层键（带结尾逗号）。
+std::string flowJson(const std::string& nodes, const std::string& extra = "") {
+    return R"({"format": "openinspect.flow", "version": 1, )" + extra + R"("nodes": [)" + nodes +
+           "]}";
+}
+
+const char* kConstA = R"({"id": "a", "op": "test.const_int", "params": {"value": 2}})";
+const char* kConstB = R"({"id": "b", "op": "test.const_int", "params": {"value": 3}})";
+const char* kSum = R"({"id": "sum", "op": "test.add", "inputs": {"a": "a.value", "b": "b.value"}})";
+
+// 加载应失败，且错误信息包含 expected。
+void expectLoadError(const oi::Registry& reg, const std::string& json, const std::string& expected,
+                     oi::StatusCode code = oi::StatusCode::kInvalidArgument) {
+    std::unique_ptr<oi::Flow> flow;
+    const oi::Status st = oi::Flow::fromJson(json, reg, &flow);
+    CHECK(!st.ok());
+    CHECK(st.code() == code);
+    CHECK(flow == nullptr);
+    if (!contains(st.message(), expected)) {
+        ++g_failures;
+        std::cerr << "expected error containing [" << expected << "], got [" << st.message()
+                  << "]\n";
+    }
+}
+
+// ---------- 流程 ----------
+
+void testTopologicalOrderAndRun() {
+    const oi::Registry reg = makeRegistry();
+    std::unique_ptr<oi::Flow> flow;
+    // 故意把 sum 写在最前面：执行顺序应是 a、b、sum。
+    oi::Status st = oi::Flow::fromJson(
+        flowJson(std::string(kSum) + "," + kConstA + "," + kConstB, R"("name": "加法", )"), reg,
+        &flow);
+    if (!st.ok()) std::cerr << st.message() << "\n";
+    CHECK(st.ok());
+    if (!flow) return;
+    CHECK(flow->name() == "加法");
+    CHECK((flow->executionOrder() == std::vector<std::string>{"a", "b", "sum"}));
+    CHECK((flow->outputs() == std::vector<std::string>{"a.value", "b.value", "sum.sum"}));
+
+    oi::Context ctx;
+    oi::FlowRunReport report;
+    CHECK(flow->run(ctx, &report).ok());
+    CHECK(ctx.get<std::int64_t>("sum.sum") != nullptr && *ctx.get<std::int64_t>("sum.sum") == 5);
+    CHECK(report.nodes.size() == 3);
+    CHECK(report.nodes.size() == 3 && report.nodes[2].node_id == "sum" &&
+          report.nodes[2].op == "test.add" && report.nodes[2].status.ok());
+    CHECK(report.total_ms >= 0.0);
+
+    // 声明了 outputs 时只给出声明的键。
+    CHECK(oi::Flow::fromJson(flowJson(std::string(kConstA) + "," + kConstB + "," + kSum,
+                                      R"("outputs": ["sum.sum"], )"),
+                             reg, &flow)
+              .ok());
+    CHECK(flow && (flow->outputs() == std::vector<std::string>{"sum.sum"}));
+}
+
+void testFlowInputsAndParams() {
+    const oi::Registry reg = makeRegistry();
+    const std::string inputs = R"("inputs": [{"name": "x", "type": "std::int64_t"}], )";
+    std::unique_ptr<oi::Flow> flow;
+    // 浮点参数可以写成整数。
+    CHECK(oi::Flow::fromJson(flowJson(R"({"id": "s", "op": "test.scale", "params": {"factor": 2},
+                                          "inputs": {"x": "input.x"}})",
+                                      inputs),
+                             reg, &flow)
+              .ok());
+    if (!flow) return;
+    CHECK(flow->inputs().size() == 1 && flow->inputs()[0].type == "std::int64_t");
+
+    oi::Context ctx;
+    oi::Status st = flow->run(ctx);
+    CHECK(st.code() == oi::StatusCode::kNotFound && contains(st.message(), "input.x"));
+    ctx.set("input.x", 1.5);
+    st = flow->run(ctx);
+    CHECK(st.code() == oi::StatusCode::kInvalidArgument && contains(st.message(), "is double"));
+    ctx.set("input.x", std::int64_t{4});
+    CHECK(flow->run(ctx).ok());
+    CHECK(ctx.get<double>("s.y") != nullptr && *ctx.get<double>("s.y") == 8.0);
+
+    const std::string scale = R"({"id": "s", "op": "test.scale", "inputs": {"x": "input.x"}, )";
+    expectLoadError(reg, flowJson(scale + R"("params": {"count": 1.5}})", inputs),
+                    "parameter \"count\" must be an integer");
+    expectLoadError(reg, flowJson(scale + R"("params": {"factor": 20}})", inputs),
+                    "must be between 0 and 10");
+    expectLoadError(reg, flowJson(scale + R"("params": {"factor": "2"}})", inputs),
+                    "must be a number");
+    expectLoadError(reg, flowJson(scale + R"("params": {"facter": 2}})", inputs),
+                    "has no parameter \"facter\"");
+    expectLoadError(reg, flowJson(R"({"id": "t", "op": "test.strings", "params": {"enabled": 1}})"),
+                    "must be true or false");
+}
+
+void testPathParams() {
+    const oi::Registry reg = makeRegistry();
+    namespace fs = std::filesystem;
+    const fs::path base = fs::temp_directory_path() / fs::u8path("oi_流程测试");
+    const fs::path absolute = base / "abs.png";
+    const std::string json = flowJson(
+        R"({"id": "t", "op": "test.strings", "params": {"template_path": "模板/零件.png", "label": "rel/x"}},
+           {"id": "u", "op": "test.strings", "params": {"template_path": ")" +
+        absolute.generic_u8string() + R"("}})");
+
+    std::unique_ptr<oi::Flow> flow;
+    CHECK(oi::Flow::fromJson(json, reg, &flow, base.u8string()).ok());
+    if (!flow) return;
+    oi::Context ctx;
+    CHECK(flow->run(ctx).ok());
+    const std::string expected = (base / fs::u8path("模板/零件.png")).lexically_normal().u8string();
+    CHECK(ctx.get<std::string>("t.path") && *ctx.get<std::string>("t.path") == expected);
+    CHECK(ctx.get<std::string>("t.label") && *ctx.get<std::string>("t.label") == "rel/x");
+    CHECK(ctx.get<std::string>("u.path") &&
+          fs::u8path(*ctx.get<std::string>("u.path")) == fs::u8path(absolute.generic_u8string()));
+
+    // 从中文目录里的文件加载：相对路径按文件所在目录解析。
+    std::error_code ec;
+    fs::create_directories(base, ec);
+    const fs::path file = base / fs::u8path("流程.json");
+    {
+        std::ofstream out(file, std::ios::binary);
+        out << json;
+    }
+    CHECK(oi::Flow::fromFile(file.u8string(), reg, &flow).ok());
+    oi::Context ctx2;
+    CHECK(flow && flow->run(ctx2).ok());
+    CHECK(ctx2.get<std::string>("t.path") && *ctx2.get<std::string>("t.path") == expected);
+
+    std::unique_ptr<oi::Flow> missing;
+    const oi::Status st = oi::Flow::fromFile((base / "nope.json").u8string(), reg, &missing);
+    CHECK(st.code() == oi::StatusCode::kNotFound && missing == nullptr);
+    {
+        std::ofstream out(file, std::ios::binary);
+        out << "{\"format\": ";
+    }
+    const oi::Status bad = oi::Flow::fromFile(file.u8string(), reg, &missing);
+    CHECK(!bad.ok() && contains(bad.message(), "流程.json: line 1"));
+    fs::remove_all(base, ec);
+}
+
+void testLoadErrors() {
+    const oi::Registry reg = makeRegistry();
+    const std::string ab = std::string(kConstA) + "," + kConstB + ",";
+    expectLoadError(reg, "{\"format\": ", "line 1");
+    expectLoadError(reg, R"({"version": 1, "nodes": []})", "\"format\" must be");
+    expectLoadError(reg, R"({"format": "openinspect.flow", "version": 2, "nodes": []})",
+                    "unsupported flow version 2");
+    expectLoadError(reg, flowJson(kConstA, R"("nodez": 1, )"), "unknown key \"nodez\"");
+    expectLoadError(reg, flowJson(""), "non-empty");
+    expectLoadError(reg, flowJson(R"({"id": "x", "op": "nope.op"})"),
+                    "unknown operator \"nope.op\"", oi::StatusCode::kNotFound);
+    expectLoadError(reg, flowJson(std::string(kConstA) + "," + kConstA), "duplicate node id \"a\"");
+    expectLoadError(reg, flowJson(R"({"id": "1a", "op": "test.const_int"})"), "invalid node id");
+    expectLoadError(reg, flowJson(R"({"id": "a.b", "op": "test.const_int"})"), "invalid node id");
+    expectLoadError(reg, flowJson(R"({"id": "input", "op": "test.const_int"})"), "reserved");
+    expectLoadError(reg, flowJson(R"({"id": "a", "op": "test.const_int", "param": {}})"),
+                    "unknown key \"param\" in a node");
+    expectLoadError(reg,
+                    flowJson(ab + R"({"id": "s", "op": "test.add", "inputs": {"a": "a.value"}})"),
+                    "node \"s\" input \"b\" is not connected");
+    expectLoadError(
+        reg,
+        flowJson(
+            ab +
+            R"({"id": "s", "op": "test.add", "inputs": {"a": "a.value", "b": "b.value", "c": "a.value"}})"),
+        "has no input port \"c\"");
+    expectLoadError(
+        reg,
+        flowJson(ab +
+                 R"({"id": "s", "op": "test.add", "inputs": {"a": "a.value", "b": "b.nope"}})"),
+        "unknown source \"b.nope\"");
+    expectLoadError(
+        reg,
+        flowJson(ab + R"({"id": "m", "op": "test.image_mean", "inputs": {"image": "a.value"}})"),
+        "expects Image but \"a.value\" is std::int64_t");
+    // 环：x 和 y 互相依赖，z 依赖 x。
+    expectLoadError(
+        reg,
+        flowJson(std::string(kConstA) + "," +
+                 R"({"id": "x", "op": "test.add", "inputs": {"a": "y.sum", "b": "a.value"}},
+                                {"id": "y", "op": "test.add", "inputs": {"a": "x.sum", "b": "a.value"}},
+                                {"id": "z", "op": "test.add", "inputs": {"a": "x.sum", "b": "a.value"}})"),
+        "cycle; these nodes are on it or depend on it: \"x\", \"y\", \"z\"");
+    expectLoadError(reg, flowJson(R"({"id": "s", "op": "test.faulty", "inputs": {"x": "s.y"}})"),
+                    "cycle");
+    expectLoadError(reg, flowJson(kConstA, R"("outputs": ["a.nope"], )"), "unknown flow output");
+    expectLoadError(
+        reg,
+        flowJson(kConstA,
+                 R"("inputs": [{"name": "x", "type": "Image"}], "outputs": ["input.x"], )"),
+        "unknown flow output");
+    expectLoadError(reg,
+                    flowJson(R"({"id": "f", "op": "test.faulty", "params": {"mode": "init_fail"},
+                                     "inputs": {"x": "a.value"}},)" +
+                             std::string(kConstA)),
+                    "node \"f\" (test.faulty): init failed: template missing",
+                    oi::StatusCode::kNotFound);
+}
+
+void testRunErrors() {
+    const oi::Registry reg = makeRegistry();
+    auto runWithMode = [&](const std::string& mode, oi::FlowRunReport* report) {
+        std::unique_ptr<oi::Flow> flow;
+        const oi::Status st = oi::Flow::fromJson(
+            flowJson(std::string(kConstA) +
+                     R"(, {"id": "f", "op": "test.faulty", "params": {"mode": ")" + mode +
+                     R"("}, "inputs": {"x": "a.value"}},
+                     {"id": "after", "op": "test.faulty", "inputs": {"x": "a.value"}})"),
+            reg, &flow);
+        CHECK(st.ok());
+        if (!flow) return st;
+        oi::Context ctx;
+        return flow->run(ctx, report);
+    };
+
+    FaultyOp::runs = 0;
+    oi::FlowRunReport report;
+    oi::Status st = runWithMode("fail", &report);
+    CHECK(st.code() == oi::StatusCode::kInternal && contains(st.message(), "node \"f\"") &&
+          contains(st.message(), "boom"));
+    CHECK(report.nodes.size() == 2 && !report.nodes.back().status.ok());
+    CHECK(FaultyOp::runs == 1);  // 出错后 after 没有执行
+
+    st = runWithMode("throw", nullptr);
+    CHECK(st.code() == oi::StatusCode::kInternal && contains(st.message(), "kaboom"));
+    st = runWithMode("wrong_type", nullptr);
+    CHECK(contains(st.message(), "wrote double to \"f.y\" but declared std::int64_t"));
+    st = runWithMode("silent", nullptr);
+    CHECK(contains(st.message(), "did not write output \"f.y\""));
+    CHECK(runWithMode("ok", nullptr).ok());
+}
+
+void testValueTypeNames() {
+    CHECK(std::string(oi::valueTypeName(oi::Value{})) == "std::monostate");
+    CHECK(std::string(oi::valueTypeName(true)) == "bool");
+    CHECK(std::string(oi::valueTypeName(std::int64_t{1})) == "std::int64_t");
+    CHECK(std::string(oi::valueTypeName(1.0)) == "double");
+    CHECK(std::string(oi::valueTypeName(std::string("s"))) == "std::string");
+    CHECK(std::string(oi::valueTypeName(oi::Image{})) == "Image");
+    CHECK(std::string(oi::valueTypeName(oi::Region{})) == "Region");
+    CHECK(std::string(oi::valueTypeName(oi::Pose2D{})) == "Pose2D");
+    CHECK(std::string(oi::valueTypeName(std::vector<oi::Pose2D>{})) == "std::vector<Pose2D>");
+    CHECK(std::string(oi::valueTypeName(std::vector<oi::Detection>{})) == "std::vector<Detection>");
+    CHECK(std::string(oi::valueTypeName(std::vector<oi::Measurement>{})) ==
+          "std::vector<Measurement>");
+    CHECK(std::string(oi::valueTypeName(oi::AnomalyResult{})) == "AnomalyResult");
+}
+
+// 用真正的插件跑一遍：example.threshold_count。
+void testWithExamplePlugin() {
+#ifdef OI_TEST_PLUGIN_DIR
+    oi::Registry reg;
+    oi::PluginLoader loader;
+    CHECK(loader.loadDirectory(OI_TEST_PLUGIN_DIR, reg).empty());
+    const std::string json = R"({
+      "format": "openinspect.flow", "version": 1,
+      "inputs": [{"name": "image", "type": "Image"}],
+      "nodes": [{"id": "count", "op": "example.threshold_count",
+                 "params": {"threshold": 100, "max_count": 10},
+                 "inputs": {"image": "input.image"}}],
+      "outputs": ["count.measurements"]
+    })";
+    std::unique_ptr<oi::Flow> flow;
+    oi::Status st = oi::Flow::fromJson(json, reg, &flow);
+    if (!st.ok()) std::cerr << st.message() << "\n";
+    CHECK(st.ok());
+    if (!flow) return;
+    oi::Image img = oi::Image::allocate(8, 4, 1, oi::PixelDepth::kU8);
+    for (int i = 0; i < 6; ++i) img.data[i] = 200;  // 6 个亮像素
+    oi::Context ctx;
+    ctx.set("input.image", img);
+    CHECK(flow->run(ctx).ok());
+    const auto* ms = ctx.get<std::vector<oi::Measurement>>("count.measurements");
+    CHECK(ms != nullptr && ms->size() == 1 && ms->front().value == 6.0 &&
+          ms->front().verdict == oi::Verdict::kPass);
+
+    std::string bad = json;
+    bad.replace(bad.find("100"), 3, "300");
+    expectLoadError(reg, bad, "must be between 0 and 255");
+#endif
+}
+
+}  // namespace
+
+int main() {
+    testTopologicalOrderAndRun();
+    testFlowInputsAndParams();
+    testPathParams();
+    testLoadErrors();
+    testRunErrors();
+    testValueTypeNames();
+    testWithExamplePlugin();
+    std::cout << (g_failures == 0 ? "all tests passed" : "FAILED") << " (" << g_failures
+              << " failures)\n";
+    return g_failures;
+}
