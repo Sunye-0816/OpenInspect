@@ -14,6 +14,15 @@ target_link_libraries(oi_json_tests PRIVATE oi::core)
 target_include_directories(oi_json_tests PRIVATE ${PROJECT_SOURCE_DIR}/core/src)
 add_test(NAME oi_json_tests COMMAND oi_json_tests)
 
+add_executable(oi_flow_tests core/test_flow.cpp)
+target_link_libraries(oi_flow_tests PRIVATE oi::core)
+if(OI_BUILD_PLUGINS)
+  add_dependencies(oi_flow_tests oi_plugin_example_threshold)
+  target_compile_definitions(oi_flow_tests PRIVATE
+    OI_TEST_PLUGIN_DIR="$<TARGET_FILE_DIR:oi_plugin_example_threshold>")
+endif()
+add_test(NAME oi_flow_tests COMMAND oi_flow_tests)
+
 # 检查 oi_add_third_party_library：noisy/ 里故意有警告，打开警告即错误时也必须能编译。
 oi_add_third_party_library(oi_test_noisy_third_party
   SOURCES third_party_build/noisy/noisy.cpp
