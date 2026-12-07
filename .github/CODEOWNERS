@@ -1,0 +1,10 @@
+# Contract files: changes need Max's review (AGENTS.md section 3).
+/AGENTS.md                        @Sunye-0816
+/CLAUDE.md                        @Sunye-0816
+/core/include/oi/                 @Sunye-0816
+/core/src/license_policy.cpp      @Sunye-0816
+/third_party/                     @Sunye-0816
+/python/oi_tools/model_meta.py    @Sunye-0816
+/.github/                         @Sunye-0816
+/CMakeLists.txt                   @Sunye-0816
+/vcpkg.json                       @Sunye-0816

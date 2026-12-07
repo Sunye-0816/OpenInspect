@@ -1,0 +1,21 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "oi-tools"
+version = "0.1.0"
+description = "OpenInspect training and export tools (PyTorch side, never installed on production PCs)"
+license = { text = "Apache-2.0" }
+requires-python = ">=3.10"
+dependencies = []
+
+[project.optional-dependencies]
+# Every package here must be approved in third_party/dependencies.json (tools/check_licenses.py).
+detect = ["rfdetr"]
+anomaly = ["anomalib"]
+camera = ["harvesters"]
+dev = ["pytest", "ruff"]
+
+[tool.setuptools.packages.find]
+include = ["oi_tools*"]

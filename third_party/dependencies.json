@@ -1,0 +1,24 @@
+{
+  "comment": "Every third-party library, runtime or model weight must be listed here BEFORE it is used. status: approved | excluded | pending. use: link-static | link-dynamic | runtime-load | python-runtime | training-only | tooling-only | weights.",
+  "dependencies": [
+    {"name": "opencv4", "kind": "cpp", "license": "Apache-2.0", "use": "link-dynamic", "status": "approved", "url": "https://github.com/opencv/opencv", "layer": "preprocess, calibration"},
+    {"name": "pybind11", "kind": "cpp", "license": "BSD-3-Clause", "use": "link-static", "status": "approved", "url": "https://github.com/pybind/pybind11", "layer": "python plugin host"},
+    {"name": "shape_based_matching (subpixel branch)", "kind": "cpp-vendored", "license": "BSD-2-Clause", "use": "link-static", "status": "approved", "url": "https://github.com/meiqua/shape_based_matching", "layer": "subpixel locate", "notes": "Vendor under third_party/ with its LICENSE kept"},
+    {"name": "harvesters", "kind": "python", "license": "Apache-2.0", "use": "python-runtime", "status": "approved", "url": "https://github.com/genicam/harvesters", "layer": "acquisition"},
+    {"name": "aravis", "kind": "cpp", "license": "LGPL-2.1-or-later", "use": "link-dynamic", "status": "approved", "url": "https://github.com/AravisProject/aravis", "layer": "acquisition (fallback)", "notes": "Dynamic linking only; ship LGPL text; user must be able to replace the library"},
+    {"name": "onnxruntime", "kind": "runtime", "license": "MIT", "use": "link-dynamic", "status": "approved", "url": "https://github.com/microsoft/onnxruntime", "layer": "inference backend"},
+    {"name": "openvino", "kind": "runtime", "license": "Apache-2.0", "use": "link-dynamic", "status": "approved", "url": "https://github.com/openvinotoolkit/openvino", "layer": "inference backend"},
+    {"name": "tensorrt", "kind": "runtime", "license": "LicenseRef-NVIDIA-TensorRT", "use": "link-dynamic", "status": "approved", "url": "https://developer.nvidia.com/tensorrt", "layer": "inference backend", "notes": "Free, not open source; redistribute runtime per NVIDIA SLA"},
+    {"name": "rfdetr (N/S/M/L detection, all Seg sizes)", "kind": "python", "license": "Apache-2.0", "use": "training-only", "status": "approved", "url": "https://github.com/roboflow/rf-detr", "layer": "detection, segmentation"},
+    {"name": "D-FINE (COCO weights)", "kind": "weights", "license": "Apache-2.0", "use": "weights", "status": "approved", "url": "https://github.com/Peterande/D-FINE", "layer": "detection (fallback)"},
+    {"name": "Dinomaly2", "kind": "python", "license": "Apache-2.0", "use": "training-only", "status": "approved", "url": "https://github.com/guojiajeremy/Dinomaly2", "layer": "anomaly", "notes": "Preview code; use anomalib Dinomaly until stable"},
+    {"name": "anomalib", "kind": "python", "license": "Apache-2.0", "use": "training-only", "status": "approved", "url": "https://github.com/openvinotoolkit/anomalib", "layer": "anomaly"},
+    {"name": "DINOv2 weights", "kind": "weights", "license": "Apache-2.0", "use": "weights", "status": "approved", "url": "https://github.com/facebookresearch/dinov2", "layer": "anomaly backbone"},
+    {"name": "SAM 3", "kind": "weights", "license": "LicenseRef-Meta-SAM", "use": "tooling-only", "status": "approved", "url": "https://github.com/facebookresearch/sam3", "layer": "annotation tool only, never in production inference"},
+    {"name": "D-FINE Objects365 weights", "kind": "weights", "license": "LicenseRef-Objects365-Unclear", "use": "weights", "status": "excluded", "url": "https://github.com/Peterande/D-FINE", "notes": "Dataset commercial terms unclear"},
+    {"name": "RF-DETR XL / 2XL", "kind": "weights", "license": "LicenseRef-Roboflow-PML-1.0", "use": "weights", "status": "excluded", "url": "https://roboflow.com/model-licenses/rf-detr", "notes": "Paid for self-hosted commercial use"},
+    {"name": "DEIMv2", "kind": "python", "license": "LicenseRef-NonCommercial", "use": "training-only", "status": "excluded", "url": "https://github.com/Intellindust-AI-Lab/DEIMv2", "notes": "Non-commercial only"},
+    {"name": "ultralytics (YOLO26 etc.)", "kind": "python", "license": "AGPL-3.0-only", "use": "training-only", "status": "excluded", "url": "https://www.ultralytics.com/license", "notes": "AGPL; closed-source use needs paid enterprise license"},
+    {"name": "MVTec AD dataset", "kind": "dataset", "license": "CC-BY-NC-SA-4.0", "use": "tooling-only", "status": "excluded", "url": "https://www.mvtec.com/company/research/datasets/mvtec-ad", "notes": "Benchmarking only; never train shipped models on it, never commit it"}
+  ]
+}

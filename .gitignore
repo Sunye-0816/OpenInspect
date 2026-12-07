@@ -1,0 +1,34 @@
+# Build output
+/build/
+/out/
+/cmake-build-*/
+/.vs/
+CMakeUserPresets.json
+vcpkg_installed/
+
+# Models, datasets and images are never committed (see AGENTS.md section 7)
+/models/**
+!/models/README.md
+/datasets/
+*.onnx
+*.engine
+*.plan
+*.pt
+*.pth
+*.safetensors
+*.ckpt
+
+# Python
+__pycache__/
+*.pyc
+.venv/
+*.egg-info/
+.ruff_cache/
+.pytest_cache/
+
+# IDE / OS
+.idea/
+.vscode/*
+!.vscode/extensions.json
+.DS_Store
+Thumbs.db

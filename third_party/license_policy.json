@@ -1,0 +1,21 @@
+{
+  "comment": "Source of truth for which licenses may ship in OpenInspect (open and closed commercial editions). Mirrored in core/src/license_policy.cpp; tools/check_licenses.py keeps them in sync. Changing this file needs Max's approval (AGENTS.md section 6).",
+  "allowed": [
+    "Apache-2.0", "MIT", "BSD-2-Clause", "BSD-3-Clause", "ISC", "Zlib", "BSL-1.0",
+    "MPL-2.0", "PSF-2.0", "Unlicense", "CC0-1.0",
+    "LicenseRef-OpenInspect-Commercial", "LicenseRef-NVIDIA-TensorRT"
+  ],
+  "dynamic_only": [
+    "LGPL-2.1-only", "LGPL-2.1-or-later", "LGPL-3.0-only", "LGPL-3.0-or-later"
+  ],
+  "tooling_only": [
+    "LicenseRef-Meta-SAM"
+  ],
+  "banned_python_packages": ["ultralytics", "yolov5", "deimv2"],
+  "banned_source_patterns": [
+    "import ultralytics",
+    "from ultralytics",
+    "github.com/ultralytics/",
+    "Intellindust-AI-Lab/DEIMv2"
+  ]
+}

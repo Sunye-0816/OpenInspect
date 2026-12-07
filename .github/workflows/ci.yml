@@ -1,0 +1,58 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  license:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: python tools/check_licenses.py
+
+  cpp:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            configure: cmake --preset windows-msvc
+            build: cmake --build --preset windows-msvc
+            test: ctest --preset windows-msvc
+          - os: macos-latest
+            configure: cmake --preset dev
+            build: cmake --build --preset dev
+            test: ctest --preset dev
+          - os: ubuntu-latest
+            configure: cmake --preset dev
+            build: cmake --build --preset dev
+            test: ctest --preset dev
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Ninja
+        if: runner.os != 'Windows'
+        run: ${{ runner.os == 'macOS' && 'brew install ninja' || 'sudo apt-get update && sudo apt-get install -y ninja-build' }}
+      - run: ${{ matrix.configure }}
+      - run: ${{ matrix.build }}
+      - run: ${{ matrix.test }}
+
+  python:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install -e "python[dev]"
+      - run: ruff check python tools
+      - run: pytest -q python/tests
