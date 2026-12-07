@@ -43,18 +43,27 @@ struct Point2D {
 struct Region {
     enum class Kind : std::uint8_t { kRect, kRotatedRect, kPolygon, kMask };
     Kind kind = Kind::kRect;
-    double cx = 0.0, cy = 0.0, width = 0.0, height = 0.0, angle_deg = 0.0;  // 矩形 / 旋转矩形
-    std::vector<Point2D> polygon;                                           // 多边形
-    Image mask;                                                             // U8 掩膜，0/255
+    // 矩形 / 旋转矩形：中心和宽高（像素）。旋转角（度）的方向与 Pose2D::angle_deg 相同，
+    // 在图像上看逆时针为正；cv::RotatedRect 是顺时针为正，互相转换时角度要取反。
+    double cx = 0.0, cy = 0.0, width = 0.0, height = 0.0, angle_deg = 0.0;
+    std::vector<Point2D> polygon;  // 多边形
+    Image mask;                    // U8 掩膜，0/255
 };
 
 // 二维位姿。像素坐标总有值；物理坐标只在图像已标定时有值。
+// 像素坐标系与 OpenCV 相同：原点在左上角像素的中心，x 向右，y 向下。
 struct Pose2D {
+    // 参考点在图像中的亚像素坐标。参考点由各算子自己定义，并写进 OperatorInfo::summary，
+    // 例如“模板图坐标 (宽/2, 高/2) 处的点”。
     double x_px = 0.0, y_px = 0.0;
+    // 标定后的物理坐标（毫米），has_physical 为 true 时才有效。
     double x_mm = 0.0, y_mm = 0.0;
     bool has_physical = false;
+    // 相对模板的旋转角（度）。在图像上看逆时针为正，与 cv::getRotationMatrix2D 相同。
     double angle_deg = 0.0;
+    // 相对模板的缩放比例。
     double scale = 1.0;
+    // 匹配得分，范围 0~1，越大越好。
     double score = 0.0;
 };
 
