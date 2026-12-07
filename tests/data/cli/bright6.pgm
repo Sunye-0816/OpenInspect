@@ -1,0 +1,8 @@
+P2
+# OpenInspect test image: 8x4, the first 6 pixels are bright (200), the rest are 0.
+8 4
+255
+200 200 200 200 200 200 0 0
+0 0 0 0 0 0 0 0
+0 0 0 0 0 0 0 0
+0 0 0 0 0 0 0 0

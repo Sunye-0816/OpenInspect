@@ -1,0 +1,16 @@
+{
+  "format": "openinspect.flow",
+  "version": 1,
+  "name": "亮点计数示例（上限 5）",
+  "description": "与 count_bright.json 相同，但上限是 5，测试图片应判定为 FAIL。",
+  "inputs": [{"name": "image", "type": "Image"}],
+  "nodes": [
+    {
+      "id": "count",
+      "op": "example.threshold_count",
+      "params": {"threshold": 100, "max_count": 5},
+      "inputs": {"image": "input.image"}
+    }
+  ],
+  "outputs": ["count.measurements"]
+}

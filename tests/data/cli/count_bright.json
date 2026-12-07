@@ -1,0 +1,16 @@
+{
+  "format": "openinspect.flow",
+  "version": 1,
+  "name": "亮点计数示例",
+  "description": "统计亮于 100 的像素，个数在 0~10 之间判定为 PASS。",
+  "inputs": [{"name": "image", "type": "Image"}],
+  "nodes": [
+    {
+      "id": "count",
+      "op": "example.threshold_count",
+      "params": {"threshold": 100, "max_count": 10},
+      "inputs": {"image": "input.image"}
+    }
+  ],
+  "outputs": ["count.measurements"]
+}

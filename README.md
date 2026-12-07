@@ -12,7 +12,9 @@ Licensed under Apache-2.0; every dependency permits closed-source commercial use
 
 ```sh
 cmake --preset dev && cmake --build --preset dev && ctest --preset dev
-./build/dev/bin/oi_cli build/dev/bin/plugins
+./build/dev/bin/oi_cli build/dev/bin/plugins      # 列出算子
+./build/dev/bin/oi_cli run tests/data/cli/count_bright.json tests/data/cli/bright6.pgm \
+    --plugins build/dev/bin/plugins                # 用一张图片运行示例流程
 ```
 
 Windows：`cmake --preset windows-msvc`，其余见 [AGENTS.md](AGENTS.md) 第 8 节。

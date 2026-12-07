@@ -1,24 +1,270 @@
 // Copyright 2026 The OpenInspect Authors
 // SPDX-License-Identifier: Apache-2.0
 //
-// oi_cli：加载插件并列出它们提供的算子。
-//   oi_cli [插件目录]     （默认为当前工作目录下的 plugins）
+// oi_cli：OpenInspect 命令行工具。
+//
+//   oi_cli [插件目录]
+//       列出插件提供的算子。插件目录默认为当前工作目录下的 plugins。
+//   oi_cli run <流程.json> <图片> [--plugins <插件目录>]
+//       用一张图片运行流程（流程必须有且只有一个 Image 类型的输入），
+//       打印流程的各个输出、每个节点的耗时和总判定。
+//
+// 总判定只看流程输出里的测量：有一项 FAIL 就是 FAIL，否则有 PASS 就是 PASS，都没有时为 -。
+// run 的退出码：0 表示运行成功且总判定不是 FAIL，1 表示出错，2 表示总判定为 FAIL。
+// 不带 OpenCV 编译时只能读 PGM/PPM；带 OpenCV（-opencv 预设）编译时还能读 PNG、JPEG、BMP 等。
+#include <cstdint>
 #include <iostream>
+#include <locale>
+#include <memory>
+#include <sstream>
+#include <string>
+#include <variant>
+#include <vector>
 
+#include "netpbm.h"
+#include "oi/flow.h"
 #include "oi/plugin_loader.h"
+#if defined(OI_CLI_WITH_OPENCV)
+#include "oi/cv_bridge.h"
+#include "oi/cv_imgio.h"
+#endif
 
-int main(int argc, char** argv) {
-    const std::string dir = argc > 1 ? argv[1] : "plugins";
-    oi::Registry registry;
-    oi::PluginLoader loader;
-    int rc = 0;
-    for (const auto& st : loader.loadDirectory(dir, registry)) {
-        std::cerr << "[plugin error] " << st.message() << "\n";
-        rc = 1;
+namespace {
+
+constexpr int kExitOk = 0;
+constexpr int kExitError = 1;
+constexpr int kExitFail = 2;
+
+void printUsage() {
+    std::cerr << "usage:\n"
+                 "  oi_cli [plugin_dir]                               list operators\n"
+                 "  oi_cli run <flow.json> <image> [--plugins <dir>]  run a flow on one image\n";
+}
+
+std::string fmt(double v, int precision = 3) {
+    std::ostringstream os;
+    os.imbue(std::locale::classic());
+    os.setf(std::ios::fixed);
+    os.precision(precision);
+    os << v;
+    return os.str();
+}
+
+// 测量值等用最短的写法，例如 6、0.25。
+std::string num(double v) {
+    std::ostringstream os;
+    os.imbue(std::locale::classic());
+    os << v;
+    return os.str();
+}
+
+const char* depthName(oi::PixelDepth d) {
+    switch (d) {
+        case oi::PixelDepth::kU8:
+            return "U8";
+        case oi::PixelDepth::kU16:
+            return "U16";
+        case oi::PixelDepth::kF32:
+            return "F32";
     }
+    return "?";
+}
+
+const char* verdictName(oi::Verdict v) {
+    switch (v) {
+        case oi::Verdict::kPass:
+            return "PASS";
+        case oi::Verdict::kFail:
+            return "FAIL";
+        case oi::Verdict::kUnknown:
+            return "-";
+    }
+    return "?";
+}
+
+std::string describeImage(const oi::Image& img) {
+    if (img.empty()) return "(empty)";
+    return std::to_string(img.width) + "x" + std::to_string(img.height) + ", " +
+           std::to_string(img.channels) + " channel(s), " + depthName(img.depth);
+}
+
+std::string describePose(const oi::Pose2D& p) {
+    return "x=" + fmt(p.x_px) + " y=" + fmt(p.y_px) + " angle=" + fmt(p.angle_deg) +
+           " scale=" + fmt(p.scale) + " score=" + fmt(p.score);
+}
+
+std::string describeRegion(const oi::Region& r) {
+    switch (r.kind) {
+        case oi::Region::Kind::kRect:
+        case oi::Region::Kind::kRotatedRect:
+            return "center=(" + fmt(r.cx) + ", " + fmt(r.cy) + ") size=" + fmt(r.width) + "x" +
+                   fmt(r.height) + " angle=" + fmt(r.angle_deg);
+        case oi::Region::Kind::kPolygon:
+            return "polygon with " + std::to_string(r.polygon.size()) + " point(s)";
+        case oi::Region::Kind::kMask:
+            return "mask " + describeImage(r.mask);
+    }
+    return "?";
+}
+
+// 把流程输出打印成人能读的几行。
+struct ValuePrinter {
+    std::ostream& os;
+    void operator()(std::monostate) const { os << " (empty)\n"; }
+    void operator()(bool v) const { os << " " << (v ? "true" : "false") << "\n"; }
+    void operator()(std::int64_t v) const { os << " " << v << "\n"; }
+    void operator()(double v) const { os << " " << num(v) << "\n"; }
+    void operator()(const std::string& v) const { os << " " << v << "\n"; }
+    void operator()(const oi::Image& v) const { os << " image " << describeImage(v) << "\n"; }
+    void operator()(const oi::Region& v) const { os << " " << describeRegion(v) << "\n"; }
+    void operator()(const oi::Pose2D& v) const { os << " " << describePose(v) << "\n"; }
+    void operator()(const std::vector<oi::Pose2D>& v) const {
+        os << " " << v.size() << " pose(s)\n";
+        for (const auto& p : v) os << "  " << describePose(p) << "\n";
+    }
+    void operator()(const std::vector<oi::Detection>& v) const {
+        os << " " << v.size() << " detection(s)\n";
+        for (const auto& d : v) {
+            os << "  " << d.class_name << " (" << d.class_id << ") confidence=" << fmt(d.confidence)
+               << " " << describeRegion(d.box) << "\n";
+        }
+    }
+    void operator()(const std::vector<oi::Measurement>& v) const {
+        os << " " << v.size() << " measurement(s)\n";
+        for (const auto& m : v) {
+            os << "  " << m.name << " = " << num(m.value) << " " << m.unit << " [" << num(m.lower)
+               << ", " << num(m.upper) << "] " << verdictName(m.verdict) << "\n";
+        }
+    }
+    void operator()(const oi::AnomalyResult& v) const {
+        os << " score=" << fmt(v.score) << " heatmap " << describeImage(v.heatmap) << "\n";
+    }
+};
+
+std::vector<oi::Status> loadPlugins(const std::string& dir, oi::Registry& registry) {
+    oi::PluginLoader loader;
+    auto failures = loader.loadDirectory(dir, registry);
+    for (const auto& st : failures) std::cerr << "[plugin error] " << st.message() << "\n";
+    return failures;
+}
+
+int listOperators(const std::string& dir) {
+    oi::Registry registry;
+    const bool ok = loadPlugins(dir, registry).empty();
     for (const auto& info : registry.list()) {
         std::cout << info.name << "  " << info.version << "  [" << info.license << "]  "
                   << info.summary << "\n";
     }
-    return rc;
+    return ok ? kExitOk : kExitError;
+}
+
+oi::Status readImage(const std::string& path, oi::Image* out) {
+#if defined(OI_CLI_WITH_OPENCV)
+    cv::Mat mat;
+    oi::Status st = oi::readImageFile(path, &mat, cv::IMREAD_ANYDEPTH | cv::IMREAD_ANYCOLOR);
+    if (!st.ok()) return st;
+    return oi::fromMat(mat, out);
+#else
+    return oi::cli::readNetpbm(path, out);
+#endif
+}
+
+int runFlow(const std::string& flow_path, const std::string& image_path,
+            const std::string& plugin_dir) {
+    oi::Registry registry;
+    loadPlugins(plugin_dir, registry);  // 个别插件加载失败时继续，用到它的流程会在加载时报错
+
+    std::unique_ptr<oi::Flow> flow;
+    oi::Status st = oi::Flow::fromFile(flow_path, registry, &flow);
+    if (!st.ok()) {
+        std::cerr << "error: " << st.message() << "\n";
+        return kExitError;
+    }
+    const auto& inputs = flow->inputs();
+    if (inputs.size() != 1 || inputs[0].type != "Image") {
+        std::cerr << "error: oi_cli run needs a flow with exactly one input of type Image\n";
+        return kExitError;
+    }
+    oi::Image image;
+    st = readImage(image_path, &image);
+    if (!st.ok()) {
+        std::cerr << "error: " << st.message() << "\n";
+        return kExitError;
+    }
+
+    std::cout << "flow: " << (flow->name().empty() ? flow_path : flow->name()) << "\n";
+    std::cout << "image: " << image_path << " (" << describeImage(image) << ")\n\n";
+
+    oi::Context ctx;
+    ctx.set("input." + inputs[0].name, image);
+    oi::FlowRunReport report;
+    st = flow->run(ctx, &report);
+
+    oi::Verdict verdict = oi::Verdict::kUnknown;
+    if (st.ok()) {
+        for (const auto& key : flow->outputs()) {
+            std::cout << key << ":";
+            const oi::Value* value = ctx.find(key);
+            if (value == nullptr) {
+                std::cout << " (missing)\n";
+                continue;
+            }
+            std::visit(ValuePrinter{std::cout}, *value);
+            if (const auto* ms = std::get_if<std::vector<oi::Measurement>>(value)) {
+                for (const auto& m : *ms) {
+                    if (m.verdict == oi::Verdict::kFail) verdict = oi::Verdict::kFail;
+                    if (m.verdict == oi::Verdict::kPass && verdict == oi::Verdict::kUnknown) {
+                        verdict = oi::Verdict::kPass;
+                    }
+                }
+            }
+        }
+        std::cout << "\n";
+    }
+
+    std::cout << "timing:\n";
+    for (const auto& node : report.nodes) {
+        std::cout << "  " << node.node_id << " (" << node.op << ")  " << fmt(node.elapsed_ms)
+                  << " ms" << (node.status.ok() ? "" : "  FAILED") << "\n";
+    }
+    std::cout << "  total  " << fmt(report.total_ms) << " ms\n";
+
+    if (!st.ok()) {
+        std::cerr << "error: " << st.message() << "\n";
+        return kExitError;
+    }
+    std::cout << "\nverdict: " << (verdict == oi::Verdict::kUnknown ? "-" : verdictName(verdict))
+              << "\n";
+    return verdict == oi::Verdict::kFail ? kExitFail : kExitOk;
+}
+
+}  // namespace
+
+int main(int argc, char** argv) {
+    const std::vector<std::string> args(argv + 1, argv + argc);
+    if (!args.empty() && (args[0] == "-h" || args[0] == "--help")) {
+        printUsage();
+        return kExitOk;
+    }
+    if (!args.empty() && args[0] == "run") {
+        std::string plugin_dir = "plugins";
+        std::vector<std::string> positional;
+        for (std::size_t i = 1; i < args.size(); ++i) {
+            if (args[i] == "--plugins" && i + 1 < args.size()) {
+                plugin_dir = args[++i];
+            } else {
+                positional.push_back(args[i]);
+            }
+        }
+        if (positional.size() != 2) {
+            printUsage();
+            return kExitError;
+        }
+        return runFlow(positional[0], positional[1], plugin_dir);
+    }
+    if (args.size() > 1) {
+        printUsage();
+        return kExitError;
+    }
+    return listOperators(args.empty() ? "plugins" : args[0]);
 }

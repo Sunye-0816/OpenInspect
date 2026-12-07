@@ -63,3 +63,41 @@ if(TARGET oi_plugin_locate_shape_match)
   target_compile_definitions(oi_shape_match_bench PRIVATE
     OI_SHAPE_MATCH_PLUGIN_PATH="$<TARGET_FILE:oi_plugin_locate_shape_match>")
 endif()
+
+# oi_cli：PGM/PPM 读取的单元测试，以及用示例插件跑 oi_cli run（检查退出码和输出）。
+if(TARGET oi_cli_netpbm)
+  add_executable(oi_netpbm_tests cli/test_netpbm.cpp)
+  target_link_libraries(oi_netpbm_tests PRIVATE oi_cli_netpbm)
+  add_test(NAME oi_netpbm_tests COMMAND oi_netpbm_tests)
+endif()
+
+if(TARGET oi_cli AND TARGET oi_plugin_example_threshold)
+  set(oi_cli_data ${CMAKE_CURRENT_SOURCE_DIR}/data/cli)
+  # 把流程和图片复制到构建目录下的中文目录，检查中文路径（Windows 上靠 oi_cli.manifest）。
+  set(oi_cli_cn_dir "${CMAKE_CURRENT_BINARY_DIR}/命令行测试")
+  configure_file(${oi_cli_data}/count_bright.json "${oi_cli_cn_dir}/亮点计数.json" COPYONLY)
+  configure_file(${oi_cli_data}/bright6.pgm "${oi_cli_cn_dir}/图片.pgm" COPYONLY)
+
+  # oi_add_cli_test(<名称> <流程> <图片> <期望退出码> ["-DEXPECT_STDOUT=<正则>"] ["-DEXPECT_STDERR=<正则>"])
+  function(oi_add_cli_test name flow image expect_rc)
+    add_test(NAME ${name} COMMAND ${CMAKE_COMMAND}
+      "-DOI_CLI=$<TARGET_FILE:oi_cli>"
+      "-DFLOW=${flow}"
+      "-DIMAGE=${image}"
+      "-DPLUGINS=$<TARGET_FILE_DIR:oi_plugin_example_threshold>"
+      "-DEXPECT_RC=${expect_rc}"
+      ${ARGN}
+      -P ${CMAKE_CURRENT_SOURCE_DIR}/cli/check_cli.cmake)
+  endfunction()
+
+  oi_add_cli_test(oi_cli_run_pass ${oi_cli_data}/count_bright.json ${oi_cli_data}/bright6.pgm 0
+    "-DEXPECT_STDOUT=count.measurements: 1 measurement.*bright_pixels = 6 px .0, 10. PASS.*verdict: PASS")
+  oi_add_cli_test(oi_cli_run_fail ${oi_cli_data}/count_bright_strict.json ${oi_cli_data}/bright6.pgm 2
+    "-DEXPECT_STDOUT=bright_pixels = 6 px .0, 5. FAIL.*verdict: FAIL")
+  oi_add_cli_test(oi_cli_run_missing_flow ${oi_cli_data}/no_such_flow.json ${oi_cli_data}/bright6.pgm 1
+    "-DEXPECT_STDERR=cannot open flow file")
+  oi_add_cli_test(oi_cli_run_missing_image ${oi_cli_data}/count_bright.json ${oi_cli_data}/no_such_image.pgm 1
+    "-DEXPECT_STDERR=cannot open image file")
+  oi_add_cli_test(oi_cli_run_chinese_path "${oi_cli_cn_dir}/亮点计数.json" "${oi_cli_cn_dir}/图片.pgm" 0
+    "-DEXPECT_STDOUT=verdict: PASS")
+endif()

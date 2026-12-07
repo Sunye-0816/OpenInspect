@@ -1,7 +1,7 @@
 # 001 流程 JSON 格式和顺序执行器
 
 - 负责人：claude（Max 2026-12-08 指定）
-- 分支：`claude/001-flow-contract`（契约）、`claude/001-flow-json`（实现）
+- 分支：`claude/001-flow-contract`（契约，#8）；实现拆成 3 个 PR：JSON 解析器（#10）、流程执行器（#11）、`oi_cli run`
 - 依赖：无
 
 ## 目标
@@ -24,10 +24,10 @@
 
 ## 验收
 
-- [ ] 有环、端口类型不匹配、算子不存在、参数拼错时给出明确错误
-- [ ] JSON 语法错误报出行号和列号
-- [ ] `oi_cli run` 能跑示例流程并打印结果和每个节点的耗时
-- [ ] 三个平台 CI 通过，`python3 tools/check_licenses.py` 通过
+- [x] 有环、端口类型不匹配、算子不存在、参数拼错时给出明确错误
+- [x] JSON 语法错误报出行号和列号
+- [x] `oi_cli run` 能跑示例流程并打印结果和每个节点的耗时
+- [x] 三个平台 CI 通过，`python3 tools/check_licenses.py` 通过
 
 ## 待确认
 
