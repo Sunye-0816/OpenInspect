@@ -377,27 +377,24 @@ public:
                 return oi::Status::Ok();
             }
 
-            // 构建待检图的亚像素边缘距离场（Scene_edge），供所有候选目标复用做点到面 ICP 精修。
+            // 仅在每个候选周围的局部 ROI 上构建亚像素边缘距离场（Scene_edge）并做 ICP 精修，
+            // 使精修耗时与内存占用仅随候选数量变化，不再随整张图像尺寸增长。
             const double half_diag = 0.5 * std::hypot(static_cast<double>(template_width_),
                                                       static_cast<double>(template_height_));
             const double max_rot_shift =
                 half_diag * scale_max_ * std::sin(0.5 * angle_step_ * kPi / 180.0);
-            const float max_scene_radius =
-                std::max(1.0f, static_cast<float>(std::min(work_img.cols, work_img.rows)) * 0.25f);
-            const float max_dist_diff = std::min(
-                max_scene_radius, std::clamp(static_cast<float>(max_rot_shift + 4.0), 4.0f, 12.0f));
-
-            Scene_edge scene;
-            std::vector<::Vec2f> pcd_buffer;
-            std::vector<::Vec2f> normal_buffer;
-            scene.init_Scene_edge_cpu(work_img, pcd_buffer, normal_buffer, max_dist_diff);
+            const float base_max_dist_diff =
+                std::clamp(static_cast<float>(max_rot_shift + 4.0), 4.0f, 12.0f);
 
             const cuda_icp::ICPConvergenceCriteria criteria(1e-5f, 1e-5f, 50);
 
+            std::vector<::Vec2f> pcd_buffer;
+            std::vector<::Vec2f> normal_buffer;
             std::vector<oi::Pose2D> poses;
             poses.reserve(selected.size());
             for (const auto& cand : selected) {
-                poses.push_back(refineCandidate(cand, scene, criteria));
+                poses.push_back(refineCandidate(cand, work_img, base_max_dist_diff, criteria,
+                                                pcd_buffer, normal_buffer));
             }
 
             ctx.set(output_keys[0], std::move(poses));
@@ -448,9 +445,12 @@ private:
         }
     }
 
-    // 对单个粗匹配候选执行 2D 点到面 ICP 精修，返回亚像素位姿。
-    oi::Pose2D refineCandidate(const CandidateBox& cand, const Scene_edge& scene,
-                               const cuda_icp::ICPConvergenceCriteria& criteria) const {
+    // 仅在单个粗匹配候选周围的局部 ROI 上构建边缘场并执行 2D 点到面 ICP 精修，返回全图坐标系位姿。
+    oi::Pose2D refineCandidate(const CandidateBox& cand, const cv::Mat& work_img,
+                               float base_max_dist_diff,
+                               const cuda_icp::ICPConvergenceCriteria& criteria,
+                               std::vector<::Vec2f>& pcd_buffer,
+                               std::vector<::Vec2f>& normal_buffer) const {
         oi::Pose2D pose;
         pose.x_px = cand.coarse_x;
         pose.y_px = cand.coarse_y;
@@ -459,9 +459,46 @@ private:
         pose.score = static_cast<double>(cand.match.similarity) / 100.0;
         pose.has_physical = false;
 
+        // 计算旋转缩放后模板的轴对齐外接框，并在四周留出 ICP 搜索半径、邻域膨胀边界及滤波余量。
+        const double hw = 0.5 * static_cast<double>(template_width_) * cand.scale;
+        const double hh = 0.5 * static_cast<double>(template_height_) * cand.scale;
+        const double angle_rad = cand.angle_deg * kPi / 180.0;
+        const double abs_cos = std::abs(std::cos(angle_rad));
+        const double abs_sin = std::abs(std::sin(angle_rad));
+        const double rot_hw = abs_cos * hw + abs_sin * hh;
+        const double rot_hh = abs_sin * hw + abs_cos * hh;
+
+        const int pad_dist = static_cast<int>(std::ceil(base_max_dist_diff));
+        const int margin = 2 * pad_dist + 8;
+
+        const int x0 = std::max(0, static_cast<int>(std::floor(cand.coarse_x - rot_hw)) - margin);
+        const int y0 = std::max(0, static_cast<int>(std::floor(cand.coarse_y - rot_hh)) - margin);
+        const int x1 =
+            std::min(work_img.cols, static_cast<int>(std::ceil(cand.coarse_x + rot_hw)) + margin);
+        const int y1 =
+            std::min(work_img.rows, static_cast<int>(std::ceil(cand.coarse_y + rot_hh)) + margin);
+        if (x1 <= x0 || y1 <= y0) {
+            return pose;
+        }
+
+        const cv::Rect roi(x0, y0, x1 - x0, y1 - y0);
+        const double ox = static_cast<double>(roi.x);
+        const double oy = static_cast<double>(roi.y);
+        const double local_coarse_x = cand.coarse_x - ox;
+        const double local_coarse_y = cand.coarse_y - oy;
+        const double roi_w = static_cast<double>(roi.width);
+        const double roi_h = static_cast<double>(roi.height);
+
+        const float max_roi_radius =
+            std::max(1.0f, static_cast<float>(std::min(roi.width, roi.height)) * 0.25f);
+        const float roi_max_dist_diff = std::min(base_max_dist_diff, max_roi_radius);
+
+        Scene_edge scene;
+        scene.init_Scene_edge_cpu(work_img(roi), pcd_buffer, normal_buffer, roi_max_dist_diff);
+
         std::vector<::Vec2f> model_pcd;
         if (!template_edge_offsets_.empty()) {
-            // 将模板亚像素边缘按粗匹配旋转角（OpenCV 逆时针为正）和缩放映射到待检图坐标系。
+            // 将模板亚像素边缘按粗匹配旋转角（OpenCV 逆时针为正）和缩放映射到 ROI 局部坐标系。
             const double rad = -cand.angle_deg * kPi / 180.0;
             const double cos_a = std::cos(rad);
             const double sin_a = std::sin(rad);
@@ -469,16 +506,23 @@ private:
             for (const auto& off : template_edge_offsets_) {
                 const double rx = cand.scale * (cos_a * off.x - sin_a * off.y);
                 const double ry = cand.scale * (sin_a * off.x + cos_a * off.y);
-                model_pcd.emplace_back(static_cast<float>(cand.coarse_x + rx),
-                                       static_cast<float>(cand.coarse_y + ry));
+                const double lx = local_coarse_x + rx;
+                const double ly = local_coarse_y + ry;
+                // 过滤落在裁剪后 ROI 外的点，避免边缘目标把负坐标传入 Scene_edge::query。
+                if (lx >= 0.0 && lx < roi_w && ly >= 0.0 && ly < roi_h) {
+                    model_pcd.emplace_back(static_cast<float>(lx), static_cast<float>(ly));
+                }
             }
         } else {
             // 回退路径：若模板边缘未能提取出亚像素点，则使用粗模板特征点执行 ICP。
             const auto& templ = detector_->getTemplates(kClassId, cand.match.template_id)[0];
             model_pcd.reserve(templ.features.size());
             for (const auto& feat : templ.features) {
-                model_pcd.emplace_back(static_cast<float>(feat.x + cand.match.x),
-                                       static_cast<float>(feat.y + cand.match.y));
+                const double lx = static_cast<double>(feat.x + cand.match.x) - ox;
+                const double ly = static_cast<double>(feat.y + cand.match.y) - oy;
+                if (lx >= 0.0 && lx < roi_w && ly >= 0.0 && ly < roi_h) {
+                    model_pcd.emplace_back(static_cast<float>(lx), static_cast<float>(ly));
+                }
             }
         }
 
@@ -490,12 +534,14 @@ private:
             cuda_icp::ICP2D_Point2Plane_cpu(model_pcd, scene, criteria);
 
         const auto& h = reg.transformation_;
-        const double refined_x = static_cast<double>(h[0][0]) * cand.coarse_x +
-                                 static_cast<double>(h[0][1]) * cand.coarse_y +
-                                 static_cast<double>(h[0][2]);
-        const double refined_y = static_cast<double>(h[1][0]) * cand.coarse_x +
-                                 static_cast<double>(h[1][1]) * cand.coarse_y +
-                                 static_cast<double>(h[1][2]);
+        const double refined_local_x = static_cast<double>(h[0][0]) * local_coarse_x +
+                                       static_cast<double>(h[0][1]) * local_coarse_y +
+                                       static_cast<double>(h[0][2]);
+        const double refined_local_y = static_cast<double>(h[1][0]) * local_coarse_x +
+                                       static_cast<double>(h[1][1]) * local_coarse_y +
+                                       static_cast<double>(h[1][2]);
+        const double refined_x = refined_local_x + ox;
+        const double refined_y = refined_local_y + oy;
         // ICP 变换矩阵旋转角（图像坐标系顺时针为正）取反后叠加到 OpenCV 逆时针角。
         const double delta_cw_rad =
             std::atan2(static_cast<double>(h[1][0]), static_cast<double>(h[0][0]));

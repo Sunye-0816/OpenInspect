@@ -14,6 +14,7 @@
 #include <opencv2/core.hpp>
 #include <opencv2/imgcodecs.hpp>
 #include <opencv2/imgproc.hpp>
+#include <sstream>
 #include <string>
 #include <vector>
 
@@ -341,6 +342,69 @@ void testMultiTargetAndScale(oi::Registry& reg, const std::string& tmpl_path) {
     }
 }
 
+// 目标靠近图像边缘（左上角与右下角），局部 ROI 被图像边界裁剪一部分时，仍能亚像素精修，
+// 同时验证正常 run() 期间不往标准输出打印任何计时信息。
+void testNearImageBoundaryAndSilentStdout(oi::Registry& reg, const std::string& tmpl_path) {
+    auto op = reg.create("locate.shape_match");
+    CHECK(op != nullptr);
+    if (!op) return;
+    CHECK(op->init({
+                       {"template_path", tmpl_path},
+                       {"angle_min", -30.0},
+                       {"angle_max", 30.0},
+                       {"angle_step", 5.0},
+                       {"min_score", 0.7},
+                       {"max_matches", std::int64_t{1}},
+                   })
+              .ok());
+
+    struct BoundaryCase {
+        const char* label;
+        int width;
+        int height;
+        TargetSpec gt;
+    };
+    // 模板尺寸 160x160，未裁剪 ROI 半宽超过 100 像素；以下两个目标中心距边缘均不足 65 像素，
+    // 必然触发 ROI 在左上边界（x0=0, y0=0）或右下边界（x1=cols, y1=rows）被裁剪。
+    const std::vector<BoundaryCase> cases = {
+        {"top-left", 384, 352, {56.35, 62.72, 13.45, 1.0}},
+        {"bottom-right", 389, 357, {332.65, 296.28, -19.35, 1.0}},
+    };
+
+    for (const auto& bc : cases) {
+        cv::Mat scene_mat = renderSyntheticScene(bc.width, bc.height, {bc.gt});
+        oi::Image scene_img;
+        CHECK(oi::fromMat(scene_mat, &scene_img).ok());
+
+        oi::Context ctx;
+        ctx.set("cam.image", scene_img);
+
+        // 捕获 run() 期间的标准输出，确认不会打印 line2Dup 计时信息。
+        std::ostringstream captured;
+        std::streambuf* prev_buf = std::cout.rdbuf(captured.rdbuf());
+        const oi::Status run_st = op->run(ctx, {"cam.image"}, {"locate.poses"});
+        std::cout.rdbuf(prev_buf);
+
+        CHECK(run_st.ok());
+        CHECK(captured.str().empty());
+        if (!captured.str().empty()) {
+            std::cerr << "unexpected stdout during run(): [" << captured.str() << "]\n";
+        }
+
+        const auto* poses = ctx.get<std::vector<oi::Pose2D>>("locate.poses");
+        CHECK(poses != nullptr && poses->size() == 1);
+        if (poses && !poses->empty()) {
+            const oi::Pose2D& p = poses->front();
+            const double err_pos = std::hypot(p.x_px - bc.gt.cx, p.y_px - bc.gt.cy);
+            const double err_ang = std::abs(angleDiffDeg(p.angle_deg, bc.gt.angle_deg));
+            std::cout << "boundary " << bc.label << ": err_pos=" << err_pos
+                      << " px, err_ang=" << err_ang << " deg, score=" << p.score << "\n";
+            CHECK(err_pos < 0.1);
+            CHECK(err_ang < 0.1);
+        }
+    }
+}
+
 }  // namespace
 
 int main() {
@@ -366,6 +430,7 @@ int main() {
     testMetadataAndErrorHandling(reg);
     testSingleTargetSubpixelAccuracy(reg, png_tmpl_path);
     testMultiTargetAndScale(reg, png_tmpl_path);
+    testNearImageBoundaryAndSilentStdout(reg, png_tmpl_path);
 
     // 验证 BMP 与 JPEG 模板同样可通过 oi::readImageFile 正常加载并匹配
     for (const std::string& name : {std::string("模板_零件.bmp"), std::string("模板_零件.jpg")}) {
