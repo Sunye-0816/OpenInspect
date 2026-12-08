@@ -5,6 +5,7 @@ add_library(oi_core SHARED
   src/image.cpp
   src/json.cpp
   src/license_policy.cpp
+  src/net.cpp
   src/registry.cpp
   src/plugin_loader.cpp)
 add_library(oi::core ALIAS oi_core)
@@ -13,6 +14,9 @@ target_include_directories(oi_core PUBLIC
   $<INSTALL_INTERFACE:include>)
 target_compile_features(oi_core PUBLIC cxx_std_17)
 set_target_properties(oi_core PROPERTIES WINDOWS_EXPORT_ALL_SYMBOLS ON)
-if(NOT WIN32)
+if(WIN32)
+  # oi/net.h 的实现用 Winsock2。
+  target_link_libraries(oi_core PRIVATE ws2_32)
+else()
   target_link_libraries(oi_core PRIVATE ${CMAKE_DL_LIBS})
 endif()

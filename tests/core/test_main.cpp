@@ -6,7 +6,6 @@
 #include <iostream>
 
 #include "oi/license_policy.h"
-#include "oi/net.h"  // 先检查契约头文件能编译，实现和测试在任务 009 的后续 PR 里
 #include "oi/plugin_loader.h"
 
 namespace {
