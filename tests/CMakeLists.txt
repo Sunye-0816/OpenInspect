@@ -101,6 +101,16 @@ if(TARGET oi::eigen)
   add_test(NAME oi_eigen_tests COMMAND oi_eigen_tests)
 endif()
 
+# 插件共用的一维边缘提取核心（oi::edge_core），依赖 OpenCV。
+if(TARGET oi::edge_core AND TARGET oi_plugin_measure_caliper)
+  add_executable(oi_edge_core_tests common/test_edge_core.cpp)
+  target_link_libraries(oi_edge_core_tests PRIVATE oi::edge_core)
+  add_dependencies(oi_edge_core_tests oi_plugin_measure_caliper)
+  target_compile_definitions(oi_edge_core_tests PRIVATE
+    OI_CALIPER_PLUGIN_PATH="$<TARGET_FILE:oi_plugin_measure_caliper>")
+  add_test(NAME oi_edge_core_tests COMMAND oi_edge_core_tests)
+endif()
+
 if(TARGET oi_plugin_locate_shape_match)
   add_executable(oi_shape_match_tests opencv/test_shape_match.cpp)
   target_link_libraries(oi_shape_match_tests PRIVATE oi::core oi::cv_bridge oi::cv_imgio opencv_imgproc)
