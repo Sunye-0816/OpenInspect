@@ -274,6 +274,15 @@ void testExtractMeasurementsAndOtherTypes() {
     CHECK(!ev_img.supported && ev_img.type_name == "Image");
 }
 
+void testCsvEscape() {
+    CHECK(oi::cli::csvEscape("plain") == "plain");
+    CHECK(oi::cli::csvEscape("中文路径/样本.pgm") == "中文路径/样本.pgm");
+    CHECK(oi::cli::csvEscape("a,b") == "\"a,b\"");
+    CHECK(oi::cli::csvEscape("a\"b") == "\"a\"\"b\"");
+    CHECK(oi::cli::csvEscape("line1\nline2") == "\"line1\nline2\"");
+    CHECK(oi::cli::csvEscape("line1\r\nline2") == "\"line1\r\nline2\"");
+}
+
 }  // namespace
 
 int main() {
@@ -284,6 +293,7 @@ int main() {
     testIgnoreNonFinite();
     testExtractPoseLineCircle();
     testExtractMeasurementsAndOtherTypes();
+    testCsvEscape();
     std::cout << (g_failures == 0 ? "all tests passed" : "FAILED") << " (" << g_failures
               << " failures)\n";
     return g_failures;

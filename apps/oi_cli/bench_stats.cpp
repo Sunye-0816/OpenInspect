@@ -257,5 +257,25 @@ void OutputAccumulator::addExtracted(const ExtractedValue& extracted) {
     }
 }
 
+std::string csvEscape(const std::string& field) {
+    bool needs_quote = false;
+    for (char c : field) {
+        if (c == ',' || c == '"' || c == '\r' || c == '\n') {
+            needs_quote = true;
+            break;
+        }
+    }
+    if (!needs_quote) return field;
+    std::string out;
+    out.reserve(field.size() + 2);
+    out.push_back('"');
+    for (char c : field) {
+        if (c == '"') out.push_back('"');
+        out.push_back(c);
+    }
+    out.push_back('"');
+    return out;
+}
+
 }  // namespace cli
 }  // namespace oi

@@ -262,9 +262,29 @@ if(TARGET oi_cli AND TARGET oi_plugin_example_threshold)
     "${oi_cli_bench_empty_dir}" 1
     "-DEXPECT_STDERR=no supported image")
 
+  set(oi_cli_bench_csv "${CMAKE_CURRENT_BINARY_DIR}/基准测试_明细.csv")
+  # 1 个测量字段 + 2 个耗时行（count、total）= 3 行/次 × 3 次 + 1 行表头 = 10 行。
+  oi_add_cli_bench_test(oi_cli_bench_csv ${oi_cli_data}/count_bright.json
+    ${oi_cli_data}/bright6.pgm 0
+    "-DEXTRA_ARGS=--repeat|3|--csv|${oi_cli_bench_csv}"
+    "-DCHECK_CSV_PATH=${oi_cli_bench_csv}"
+    "-DEXPECT_CSV_HEADER=run,image,output,index,field,unit,value"
+    "-DEXPECT_CSV_LINES=10"
+    "-DEXPECT_CSV_ROW_REGEX=^1,.*(/|\\\\)bright6\\.pgm,count\\.measurements,,bright_pixels,px,6$")
+
   if(TARGET oi_plugin_measure_caliper)
     oi_add_cli_bench_test(oi_cli_bench_caliper_shift ${oi_cli_data}/caliper_direct_mm.json
       "${oi_cli_data}/step64.pgm|${oi_cli_data}/step64_shift.pgm" 0
       "-DEXPECT_STDOUT=caliper\\.edges\\[0\\]:.*x_px \\(px\\): n=2/2 mean=(30\\.999[0-9]|31\\.000[0-9]) std=0\\.707[0-2] min=(30\\.499[0-9]|30\\.500[0-9]) max=(31\\.499[0-9]|31\\.500[0-9]) range=(0\\.999[0-9]|1\\.000[0-9])")
+
+    set(oi_cli_bench_caliper_csv "${CMAKE_CURRENT_BINARY_DIR}/bench_caliper.csv")
+    # 1 个测量字段（edge_x）+ 6 个边缘位姿字段（含毫米坐标）+ 2 个耗时行（caliper、total）= 9 行/次 × 2 次 + 1 行表头 = 19 行。
+    oi_add_cli_bench_test(oi_cli_bench_caliper_csv ${oi_cli_data}/caliper_direct_mm.json
+      "${oi_cli_data}/step64.pgm|${oi_cli_data}/step64_shift.pgm" 0
+      "-DEXTRA_ARGS=--csv|${oi_cli_bench_caliper_csv}"
+      "-DCHECK_CSV_PATH=${oi_cli_bench_caliper_csv}"
+      "-DEXPECT_CSV_HEADER=run,image,output,index,field,unit,value"
+      "-DEXPECT_CSV_LINES=19"
+      "-DEXPECT_CSV_ROW_REGEX=^1,.*(/|\\\\)step64\\.pgm,caliper\\.edges,0,x_px,px,(30\\.5|30\\.4999[0-9]*|30\\.5000[0-9]*)$")
   endif()
 endif()
