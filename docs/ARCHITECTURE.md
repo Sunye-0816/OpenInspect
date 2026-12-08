@@ -34,6 +34,11 @@
 `toMat()` 返回指向原图的视图，`fromMat()` 让 `oi::Image` 持有 `cv::Mat` 的引用。
 按路径读写图片文件用 `oi/cv_imgio.h`：先用 `std::filesystem` 读写字节再编解码，Windows 上的中文路径也能用。
 
+找线、找圆这类插件用 `oi/geom_fit.h`（CMake 目标 `oi::geom_fit`，只用标准 C++，不依赖 OpenCV，不打开
+`OI_WITH_OPENCV` 也编译）稳健地拟合直线和圆：先用最小中值法求初值（组合数不超过 300 时遍历所有两点、三点组合，
+超过时用固定种子的伪随机序列抽 300 组），再用内点做最小二乘（直线用正交最小二乘，圆用几何距离最小二乘），
+反复重选内点直到不再变化。抽样的种子是固定的，所以同样的输入在同一平台上结果逐位相同；离群点不到一半都能找对。
+
 需要随源码一起编译的第三方代码（例如 shape_based_matching）放在 `third_party/<名称>/`，用
 `cmake/OiThirdParty.cmake` 里的 `oi_add_third_party_library` 编译成静态库再链接进插件：它关闭第三方代码的警告，
 并把头文件作为系统头文件导出，这样本项目自己的代码仍然按警告即错误编译。需要 Eigen 的代码链接 `oi::eigen`。
