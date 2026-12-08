@@ -269,7 +269,8 @@ if(TARGET oi_cli AND TARGET oi_plugin_example_threshold)
     "-DEXTRA_ARGS=--repeat|3|--csv|${oi_cli_bench_csv}"
     "-DCHECK_CSV_PATH=${oi_cli_bench_csv}"
     "-DEXPECT_CSV_HEADER=run,image,output,index,field,unit,value"
-    "-DEXPECT_CSV_LINES=10")
+    "-DEXPECT_CSV_LINES=10"
+    "-DEXPECT_CSV_ROW_REGEX=^1,.*(/|\\\\)bright6\\.pgm,count\\.measurements,,bright_pixels,px,6$")
 
   if(TARGET oi_plugin_measure_caliper)
     oi_add_cli_bench_test(oi_cli_bench_caliper_shift ${oi_cli_data}/caliper_direct_mm.json
@@ -283,6 +284,7 @@ if(TARGET oi_cli AND TARGET oi_plugin_example_threshold)
       "-DEXTRA_ARGS=--csv|${oi_cli_bench_caliper_csv}"
       "-DCHECK_CSV_PATH=${oi_cli_bench_caliper_csv}"
       "-DEXPECT_CSV_HEADER=run,image,output,index,field,unit,value"
-      "-DEXPECT_CSV_LINES=19")
+      "-DEXPECT_CSV_LINES=19"
+      "-DEXPECT_CSV_ROW_REGEX=^1,.*(/|\\\\)step64\\.pgm,caliper\\.edges,0,x_px,px,(30\\.5|30\\.4999[0-9]*|30\\.5000[0-9]*)$")
   endif()
 endif()

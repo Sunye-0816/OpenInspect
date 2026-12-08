@@ -248,6 +248,7 @@ int runBenchCommand(const std::vector<std::string>& args) {
     if (!csv_path.empty()) {
         try {
             csv_file.open(std::filesystem::u8path(csv_path), std::ios::binary);
+            csv_file.imbue(std::locale::classic());
             // UTF-8 带 BOM，方便 Windows 上用 Excel 直接打开不乱码。
             csv_file << "\xEF\xBB\xBF"
                      << "run,image,output,index,field,unit,value\n";

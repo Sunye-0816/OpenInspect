@@ -7,9 +7,10 @@
 #   EXTRA_ARGS     可选：附加命令行参数，多个用 | 分隔，如 "--repeat|3"
 #   EXPECT_STDOUT     可选：标准输出必须匹配的正则
 #   EXPECT_STDERR     可选：标准错误必须匹配的正则
-#   CHECK_CSV_PATH    可选：检查 --csv 输出文件（存在、UTF-8 BOM、表头、总行数）
-#   EXPECT_CSV_HEADER 可选：去除 BOM 后的期望表头
-#   EXPECT_CSV_LINES  可选：期望总行数（表头 + 字段数×R + 耗时行）
+#   CHECK_CSV_PATH        可选：检查 --csv 输出文件（存在、UTF-8 BOM、表头、总行数、行内容）
+#   EXPECT_CSV_HEADER     可选：去除 BOM 后的期望表头
+#   EXPECT_CSV_LINES      可选：期望总行数（表头 + 字段数×R + 耗时行）
+#   EXPECT_CSV_ROW_REGEX  可选：至少有一行 CSV 数据必须匹配的正则
 foreach(var OI_CLI FLOW INPUTS PLUGINS EXPECT_RC)
   if(NOT DEFINED ${var})
     message(FATAL_ERROR "check_cli_bench.cmake: ${var} is not set")
@@ -68,5 +69,17 @@ if(DEFINED CHECK_CSV_PATH)
   endif()
   if(DEFINED EXPECT_CSV_LINES AND NOT line_count EQUAL EXPECT_CSV_LINES)
     message(FATAL_ERROR "CSV line count mismatch: expected ${EXPECT_CSV_LINES}, got ${line_count}")
+  endif()
+  if(DEFINED EXPECT_CSV_ROW_REGEX)
+    set(row_matched FALSE)
+    foreach(line IN LISTS csv_lines)
+      if(line MATCHES "${EXPECT_CSV_ROW_REGEX}")
+        set(row_matched TRUE)
+        break()
+      endif()
+    endforeach()
+    if(NOT row_matched)
+      message(FATAL_ERROR "no CSV row matches: ${EXPECT_CSV_ROW_REGEX}\n--- csv ---\n${csv_body}")
+    endif()
   endif()
 endif()
