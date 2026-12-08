@@ -75,7 +75,7 @@ OpenInspect 是一套开源的机器视觉标准检测软件：C++17 核心框�
 | `core/src/license_policy.cpp` + `third_party/license_policy.json` | 许可证白名单（两处必须一致） |
 | `third_party/dependencies.json` | 第三方组件登记表 |
 | `python/oi_tools/model_meta.py` | `model.json` 格式，C++ 和 Python 共用 |
-| `AGENTS.md`、`CLAUDE.md`、`.github/`、根 `CMakeLists.txt`、`vcpkg.json` | 协作规则、CI、构建 |
+| `AGENTS.md`、`CLAUDE.md`、`.github/`、根 `CMakeLists.txt`、`vcpkg.json`、`cmake/OiOnnxRuntime.cmake` | 协作规则、CI、构建、ONNX Runtime 的版本和 SHA256 |
 
 - 契约改动**不要**混在功能 PR 里。功能做到一半发现契约不够用，先停下，单独开一个"契约变更"PR，
   标题以 `[契约]` 开头。
@@ -191,10 +191,24 @@ Windows 上把 `VCPKG_ROOT` 设成 vcpkg 目录，用 `windows-msvc-opencv` 预�
 - 需要 Eigen 时链接 `oi::eigen`（它定义了 `EIGEN_MPL2_ONLY`），不要直接链接 `Eigen3::Eigen`，也不要改 Eigen 的源码。
 - 需要新的 OpenCV 模块或特性、升级版本、新增 vcpkg 依赖：先登记 `dependencies.json`，再单独提契约 PR 改 `vcpkg.json`。
 
+**需要 ONNX Runtime 的部分**：推理后端插件和相关测试只在 `OI_WITH_ONNXRUNTIME=ON` 时编译
+（`cmake --preset dev -DOI_WITH_ONNXRUNTIME=ON`）。配置时 `cmake/OiOnnxRuntime.cmake` 下载 ONNX Runtime
+官方预编译包（目前 1.32.0；只有 Windows x64、macOS arm64（macOS 14 以上）、Linux x86_64 和 aarch64），
+校验 SHA256 后解压。
+
+- 插件链接 `oi::onnxruntime_headers`（只有头文件），**不链接** ONNX Runtime 的库；用
+  `oi_copy_onnxruntime_runtime(<插件目标>)` 把动态库和 LICENSE、ThirdPartyNotices.txt、Privacy.md 复制到插件旁边的 `onnxruntime/`。
+- 官方包默认打开遥测。插件必须先调用 `oi::setEnvironmentVariable("ORT_DISABLE_TELEMETRY", "1")`，再用
+  `oi::loadLibrary` 按完整路径加载 `onnxruntime/` 里的动态库（都在 `oi/platform.h`）。不要依赖系统路径：
+  Windows 的 System32 里有同名的旧版本。
+- 离线编译：把解压好的官方包目录传给 `-DOI_ONNXRUNTIME_ROOT=<目录>`。升级版本：改 `cmake/OiOnnxRuntime.cmake`
+  的版本号和 SHA256，同时更新 `third_party/dependencies.json`，单独提契约 PR。
+
 **跨平台规则**：
 
 - 核心和插件只用标准 C++17 和已登记的跨平台库。平台相关代码集中在 `core/src/` 里用 `#if defined(_WIN32)` 隔开。
-  插件要联网用核心的 `oi/net.h`（TCP 连接和监听），不直接调用系统的 socket API。
+  插件要联网用核心的 `oi/net.h`（TCP 连接和监听），不直接调用系统的 socket API；要加载别的动态库、
+  找自己所在的目录、设置环境变量，用核心的 `oi/platform.h`。
 - 路径一律用 `std::filesystem` 和 UTF-8（Windows 上中文路径很常见）。
 - 不使用 C++20 及以上特性；不使用编译器扩展。MSVC 和 Clang 的警告都要清零（预设开了警告即错误）。
 - 动态库导出只用 `plugin_api.h` 里的 `OI_PLUGIN_EXPORT`。

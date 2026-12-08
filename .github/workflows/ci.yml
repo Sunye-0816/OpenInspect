@@ -42,7 +42,19 @@ jobs:
       - name: Install Ninja
         if: runner.os != 'Windows'
         run: ${{ runner.os == 'macOS' && 'brew install ninja' || 'sudo apt-get update && sudo apt-get install -y ninja-build' }}
-      - run: ${{ matrix.configure }}
+      # 这一组同时打开 OI_WITH_ONNXRUNTIME：配置时下载 ONNX Runtime 官方包并校验 SHA256，下载的包缓存起来。
+      - name: ONNX Runtime download directory
+        shell: bash
+        run: |
+          dir="$RUNNER_TEMP/onnxruntime"
+          if [ "$RUNNER_OS" = "Windows" ]; then dir="$(cygpath -m "$dir")"; fi
+          echo "OI_ORT_DIR=$dir" >> "$GITHUB_ENV"
+      - name: Cache ONNX Runtime package
+        uses: actions/cache@v4
+        with:
+          path: ${{ env.OI_ORT_DIR }}
+          key: onnxruntime-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('cmake/OiOnnxRuntime.cmake') }}
+      - run: ${{ matrix.configure }} -DOI_WITH_ONNXRUNTIME=ON -DOI_ONNXRUNTIME_DOWNLOAD_DIR=${{ env.OI_ORT_DIR }}
       - run: ${{ matrix.build }}
       - run: ${{ matrix.test }}
 
