@@ -740,6 +740,21 @@ void testInvalidParamsAndImageTypes(oi::Registry& reg) {
     checkBadParam({{"angle_deg", 500.0}}, "angle_deg");
     checkBadParam({{"name", std::string("")}}, "name");
 
+    // 采样总像素上限（4096² = 16777216）：4096×4096 允许，4097×4096 与 100000×100000 拒绝。
+    {
+        auto cap_op = reg.create("measure.caliper");
+        CHECK(cap_op != nullptr);
+        if (cap_op) {
+            CHECK(cap_op->init({{"length", 4096.0}, {"width", 4096.0}}).ok());
+            const oi::Status st1 = cap_op->init({{"length", 4097.0}, {"width", 4096.0}});
+            CHECK(st1.code() == oi::StatusCode::kInvalidArgument);
+            CHECK(st1.message().find("must not exceed") != std::string::npos);
+            const oi::Status st2 = cap_op->init({{"length", 100000.0}, {"width", 100000.0}});
+            CHECK(st2.code() == oi::StatusCode::kInvalidArgument);
+            CHECK(st2.message().find("must not exceed") != std::string::npos);
+        }
+    }
+
     auto fix_op = reg.create("measure.caliper_fixtured");
     CHECK(fix_op != nullptr);
     if (fix_op) {

@@ -274,6 +274,14 @@ inline oi::Status parseCommonParams(const oi::Params& params, std::int64_t defau
              .ok()) {
         return st;
     }
+    const std::uint64_t sample_pixels =
+        static_cast<std::uint64_t>(std::llround(p.search_length)) *
+        static_cast<std::uint64_t>(std::llround(p.projection_length));
+    if (sample_pixels > static_cast<std::uint64_t>(oi::edge::kMaxSamplePixels)) {
+        return {oi::StatusCode::kInvalidArgument,
+                "parameters 'search_length' x 'projection_length' must not exceed " +
+                    std::to_string(oi::edge::kMaxSamplePixels) + " pixels"};
+    }
     if (!(st = checkRange(p.sigma, 0.3, 20.0, "sigma", "[0.3, 20]")).ok()) return st;
     if (!(st = checkRange(p.min_contrast, 1.0, 65535.0, "min_contrast", "[1, 65535]")).ok())
         return st;

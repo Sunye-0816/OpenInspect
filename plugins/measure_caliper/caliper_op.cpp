@@ -275,6 +275,13 @@ public:
                 return {oi::StatusCode::kInvalidArgument,
                         "parameter 'width' must be in [1, 100000]"};
             }
+            const std::uint64_t sample_pixels = static_cast<std::uint64_t>(std::llround(length_)) *
+                                                static_cast<std::uint64_t>(std::llround(width_));
+            if (sample_pixels > static_cast<std::uint64_t>(oi::edge::kMaxSamplePixels)) {
+                return {oi::StatusCode::kInvalidArgument,
+                        "parameters 'length' x 'width' must not exceed " +
+                            std::to_string(oi::edge::kMaxSamplePixels) + " pixels"};
+            }
             if (sigma_ < 0.3 || sigma_ > 20.0) {
                 return {oi::StatusCode::kInvalidArgument, "parameter 'sigma' must be in [0.3, 20]"};
             }
