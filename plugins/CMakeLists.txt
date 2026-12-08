@@ -4,6 +4,7 @@ add_subdirectory(common)
 add_subdirectory(example_threshold)
 add_subdirectory(calib_to_world)
 add_subdirectory(io_modbus_tcp)
+add_subdirectory(measure_geometry)
 
 # 依赖 OpenCV 的部分只在 OI_WITH_OPENCV=ON 时编译。
 if(OI_WITH_OPENCV)
