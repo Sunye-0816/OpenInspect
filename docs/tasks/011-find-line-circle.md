@@ -1,8 +1,9 @@
 # 011 找线和找圆（measure.find_line、measure.find_circle）
 
-- 负责人：claude（Max 2026-12-08 在“阶段一下一批任务谁来做？”的卡片上选“Modbus 归 Claude，找线随后”）
+- 负责人：PR 2 是 claude（已开 PR #30）；PR 1、3、4 是 antigravity（Max 2026-12-08 先把找线派给 Claude，
+  当天 Claude 额度用完，Max 让 Claude 把 Antigravity 能做的写成任务单，剩下的部分改由 Antigravity 做）
 - 分支：按 PR 拆，见“分几个 PR”
-- 依赖：新数据类型要等 Max 批准契约 PR；把卡尺的边缘提取挪成公共代码要等任务 010 合并（两边都改卡尺）
+- 依赖：PR 1 现在就能做；PR 3 要等任务 010（PR #29）合并，两边都改卡尺；PR 4 要等 PR 1~3 都合并
 
 ## 目标
 
@@ -21,10 +22,10 @@
 
 | PR | 分支 | 内容 | 什么时候做 |
 |---|---|---|---|
-| 1 | `claude/011-geometry-types` | [契约] `types.h` 新增 `Line2D`、`Circle2D`，ABI 版本 1 改 2 | 现在，Max 批准后合并 |
-| 2 | `claude/011-geom-fit` | 稳健拟合直线和圆的公共代码 `oi::geom_fit` | 现在，和 1 互不影响 |
-| 3 | `claude/011-edge-core` | 卡尺的一维边缘提取挪成公共代码 `oi::edge_core` | 任务 010 合并后 |
-| 4 | `claude/011-find-line-circle` | 插件 `measure_fit`：找线、找圆共四个算子 | 1~3 合并后 |
+| 1 | `agy/011-geometry-types` | [契约] `types.h` 新增 `Line2D`、`Circle2D`，ABI 版本 1 改 2 | 现在，Max 批准后合并 |
+| 2 | `claude/011-geom-fit` | 稳健拟合直线和圆的公共代码 `oi::geom_fit` | 已开 PR #30 |
+| 3 | `agy/011-edge-core` | 卡尺的一维边缘提取挪成公共代码 `oi::edge_core` | 任务 010 合并后 |
+| 4 | `agy/011-find-line-circle` | 插件 `measure_fit`：找线、找圆共四个算子 | 1~3 合并后 |
 
 ## 要做
 
@@ -58,12 +59,12 @@ struct Circle2D {
 同一个 PR 里顺带改：`core/src/flow.cpp` 的类型名表加两项，`oi_cli run` 能打印这两种值，
 核心测试覆盖 `Context` 存取和流程端口类型校验。
 
-### 2. 稳健拟合（`plugins/common/oi/geom_fit.h`，CMake 目标 `oi::geom_fit`）
+### 2. 稳健拟合（`plugins/common/include/oi/geom_fit.h`，CMake 目标 `oi::geom_fit`，已在 PR #30 实现）
 
 只用标准 C++，不依赖 OpenCV：
 
-- 初值要对离群点稳健，而且是确定的（不用随机数，同样的输入结果逐位相同）：用最小中值法，直线遍历所有点对，
-  圆遍历三点组（超过 2000 组时按固定规则抽取），取残差平方中值最小的一组。
+- 初值要对离群点稳健，而且是确定的（同样的输入结果逐位相同）：用最小中值法，直线取点对、圆取三点组，
+  组合数不超过 300 时全部遍历，超过时用固定种子的伪随机序列抽 300 组，取残差平方中值最小的一组。
 - 残差绝对值不超过 `outlier_px` 的点为内点。直线用内点做正交最小二乘；圆用内点做几何距离最小二乘
   （最小化 Σ(‖p − c‖ − r)²，以代数拟合为初值迭代）。用新结果重新选内点，直到内点不再变化（最多 10 轮）。
 - 内点少于 `min_points` 时报告没找到。
@@ -78,7 +79,9 @@ struct Circle2D {
 
 ### 4. 算子（插件 `plugins/measure_fit/`，编译成 `oi_plugin_measure_fit`）
 
-一个插件注册四个算子，许可证声明和卡尺一样是 `Apache-2.0 AND Zlib`：
+一个插件注册四个算子，许可证声明和卡尺一样是 `Apache-2.0 AND Zlib`。拟合用 `oi::geom_fit` 的
+`RobustLineFitter`、`RobustCircleFitter`（在 `init()` 里 `reserve(num_calipers)`）；毫米模式下的重拟合用
+`fitLine`、`fitCircle`，`fitCircle` 可以拿像素结果换算到测量平面上的圆作初值。
 
 | 算子 | 输入 | 输出 |
 |---|---|---|
@@ -174,6 +177,6 @@ struct Circle2D {
 
 ## 待确认
 
-- 数据类型：新增 `Line2D`、`Circle2D`（推荐），还是沿用 `Pose2D` 加测量值（直线用中点加角度，
-  圆心用 `Pose2D`、半径放在单独的测量值端口）。等 Max 在卡片上选；选后者就改写第 1、4 条，不开契约 PR。
+- 数据类型：Max 2026-12-08 在卡片上选了“新增 Line2D 和 Circle2D”，按第 1 条做。
 - 直线的测量值先只给角度、圆只给直径；直线度、圆度等以后放进几何测量任务。
+- 实现中发现第 6 条的精度指标定得不合理时，在 PR 里写明实测数据，由 Max 决定，不要自己放宽。
