@@ -27,6 +27,12 @@ if(OI_BUILD_PLUGINS)
 endif()
 add_test(NAME oi_flow_tests COMMAND oi_flow_tests)
 
+# TCP 封装（oi/net.h）：测试里用线程起回环服务器。
+find_package(Threads REQUIRED)
+add_executable(oi_net_tests core/test_net.cpp)
+target_link_libraries(oi_net_tests PRIVATE oi::core Threads::Threads)
+add_test(NAME oi_net_tests COMMAND oi_net_tests)
+
 # calib.to_world 插件：只依赖核心，不带 OpenCV 也编译。
 if(TARGET oi_plugin_calib_to_world)
   add_executable(oi_calib_to_world_tests plugins/test_calib_to_world.cpp)
