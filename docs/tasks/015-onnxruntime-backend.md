@@ -105,7 +105,8 @@
 #### 要测的
 
 - 插件加载后 `listBackends()` 里有 `infer.onnxruntime`，优先级 100；`createBackend("auto")` 能拿到它；`available()` 为 true。
-- 加载之后 `std::getenv("ORT_DISABLE_TELEMETRY")` 是 `"1"`。
+- 加载之后 `std::getenv("ORT_DISABLE_TELEMETRY")` 是 `"1"`。MSVC 会对 `std::getenv` 报 C4996，测试目标在 MSVC 下定义
+  `_CRT_SECURE_NO_WARNINGS`，写法照 `tests/CMakeLists.txt` 里的 `oi_platform_tests`。
 - 乘法模型：
   - `inputs()`、`outputs()` 的名字是 `x`、`y`，形状是 `[-1, 3]`；
   - N = 1 和 N = 2 都能算出 2 倍的结果；
