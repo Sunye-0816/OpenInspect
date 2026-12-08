@@ -43,6 +43,16 @@ if(TARGET oi_plugin_calib_to_world)
   add_test(NAME oi_calib_to_world_tests COMMAND oi_calib_to_world_tests)
 endif()
 
+# measure_geometry 插件：只依赖核心，不带 OpenCV 也编译。
+if(TARGET oi_plugin_measure_geometry)
+  add_executable(oi_measure_geometry_tests plugins/test_measure_geometry.cpp)
+  target_link_libraries(oi_measure_geometry_tests PRIVATE oi::core)
+  add_dependencies(oi_measure_geometry_tests oi_plugin_measure_geometry)
+  target_compile_definitions(oi_measure_geometry_tests PRIVATE
+    OI_MEASURE_GEOMETRY_PLUGIN_PATH="$<TARGET_FILE:oi_plugin_measure_geometry>")
+  add_test(NAME oi_measure_geometry_tests COMMAND oi_measure_geometry_tests)
+endif()
+
 # io.modbus_tcp 插件：测试里用线程起一个模拟 PLC，不需要真的 PLC。流程测试还要用 example.threshold_count。
 if(TARGET oi_plugin_io_modbus_tcp AND TARGET oi_plugin_example_threshold)
   add_executable(oi_io_modbus_tcp_tests plugins/test_io_modbus_tcp.cpp)
