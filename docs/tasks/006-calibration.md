@@ -26,6 +26,7 @@
    而且少部署一个程序。
 4. **算子 `calib.to_world`**：输入 `std::vector<Pose2D>`，按标定文件填上 `x_mm`、`y_mm` 和 `has_physical`。
    形状匹配的位姿和卡尺的边缘点（任务 005 的 `edges`）都是这个类型，都能用它换算。
+   实现时多了一个输入 `image`：按契约要核对图像尺寸和相机 ID，防止拿错标定。
 5. **测试**：在代码里按已知的相机模型合成棋盘格图片（不提交图片），标定后检查精度；中文路径的标定文件也要能读。
 
 ## 不做
@@ -38,7 +39,7 @@
 - [x] 合成图片上重投影误差 < 0.1 像素；视野约 100 mm、约 0.05 mm/像素时，像素到毫米的换算误差 < 0.01 mm
   （`oi_calibrate_tests`：重投影约 0.03 像素，整个视野换算误差小于 0.005 mm）
 - [x] 核心的换算和 OpenCV 对拍一致（`oi_calibration_cv_tests`，#15）
-- [ ] 三个平台 CI 通过，`python3 tools/check_licenses.py` 通过
+- [x] 三个平台 CI 通过，`python3 tools/check_licenses.py` 通过（#15、#17 和 `calib.to_world` 的 PR）
 
 ## 待确认
 

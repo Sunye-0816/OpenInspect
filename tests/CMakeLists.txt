@@ -27,6 +27,16 @@ if(OI_BUILD_PLUGINS)
 endif()
 add_test(NAME oi_flow_tests COMMAND oi_flow_tests)
 
+# calib.to_world 插件：只依赖核心，不带 OpenCV 也编译。
+if(TARGET oi_plugin_calib_to_world)
+  add_executable(oi_calib_to_world_tests plugins/test_calib_to_world.cpp)
+  target_link_libraries(oi_calib_to_world_tests PRIVATE oi::core)
+  add_dependencies(oi_calib_to_world_tests oi_plugin_calib_to_world)
+  target_compile_definitions(oi_calib_to_world_tests PRIVATE
+    OI_CALIB_TO_WORLD_PLUGIN_PATH="$<TARGET_FILE:oi_plugin_calib_to_world>")
+  add_test(NAME oi_calib_to_world_tests COMMAND oi_calib_to_world_tests)
+endif()
+
 # 检查 oi_add_third_party_library：noisy/ 里故意有警告，打开警告即错误时也必须能编译。
 oi_add_third_party_library(oi_test_noisy_third_party
   SOURCES third_party_build/noisy/noisy.cpp
@@ -125,4 +135,11 @@ if(TARGET oi_cli AND TARGET oi_plugin_example_threshold)
     "-DEXPECT_STDERR=cannot open image file")
   oi_add_cli_test(oi_cli_run_chinese_path "${oi_cli_cn_dir}/亮点计数.json" "${oi_cli_cn_dir}/图片.pgm" 0
     "-DEXPECT_STDOUT=verdict: PASS")
+
+  # 卡尺找边 → calib.to_world 换算成毫米：边在 x = 30.5，标定为 0.5 mm/像素、原点在 (31.5, 15.5)，
+  # 所以是 (-0.5, 0) mm。标定文件按流程文件所在目录的相对路径找到。
+  if(TARGET oi_plugin_measure_caliper AND TARGET oi_plugin_calib_to_world)
+    oi_add_cli_test(oi_cli_run_caliper_mm ${oi_cli_data}/caliper_mm.json ${oi_cli_data}/step64.pgm 0
+      "-DEXPECT_STDOUT=edge_x = -1.5 px.*x=30.500 y=15.500 x_mm=-0.5000 y_mm=-?0.0000 ")
+  endif()
 endif()

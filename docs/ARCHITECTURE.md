@@ -146,6 +146,20 @@
   在 `init()` 里用 `loadCalibrationFile` 读取。运行时输入图像的尺寸与 `image_size` 不同，或者图像和标定的
   `camera_id` 都不为空但不相同，算子报错，防止拿错标定。
 - `Image::calibration_id` 在版本 1 里不用。
+- 换算用算子 `calib.to_world`（`plugins/calib_to_world/`，不依赖 OpenCV）：输入 `image`（只用来核对尺寸和相机 ID）
+  和 `poses`，输出 `poses`，给每个位姿填上 `x_mm`、`y_mm` 和 `has_physical`，其它字段原样保留。
+  视线碰不到测量平面、或者畸变模型在这个像素上无解时，`has_physical` 为 false，`x_mm`、`y_mm` 为 NaN。
+  `locate.shape_match` 的 `poses` 和卡尺的 `edges` 都可以直接接上，例如：
+
+```json
+{
+  "id": "world",
+  "op": "calib.to_world",
+  "params": {"calibration_path": "cam1.calib.json"},
+  "inputs": {"image": "input.image", "poses": "caliper.edges"}
+}
+```
+
 - `pixelToPlane` 只换算点；`Pose2D::angle_deg` 仍是图像上的角度。以后需要测量平面上的角度时再改契约。
 
 ## 命令行工具 oi_cli
@@ -161,6 +175,8 @@
 - 总判定只看流程输出里的测量：有一项 FAIL 就是 FAIL，否则有 PASS 就是 PASS，都没有时为 `-`。
 - 退出码：0 表示运行成功且总判定不是 FAIL，1 表示出错，2 表示总判定为 FAIL，方便脚本调用。
 - 不带 OpenCV 编译时只能读 PGM/PPM；用 `-opencv` 预设编译时还能读 PNG、JPEG、BMP 等。
+- 位姿有物理坐标时（经过 `calib.to_world`），同时打印 `x_mm`、`y_mm`。示例流程
+  `tests/data/cli/caliper_mm.json`：卡尺找边，再按标定换算成毫米。
 - Windows 上命令行参数按 UTF-8 传入（见 `apps/oi_cli/oi_cli.manifest`，需要 Windows 10 1903 或更新），
   中文路径可以直接用；要在控制台里正常显示中文输出，先执行 `chcp 65001`。
 
