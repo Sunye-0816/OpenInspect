@@ -76,7 +76,8 @@ public:
     bool extractRect(const Image& image, const RectSpec& spec);
 
     // 圆弧采样并提取全部候选边缘；src 须为单通道 U8 或 U16。
-    // 尺寸/半径不合法或任一采样点越界时清空候选并返回 false。
+    // 尺寸/半径不合法、搜索线段穿过圆心（min(r_start, r_end) < 0，即 radius < (round(length) -
+    // 1) / 2）或任一采样点越界时清空候选并返回 false。
     bool extractArc(const cv::Mat& src, const ArcSpec& spec);
     bool extractArc(const Image& image, const ArcSpec& spec);
 

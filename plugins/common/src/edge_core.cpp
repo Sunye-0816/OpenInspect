@@ -147,6 +147,8 @@ bool EdgeExtractor::extractArc(const cv::Mat& src, const ArcSpec& spec) {
     const double dir = spec.outward ? 1.0 : -1.0;
     const double r_start = spec.radius - dir * half_u;
     const double r_end = spec.radius + dir * half_u;
+    // 搜索线段不允许穿过圆心（负半径会采到圆心另一侧并检出对面假边）。
+    if (std::min(r_start, r_end) < 0.0) return false;
 
     const double max_x = static_cast<double>(src.cols - 1) + kBoundsEps;
     const double max_y = static_cast<double>(src.rows - 1) + kBoundsEps;

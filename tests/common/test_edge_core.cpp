@@ -347,6 +347,18 @@ void testValidationAndBounds() {
     CHECK(!ext.extractArc(bar, {10.0, 60.0, 50.0, 180.0, 30.0, 10.0, true}));
     CHECK(ext.edges().empty());
 
+    // 圆弧搜索线段穿过圆心（min(r_start, r_end) < 0）：R = 5、length = 30 返回 false 且清空候选。
+    CHECK(ext.extractRect(bar, {60.0, 60.0, 0.0, 80.0, 10.0}));
+    CHECK(!ext.edges().empty());
+    CHECK(!ext.extractArc(bar, {60.0, 60.0, 5.0, 0.0, 30.0, 10.0, true}));
+    CHECK(ext.edges().empty());
+    CHECK(!ext.extractArc(bar, {60.0, 60.0, 5.0, 0.0, 30.0, 10.0, false}));
+    CHECK(ext.edges().empty());
+    // 边界：R = 5、length = 11 时 r_min = 0 允许，length = 12 时 r_min = -0.5 拒绝。
+    CHECK(ext.extractArc(bar, {60.0, 60.0, 5.0, 0.0, 11.0, 5.0, true}));
+    CHECK(!ext.extractArc(bar, {60.0, 60.0, 5.0, 0.0, 12.0, 5.0, true}));
+    CHECK(ext.edges().empty());
+
     // 非法半径、非法图像类型（三通道、F32、空图）。
     CHECK(!ext.extractArc(bar, {60.0, 60.0, 0.0, 0.0, 20.0, 10.0, true}));
     CHECK(!ext.extractArc(bar, {60.0, 60.0, -10.0, 0.0, 20.0, 10.0, true}));
