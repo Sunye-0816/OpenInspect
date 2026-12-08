@@ -20,8 +20,10 @@
      `Image::calibration_id` 用来核对图像和标定是否对应。在契约 PR 里定下来。
 2. **核心实现**：换算全部用标准 C++ 写在核心里（核心不依赖 OpenCV），去畸变用迭代法；测试里和 OpenCV 的
    `cv::undistortPoints` 等结果对拍。
-3. **标定工具 `oi_calib`**（`apps/oi_calib/`，只在带 OpenCV 时编译）：输入一组棋盘格图片和规格（角点行列数、格子边长 mm），
+3. **标定工具 `oi_cli calibrate`**（`apps/oi_cli/calibrate.cpp`，只在带 OpenCV 时编译）：输入一组棋盘格图片和规格（角点行列数、格子边长 mm），
    再加一张平放在测量平面上的标定板图片确定平面，输出标定文件，并打印重投影误差。
+   原计划单独做程序 `apps/oi_calib`，实现时改成了 `oi_cli` 的子命令：新增程序要改根 `CMakeLists.txt`（契约文件），
+   而且少部署一个程序。
 4. **算子 `calib.to_world`**：输入 `std::vector<Pose2D>`，按标定文件填上 `x_mm`、`y_mm` 和 `has_physical`。
    形状匹配的位姿和卡尺的边缘点（任务 005 的 `edges`）都是这个类型，都能用它换算。
 5. **测试**：在代码里按已知的相机模型合成棋盘格图片（不提交图片），标定后检查精度；中文路径的标定文件也要能读。
@@ -33,8 +35,9 @@
 
 ## 验收
 
-- [ ] 合成图片上重投影误差 < 0.1 像素；视野约 100 mm、约 0.05 mm/像素时，像素到毫米的换算误差 < 0.01 mm
-- [ ] 核心的换算和 OpenCV 对拍一致
+- [x] 合成图片上重投影误差 < 0.1 像素；视野约 100 mm、约 0.05 mm/像素时，像素到毫米的换算误差 < 0.01 mm
+  （`oi_calibrate_tests`：重投影约 0.03 像素，整个视野换算误差小于 0.005 mm）
+- [x] 核心的换算和 OpenCV 对拍一致（`oi_calibration_cv_tests`，#15）
 - [ ] 三个平台 CI 通过，`python3 tools/check_licenses.py` 通过
 
 ## 待确认

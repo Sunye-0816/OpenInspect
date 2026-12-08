@@ -80,6 +80,13 @@ if(TARGET oi_cli_netpbm)
   add_test(NAME oi_netpbm_tests COMMAND oi_netpbm_tests)
 endif()
 
+# oi_cli calibrate：用合成的棋盘格图片标定并检查精度（只在带 OpenCV 时编译）。
+if(TARGET oi_cli_calibrate)
+  add_executable(oi_calibrate_tests opencv/test_calibrate.cpp)
+  target_link_libraries(oi_calibrate_tests PRIVATE oi_cli_calibrate)
+  add_test(NAME oi_calibrate_tests COMMAND oi_calibrate_tests)
+endif()
+
 if(TARGET oi_cli AND TARGET oi_plugin_example_threshold)
   set(oi_cli_data ${CMAKE_CURRENT_SOURCE_DIR}/data/cli)
   # 把流程和图片复制到构建目录下的中文目录，检查中文路径（Windows 上靠 oi_cli.manifest）。

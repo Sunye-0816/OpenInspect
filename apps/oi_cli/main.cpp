@@ -8,6 +8,9 @@
 //   oi_cli run <流程.json> <图片> [--plugins <插件目录>]
 //       用一张图片运行流程（流程必须有且只有一个 Image 类型的输入），
 //       打印流程的各个输出、每个节点的耗时和总判定。
+//   oi_cli calibrate --board <列>x<行> --square <毫米> --plane <图片> --out <文件>
+//                    [--camera-id <ID>] <图片>...
+//       用棋盘格图片标定相机和测量平面，写出标定文件（只在带 OpenCV 时可用），见 calibrate.h。
 //
 // 总判定只看流程输出里的测量：有一项 FAIL 就是 FAIL，否则有 PASS 就是 PASS，都没有时为 -。
 // run 的退出码：0 表示运行成功且总判定不是 FAIL，1 表示出错，2 表示总判定为 FAIL。
@@ -25,6 +28,7 @@
 #include "oi/flow.h"
 #include "oi/plugin_loader.h"
 #if defined(OI_CLI_WITH_OPENCV)
+#include "calibrate.h"
 #include "oi/cv_bridge.h"
 #include "oi/cv_imgio.h"
 #endif
@@ -36,9 +40,12 @@ constexpr int kExitError = 1;
 constexpr int kExitFail = 2;
 
 void printUsage() {
-    std::cerr << "usage:\n"
-                 "  oi_cli [plugin_dir]                               list operators\n"
-                 "  oi_cli run <flow.json> <image> [--plugins <dir>]  run a flow on one image\n";
+    std::cerr
+        << "usage:\n"
+           "  oi_cli [plugin_dir]                               list operators\n"
+           "  oi_cli run <flow.json> <image> [--plugins <dir>]  run a flow on one image\n"
+           "  oi_cli calibrate --board <cols>x<rows> --square <mm> --plane <image> --out <file>\n"
+           "                   [--camera-id <id>] <image>...    calibrate with a chessboard\n";
 }
 
 std::string fmt(double v, int precision = 3) {
@@ -261,6 +268,14 @@ int main(int argc, char** argv) {
             return kExitError;
         }
         return runFlow(positional[0], positional[1], plugin_dir);
+    }
+    if (!args.empty() && args[0] == "calibrate") {
+#if defined(OI_CLI_WITH_OPENCV)
+        return oi::cli::runCalibrateCommand(std::vector<std::string>(args.begin() + 1, args.end()));
+#else
+        std::cerr << "error: oi_cli calibrate needs OpenCV; build with an -opencv preset\n";
+        return kExitError;
+#endif
     }
     if (args.size() > 1) {
         printUsage();
