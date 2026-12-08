@@ -31,9 +31,17 @@ struct Scene_edge{
     __device__ __host__
     void query(const Vec2f& src_pcd, Vec2f& dst_pcd, Vec2f& dst_normal, bool& valid) const {
 
+        // OpenInspect: check bounds in float before casting to size_t to avoid negative/NaN/overflow UB and truncation to 0
+        const float fx = src_pcd.x + 0.5f;
+        const float fy = src_pcd.y + 0.5f;
+        if(!(fx >= 0.0f && fy >= 0.0f && fx < float(width) && fy < float(height))){
+            valid = false;
+            return;
+        }
+
         size_t x,y;
-        x = size_t(src_pcd.x + 0.5f);
-        y = size_t(src_pcd.y + 0.5f);
+        x = size_t(fx);
+        y = size_t(fy);
 
         if(x >= width || y >= height){
             valid = false;
