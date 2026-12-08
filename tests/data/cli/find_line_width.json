@@ -1,0 +1,52 @@
+{
+  "format": "openinspect.flow",
+  "version": 1,
+  "name": "找两条边测宽度示例",
+  "inputs": [{"name": "image", "type": "Image"}],
+  "nodes": [
+    {
+      "id": "top_edge",
+      "op": "measure.find_line",
+      "params": {
+        "start_x": 25.0,
+        "start_y": 44.0,
+        "end_x": 135.0,
+        "end_y": 35.0,
+        "num_calipers": 12,
+        "search_length": 24.0,
+        "projection_length": 8.0,
+        "polarity": "dark_to_light"
+      },
+      "inputs": {"image": "input.image"}
+    },
+    {
+      "id": "bottom_edge",
+      "op": "measure.find_line",
+      "params": {
+        "start_x": 25.0,
+        "start_y": 85.0,
+        "end_x": 135.0,
+        "end_y": 75.5,
+        "num_calipers": 12,
+        "search_length": 24.0,
+        "projection_length": 8.0,
+        "polarity": "light_to_dark"
+      },
+      "inputs": {"image": "input.image"}
+    },
+    {
+      "id": "width",
+      "op": "measure.distance_line_line",
+      "params": {
+        "name": "width",
+        "lower": 40.3,
+        "upper": 40.9
+      },
+      "inputs": {
+        "lines_a": "top_edge.lines",
+        "lines_b": "bottom_edge.lines"
+      }
+    }
+  ],
+  "outputs": ["top_edge.lines", "bottom_edge.lines", "width.measurements"]
+}

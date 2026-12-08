@@ -205,9 +205,13 @@ if(TARGET oi_cli AND TARGET oi_plugin_example_threshold)
   endif()
 
   # 找圆测直径示例：合成亮盘圆心 (64.25, 64.75)、半径 32.5 px（直径 65.0 px），公差 [64.5, 65.5]。
+  # 找线测宽度示例：合成 5° 倾斜亮带真值宽度 40.6 px，上下两条边经 measure.distance_line_line 测宽，公差 [40.3, 40.9]。
   if(TARGET oi_plugin_measure_fit)
     oi_add_cli_test(oi_cli_run_find_circle ${oi_cli_data}/find_circle.json
       ${oi_cli_data}/circle128.pgm 0
       "-DEXPECT_STDOUT=center=.64\\.2[456][0-9], 64\\.7[456][0-9]. r=32\\.(49|50)[0-9].*diameter = (64\\.9[89]|65\\.0[01])[0-9]* px .64.5, 65.5. PASS.*verdict: PASS")
+    oi_add_cli_test(oi_cli_run_find_line_width ${oi_cli_data}/find_line_width.json
+      ${oi_cli_data}/bar160.pgm 0
+      "-DEXPECT_STDOUT=top_edge\\.lines: 1 line.*bottom_edge\\.lines: 1 line.*width = 40\\.(5[89]|6[012])[0-9]* px .40.3, 40.9. PASS.*verdict: PASS")
   endif()
 endif()
