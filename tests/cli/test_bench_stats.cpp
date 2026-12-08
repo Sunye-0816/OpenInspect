@@ -56,12 +56,14 @@ void testMeanAndStd() {
     s2.add(1e6 + 3.0 * step);
     CHECK(std::fabs(s2.sampleStd() - step) / step < 1e-12);
 
-    // 1e6 + {0.01, 0.02, 0.03} 相对误差 < 1e-9。
+    // 1e6 + {0.01, 0.02, 0.03}：0.010000000009313226 是这三个 double 的精确有理数值算出的
+    // 样本标准差，与它比较要求相对误差 < 1e-12。
     oi::cli::RunningStats s3;
     s3.add(1e6 + 0.01);
     s3.add(1e6 + 0.02);
     s3.add(1e6 + 0.03);
-    CHECK(std::fabs(s3.sampleStd() - 0.01) / 0.01 < 1e-9);
+    constexpr double kExactS3Std = 0.010000000009313226;
+    CHECK(std::fabs(s3.sampleStd() - kExactS3Std) / kExactS3Std < 1e-12);
 
     // 常规样本 {2, 4, 4, 4, 5, 5, 7, 9}：mean=5，样本方差=32/7。
     oi::cli::RunningStats s4;

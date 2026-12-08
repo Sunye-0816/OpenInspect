@@ -32,6 +32,7 @@ namespace {
 constexpr int kExitOk = 0;
 constexpr int kExitError = 1;
 constexpr std::int64_t kMaxRepeat = 1000000;
+constexpr std::size_t kMaxTotalRuns = 1000000;
 constexpr std::int64_t kMaxWarmup = 1000;
 
 void printBenchUsage() {
@@ -225,6 +226,23 @@ int runBenchCommand(const std::vector<std::string>& args) {
         return kExitError;
     }
 
+    const std::size_t num_images = image_paths.size();
+    const std::size_t repeat_count = static_cast<std::size_t>(repeat);
+    // 用除法比较避免乘法溢出；限制每个耗时数组最多约 8 MB，防止 std::bad_alloc 终止程序。
+    if (num_images > kMaxTotalRuns / repeat_count) {
+        std::cerr << "error: too many runs: " << num_images << " image(s) x repeat " << repeat;
+        if (num_images <= std::numeric_limits<std::uint64_t>::max() / repeat_count) {
+            std::cerr << " = "
+                      << (static_cast<std::uint64_t>(num_images) *
+                          static_cast<std::uint64_t>(repeat_count));
+        } else {
+            std::cerr << " = >" << std::numeric_limits<std::uint64_t>::max();
+        }
+        std::cerr << ", must not exceed " << kMaxTotalRuns << "\n";
+        return kExitError;
+    }
+    const std::size_t total_runs = num_images * repeat_count;
+
     Registry registry;
     PluginLoader loader;
     for (const auto& st : loader.loadDirectory(plugin_dir, registry)) {
@@ -262,7 +280,6 @@ int runBenchCommand(const std::vector<std::string>& args) {
         }
     }
 
-    const std::size_t total_runs = image_paths.size() * static_cast<std::size_t>(repeat);
     std::vector<OutputAccumulator> outputs;
     outputs.reserve(flow->outputs().size());
     for (const auto& key : flow->outputs()) {

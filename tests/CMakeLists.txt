@@ -320,6 +320,10 @@ if(TARGET oi_cli AND TARGET oi_plugin_example_threshold)
   oi_add_cli_bench_test(oi_cli_bench_empty_dir ${oi_cli_data}/count_bright.json
     "${oi_cli_bench_empty_dir}" 1
     "-DEXPECT_STDERR=no supported image")
+  oi_add_cli_bench_test(oi_cli_bench_too_many_runs ${oi_cli_data}/count_bright.json
+    "${oi_cli_data}/bright6.pgm|${oi_cli_data}/bright6.pgm" 1
+    "-DEXTRA_ARGS=--repeat|600000"
+    "-DEXPECT_STDERR=too many runs: 2 image\\(s\\) x repeat 600000 = 1200000, must not exceed 1000000")
 
   set(oi_cli_bench_csv "${CMAKE_CURRENT_BINARY_DIR}/基准测试_明细.csv")
   # 1 个测量字段 + 2 个耗时行（count、total）= 3 行/次 × 3 次 + 1 行表头 = 10 行。
