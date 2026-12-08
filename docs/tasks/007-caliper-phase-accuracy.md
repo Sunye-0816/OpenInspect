@@ -44,10 +44,10 @@
 
 ## 验收
 
-- [ ] Mac 上 `ctest --preset dev-opencv` 通过，CI 三个平台通过
-- [ ] PR 描述里有第 2 条的两张表（最坏误差、能分开的最小间距）
-- [ ] `python3 tools/check_licenses.py` 通过
+- [x] Mac 上 `ctest --preset dev-opencv` 通过，CI 三个平台通过（PR #20）
+- [x] PR 描述里有第 2 条的两张表（最坏误差、能分开的最小间距）
+- [x] `python3 tools/check_licenses.py` 通过
 
 ## 待确认
 
-- 默认 `sigma` 是否从 1.0 改大：等第 2 条的数据，由 Max 决定。
+- 默认 `sigma` 是否从 1.0 改大：Max 2026-12-08 看了 PR #20 的数据后决定保持 1.0，改为尝试梯度质心，见任务 008。
