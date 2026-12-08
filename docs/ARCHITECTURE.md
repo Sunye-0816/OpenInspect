@@ -12,6 +12,7 @@
 | `oi/flow.h` | 流程：从 JSON 加载算子图，校验后按拓扑序执行，记录每个节点的耗时 |
 | `oi/calibration.h` | 相机标定：读写标定文件，像素坐标和测量平面毫米坐标互相换算 |
 | `oi/net.h` | 最小的阻塞式 TCP 封装（连接、监听，收发都带超时），给需要联网的插件用 |
+| `oi/platform.h` | 按完整路径加载动态库、查模块所在路径、设置环境变量（例如推理后端插件加载 ONNX Runtime） |
 | `oi/plugin_api.h` | 插件导出的两个 C 符号和 ABI 版本号 |
 | `oi/plugin_loader.h` | 跨平台加载 `.dll/.dylib/.so` |
 | `oi/license_policy.h` | SPDX 许可证判定 |

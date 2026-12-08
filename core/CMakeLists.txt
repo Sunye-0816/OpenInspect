@@ -6,6 +6,7 @@ add_library(oi_core SHARED
   src/json.cpp
   src/license_policy.cpp
   src/net.cpp
+  src/platform.cpp
   src/registry.cpp
   src/plugin_loader.cpp)
 add_library(oi::core ALIAS oi_core)

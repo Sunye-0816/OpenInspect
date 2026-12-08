@@ -25,6 +25,8 @@ const std::set<std::string> kAllowed = {
     "CC0-1.0",
     "IJG",
     "libpng-2.0",
+    "curl",      // curl 的许可证（ONNX Runtime 官方包为遥测静态链接了 libcurl）
+    "blessing",  // SQLite 的公有领域声明（同上）
     "LicenseRef-OpenInspect-Commercial",
     "LicenseRef-NVIDIA-TensorRT",
 };

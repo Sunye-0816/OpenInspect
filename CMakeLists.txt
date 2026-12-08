@@ -11,6 +11,8 @@ option(OI_BUILD_PLUGINS "Build bundled plugins" ON)
 option(OI_BUILD_APPS "Build command-line tools" ON)
 option(OI_WARNINGS_AS_ERRORS "Treat compiler warnings as errors" OFF)
 option(OI_WITH_OPENCV "Build OpenCV-based plugins and tests (OpenCV from vcpkg, see AGENTS.md)" OFF)
+option(OI_WITH_ONNXRUNTIME
+  "Build the ONNX Runtime inference backend (downloads the official package, see AGENTS.md)" OFF)
 
 set(CMAKE_RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/bin)
 set(CMAKE_LIBRARY_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/bin)
@@ -46,6 +48,11 @@ if(OI_WITH_OPENCV)
   message(STATUS "OpenCV ${OpenCV_VERSION}: ${OpenCV_DIR}")
   find_package(Eigen3 CONFIG REQUIRED)
   message(STATUS "Eigen ${Eigen3_VERSION}: ${Eigen3_DIR}")
+endif()
+
+# ONNX Runtime 用官方预编译包：配置时下载并校验 SHA256，插件运行时按完整路径加载（cmake/OiOnnxRuntime.cmake）。
+if(OI_WITH_ONNXRUNTIME)
+  include(OiOnnxRuntime)
 endif()
 
 if(OI_BUILD_PLUGINS)

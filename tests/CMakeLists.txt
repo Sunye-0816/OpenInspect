@@ -33,6 +33,36 @@ add_executable(oi_net_tests core/test_net.cpp)
 target_link_libraries(oi_net_tests PRIVATE oi::core Threads::Threads)
 add_test(NAME oi_net_tests COMMAND oi_net_tests)
 
+# oi/platform.h：按路径加载动态库、查模块路径、设置环境变量。用 example_threshold 插件当被加载的动态库。
+add_executable(oi_platform_tests core/test_platform.cpp)
+target_link_libraries(oi_platform_tests PRIVATE oi::core)
+if(OI_BUILD_PLUGINS)
+  add_dependencies(oi_platform_tests oi_plugin_example_threshold)
+  target_compile_definitions(oi_platform_tests PRIVATE
+    OI_TEST_PLUGIN_PATH="$<TARGET_FILE:oi_plugin_example_threshold>")
+endif()
+if(MSVC)
+  # 测试里用 std::getenv 读回环境变量，MSVC 会报 C4996。
+  target_compile_definitions(oi_platform_tests PRIVATE _CRT_SECURE_NO_WARNINGS)
+endif()
+add_test(NAME oi_platform_tests COMMAND oi_platform_tests)
+# 加载动态库出问题时可能卡住（例如系统弹出对话框），给个上限，免得 CI 一直等下去。
+set_tests_properties(oi_platform_tests PROPERTIES TIMEOUT 120)
+
+# ONNX Runtime 官方包：按推理后端插件的做法先关遥测、再按完整路径加载，检查能初始化。
+if(TARGET oi::onnxruntime_headers)
+  add_executable(oi_onnxruntime_runtime_tests onnxruntime/test_onnxruntime_runtime.cpp)
+  target_link_libraries(oi_onnxruntime_runtime_tests PRIVATE oi::core oi::onnxruntime_headers)
+  oi_copy_onnxruntime_runtime(oi_onnxruntime_runtime_tests)
+  target_compile_definitions(oi_onnxruntime_runtime_tests PRIVATE
+    OI_TEST_ONNXRUNTIME_DIR="$<TARGET_FILE_DIR:oi_onnxruntime_runtime_tests>/onnxruntime")
+  if(MSVC)
+    target_compile_definitions(oi_onnxruntime_runtime_tests PRIVATE _CRT_SECURE_NO_WARNINGS)
+  endif()
+  add_test(NAME oi_onnxruntime_runtime_tests COMMAND oi_onnxruntime_runtime_tests)
+  set_tests_properties(oi_onnxruntime_runtime_tests PROPERTIES TIMEOUT 120)
+endif()
+
 # calib.to_world 插件：只依赖核心，不带 OpenCV 也编译。
 if(TARGET oi_plugin_calib_to_world)
   add_executable(oi_calib_to_world_tests plugins/test_calib_to_world.cpp)
