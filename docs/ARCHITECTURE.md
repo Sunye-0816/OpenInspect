@@ -10,6 +10,7 @@
 | `oi/inference.h` | `IInferenceBackend`：TensorRT / OpenVINO / ONNX Runtime 插件实现它 |
 | `oi/registry.h` | 算子注册表；`add()` 时检查许可证 |
 | `oi/flow.h` | 流程：从 JSON 加载算子图，校验后按拓扑序执行，记录每个节点的耗时 |
+| `oi/calibration.h` | 相机标定：读写标定文件，像素坐标和测量平面毫米坐标互相换算 |
 | `oi/plugin_api.h` | 插件导出的两个 C 符号和 ABI 版本号 |
 | `oi/plugin_loader.h` | 跨平台加载 `.dll/.dylib/.so` |
 | `oi/license_policy.h` | SPDX 许可证判定 |
@@ -98,6 +99,55 @@
 - 解析 JSON 用核心自带的只读解析器（`core/src/`，不在契约头文件里），核心仍然不依赖第三方库。
 - 以后加新功能（条件执行、并行、子流程等）时提高 `version`；执行器拒绝不认识的版本。
 
+## 标定文件（格式版本 1）
+
+一台相机对一个测量平面的标定结果存成 UTF-8 编码的 JSON 文件，用 `oi/calibration.h` 读写和换算坐标，
+由标定工具 `oi_calib` 生成（任务 006）。
+
+```json
+{
+  "format": "openinspect.calibration",
+  "version": 1,
+  "model": "pinhole",
+  "camera_id": "cam1",
+  "image_size": {"width": 2448, "height": 2048},
+  "intrinsics": {"fx": 4012.5, "fy": 4011.8, "cx": 1225.3, "cy": 1019.6},
+  "distortion": [-0.081, 0.124, 0.0002, -0.0001, -0.03],
+  "plane": {
+    "rotation": [1, 0, 0, 0, 1, 0, 0, 0, 1],
+    "translation_mm": [-48.7, -37.2, 402.9]
+  },
+  "rms_px": 0.09,
+  "description": "棋盘格 11x8 内角点，格子 5 mm，2026-12-08 标定"
+}
+```
+
+| 键 | 必填 | 说明 |
+|---|---|---|
+| `format` | 是 | 固定为 `"openinspect.calibration"` |
+| `version` | 是 | 格式版本，目前只有 `1` |
+| `model` | 是 | 相机模型，目前只有 `"pinhole"`：针孔模型加 OpenCV 的 5 参数畸变。以后支持远心镜头等再加新的名字 |
+| `camera_id` | 否 | 相机 ID，与 `Image::camera_id` 对应 |
+| `image_size` | 是 | 标定时的图像尺寸 `{"width", "height"}`，正整数（像素） |
+| `intrinsics` | 是 | 焦距和主点 `{"fx", "fy", "cx", "cy"}`（像素），`fx`、`fy` 为正 |
+| `distortion` | 是 | 5 个数：k1、k2、p1、p2、k3，顺序与 OpenCV 相同 |
+| `plane` | 是 | 测量平面相对相机的位置：`rotation` 是旋转矩阵 R（按行 9 个数），`translation_mm` 是平移 t（毫米） |
+| `rms_px` | 否 | 标定时的重投影误差（像素），只做记录 |
+| `description` | 否 | 给人看的说明，例如标定板规格和日期 |
+
+规则：
+
+- 像素坐标的约定与 `Pose2D` 相同：原点在左上角像素的中心，x 向右，y 向下。
+- 测量平面坐标系由标定时平放在测量平面上的标定板确定（原点和方向见 `oi_calib` 的说明），单位毫米，平面上 z = 0。
+  平面上的点 P = (x, y, 0) 在相机坐标系中为 R·P + t，再按针孔和畸变模型投影到像素，与 OpenCV 的 `projectPoints` 相同。
+- 读取时检查：未知的键报错（防止拼错）；数值都是有限数；R 正交且行列式为 1（误差不超过 1e-6）；
+  主点对应的视线与测量平面的交点在相机前方。任何一项不通过都报错并写明原因。
+- 需要标定的算子声明字符串参数 `calibration_path`（名字以 `_path` 结尾，相对路径按流程文件所在目录解析），
+  在 `init()` 里用 `loadCalibrationFile` 读取。运行时输入图像的尺寸与 `image_size` 不同，或者图像和标定的
+  `camera_id` 都不为空但不相同，算子报错，防止拿错标定。
+- `Image::calibration_id` 在版本 1 里不用。
+- `pixelToPlane` 只换算点；`Pose2D::angle_deg` 仍是图像上的角度。以后需要测量平面上的角度时再改契约。
+
 ## 命令行工具 oi_cli
 
 - `oi_cli [插件目录]`：列出插件提供的算子。插件目录默认是当前工作目录下的 `plugins`。
@@ -117,5 +167,4 @@
 ## 待定（后续任务单）
 
 - Python 插件宿主（pybind11 嵌入式解释器）
-- 标定数据存储（`Image::calibration_id` 指向的内容）
 - 图形界面技术选型

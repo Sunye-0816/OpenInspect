@@ -79,7 +79,7 @@ OpenInspect 是一套开源的机器视觉标准检测软件：C++17 核心框�
 
 - 契约改动**不要**混在功能 PR 里。功能做到一半发现契约不够用，先停下，单独开一个"契约变更"PR，
   标题以 `[契约]` 开头。
-- 不兼容地改了 `types.h`、`operator.h`、`inference.h`、`registry.h`，要把 `plugin_api.h` 里的
+- 不兼容地改了 `types.h`、`operator.h`、`inference.h`、`registry.h`、`calibration.h`，要把 `plugin_api.h` 里的
   `OI_PLUGIN_ABI_VERSION` 加一。
 
 ## 4. 目录分工
