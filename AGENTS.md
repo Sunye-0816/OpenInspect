@@ -79,7 +79,7 @@ OpenInspect 是一套开源的机器视觉标准检测软件：C++17 核心框�
 
 - 契约改动**不要**混在功能 PR 里。功能做到一半发现契约不够用，先停下，单独开一个"契约变更"PR，
   标题以 `[契约]` 开头。
-- 不兼容地改了 `types.h`、`operator.h`、`inference.h`、`registry.h`、`calibration.h`，要把 `plugin_api.h` 里的
+- 不兼容地改了 `types.h`、`operator.h`、`inference.h`、`registry.h`、`calibration.h`、`net.h`，要把 `plugin_api.h` 里的
   `OI_PLUGIN_ABI_VERSION` 加一。
 
 ## 4. 目录分工
@@ -194,6 +194,7 @@ Windows 上把 `VCPKG_ROOT` 设成 vcpkg 目录，用 `windows-msvc-opencv` 预�
 **跨平台规则**：
 
 - 核心和插件只用标准 C++17 和已登记的跨平台库。平台相关代码集中在 `core/src/` 里用 `#if defined(_WIN32)` 隔开。
+  插件要联网用核心的 `oi/net.h`（TCP 连接和监听），不直接调用系统的 socket API。
 - 路径一律用 `std::filesystem` 和 UTF-8（Windows 上中文路径很常见）。
 - 不使用 C++20 及以上特性；不使用编译器扩展。MSVC 和 Clang 的警告都要清零（预设开了警告即错误）。
 - 动态库导出只用 `plugin_api.h` 里的 `OI_PLUGIN_EXPORT`。

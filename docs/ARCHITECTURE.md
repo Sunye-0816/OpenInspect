@@ -11,6 +11,7 @@
 | `oi/registry.h` | 算子注册表；`add()` 时检查许可证 |
 | `oi/flow.h` | 流程：从 JSON 加载算子图，校验后按拓扑序执行，记录每个节点的耗时 |
 | `oi/calibration.h` | 相机标定：读写标定文件，像素坐标和测量平面毫米坐标互相换算 |
+| `oi/net.h` | 最小的阻塞式 TCP 封装（连接、监听，收发都带超时），给需要联网的插件用 |
 | `oi/plugin_api.h` | 插件导出的两个 C 符号和 ABI 版本号 |
 | `oi/plugin_loader.h` | 跨平台加载 `.dll/.dylib/.so` |
 | `oi/license_policy.h` | SPDX 许可证判定 |
@@ -161,6 +162,22 @@
 ```
 
 - `pixelToPlane` 只换算点；`Pose2D::angle_deg` 仍是图像上的角度。以后需要测量平面上的角度时再改契约。
+
+## 网络（oi/net.h）
+
+需要联网的插件（第一个是任务 009 的 `io.modbus_tcp`）用核心里的 `oi/net.h`，不直接调用系统的 socket API：
+Windows 的 Winsock 和 macOS、Linux 的 socket 写法不同，按 AGENTS.md 第 8 节都集中在 `core/src/net.cpp`，
+核心仍然只用标准库和操作系统自带的接口。
+
+- `TcpConnection`：`connect(host, port, timeout_ms)` 连出去，`sendAll` 发满、`receiveExact` 收满指定字节数，`close` 断开。
+  连接打开 `TCP_NODELAY`，Modbus 这类一问一答的小包不会被攒着发。
+- `TcpListener`：在本机地址和端口上监听（端口 0 表示由系统分配），`accept` 接受连接。测试里用它起模拟设备，
+  以后做服务器模式也用它。
+- 所有调用都是阻塞的，带超时（毫秒，整个调用合计）。连不上、超时、对方断开都返回 `kUnavailable`，
+  消息里写明对端地址、原因和系统错误码；收发出错（包括超时）后连接自动关闭，免得下一次读到上一条消息剩下的半截。
+  需要重试的插件下一次调用时重新 `connect`。
+- 实例不是线程安全的，可以移动、不能复制，析构时自动关闭。
+- 只做明文 TCP。不做 TLS、UDP 和异步接口，需要时再改契约。
 
 ## 命令行工具 oi_cli
 
