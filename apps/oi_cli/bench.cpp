@@ -4,10 +4,14 @@
 
 #include <algorithm>
 #include <charconv>
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <exception>
 #include <filesystem>
+#include <fstream>
 #include <iostream>
+#include <limits>
 #include <locale>
 #include <memory>
 #include <sstream>
@@ -33,7 +37,7 @@ constexpr std::int64_t kMaxWarmup = 1000;
 void printBenchUsage() {
     std::cerr << "usage:\n"
                  "  oi_cli bench <flow.json> <image-or-dir>... [--plugins <dir>] "
-                 "[--repeat <N>] [--warmup <M>]\n";
+                 "[--repeat <N>] [--warmup <M>] [--csv <file>]\n";
 }
 
 bool parseIntInRange(const std::string& text, std::int64_t lo, std::int64_t hi, std::int64_t* out) {
@@ -55,6 +59,24 @@ std::string fmtFixed(double v, int precision) {
     os.precision(precision);
     os << v;
     return os.str();
+}
+
+std::string fmtFull(double v) {
+    if (v == 0.0) v = 0.0;
+    std::ostringstream os;
+    os.imbue(std::locale::classic());
+    os.precision(std::numeric_limits<double>::max_digits10);
+    os << v;
+    return os.str();
+}
+
+void writeCsvRow(std::ostream& os, std::size_t run_index, const std::string& image_path,
+                 const std::string& output_key, const std::string& index_str,
+                 const std::string& field_name, const std::string& unit, double value) {
+    if (!std::isfinite(value)) return;
+    os << run_index << ',' << csvEscape(image_path) << ',' << csvEscape(output_key) << ','
+       << csvEscape(index_str) << ',' << csvEscape(field_name) << ',' << csvEscape(unit) << ','
+       << fmtFull(value) << '\n';
 }
 
 // 展开文件或目录参数；目录不递归，按文件名排序，只保留当前构建支持的图片扩展名。
@@ -157,6 +179,7 @@ void printTiming(const std::vector<NodeTiming>& nodes, const std::vector<double>
 
 int runBenchCommand(const std::vector<std::string>& args) {
     std::string plugin_dir = "plugins";
+    std::string csv_path;
     std::int64_t repeat = 1;
     std::int64_t warmup = 1;
     std::vector<std::string> positional;
@@ -180,6 +203,8 @@ int runBenchCommand(const std::vector<std::string>& args) {
                 std::cerr << "error: --warmup must be an integer in [0, " << kMaxWarmup << "]\n";
                 return kExitError;
             }
+        } else if (a == "--csv" && has_value) {
+            csv_path = args[++i];
         } else if (a.size() >= 2 && a.compare(0, 2, "--") == 0) {
             std::cerr << "error: unknown or incomplete option " << a << "\n";
             printBenchUsage();
@@ -219,6 +244,23 @@ int runBenchCommand(const std::vector<std::string>& args) {
     }
     const std::string input_key = "input." + inputs[0].name;
 
+    std::ofstream csv_file;
+    if (!csv_path.empty()) {
+        try {
+            csv_file.open(std::filesystem::u8path(csv_path), std::ios::binary);
+            // UTF-8 带 BOM，方便 Windows 上用 Excel 直接打开不乱码。
+            csv_file << "\xEF\xBB\xBF"
+                     << "run,image,output,index,field,unit,value\n";
+            if (!csv_file) {
+                std::cerr << "error: cannot write " << csv_path << "\n";
+                return kExitError;
+            }
+        } catch (const std::exception& e) {
+            std::cerr << "error: cannot write " << csv_path << ": " << e.what() << "\n";
+            return kExitError;
+        }
+    }
+
     const std::size_t total_runs = image_paths.size() * static_cast<std::size_t>(repeat);
     std::vector<OutputAccumulator> outputs;
     outputs.reserve(flow->outputs().size());
@@ -230,6 +272,7 @@ int runBenchCommand(const std::vector<std::string>& args) {
     std::vector<NodeTiming> node_timings;
     std::vector<double> total_ms;
     total_ms.reserve(total_runs);
+    std::size_t run_index = 0;
 
     for (std::size_t img_idx = 0; img_idx < image_paths.size(); ++img_idx) {
         const std::string& img_path = image_paths[img_idx];
@@ -251,6 +294,7 @@ int runBenchCommand(const std::vector<std::string>& args) {
             }
         }
         for (std::int64_t r = 0; r < repeat; ++r) {
+            ++run_index;
             Context ctx;
             ctx.set(input_key, image);
             FlowRunReport report;
@@ -261,7 +305,16 @@ int runBenchCommand(const std::vector<std::string>& args) {
             }
             for (auto& out : outputs) {
                 if (const Value* value = ctx.find(out.key)) {
-                    out.addExtracted(extractValueFields(*value));
+                    const ExtractedValue extracted = extractValueFields(*value);
+                    out.addExtracted(extracted);
+                    if (csv_file.is_open() && extracted.supported) {
+                        for (const auto& sample : extracted.fields) {
+                            const std::string idx_str =
+                                sample.index >= 0 ? std::to_string(sample.index) : "";
+                            writeCsvRow(csv_file, run_index, img_path, out.key, idx_str,
+                                        sample.name, sample.unit, sample.value);
+                        }
+                    }
                 }
             }
             if (node_timings.empty()) {
@@ -276,8 +329,27 @@ int runBenchCommand(const std::vector<std::string>& args) {
             }
             for (std::size_t j = 0; j < report.nodes.size() && j < node_timings.size(); ++j) {
                 node_timings[j].ms.push_back(report.nodes[j].elapsed_ms);
+                if (csv_file.is_open()) {
+                    writeCsvRow(csv_file, run_index, img_path, "timing", "",
+                                report.nodes[j].node_id, "ms", report.nodes[j].elapsed_ms);
+                }
             }
             total_ms.push_back(report.total_ms);
+            if (csv_file.is_open()) {
+                writeCsvRow(csv_file, run_index, img_path, "timing", "", "total", "ms",
+                            report.total_ms);
+                if (!csv_file) {
+                    std::cerr << "error: cannot write " << csv_path << "\n";
+                    return kExitError;
+                }
+            }
+        }
+    }
+    if (csv_file.is_open()) {
+        csv_file.flush();
+        if (!csv_file) {
+            std::cerr << "error: cannot write " << csv_path << "\n";
+            return kExitError;
         }
     }
 

@@ -274,6 +274,27 @@ Windows 的 Winsock 和 macOS、Linux 的 socket 写法不同，按 AGENTS.md �
   整个视野里像素换算到毫米的误差小于 0.005 mm（`tests/opencv/test_calibrate.cpp`）。
 - 退出码：0 表示成功，1 表示出错。
 
+`oi_cli bench`：在一批图片上重复运行流程，统计各输出字段的离散程度（均值、样本标准差、最值、极差）以及每个节点和总流程的耗时（均值、`p50`、`p95`、`max`）。
+
+```sh
+./build/dev-opencv/bin/oi_cli bench tests/data/cli/find_circle.json tests/data/cli/circle128.pgm \
+    --plugins build/dev-opencv/bin/plugins --repeat 100 --warmup 1 --csv result.csv
+```
+
+- 图片参数可以给多个文件，也可以给目录（不递归，按文件名排序，自动按当前构建支持的图片扩展名过滤，支持 UTF-8 中文路径）。
+- `--repeat N`：每张图读一次并连续运行 N 次（默认 1，范围 1~1000000）；`--warmup M`：正式统计前用第一张图预热 M 次（默认 1，范围 0~1000），预热和读图耗时不计入统计。
+- `--csv <文件>`：以 UTF-8（带 BOM）写出长格式逐次明细（`run,image,output,index,field,unit,value`），包含所有有限数值字段与耗时行，可直接用 Excel 或脚本进一步分析。
+- 统计范围覆盖 `Pose2D`、`Line2D`（中点、方向角、rms、score）、`Circle2D`、`Measurement`（按测量名并计 PASS / FAIL / 不判定次数）、`double`、`std::int64_t`；角度字段按首个有效值展开后统计。总判定为 FAIL 不算运行出错，全部运行成功时退出码为 0，参数错误、读图失败或节点报错时退出码为 1。
+
+### 阶段一关口怎么测
+
+验证路线图阶段一关口（标准件上定位重复精度 ≤ 0.1 像素，节拍 ≤ 200 ms）的标准步骤：
+
+1. 固定光照和相机，将标准件静置不动，连续拍摄 30 张以上图片存盘到同一目录。
+2. 运行 `oi_cli bench <流程.json> <图片目录> --plugins <插件目录>`，查看位姿输出里 `x_px`、`y_px`（以及 `angle_deg`）的 `std`，对照 0.1 像素目标（若按 3σ 验收，用 `3 × std` 对照）。
+3. 在目标工控机上使用 Release 版构建运行同一命令，查看 `timing` 段中 `total` 的 `p95` 和 `max`，对照 200 ms 节拍要求（不含采图与传图耗时）。
+4. 注意：`oi_cli bench` 测的是**重复精度**（同一标准件反复测量的离散程度），不是与真值相比的绝对精度。
+
 ## 待定（后续任务单）
 
 - Python 插件宿主（pybind11 嵌入式解释器）

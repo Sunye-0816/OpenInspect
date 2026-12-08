@@ -111,5 +111,8 @@ struct OutputAccumulator {
     void addExtracted(const ExtractedValue& extracted);
 };
 
+// 按 RFC 4180 转义 CSV 字段：含逗号、双引号或换行时用双引号包裹并将内部双引号双写。
+std::string csvEscape(const std::string& field);
+
 }  // namespace cli
 }  // namespace oi
