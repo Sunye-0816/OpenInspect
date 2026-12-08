@@ -1,17 +1,33 @@
-# 插件共用的代码（不是插件）。oi::cv_bridge：oi::Image 与 cv::Mat 零拷贝互转，只有头文件。
-add_library(oi_cv_bridge INTERFACE)
-add_library(oi::cv_bridge ALIAS oi_cv_bridge)
-target_include_directories(oi_cv_bridge INTERFACE ${CMAKE_CURRENT_SOURCE_DIR}/include)
-target_link_libraries(oi_cv_bridge INTERFACE oi::core opencv_core)
+# 插件共用的代码（不是插件）。
 
-# oi::cv_imgio：按 UTF-8 路径读写图片文件（oi/cv_imgio.h），支持中文路径。只有头文件。
-add_library(oi_cv_imgio INTERFACE)
-add_library(oi::cv_imgio ALIAS oi_cv_imgio)
-target_link_libraries(oi_cv_imgio INTERFACE oi::cv_bridge opencv_imgcodecs)
+# oi::geom_fit：稳健拟合直线和圆（oi/geom_fit.h），只用标准 C++，不依赖 OpenCV，总是编译。
+# 静态库，位置无关、符号默认隐藏，链接进插件后不会从插件导出。
+add_library(oi_geom_fit STATIC src/geom_fit.cpp)
+add_library(oi::geom_fit ALIAS oi_geom_fit)
+target_include_directories(oi_geom_fit PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)
+target_link_libraries(oi_geom_fit PUBLIC oi::core)
+set_target_properties(oi_geom_fit PROPERTIES
+  POSITION_INDEPENDENT_CODE ON
+  CXX_VISIBILITY_PRESET hidden
+  VISIBILITY_INLINES_HIDDEN ON)
 
-# oi::eigen：Eigen（MPL-2.0，只有头文件）。统一定义 EIGEN_MPL2_ONLY，保证不会用到 Eigen 里非 MPL-2.0 的代码。
-# 插件和第三方代码需要 Eigen 时都链接这个目标，不要直接链接 Eigen3::Eigen。
-add_library(oi_eigen INTERFACE)
-add_library(oi::eigen ALIAS oi_eigen)
-target_link_libraries(oi_eigen INTERFACE Eigen3::Eigen)
-target_compile_definitions(oi_eigen INTERFACE EIGEN_MPL2_ONLY)
+# 下面的目标依赖 OpenCV 或 Eigen，只在 OI_WITH_OPENCV=ON 时编译。
+if(OI_WITH_OPENCV)
+  # oi::cv_bridge：oi::Image 与 cv::Mat 零拷贝互转，只有头文件。
+  add_library(oi_cv_bridge INTERFACE)
+  add_library(oi::cv_bridge ALIAS oi_cv_bridge)
+  target_include_directories(oi_cv_bridge INTERFACE ${CMAKE_CURRENT_SOURCE_DIR}/include)
+  target_link_libraries(oi_cv_bridge INTERFACE oi::core opencv_core)
+
+  # oi::cv_imgio：按 UTF-8 路径读写图片文件（oi/cv_imgio.h），支持中文路径。只有头文件。
+  add_library(oi_cv_imgio INTERFACE)
+  add_library(oi::cv_imgio ALIAS oi_cv_imgio)
+  target_link_libraries(oi_cv_imgio INTERFACE oi::cv_bridge opencv_imgcodecs)
+
+  # oi::eigen：Eigen（MPL-2.0，只有头文件）。统一定义 EIGEN_MPL2_ONLY，保证不会用到 Eigen 里非 MPL-2.0 的代码。
+  # 插件和第三方代码需要 Eigen 时都链接这个目标，不要直接链接 Eigen3::Eigen。
+  add_library(oi_eigen INTERFACE)
+  add_library(oi::eigen ALIAS oi_eigen)
+  target_link_libraries(oi_eigen INTERFACE Eigen3::Eigen)
+  target_compile_definitions(oi_eigen INTERFACE EIGEN_MPL2_ONLY)
+endif()

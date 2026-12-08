@@ -54,6 +54,13 @@ if(TARGET oi_plugin_io_modbus_tcp AND TARGET oi_plugin_example_threshold)
   add_test(NAME oi_io_modbus_tcp_tests COMMAND oi_io_modbus_tcp_tests)
 endif()
 
+# 插件共用的稳健拟合代码（oi::geom_fit），不依赖 OpenCV。
+if(TARGET oi::geom_fit)
+  add_executable(oi_geom_fit_tests common/test_geom_fit.cpp)
+  target_link_libraries(oi_geom_fit_tests PRIVATE oi::geom_fit)
+  add_test(NAME oi_geom_fit_tests COMMAND oi_geom_fit_tests)
+endif()
+
 # 检查 oi_add_third_party_library：noisy/ 里故意有警告，打开警告即错误时也必须能编译。
 oi_add_third_party_library(oi_test_noisy_third_party
   SOURCES third_party_build/noisy/noisy.cpp
