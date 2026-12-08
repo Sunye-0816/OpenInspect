@@ -136,6 +136,15 @@ if(TARGET oi_plugin_measure_caliper)
   add_test(NAME oi_caliper_tests COMMAND oi_caliper_tests)
 endif()
 
+if(TARGET oi_plugin_measure_fit)
+  add_executable(oi_measure_fit_tests opencv/test_measure_fit.cpp)
+  target_link_libraries(oi_measure_fit_tests PRIVATE oi::core oi::geom_fit)
+  add_dependencies(oi_measure_fit_tests oi_plugin_measure_fit)
+  target_compile_definitions(oi_measure_fit_tests PRIVATE
+    OI_MEASURE_FIT_PLUGIN_PATH="$<TARGET_FILE:oi_plugin_measure_fit>")
+  add_test(NAME oi_measure_fit_tests COMMAND oi_measure_fit_tests)
+endif()
+
 # oi_cli：PGM/PPM 读取的单元测试，以及用示例插件跑 oi_cli run（检查退出码和输出）。
 if(TARGET oi_cli_netpbm)
   add_executable(oi_netpbm_tests cli/test_netpbm.cpp)
