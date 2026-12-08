@@ -209,8 +209,9 @@ Windows 的 Winsock 和 macOS、Linux 的 socket 写法不同，按 AGENTS.md �
 - 总判定只看流程输出里的测量：有一项 FAIL 就是 FAIL，否则有 PASS 就是 PASS，都没有时为 `-`。
 - 退出码：0 表示运行成功且总判定不是 FAIL，1 表示出错，2 表示总判定为 FAIL，方便脚本调用。
 - 不带 OpenCV 编译时只能读 PGM/PPM；用 `-opencv` 预设编译时还能读 PNG、JPEG、BMP 等。
-- 位姿有物理坐标时（经过 `calib.to_world`），同时打印 `x_mm`、`y_mm`。示例流程
-  `tests/data/cli/caliper_mm.json`：卡尺找边，再按标定换算成毫米。
+- 位姿有物理坐标时（经过 `calib.to_world`，或卡尺给定了 `calibration_path`），同时打印 `x_mm`、`y_mm`。
+  卡尺（`measure.caliper`、`measure.caliper_fixtured`）给了 `calibration_path` 就直接输出毫米测量值与边缘毫米坐标，
+  无需再接 `calib.to_world`（示例流程 `tests/data/cli/caliper_direct_mm.json`；另见 `tests/data/cli/caliper_mm.json`）。
 - Windows 上命令行参数按 UTF-8 传入（见 `apps/oi_cli/oi_cli.manifest`，需要 Windows 10 1903 或更新），
   中文路径可以直接用；要在控制台里正常显示中文输出，先执行 `chcp 65001`。
 

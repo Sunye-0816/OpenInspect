@@ -1,0 +1,23 @@
+{
+  "format": "openinspect.flow",
+  "version": 1,
+  "name": "卡尺直接输出毫米",
+  "inputs": [{"name": "image", "type": "Image"}],
+  "nodes": [
+    {
+      "id": "caliper",
+      "op": "measure.caliper",
+      "params": {
+        "center_x": 32.0,
+        "center_y": 15.5,
+        "length": 41.0,
+        "width": 10.0,
+        "polarity": "dark_to_light",
+        "calibration_path": "step64.calib.json",
+        "name": "edge_x"
+      },
+      "inputs": {"image": "input.image"}
+    }
+  ],
+  "outputs": ["caliper.measurements", "caliper.edges"]
+}
