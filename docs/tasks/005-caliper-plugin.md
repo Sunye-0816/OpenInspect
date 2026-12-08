@@ -84,10 +84,13 @@
 
 ## 验收
 
-- [ ] Mac 上 `ctest --preset dev-opencv` 通过
-- [ ] CI 的 `cpp-opencv` 三个平台通过
-- [ ] 测试里的精度断言通过，PR 描述写明 Mac 上一把长 200、宽 40 的卡尺每次 `run()` 的耗时
-- [ ] `python3 tools/check_licenses.py` 通过
+- [x] Mac 上 `ctest --preset dev-opencv` 通过
+- [x] CI 的 `cpp-opencv` 三个平台通过
+- [x] 测试里的精度断言通过，PR 描述写明 Mac 上一把长 200、宽 40 的卡尺每次 `run()` 的耗时
+  （Release 约 16 微秒，Debug 约 1.2 毫秒）
+- [x] `python3 tools/check_licenses.py` 通过
+
+PR #16 于 2026-12-08 合并。采样点不在像素中心时的精度测试见任务 007。
 
 ## 待确认
 
