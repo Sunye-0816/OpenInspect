@@ -70,8 +70,9 @@ public:
     TcpListener(const TcpListener&) = delete;
     TcpListener& operator=(const TcpListener&) = delete;
 
-    // 在 host:port 上监听。host 是本机地址，例如 "127.0.0.1"、"0.0.0.0"（所有 IPv4 网卡）、"::1"；
-    // port 为 0 时由系统分配一个空闲端口，用 port() 查。已经在监听时先关掉。
+    // 在 host:port 上监听。host 是本机的 IP 地址（不解析主机名），例如 "127.0.0.1"、
+    // "0.0.0.0"（所有 IPv4 网卡）、"::1"；port 为 0 时由系统分配一个空闲端口，用 port() 查。
+    // 已经在监听时先关掉。
     Status listen(const std::string& host, std::uint16_t port);
 
     // 正在监听的端口；没有监听时为 0。
