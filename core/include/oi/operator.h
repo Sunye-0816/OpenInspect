@@ -46,11 +46,22 @@ struct OperatorInfo {
     std::vector<ParamDef> params;
 };
 
+class Registry;
+
+// 宿主在调用 init() 之前交给算子的服务。里面的指针只保证在接下来的 init() 返回之前有效：
+// 算子可以在 setHost() 里记下，在 init() 里使用，init() 之后不要再用。
+struct HostServices {
+    const Registry* registry = nullptr;  // 用来创建推理后端，见 Registry::createBackend
+};
+
 // 一个处理步骤。实例不是线程安全的，每个流水线线程持有自己的实例。
 class IOperator {
 public:
     virtual ~IOperator() = default;
     virtual OperatorInfo info() const = 0;
+    // 宿主（例如 oi::Flow）在 init() 之前调用一次。默认什么都不做，需要推理后端的算子才重写它。
+    // 直接 create() 再 init() 的调用方（例如单元测试）可以不调用，这时算子拿不到注册表。
+    virtual void setHost(const HostServices& /*host*/) {}
     // 加载模型、建立模板。在 run() 之前调用一次。
     virtual Status init(const Params& params) = 0;
     // 从 ctx 中按 input_keys 读取输入，按 output_keys 写出输出（顺序与 info() 的端口一致）。

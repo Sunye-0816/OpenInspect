@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 //
 // 流程（oi/flow.h）的测试。退出码 = 失败的检查数。
+#include <cstddef>
 #include <cstdint>
 #include <filesystem>
 #include <fstream>
@@ -178,6 +179,95 @@ private:
 };
 int FaultyOp::runs = 0;
 
+// 假的推理后端：y = 2x。
+class DoubleBackend : public oi::IInferenceBackend {
+public:
+    oi::BackendInfo info() const override {
+        oi::BackendInfo i;
+        i.name = "infer.double";
+        i.version = "0.0.1";
+        i.license = "Apache-2.0";
+        i.priority = 100;
+        return i;
+    }
+    bool available() const override { return true; }
+    oi::Status load(const oi::ModelSpec& spec) override {
+        if (loaded_) return {oi::StatusCode::kFailedPrecondition, "model already loaded"};
+        if (spec.onnx_path.empty()) return {oi::StatusCode::kInvalidArgument, "no model path"};
+        loaded_ = true;
+        return oi::Status::Ok();
+    }
+    std::vector<oi::TensorDesc> inputs() const override {
+        if (!loaded_) return {};
+        return {{"x", {-1}}};
+    }
+    std::vector<oi::TensorDesc> outputs() const override {
+        if (!loaded_) return {};
+        return {{"y", {-1}}};
+    }
+    oi::Status infer(const std::vector<oi::Tensor>& in, std::vector<oi::Tensor>* out) override {
+        if (!loaded_) return {oi::StatusCode::kFailedPrecondition, "no model loaded"};
+        if (in.size() != 1 || out == nullptr) return {oi::StatusCode::kInvalidArgument, "bad call"};
+        out->resize(1);
+        oi::Tensor& y = (*out)[0];
+        y.name = "y";
+        y.shape = in[0].shape;
+        y.data.resize(in[0].data.size());
+        for (std::size_t k = 0; k < y.data.size(); ++k) y.data[k] = in[0].data[k] * 2.0f;
+        return oi::Status::Ok();
+    }
+
+private:
+    bool loaded_ = false;
+};
+
+std::unique_ptr<oi::IInferenceBackend> makeDoubleBackend() {
+    return std::make_unique<DoubleBackend>();
+}
+
+// 用推理后端的算子：在 setHost() 里记下注册表，init() 里创建后端并加载模型，之后不再用注册表。
+class InferOp : public oi::IOperator {
+public:
+    oi::OperatorInfo info() const override {
+        auto i = baseInfo("test.infer");
+        i.inputs = {{"x", "double"}};
+        i.outputs = {{"y", "double"}};
+        i.params = {{"backend", "", std::string("auto"), 0, 0}};
+        return i;
+    }
+    void setHost(const oi::HostServices& host) override { registry_ = host.registry; }
+    oi::Status init(const oi::Params& p) override {
+        const oi::Registry* registry = registry_;
+        registry_ = nullptr;  // 注册表只保证在 init() 返回之前有效
+        if (registry == nullptr) {
+            return {oi::StatusCode::kFailedPrecondition, "no host registry"};
+        }
+        std::string name = "auto";
+        if (p.count("backend")) name = std::get<std::string>(p.at("backend"));
+        oi::Status st = registry->createBackend(name, &backend_);
+        if (!st.ok()) return st;
+        oi::ModelSpec spec;
+        spec.onnx_path = "double.onnx";
+        return backend_->load(spec);
+    }
+    oi::Status run(oi::Context& ctx, const std::vector<std::string>& in,
+                   const std::vector<std::string>& out) override {
+        inputs_.resize(1);
+        inputs_[0].shape = {1};
+        inputs_[0].data.assign(1, static_cast<float>(*ctx.get<double>(in[0])));
+        oi::Status st = backend_->infer(inputs_, &outputs_);
+        if (!st.ok()) return st;
+        ctx.set(out[0], static_cast<double>(outputs_.at(0).data.at(0)));
+        return oi::Status::Ok();
+    }
+
+private:
+    const oi::Registry* registry_ = nullptr;
+    std::unique_ptr<oi::IInferenceBackend> backend_;
+    std::vector<oi::Tensor> inputs_;
+    std::vector<oi::Tensor> outputs_;
+};
+
 template <typename T>
 std::unique_ptr<oi::IOperator> make() {
     return std::make_unique<T>();
@@ -191,6 +281,7 @@ oi::Registry makeRegistry() {
     CHECK(reg.add(&make<StringsOp>).ok());
     CHECK(reg.add(&make<ImageMeanOp>).ok());
     CHECK(reg.add(&make<FaultyOp>).ok());
+    CHECK(reg.add(&make<InferOp>).ok());
     return reg;
 }
 
@@ -537,6 +628,45 @@ void testGeometryPortTypes() {
     expectLoadError(reg, bad_wire, "std::vector<Line2D>");
 }
 
+// 算子通过 setHost() 拿到注册表，在 init() 里创建推理后端。
+void testInferenceBackendInFlow() {
+    oi::Registry reg = makeRegistry();
+    const std::string inputs = R"("inputs": [{"name": "x", "type": "double"}], )";
+    const std::string node = R"({"id": "n", "op": "test.infer", "inputs": {"x": "input.x"})";
+
+    // 没有注册后端："auto" 在加载流程时就报错。
+    expectLoadError(reg, flowJson(node + "}", inputs), "no inference backend is registered",
+                    oi::StatusCode::kUnavailable);
+
+    CHECK(reg.addBackend(&makeDoubleBackend).ok());
+    std::unique_ptr<oi::Flow> flow;
+    oi::Status st = oi::Flow::fromJson(flowJson(node + "}", inputs), reg, &flow);
+    if (!st.ok()) std::cerr << st.message() << "\n";
+    CHECK(st.ok());
+    if (flow) {
+        oi::Context ctx;
+        ctx.set("input.x", 1.25);
+        CHECK(flow->run(ctx).ok());
+        CHECK(ctx.get<double>("n.y") != nullptr && *ctx.get<double>("n.y") == 2.5);
+        ctx.set("input.x", -3.0);
+        CHECK(flow->run(ctx).ok());
+        CHECK(ctx.get<double>("n.y") != nullptr && *ctx.get<double>("n.y") == -6.0);
+    }
+
+    // 按名字指定后端。
+    CHECK(oi::Flow::fromJson(flowJson(node + R"(, "params": {"backend": "infer.double"}})", inputs),
+                             reg, &flow)
+              .ok());
+    expectLoadError(reg, flowJson(node + R"(, "params": {"backend": "infer.nope"}})", inputs),
+                    "node \"n\" (test.infer): init failed: unknown inference backend 'infer.nope'",
+                    oi::StatusCode::kNotFound);
+
+    // 不经过宿主直接 init()：算子拿不到注册表。
+    auto op = reg.create("test.infer");
+    CHECK(op != nullptr);
+    if (op) CHECK(op->init({}).code() == oi::StatusCode::kFailedPrecondition);
+}
+
 // 用真正的插件跑一遍：example.threshold_count。
 void testWithExamplePlugin() {
 #ifdef OI_TEST_PLUGIN_DIR
@@ -581,6 +711,7 @@ int main() {
     testRunErrors();
     testValueTypeNames();
     testGeometryPortTypes();
+    testInferenceBackendInFlow();
     testWithExamplePlugin();
     std::cout << (g_failures == 0 ? "all tests passed" : "FAILED") << " (" << g_failures
               << " failures)\n";
