@@ -95,9 +95,11 @@ std::string describeImage(const oi::Image& img) {
            std::to_string(img.channels) + " channel(s), " + depthName(img.depth);
 }
 
+// 有物理坐标（calib.to_world 填的）时再打印毫米坐标。
 std::string describePose(const oi::Pose2D& p) {
-    return "x=" + fmt(p.x_px) + " y=" + fmt(p.y_px) + " angle=" + fmt(p.angle_deg) +
-           " scale=" + fmt(p.scale) + " score=" + fmt(p.score);
+    std::string s = "x=" + fmt(p.x_px) + " y=" + fmt(p.y_px);
+    if (p.has_physical) s += " x_mm=" + fmt(p.x_mm, 4) + " y_mm=" + fmt(p.y_mm, 4);
+    return s + " angle=" + fmt(p.angle_deg) + " scale=" + fmt(p.scale) + " score=" + fmt(p.score);
 }
 
 std::string describeRegion(const oi::Region& r) {

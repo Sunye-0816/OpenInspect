@@ -1,0 +1,13 @@
+{
+  "format": "openinspect.calibration",
+  "version": 1,
+  "model": "pinhole",
+  "image_size": {"width": 64, "height": 32},
+  "intrinsics": {"fx": 1000, "fy": 1000, "cx": 31.5, "cy": 15.5},
+  "distortion": [0, 0, 0, 0, 0],
+  "plane": {
+    "rotation": [1, 0, 0, 0, 1, 0, 0, 0, 1],
+    "translation_mm": [0, 0, 500]
+  },
+  "description": "oi_cli 测试用：相机正对测量平面，0.5 mm/像素，图像中心是平面原点"
+}
