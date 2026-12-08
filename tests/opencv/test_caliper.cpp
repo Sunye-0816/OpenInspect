@@ -15,6 +15,7 @@
 #include <iostream>
 #include <memory>
 #include <opencv2/core.hpp>
+#include <optional>
 #include <random>
 #include <string>
 #include <vector>
@@ -997,12 +998,11 @@ oi::Status runCaliperWithOp(oi::IOperator& op, const oi::Params& params, const o
     return oi::Status::Ok();
 }
 
-// 测试 9（任务 007）：任意采样相位扫描测试（0° 与 90° 台阶边和亮条，精确面积 U16 渲染）。
-// 验证两项性质：
-//   1. 采样点落在像素中心（phase = 0，奇数长度）时算法本身几乎无偏差（单边与宽度误差 < 0.001 px）；
-//   2. 采样点落在像素之间（最坏情况在半像素 / 四分之一像素附近）时，默认 sigma = 1.0 下
-//      双线性插值引起的单边最坏误差 < 0.06 px、亮条宽度最坏误差 < 0.12 px。
-void testPhaseAccuracySweep(oi::Registry& reg) {
+// 辅助函数：按指定或默认 sigma 执行 0° 与 90° 台阶边/亮条相位扫描（精确面积 U16 渲染）。
+// 验证采样点对齐像素中心时误差 < 0.001 px，以及任意采样相位下的最坏单边/宽度误差上限；
+// explicit_sigma 为空时不传 "sigma" 参数，直接测试算子默认值（1.5）。
+void runPhaseAccuracySweep(oi::Registry& reg, std::optional<double> explicit_sigma,
+                           double max_edge_any, double max_width_any) {
     auto op = reg.create("measure.caliper");
     CHECK(op != nullptr);
     if (!op) return;
@@ -1020,6 +1020,8 @@ void testPhaseAccuracySweep(oi::Registry& reg) {
     const std::vector<double> phases = {0.0, 0.125, 0.25, 0.375, 0.5, 0.625, 0.75, 0.875};
     const std::vector<double> step_fracs = {0.0, 0.125, 0.25, 0.375, 0.5, 0.625, 0.75, 0.875};
     const std::vector<double> bar_fracs = {0.0, 0.25, 0.5, 0.75};
+    const std::string sigma_label =
+        explicit_sigma ? ("sigma=" + std::to_string(*explicit_sigma)) : "default sigma";
 
     for (bool along_y : {false, true}) {
         const double angle_deg = along_y ? 90.0 : 0.0;
@@ -1039,23 +1041,23 @@ void testPhaseAccuracySweep(oi::Registry& reg) {
             for (double phase : phases) {
                 const double cx = along_y ? kPerpCenter : (kBaseCenter + phase);
                 const double cy = along_y ? (kBaseCenter - phase) : kPerpCenter;
+                oi::Params params = {
+                    {"center_x", cx},
+                    {"center_y", cy},
+                    {"angle_deg", angle_deg},
+                    {"length", kLength},
+                    {"width", kWidth},
+                    {"polarity", std::string("dark_to_light")},
+                    {"mode", std::string("edge")},
+                    {"select", std::string("first")},
+                    {"min_contrast", kMinContrast},
+                };
+                if (explicit_sigma) {
+                    params["sigma"] = *explicit_sigma;
+                }
                 oi::Measurement m;
                 std::vector<oi::Pose2D> edges;
-                const oi::Status st =
-                    runCaliperWithOp(*op,
-                                     {
-                                         {"center_x", cx},
-                                         {"center_y", cy},
-                                         {"angle_deg", angle_deg},
-                                         {"length", kLength},
-                                         {"width", kWidth},
-                                         {"polarity", std::string("dark_to_light")},
-                                         {"mode", std::string("edge")},
-                                         {"select", std::string("first")},
-                                         {"sigma", 1.0},
-                                         {"min_contrast", kMinContrast},
-                                     },
-                                     oi_img, &m, &edges);
+                const oi::Status st = runCaliperWithOp(*op, params, oi_img, &m, &edges);
                 CHECK(st.ok());
                 CHECK(edges.size() == 1);
                 if (edges.size() == 1) {
@@ -1086,23 +1088,23 @@ void testPhaseAccuracySweep(oi::Registry& reg) {
                 for (double phase : phases) {
                     const double cx = along_y ? kPerpCenter : (kBaseCenter + phase);
                     const double cy = along_y ? (kBaseCenter - phase) : kPerpCenter;
+                    oi::Params params = {
+                        {"center_x", cx},
+                        {"center_y", cy},
+                        {"angle_deg", angle_deg},
+                        {"length", kLength},
+                        {"width", kWidth},
+                        {"polarity", std::string("dark_to_light")},
+                        {"mode", std::string("pair")},
+                        {"select", std::string("first")},
+                        {"min_contrast", kMinContrast},
+                    };
+                    if (explicit_sigma) {
+                        params["sigma"] = *explicit_sigma;
+                    }
                     oi::Measurement m;
                     std::vector<oi::Pose2D> edges;
-                    const oi::Status st =
-                        runCaliperWithOp(*op,
-                                         {
-                                             {"center_x", cx},
-                                             {"center_y", cy},
-                                             {"angle_deg", angle_deg},
-                                             {"length", kLength},
-                                             {"width", kWidth},
-                                             {"polarity", std::string("dark_to_light")},
-                                             {"mode", std::string("pair")},
-                                             {"select", std::string("first")},
-                                             {"sigma", 1.0},
-                                             {"min_contrast", kMinContrast},
-                                         },
-                                         oi_img, &m, &edges);
+                    const oi::Status st = runCaliperWithOp(*op, params, oi_img, &m, &edges);
                     CHECK(st.ok());
                     CHECK(edges.size() == 2);
                     if (edges.size() == 2) {
@@ -1116,17 +1118,23 @@ void testPhaseAccuracySweep(oi::Registry& reg) {
             }
         }
 
-        std::cout << std::fixed << std::setprecision(5) << "phase sweep (" << angle_deg
-                  << " deg, U16 exact area): edge_aligned=" << worst_edge_aligned
+        std::cout << std::fixed << std::setprecision(5) << "phase sweep (" << angle_deg << " deg, "
+                  << sigma_label << ", U16 exact area): edge_aligned=" << worst_edge_aligned
                   << " px, edge_any=" << worst_edge_any
                   << " px, width_aligned=" << worst_width_aligned
                   << " px, width_any=" << worst_width_any << " px\n";
 
         CHECK(worst_edge_aligned < 0.001);
-        CHECK(worst_edge_any < 0.06);
+        CHECK(worst_edge_any < max_edge_any);
         CHECK(worst_width_aligned < 0.001);
-        CHECK(worst_width_any < 0.12);
+        CHECK(worst_width_any < max_width_any);
     }
+}
+
+// 测试 9（任务 007 / 008）：任意采样相位扫描测试（分别验证显式 sigma = 1.0 与默认 sigma = 1.5）。
+void testPhaseAccuracySweep(oi::Registry& reg) {
+    runPhaseAccuracySweep(reg, 1.0, 0.06, 0.12);
+    runPhaseAccuracySweep(reg, std::nullopt, 0.04, 0.07);
 }
 
 // 计算单位像素方格 [-0.5, 0.5]^2 与半平面 dx * u + dy * v + c >= 0 的精确相交面积（多边形裁剪）。
@@ -1220,10 +1228,10 @@ struct DeterministicRng {
     double spare = 0.0;
 };
 
-// 测试 10（任务 008）：噪声下的总误差（8 位图、对比度 160，噪声 σ = 1/3/8，卡尺宽 1/10/40，各 200
-// 次）。 每次随机取边缘小数与卡尺相位（0~1），统计相对真值的
-// RMSE，断言每格不大于旧抛物线基线的 1.05 倍。
-void testNoiseRmseAcrossPhases(oi::Registry& reg) {
+// 辅助函数：按指定或默认 sigma 跑 8 位图噪声 RMSE 回归（9 格各 200 次，固定种子）。
+// explicit_sigma 为空时不传 "sigma" 参数，验证算子默认值（1.5）。
+void runNoiseRmseAcrossPhases(oi::Registry& reg, std::optional<double> explicit_sigma,
+                              const double baseline_rmse[3][3]) {
     auto op = reg.create("measure.caliper");
     CHECK(op != nullptr);
     if (!op) return;
@@ -1237,14 +1245,10 @@ void testNoiseRmseAcrossPhases(oi::Registry& reg) {
 
     constexpr double kNoiseSigmas[3] = {1.0, 3.0, 8.0};
     constexpr int kCaliperWidths[3] = {1, 10, 40};
-    // 旧三点抛物线（sigma = 1.0）在相同随机种子与数据上的实测 RMSE 基线（px）
-    constexpr double kParabolaBaselineRmse[3][3] = {
-        {0.03326, 0.03240, 0.03316},
-        {0.04167, 0.03125, 0.03203},
-        {0.07902, 0.03562, 0.03612},
-    };
+    const std::string sigma_label =
+        explicit_sigma ? ("sigma=" + std::to_string(*explicit_sigma)) : "default sigma";
 
-    std::cout << "noise RMSE (U8 contrast=160, N=" << kTrials
+    std::cout << "noise RMSE (" << sigma_label << ", U8 contrast=160, N=" << kTrials
               << ", random edge_frac & phase in [0,1)):\n";
     for (int si = 0; si < 3; ++si) {
         const double noise_sigma = kNoiseSigmas[si];
@@ -1277,23 +1281,23 @@ void testNoiseRmseAcrossPhases(oi::Registry& reg) {
 
                 oi::Image oi_img;
                 CHECK(oi::fromMat(noisy, &oi_img).ok());
+                oi::Params params = {
+                    {"center_x", cx},
+                    {"center_y", cy},
+                    {"angle_deg", 0.0},
+                    {"length", kLength},
+                    {"width", static_cast<double>(cal_w)},
+                    {"polarity", std::string("dark_to_light")},
+                    {"mode", std::string("edge")},
+                    {"select", std::string("strongest")},
+                    {"min_contrast", 20.0},
+                };
+                if (explicit_sigma) {
+                    params["sigma"] = *explicit_sigma;
+                }
                 oi::Measurement m;
                 std::vector<oi::Pose2D> edges;
-                const oi::Status st =
-                    runCaliperWithOp(*op,
-                                     {
-                                         {"center_x", cx},
-                                         {"center_y", cy},
-                                         {"angle_deg", 0.0},
-                                         {"length", kLength},
-                                         {"width", static_cast<double>(cal_w)},
-                                         {"polarity", std::string("dark_to_light")},
-                                         {"mode", std::string("edge")},
-                                         {"select", std::string("strongest")},
-                                         {"sigma", 1.0},
-                                         {"min_contrast", 20.0},
-                                     },
-                                     oi_img, &m, &edges);
+                const oi::Status st = runCaliperWithOp(*op, params, oi_img, &m, &edges);
                 CHECK(st.ok());
                 if (edges.size() == 1 && std::isfinite(edges[0].x_px)) {
                     const double err = edges[0].x_px - edge_x;
@@ -1307,9 +1311,108 @@ void testNoiseRmseAcrossPhases(oi::Registry& reg) {
                 found_count > 0 ? std::sqrt(sq_err_sum / static_cast<double>(found_count)) : 999.0;
             std::cout << std::fixed << std::setprecision(5) << "  noise_sigma=" << noise_sigma
                       << ", width=" << cal_w << ": rmse=" << rmse
-                      << " px (baseline=" << kParabolaBaselineRmse[si][wi] << " px)\n";
-            CHECK(rmse <= kParabolaBaselineRmse[si][wi] * 1.05);
+                      << " px (baseline=" << baseline_rmse[si][wi] << " px)\n";
+            CHECK(rmse <= baseline_rmse[si][wi] * 1.05);
         }
+    }
+}
+
+// 测试 10（任务 008）：噪声下的总误差，分别验证显式 sigma = 1.0 与默认 sigma = 1.5 的基线。
+void testNoiseRmseAcrossPhases(oi::Registry& reg) {
+    // 显式 sigma = 1.0 的三点抛物线实测 RMSE 基线（px）
+    constexpr double kSigma10BaselineRmse[3][3] = {
+        {0.03326, 0.03240, 0.03316},
+        {0.04167, 0.03125, 0.03203},
+        {0.07902, 0.03562, 0.03612},
+    };
+    // 默认 sigma = 1.5 的三点抛物线实测 RMSE 基线（px，Mac 与 Linux 逐位一致）
+    constexpr double kDefaultSigma15BaselineRmse[3][3] = {
+        {0.02378, 0.02139, 0.02244},
+        {0.03551, 0.02209, 0.02196},
+        {0.08299, 0.03040, 0.02588},
+    };
+    runNoiseRmseAcrossPhases(reg, 1.0, kSigma10BaselineRmse);
+    runNoiseRmseAcrossPhases(reg, std::nullopt, kDefaultSigma15BaselineRmse);
+}
+
+// 测试 12（任务 008 收尾）：验证默认 sigma = 1.5（元数据与 0.2.0 版本）以及 6
+// 像素窄条在任意相位下可稳定分开。
+void testDefaultSigmaMetadataAndNarrowBar6Px(oi::Registry& reg) {
+    for (const char* op_name : {"measure.caliper", "measure.caliper_fixtured"}) {
+        auto op = reg.create(op_name);
+        CHECK(op != nullptr);
+        if (!op) return;
+        const oi::OperatorInfo info = op->info();
+        CHECK(info.version == "0.2.0");
+        bool checked_sigma = false;
+        for (const auto& p : info.params) {
+            if (p.name == "sigma") {
+                const auto* def = std::get_if<double>(&p.default_value);
+                CHECK(def != nullptr && std::abs(*def - 1.5) < 1e-12);
+                checked_sigma = true;
+            }
+        }
+        CHECK(checked_sigma);
+    }
+
+    auto op = reg.create("measure.caliper");
+    CHECK(op != nullptr);
+    if (!op) return;
+
+    constexpr int kImgAlong = 220;
+    constexpr int kImgPerp = 40;
+    constexpr double kLow = 10000.0;
+    constexpr double kHigh = 50000.0;
+    constexpr double kMinContrast = 2000.0;
+    constexpr double kLength = 121.0;
+    constexpr double kWidth = 11.0;
+    constexpr double kBaseCenter = 100.0;
+    constexpr double kPerpCenter = 20.0;
+    constexpr double kBarWidth = 6.0;
+
+    const std::vector<double> phases = {0.0, 0.125, 0.25, 0.375, 0.5, 0.625, 0.75, 0.875};
+    const std::vector<double> shifts = {0.0, 0.25, 0.5, 0.75};
+
+    for (bool along_y : {false, true}) {
+        const double angle_deg = along_y ? 90.0 : 0.0;
+        double worst_err = 0.0;
+        for (double f : shifts) {
+            const double e1 = kBaseCenter - 0.5 * kBarWidth + f;
+            const double e2 = kBaseCenter + 0.5 * kBarWidth + f;
+            const cv::Mat mat =
+                renderExactAxisBarU16(kImgAlong, kImgPerp, along_y, e1, e2, kLow, kHigh);
+            oi::Image oi_img;
+            CHECK(oi::fromMat(mat, &oi_img).ok());
+            for (double phase : phases) {
+                const double cx = along_y ? kPerpCenter : (kBaseCenter + phase);
+                const double cy = along_y ? (kBaseCenter - phase) : kPerpCenter;
+                oi::Measurement m;
+                std::vector<oi::Pose2D> edges;
+                // 不传 "sigma"，直接使用默认 1.5
+                const oi::Status st =
+                    runCaliperWithOp(*op,
+                                     {
+                                         {"center_x", cx},
+                                         {"center_y", cy},
+                                         {"angle_deg", angle_deg},
+                                         {"length", kLength},
+                                         {"width", kWidth},
+                                         {"polarity", std::string("dark_to_light")},
+                                         {"mode", std::string("pair")},
+                                         {"select", std::string("first")},
+                                         {"min_contrast", kMinContrast},
+                                     },
+                                     oi_img, &m, &edges);
+                CHECK(st.ok());
+                CHECK(edges.size() == 2);
+                if (edges.size() == 2 && std::isfinite(m.value)) {
+                    worst_err = std::max(worst_err, std::abs(m.value - kBarWidth));
+                }
+            }
+        }
+        std::cout << std::fixed << std::setprecision(5) << "default sigma narrow bar (" << angle_deg
+                  << " deg, width=6 px, U16 exact): worst_err=" << worst_err << " px\n";
+        CHECK(worst_err < 0.1);
     }
 }
 
@@ -1670,6 +1773,7 @@ int main(int argc, char** argv) {
     testPhaseAccuracySweep(reg);
     testNoiseRmseAcrossPhases(reg);
     testObliqueExactPhaseSweep(reg);
+    testDefaultSigmaMetadataAndNarrowBar6Px(reg);
 
     for (int i = 1; i < argc; ++i) {
         const std::string arg = argv[i];

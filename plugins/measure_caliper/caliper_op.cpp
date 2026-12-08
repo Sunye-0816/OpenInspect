@@ -129,7 +129,7 @@ public:
     oi::OperatorInfo info() const override {
         oi::OperatorInfo i;
         i.name = fixtured_ ? "measure.caliper_fixtured" : "measure.caliper";
-        i.version = "0.1.0";
+        i.version = "0.2.0";
         i.license = "Apache-2.0 AND Zlib";
         if (fixtured_) {
             i.summary =
@@ -139,8 +139,9 @@ public:
                 "length/width by scale; search direction d=(cos(theta), -sin(theta)) and normal "
                 "n=(sin(theta), cos(theta)) (CCW-positive in image, same as "
                 "cv::getRotationMatrix2D); outputs measurement in image px; "
-                "subpixel bias up to about 0.05 px per edge (0.10 px for pair width) at default "
-                "sigma=1.0 when samples fall between pixels";
+                "subpixel bias up to about 0.036 px per edge (0.061 px for pair width) at default "
+                "sigma=1.5 when samples fall between pixels; set sigma=1.0 to separate narrow "
+                "bars under 6 px";
             i.inputs = {{"image", "Image"}, {"poses", "std::vector<Pose2D>"}};
         } else {
             i.summary =
@@ -149,8 +150,9 @@ public:
                 "n=(sin(angle_deg), cos(angle_deg)) (CCW-positive in image, same as "
                 "cv::getRotationMatrix2D); edge mode returns signed distance along d from caliper "
                 "center in px, pair mode returns distance between opposite-polarity edges in px; "
-                "subpixel bias up to about 0.05 px per edge (0.10 px for pair width) at default "
-                "sigma=1.0 when samples fall between pixels";
+                "subpixel bias up to about 0.036 px per edge (0.061 px for pair width) at default "
+                "sigma=1.5 when samples fall between pixels; set sigma=1.0 to separate narrow "
+                "bars under 6 px";
             i.inputs = {{"image", "Image"}};
         }
         i.outputs = {{"measurements", "std::vector<Measurement>"},
@@ -168,7 +170,7 @@ public:
             {"mode", "Measurement mode: edge or pair", std::string("edge"), 0.0, 0.0},
             {"select", "Candidate selection: first, last, or strongest", std::string("first"), 0.0,
              0.0},
-            {"sigma", "1D Gaussian smoothing sigma along search direction (px)", 1.0, 0.3, 20.0},
+            {"sigma", "1D Gaussian smoothing sigma along search direction (px)", 1.5, 0.3, 20.0},
             {"min_contrast", "Minimum edge gradient magnitude (gray levels / px)", 20.0, 1.0,
              65535.0},
             {"name", "Output measurement name", std::string("caliper"), 0.0, 0.0},
@@ -198,7 +200,7 @@ public:
             if (!st.ok()) return st;
             st = readDoubleParam(params, "width", 10.0, &width_);
             if (!st.ok()) return st;
-            st = readDoubleParam(params, "sigma", 1.0, &sigma_);
+            st = readDoubleParam(params, "sigma", 1.5, &sigma_);
             if (!st.ok()) return st;
             st = readDoubleParam(params, "min_contrast", 20.0, &min_contrast_);
             if (!st.ok()) return st;
@@ -670,14 +672,14 @@ private:
     Polarity polarity_ = Polarity::kAny;
     Mode mode_ = Mode::kEdge;
     Select select_ = Select::kFirst;
-    double sigma_ = 1.0;
+    double sigma_ = 1.5;
     double min_contrast_ = 20.0;
     std::string name_ = "caliper";
     double lower_ = 0.0;
     double upper_ = 0.0;
     std::int64_t pose_index_ = 0;
 
-    int kernel_radius_ = 3;
+    int kernel_radius_ = 5;
     std::vector<double> gaussian_kernel_;
 
     // 热路径复用的工作缓冲区（避免每帧重复分配内存）。
