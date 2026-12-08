@@ -246,7 +246,8 @@ Windows 的 Winsock 和 macOS、Linux 的 socket 写法不同，按 AGENTS.md �
 - 位姿有物理坐标时（经过 `calib.to_world`，或卡尺给定了 `calibration_path`），同时打印 `x_mm`、`y_mm`。
   卡尺（`measure.caliper`、`measure.caliper_fixtured`）给了 `calibration_path` 就直接输出毫米测量值与边缘毫米坐标，
   无需再接 `calib.to_world`（示例流程 `tests/data/cli/caliper_direct_mm.json`；另见 `tests/data/cli/caliper_mm.json`）。
-  找圆示例流程见 `tests/data/cli/find_circle.json`（配合成图 `tests/data/cli/circle128.pgm`）。
+  找圆示例流程见 `tests/data/cli/find_circle.json`（配合成图 `tests/data/cli/circle128.pgm`）；
+  找线接几何测宽示例流程见 `tests/data/cli/find_line_width.json`（配合成图 `tests/data/cli/bar160.pgm`）。
 - Windows 上命令行参数按 UTF-8 传入（见 `apps/oi_cli/oi_cli.manifest`，需要 Windows 10 1903 或更新），
   中文路径可以直接用；要在控制台里正常显示中文输出，先执行 `chcp 65001`。
 
