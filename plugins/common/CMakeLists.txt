@@ -24,6 +24,17 @@ if(OI_WITH_OPENCV)
   add_library(oi::cv_imgio ALIAS oi_cv_imgio)
   target_link_libraries(oi_cv_imgio INTERFACE oi::cv_bridge opencv_imgcodecs)
 
+  # oi::edge_core：卡尺一维边缘提取（矩形与圆弧采样，oi/edge_core.h），依赖 OpenCV。
+  # 静态库，位置无关、符号默认隐藏，链接进插件后不会从插件导出。
+  add_library(oi_edge_core STATIC src/edge_core.cpp)
+  add_library(oi::edge_core ALIAS oi_edge_core)
+  target_include_directories(oi_edge_core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)
+  target_link_libraries(oi_edge_core PUBLIC oi::cv_bridge opencv_imgproc)
+  set_target_properties(oi_edge_core PROPERTIES
+    POSITION_INDEPENDENT_CODE ON
+    CXX_VISIBILITY_PRESET hidden
+    VISIBILITY_INLINES_HIDDEN ON)
+
   # oi::eigen：Eigen（MPL-2.0，只有头文件）。统一定义 EIGEN_MPL2_ONLY，保证不会用到 Eigen 里非 MPL-2.0 的代码。
   # 插件和第三方代码需要 Eigen 时都链接这个目标，不要直接链接 Eigen3::Eigen。
   add_library(oi_eigen INTERFACE)

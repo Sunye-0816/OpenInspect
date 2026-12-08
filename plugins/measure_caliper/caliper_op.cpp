@@ -12,29 +12,24 @@
 #include <exception>
 #include <limits>
 #include <memory>
-#include <opencv2/core.hpp>
-#include <opencv2/imgproc.hpp>
 #include <string>
 #include <utility>
 #include <vector>
 
 #include "oi/calibration.h"
-#include "oi/cv_bridge.h"
+#include "oi/edge_core.h"
 #include "oi/plugin_api.h"
 
 namespace {
 
 constexpr double kPi = 3.14159265358979323846;
-constexpr double kBoundsEps = 1e-9;
 
-enum class Polarity { kAny, kDarkToLight, kLightToDark };
+using oi::edge::EdgeCandidate;
+using oi::edge::EdgePair;
+using oi::edge::Polarity;
+using oi::edge::Select;
+
 enum class Mode { kEdge, kPair };
-enum class Select { kFirst, kLast, kStrongest };
-
-struct EdgeCandidate {
-    double pos = 0.0;   // 相对卡尺中心、沿搜索方向 d 的有符号亚像素距离
-    double grad = 0.0;  // 抛物线顶点处的有符号梯度（灰度/像素）
-};
 
 // 读取数值型参数为 double（兼容整数输入），类型不符或为非有限数时返回错误。
 oi::Status readDoubleParam(const oi::Params& params, const char* key, double default_val,
@@ -336,19 +331,13 @@ public:
                 has_calibration_ = true;
             }
 
-            // 预计算一维高斯平滑核（±3σ），避免每次 run() 重复计算与分配内存。
-            buildGaussianKernel();
-
-            // 预先分配热路径缓冲区容量，保证正常帧处理时不触发新内存分配。
-            const std::size_t init_len = static_cast<std::size_t>(std::lround(length_));
-            const int init_w = static_cast<int>(std::lround(width_));
-            patch_.create(init_w, static_cast<int>(init_len), CV_8UC1);
-            profile_.reserve(init_len);
-            smoothed_.reserve(init_len);
-            gradient_.reserve(init_len);
-            all_edges_.reserve(64);
-            filtered_edges_.reserve(64);
-            pairs_.reserve(32);
+            // 配置一维边缘提取器并预分配热路径缓冲区，保证正常帧处理时不触发新内存分配。
+            if (!extractor_.configure(sigma_, min_contrast_)) {
+                return {oi::StatusCode::kInvalidArgument,
+                        "failed to configure edge extractor with sigma/min_contrast"};
+            }
+            extractor_.reserve(static_cast<int>(std::lround(length_)),
+                               static_cast<int>(std::lround(width_)));
 
             initialized_ = true;
             return oi::Status::Ok();
@@ -433,50 +422,20 @@ public:
                 wid = width_ * pose.scale;
             }
 
-            const long long sample_len_ll = std::llround(len);
-            const long long sample_wid_ll = std::llround(wid);
-            if (sample_len_ll < 3 || sample_wid_ll < 1 || sample_len_ll > 100000 ||
-                sample_wid_ll > 100000) {
+            // 矩形采样并提取全部候选边缘；越界或缩放后尺寸不合法时判为找不到。
+            if (!extractor_.extractRect(*img, {cx, cy, theta_deg, len, wid})) {
                 emitNotFound(ctx, output_keys);
                 return oi::Status::Ok();
             }
-            const int sample_len = static_cast<int>(sample_len_ll);
-            const int sample_wid = static_cast<int>(sample_wid_ll);
 
-            // 搜索方向 d = (cos θ, -sin θ)，法向 n = (sin θ, cos θ)，逆时针为正。
+            // 搜索方向 d = (cos θ, -sin θ)，用于把一维边缘位置换算回图像二维坐标。
             const double rad = theta_deg * kPi / 180.0;
             const double dx = std::cos(rad);
             const double dy = -std::sin(rad);
-            const double nx = std::sin(rad);
-            const double ny = std::cos(rad);
-
-            const double half_u = 0.5 * static_cast<double>(sample_len - 1);
-            const double half_v = 0.5 * static_cast<double>(sample_wid - 1);
-
-            // 任一采样角点超出图像有效双线性采样范围 [0, width-1] x [0, height-1] 则判为找不到。
-            const cv::Mat src = oi::toMat(*img);
-            if (!cornersInsideImage(cx, cy, dx, dy, nx, ny, half_u, half_v, src.cols, src.rows)) {
-                emitNotFound(ctx, output_keys);
-                return oi::Status::Ok();
-            }
-
-            // 小图像素 (u, v) -> 图像坐标 中心 + (u - half_u) * d + (v - half_v) * n。
-            double m_data[6] = {
-                dx, nx, cx - half_u * dx - half_v * nx, dy, ny, cy - half_u * dy - half_v * ny,
-            };
-            const cv::Mat inv_map(2, 3, CV_64F, m_data);
-            cv::warpAffine(src, patch_, inv_map, cv::Size(sample_len, sample_wid),
-                           cv::INTER_LINEAR | cv::WARP_INVERSE_MAP, cv::BORDER_REPLICATE);
-
-            // 沿宽度方向求平均得到一维灰度剖面，再做高斯平滑与中心差分梯度。
-            computeProfile(patch_, sample_len, sample_wid);
-            smoothProfile(sample_len);
-            computeGradient(sample_len);
-            detectAllEdges(sample_len, half_u);
 
             const double full_scale = img->depth == oi::PixelDepth::kU16 ? 65535.0 : 255.0;
             if (mode_ == Mode::kEdge) {
-                const EdgeCandidate* chosen = selectEdge();
+                const EdgeCandidate* chosen = extractor_.selectEdge(polarity_, select_);
                 if (!chosen) {
                     emitNotFound(ctx, output_keys);
                     return oi::Status::Ok();
@@ -507,18 +466,18 @@ public:
             }
 
             // pair 模式：配对相反极性边，输出边对距离及前、后两个边缘点。
-            const std::pair<EdgeCandidate, EdgeCandidate>* chosen_pair = selectPair();
-            if (!chosen_pair) {
+            EdgePair chosen_pair;
+            if (!extractor_.selectPair(polarity_, select_, &chosen_pair)) {
                 emitNotFound(ctx, output_keys);
                 return oi::Status::Ok();
             }
             oi::Pose2D edge1 =
-                makeEdgePose(chosen_pair->first, cx, cy, dx, dy, theta_deg, full_scale);
+                makeEdgePose(chosen_pair.first, cx, cy, dx, dy, theta_deg, full_scale);
             oi::Pose2D edge2 =
-                makeEdgePose(chosen_pair->second, cx, cy, dx, dy, theta_deg, full_scale);
+                makeEdgePose(chosen_pair.second, cx, cy, dx, dy, theta_deg, full_scale);
             oi::Measurement meas;
             if (!has_calibration_) {
-                const double distance_px = chosen_pair->second.pos - chosen_pair->first.pos;
+                const double distance_px = chosen_pair.second.pos - chosen_pair.first.pos;
                 meas = makeValidMeasurement(name_, distance_px, lower_, upper_, "px");
             } else {
                 const bool ok1 = fillPhysicalCoord(calib_, &edge1);
@@ -546,197 +505,6 @@ public:
     }
 
 private:
-    void buildGaussianKernel() {
-        kernel_radius_ = std::max(1, static_cast<int>(std::ceil(3.0 * sigma_)));
-        const int ksize = 2 * kernel_radius_ + 1;
-        gaussian_kernel_.resize(static_cast<std::size_t>(ksize));
-        double sum = 0.0;
-        const double inv_two_sigma2 = 0.5 / (sigma_ * sigma_);
-        for (int i = -kernel_radius_; i <= kernel_radius_; ++i) {
-            const double w = std::exp(-static_cast<double>(i * i) * inv_two_sigma2);
-            gaussian_kernel_[static_cast<std::size_t>(i + kernel_radius_)] = w;
-            sum += w;
-        }
-        for (double& w : gaussian_kernel_) {
-            w /= sum;
-        }
-    }
-
-    static bool cornersInsideImage(double cx, double cy, double dx, double dy, double nx, double ny,
-                                   double half_u, double half_v, int img_w, int img_h) {
-        const double max_x = static_cast<double>(img_w - 1) + kBoundsEps;
-        const double max_y = static_cast<double>(img_h - 1) + kBoundsEps;
-        for (double su : {-1.0, 1.0}) {
-            for (double sv : {-1.0, 1.0}) {
-                const double px = cx + su * half_u * dx + sv * half_v * nx;
-                const double py = cy + su * half_u * dy + sv * half_v * ny;
-                if (px < -kBoundsEps || px > max_x || py < -kBoundsEps || py > max_y) {
-                    return false;
-                }
-            }
-        }
-        return true;
-    }
-
-    void computeProfile(const cv::Mat& patch, int len, int wid) {
-        profile_.assign(static_cast<std::size_t>(len), 0.0);
-        double* const prof = profile_.data();
-        if (patch.depth() == CV_8U) {
-            for (int v = 0; v < wid; ++v) {
-                const auto* row = patch.ptr<std::uint8_t>(v);
-                for (int u = 0; u < len; ++u) {
-                    prof[u] += static_cast<double>(row[u]);
-                }
-            }
-        } else {
-            for (int v = 0; v < wid; ++v) {
-                const auto* row = patch.ptr<std::uint16_t>(v);
-                for (int u = 0; u < len; ++u) {
-                    prof[u] += static_cast<double>(row[u]);
-                }
-            }
-        }
-        const double inv_wid = 1.0 / static_cast<double>(wid);
-        for (int u = 0; u < len; ++u) {
-            prof[u] *= inv_wid;
-        }
-    }
-
-    void smoothProfile(int len) {
-        smoothed_.resize(static_cast<std::size_t>(len));
-        const int r = kernel_radius_;
-        const int last = len - 1;
-        const double* const prof = profile_.data();
-        const double* const kern = gaussian_kernel_.data();
-        double* const sm = smoothed_.data();
-        for (int i = 0; i < len; ++i) {
-            double acc = 0.0;
-            if (i >= r && i + r <= last) {
-                const double* p = prof + (i - r);
-                for (int k = 0; k <= 2 * r; ++k) {
-                    acc += kern[k] * p[k];
-                }
-            } else {
-                for (int k = -r; k <= r; ++k) {
-                    const int idx = std::clamp(i + k, 0, last);
-                    acc += kern[k + r] * prof[idx];
-                }
-            }
-            sm[i] = acc;
-        }
-    }
-
-    void computeGradient(int len) {
-        gradient_.assign(static_cast<std::size_t>(len), 0.0);
-        const double* const sm = smoothed_.data();
-        double* const grad = gradient_.data();
-        for (int i = 1; i < len - 1; ++i) {
-            grad[i] = 0.5 * (sm[i + 1] - sm[i - 1]);
-        }
-    }
-
-    void detectAllEdges(int len, double half_u) {
-        all_edges_.clear();
-        // 仅在相邻点都具备完整中心差分的内部点上寻峰，避免端点零填充引入假峰；
-        // 当卡尺极短（len < 5）时退化到 [1, len - 2]。
-        const int i_begin = len >= 5 ? 2 : 1;
-        const int i_end = len >= 5 ? len - 2 : len - 1;
-        for (int i = i_begin; i < i_end; ++i) {
-            const double gm = gradient_[static_cast<std::size_t>(i - 1)];
-            const double g0 = gradient_[static_cast<std::size_t>(i)];
-            const double gp = gradient_[static_cast<std::size_t>(i + 1)];
-
-            // 非对称不等号处理相邻两点相等的半像素平顶情况，确保同一边缘只触发一次。
-            const bool is_pos_peak = (g0 > 0.0 && g0 >= gm && g0 > gp);
-            const bool is_neg_peak = (g0 < 0.0 && g0 <= gm && g0 < gp);
-            if (!is_pos_peak && !is_neg_peak) {
-                continue;
-            }
-
-            const double denom = 2.0 * (gm - 2.0 * g0 + gp);
-            double delta = 0.0;
-            if (std::abs(denom) > 1e-12) {
-                delta = std::clamp((gm - gp) / denom, -0.5, 0.5);
-            }
-            const double peak_grad = g0 - 0.25 * (gm - gp) * delta;
-            if (std::abs(peak_grad) < min_contrast_) {
-                continue;
-            }
-
-            const double sub_idx = static_cast<double>(i) + delta;
-            all_edges_.push_back(EdgeCandidate{sub_idx - half_u, peak_grad});
-        }
-    }
-
-    const EdgeCandidate* selectEdge() {
-        filtered_edges_.clear();
-        for (const auto& e : all_edges_) {
-            if (polarity_ == Polarity::kDarkToLight && e.grad <= 0.0) continue;
-            if (polarity_ == Polarity::kLightToDark && e.grad >= 0.0) continue;
-            filtered_edges_.push_back(e);
-        }
-        if (filtered_edges_.empty()) return nullptr;
-
-        if (select_ == Select::kFirst) {
-            return &filtered_edges_.front();
-        }
-        if (select_ == Select::kLast) {
-            return &filtered_edges_.back();
-        }
-        std::size_t best = 0;
-        double best_mag = std::abs(filtered_edges_[0].grad);
-        for (std::size_t i = 1; i < filtered_edges_.size(); ++i) {
-            const double mag = std::abs(filtered_edges_[i].grad);
-            if (mag > best_mag) {
-                best_mag = mag;
-                best = i;
-            }
-        }
-        return &filtered_edges_[best];
-    }
-
-    const std::pair<EdgeCandidate, EdgeCandidate>* selectPair() {
-        pairs_.clear();
-        std::size_t i = 0;
-        while (i < all_edges_.size()) {
-            const EdgeCandidate& first = all_edges_[i];
-            const bool first_pos = first.grad > 0.0;
-            if ((polarity_ == Polarity::kDarkToLight && !first_pos) ||
-                (polarity_ == Polarity::kLightToDark && first_pos)) {
-                ++i;
-                continue;
-            }
-            // 向后找第一条与起始边极性相反的边组成一对，配好后从后一条边之后继续找。
-            std::size_t j = i + 1;
-            while (j < all_edges_.size() && ((all_edges_[j].grad > 0.0) == first_pos)) {
-                ++j;
-            }
-            if (j >= all_edges_.size()) {
-                break;
-            }
-            pairs_.emplace_back(first, all_edges_[j]);
-            i = j + 1;
-        }
-        if (pairs_.empty()) return nullptr;
-
-        if (select_ == Select::kFirst) {
-            return &pairs_.front();
-        }
-        if (select_ == Select::kLast) {
-            return &pairs_.back();
-        }
-        std::size_t best = 0;
-        double best_sum = std::abs(pairs_[0].first.grad) + std::abs(pairs_[0].second.grad);
-        for (std::size_t k = 1; k < pairs_.size(); ++k) {
-            const double sum = std::abs(pairs_[k].first.grad) + std::abs(pairs_[k].second.grad);
-            if (sum > best_sum) {
-                best_sum = sum;
-                best = k;
-            }
-        }
-        return &pairs_[best];
-    }
-
     static oi::Pose2D makeEdgePose(const EdgeCandidate& e, double cx, double cy, double dx,
                                    double dy, double theta_deg, double full_scale) {
         oi::Pose2D p;
@@ -776,17 +544,7 @@ private:
     double upper_ = 0.0;
     std::int64_t pose_index_ = 0;
 
-    int kernel_radius_ = 5;
-    std::vector<double> gaussian_kernel_;
-
-    // 热路径复用的工作缓冲区（避免每帧重复分配内存）。
-    cv::Mat patch_;
-    std::vector<double> profile_;
-    std::vector<double> smoothed_;
-    std::vector<double> gradient_;
-    std::vector<EdgeCandidate> all_edges_;
-    std::vector<EdgeCandidate> filtered_edges_;
-    std::vector<std::pair<EdgeCandidate, EdgeCandidate>> pairs_;
+    oi::edge::EdgeExtractor extractor_;
 };
 
 std::unique_ptr<oi::IOperator> createCaliper() { return std::make_unique<CaliperOp>(false); }

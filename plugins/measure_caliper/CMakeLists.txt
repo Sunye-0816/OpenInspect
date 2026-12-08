@@ -3,5 +3,4 @@ oi_add_plugin(measure_caliper
   SOURCES
     caliper_op.cpp
   LIBS
-    oi::cv_bridge
-    opencv_imgproc)
+    oi::edge_core)
