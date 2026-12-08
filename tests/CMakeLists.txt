@@ -203,4 +203,11 @@ if(TARGET oi_cli AND TARGET oi_plugin_example_threshold)
       ${oi_cli_data}/step64.pgm 0
       "-DEXPECT_STDOUT=edge_x = -0.75 mm.*x=30.500 y=15.500 x_mm=-0.5000 y_mm=-?0.0000 ")
   endif()
+
+  # 找圆测直径示例：合成亮盘圆心 (64.25, 64.75)、半径 32.5 px（直径 65.0 px），公差 [64.5, 65.5]。
+  if(TARGET oi_plugin_measure_fit)
+    oi_add_cli_test(oi_cli_run_find_circle ${oi_cli_data}/find_circle.json
+      ${oi_cli_data}/circle128.pgm 0
+      "-DEXPECT_STDOUT=center=.64\\.2[456][0-9], 64\\.7[456][0-9]. r=32\\.(49|50)[0-9].*diameter = (64\\.9[89]|65\\.0[01])[0-9]* px .64.5, 65.5. PASS.*verdict: PASS")
+  endif()
 endif()

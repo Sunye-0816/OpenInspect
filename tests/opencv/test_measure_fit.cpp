@@ -1,9 +1,9 @@
 // Copyright 2026 The OpenInspect Authors
 // SPDX-License-Identifier: Apache-2.0
 //
-// measure_fit 插件的单元测试（本文件先覆盖找线算子 measure.find_line / measure.find_line_fixtured，
-// 对应任务单 011 第 6 条的直线精度、噪声、离群点、夹具、毫米模式、参数错误和 Flow 测试）。
-// 传入 --bench 时额外输出 20 把 30x10 卡尺找线的耗时统计。退出码 = 失败的检查数。
+// measure_fit 插件的单元测试（覆盖找线与找圆四个算子，对应任务单 011 第 6 条的精度、
+// 噪声、离群点、夹具、毫米模式、参数错误和 Flow 测试）。
+// 传入 --bench 时额外输出 20 把 30x10 找线与 24 把 30x10 找圆的耗时统计。退出码 = 失败的检查数。
 
 #include <algorithm>
 #include <array>
@@ -125,6 +125,52 @@ oi::Image renderStepLineExact(int w, int h, double cx, double cy, double alpha_d
     return img;
 }
 
+// 16x16 超采样合成亮盘（圆内灰度 fg，圆外灰度 bg）。
+oi::Image renderCircleSupersampled(int w, int h, double cx, double cy, double r, double fg,
+                                   double bg, oi::PixelDepth depth = oi::PixelDepth::kU8) {
+    oi::Image img = oi::Image::allocate(w, h, 1, depth);
+    constexpr int kSub = 16;
+    constexpr double kInvSub = 1.0 / static_cast<double>(kSub);
+    constexpr double kInvArea = 1.0 / static_cast<double>(kSub * kSub);
+    const double r2 = r * r;
+    const double r_in2 = (r - 1.5) * (r - 1.5);
+    const double r_out2 = (r + 1.5) * (r + 1.5);
+
+    for (int y = 0; y < h; ++y) {
+        std::uint8_t* row8 = img.data.get() + static_cast<std::size_t>(y) * img.stride;
+        auto* row16 = reinterpret_cast<std::uint16_t*>(row8);
+        for (int x = 0; x < w; ++x) {
+            const double dx0 = static_cast<double>(x) - cx;
+            const double dy0 = static_cast<double>(y) - cy;
+            const double d2 = dx0 * dx0 + dy0 * dy0;
+            double frac = 0.0;
+            if (d2 <= r_in2) {
+                frac = 1.0;
+            } else if (d2 >= r_out2) {
+                frac = 0.0;
+            } else {
+                int inside = 0;
+                for (int sy = 0; sy < kSub; ++sy) {
+                    const double py = static_cast<double>(y) - 0.5 + (sy + 0.5) * kInvSub - cy;
+                    const double py2 = py * py;
+                    for (int sx = 0; sx < kSub; ++sx) {
+                        const double px = static_cast<double>(x) - 0.5 + (sx + 0.5) * kInvSub - cx;
+                        if (px * px + py2 <= r2) ++inside;
+                    }
+                }
+                frac = static_cast<double>(inside) * kInvArea;
+            }
+            const double val = bg + frac * (fg - bg);
+            if (depth == oi::PixelDepth::kU8) {
+                row8[x] = static_cast<std::uint8_t>(std::clamp(std::lround(val), 0L, 255L));
+            } else {
+                row16[x] = static_cast<std::uint16_t>(std::clamp(std::lround(val), 0L, 65535L));
+            }
+        }
+    }
+    return img;
+}
+
 // 绕 x、y、z 轴依次旋转（度），返回按行存放的 R = Rz·Ry·Rx。
 std::array<double, 9> rotationXYZ(double ax_deg, double ay_deg, double az_deg) {
     const double ax = ax_deg * kPi / 180.0;
@@ -236,6 +282,54 @@ LineRunResult runFindLine(const oi::Registry& reg, const oi::Params& params, con
         return r;
     }
     r.lines = *lines;
+    r.measurements = *meas;
+    r.edges = *edges;
+    r.outliers = *outliers;
+    return r;
+}
+
+struct CircleRunResult {
+    oi::Status status;
+    std::vector<oi::Circle2D> circles;
+    std::vector<oi::Measurement> measurements;
+    std::vector<oi::Pose2D> edges;
+    std::vector<oi::Pose2D> outliers;
+};
+
+CircleRunResult runFindCircle(const oi::Registry& reg, const oi::Params& params,
+                              const oi::Image& img, bool fixtured = false,
+                              const std::vector<oi::Pose2D>* poses = nullptr) {
+    CircleRunResult r;
+    const std::string op_name = fixtured ? "measure.find_circle_fixtured" : "measure.find_circle";
+    std::unique_ptr<oi::IOperator> op = reg.create(op_name);
+    if (!op) {
+        r.status = {oi::StatusCode::kNotFound, op_name + " not registered"};
+        return r;
+    }
+    r.status = op->init(params);
+    if (!r.status.ok()) return r;
+
+    oi::Context ctx;
+    ctx.set("in.image", img);
+    std::vector<std::string> in_keys = {"in.image"};
+    if (fixtured) {
+        if (poses != nullptr) ctx.set("in.poses", *poses);
+        in_keys.push_back("in.poses");
+    }
+    const std::vector<std::string> out_keys = {"out.circles", "out.meas", "out.edges",
+                                               "out.outliers"};
+    r.status = op->run(ctx, in_keys, out_keys);
+    if (!r.status.ok()) return r;
+
+    const auto* circles = ctx.get<std::vector<oi::Circle2D>>("out.circles");
+    const auto* meas = ctx.get<std::vector<oi::Measurement>>("out.meas");
+    const auto* edges = ctx.get<std::vector<oi::Pose2D>>("out.edges");
+    const auto* outliers = ctx.get<std::vector<oi::Pose2D>>("out.outliers");
+    if (!circles || !meas || !edges || !outliers) {
+        r.status = {oi::StatusCode::kInternal, "missing output port"};
+        return r;
+    }
+    r.circles = *circles;
     r.measurements = *meas;
     r.edges = *edges;
     r.outliers = *outliers;
@@ -790,6 +884,444 @@ void testLineFlow(const oi::Registry& reg) {
     }
 }
 
+// 2. 找圆：圆心 (200.37, 150.62)、半径 60.4 的亮盘，24 把卡尺：
+// 整圆（outward/inward，含圆心偏离 3 px）圆心 < 0.03、直径 < 0.05；
+// 半圆（span_deg 180，outward/inward）圆心 < 0.05、直径 < 0.1。
+void testCircleAccuracy(const oi::Registry& reg) {
+    const double cx = 200.37;
+    const double cy = 150.62;
+    const double r_true = 60.4;
+    const double d_true = 2.0 * r_true;
+    const oi::Image img = renderCircleSupersampled(400, 320, cx, cy, r_true, 220.0, 40.0);
+
+    auto runAndCheck = [&](const char* label, double init_cx, double init_cy, double span_deg,
+                           const std::string& dir, const std::string& pol, double max_c_err,
+                           double max_d_err) {
+        const CircleRunResult r = runFindCircle(reg,
+                                                {
+                                                    {"center_x", init_cx},
+                                                    {"center_y", init_cy},
+                                                    {"radius", 60.0},
+                                                    {"start_angle_deg", 15.0},
+                                                    {"span_deg", span_deg},
+                                                    {"search_direction", dir},
+                                                    {"num_calipers", std::int64_t{24}},
+                                                    {"search_length", 30.0},
+                                                    {"projection_length", 10.0},
+                                                    {"polarity", pol},
+                                                },
+                                                img);
+        CHECK(r.status.ok() && r.circles.size() == 1 && r.measurements.size() == 1);
+        CHECK(r.edges.size() == 24 && r.outliers.empty());
+        if (r.circles.size() == 1 && r.measurements.size() == 1) {
+            const double c_err =
+                std::hypot(r.circles[0].center_px.x - cx, r.circles[0].center_px.y - cy);
+            const double d_err = std::fabs(r.measurements[0].value - d_true);
+            std::cout << "find_circle " << label << ": center_err=" << c_err
+                      << " px, diam_err=" << d_err << " px\n";
+            CHECK(c_err < max_c_err);
+            CHECK(d_err < max_d_err);
+            CHECK(r.measurements[0].unit == "px");
+            CHECK(std::fabs(r.circles[0].score - 1.0) < 1e-12);
+        }
+    };
+
+    runAndCheck("full outward", 200.0, 150.0, 360.0, "outward", "light_to_dark", 0.03, 0.05);
+    runAndCheck("full inward", 200.0, 150.0, 360.0, "inward", "dark_to_light", 0.03, 0.05);
+    runAndCheck("semi outward", 200.0, 150.0, 180.0, "outward", "light_to_dark", 0.05, 0.1);
+    runAndCheck("semi inward", 200.0, 150.0, 180.0, "inward", "dark_to_light", 0.05, 0.1);
+    // 期望圆心偏离真实圆心 3 像素（水平与斜向各一例），仍满足整圆精度指标。
+    runAndCheck("offset3px outward", cx + 3.0, cy, 360.0, "outward", "light_to_dark", 0.03, 0.05);
+    runAndCheck("offset3px inward", cx - 2.121, cy + 2.121, 360.0, "inward", "dark_to_light", 0.03,
+                0.05);
+}
+
+// 3(圆). 噪声（8 位图、对比度 160、σ = 3，固定种子重复 100 次）：圆心和直径标准差均 < 0.02 px。
+void testCircleNoise(const oi::Registry& reg) {
+    const double cx = 200.37;
+    const double cy = 150.62;
+    const double r_true = 60.4;
+    const oi::Image clean = renderCircleSupersampled(400, 320, cx, cy, r_true, 200.0, 40.0);
+
+    std::unique_ptr<oi::IOperator> op = reg.create("measure.find_circle");
+    CHECK(op != nullptr);
+    if (!op) return;
+    CHECK(op->init({
+                       {"center_x", 200.0},
+                       {"center_y", 150.0},
+                       {"radius", 60.0},
+                       {"num_calipers", std::int64_t{24}},
+                       {"search_length", 30.0},
+                       {"projection_length", 10.0},
+                       {"polarity", std::string("light_to_dark")},
+                   })
+              .ok());
+
+    std::mt19937 rng(20261209);
+    std::normal_distribution<double> dist(0.0, 3.0);
+    constexpr int kTrials = 100;
+    std::vector<double> xs, ys, ds;
+    xs.reserve(kTrials);
+    ys.reserve(kTrials);
+    ds.reserve(kTrials);
+
+    oi::Image noisy = oi::Image::allocate(clean.width, clean.height, 1, oi::PixelDepth::kU8);
+    for (int t = 0; t < kTrials; ++t) {
+        for (int y = 0; y < clean.height; ++y) {
+            const std::uint8_t* src = clean.data.get() + static_cast<std::size_t>(y) * clean.stride;
+            std::uint8_t* dst = noisy.data.get() + static_cast<std::size_t>(y) * noisy.stride;
+            for (int x = 0; x < clean.width; ++x) {
+                const long v = std::lround(static_cast<double>(src[x]) + dist(rng));
+                dst[x] = static_cast<std::uint8_t>(std::clamp(v, 0L, 255L));
+            }
+        }
+        oi::Context ctx;
+        ctx.set("in.image", noisy);
+        CHECK(op->run(ctx, {"in.image"}, {"out.c", "out.m", "out.e", "out.o"}).ok());
+        const auto* circles = ctx.get<std::vector<oi::Circle2D>>("out.c");
+        const auto* meas = ctx.get<std::vector<oi::Measurement>>("out.m");
+        CHECK(circles && circles->size() == 1 && meas && meas->size() == 1);
+        if (circles && circles->size() == 1 && meas && meas->size() == 1) {
+            xs.push_back((*circles)[0].center_px.x);
+            ys.push_back((*circles)[0].center_px.y);
+            ds.push_back((*meas)[0].value);
+        }
+    }
+
+    auto stddev = [](const std::vector<double>& v) {
+        if (v.size() < 2) return 999.0;
+        double mean = 0.0;
+        for (double x : v) mean += x;
+        mean /= static_cast<double>(v.size());
+        double var = 0.0;
+        for (double x : v) var += (x - mean) * (x - mean);
+        return std::sqrt(var / static_cast<double>(v.size() - 1));
+    };
+
+    const double sd_x = stddev(xs);
+    const double sd_y = stddev(ys);
+    const double sd_d = stddev(ds);
+    std::cout << "find_circle noise (sigma=3, N=100): std_cx=" << sd_x << " px, std_cy=" << sd_y
+              << " px, std_diam=" << sd_d << " px\n";
+    CHECK(sd_x < 0.02 && sd_y < 0.02 && sd_d < 0.02);
+}
+
+// 4(圆). 离群点：30%+（8/24）卡尺上放暗干扰斑点，结果仍满足整圆指标，outliers 正好是这 8 个点。
+void testCircleOutliers(const oi::Registry& reg) {
+    const double cx = 200.37;
+    const double cy = 150.62;
+    const double r_true = 60.4;
+    oi::Image img = renderCircleSupersampled(400, 320, cx, cy, r_true, 220.0, 40.0);
+
+    // 在 8 把卡尺（33%）的圆内侧（r = 52 px）涂暗斑，让 outward + light_to_dark + first 命中假边。
+    const std::vector<int> bad_calipers = {0, 3, 6, 9, 12, 15, 18, 21};
+    for (int k : bad_calipers) {
+        const double phi = (static_cast<double>(k) + 0.5) * (360.0 / 24.0) * kPi / 180.0;
+        const double bx = cx + 52.0 * std::cos(phi);
+        const double by = cy - 52.0 * std::sin(phi);
+        for (int y = std::max(0, static_cast<int>(by) - 6);
+             y <= std::min(img.height - 1, static_cast<int>(by) + 6); ++y) {
+            std::uint8_t* row = img.data.get() + static_cast<std::size_t>(y) * img.stride;
+            for (int x = std::max(0, static_cast<int>(bx) - 6);
+                 x <= std::min(img.width - 1, static_cast<int>(bx) + 6); ++x) {
+                if (std::hypot(static_cast<double>(x) - bx, static_cast<double>(y) - by) <= 4.0) {
+                    row[x] = 30;
+                }
+            }
+        }
+    }
+
+    const CircleRunResult r = runFindCircle(reg,
+                                            {
+                                                {"center_x", 200.0},
+                                                {"center_y", 150.0},
+                                                {"radius", 60.0},
+                                                {"num_calipers", std::int64_t{24}},
+                                                {"search_length", 30.0},
+                                                {"projection_length", 10.0},
+                                                {"polarity", std::string("light_to_dark")},
+                                                {"select", std::string("first")},
+                                                {"outlier_px", 1.0},
+                                            },
+                                            img);
+    CHECK(r.status.ok() && r.circles.size() == 1 && r.measurements.size() == 1);
+    CHECK(r.edges.size() == 16 && r.outliers.size() == 8);
+    if (r.circles.size() == 1 && r.measurements.size() == 1) {
+        const double c_err =
+            std::hypot(r.circles[0].center_px.x - cx, r.circles[0].center_px.y - cy);
+        const double d_err = std::fabs(r.measurements[0].value - 2.0 * r_true);
+        CHECK(c_err < 0.03);
+        CHECK(d_err < 0.05);
+        CHECK(std::fabs(r.circles[0].score - 16.0 / 24.0) < 1e-12);
+    }
+    for (const oi::Pose2D& p : r.outliers) {
+        CHECK(std::fabs(std::hypot(p.x_px - cx, p.y_px - cy) - r_true) > 4.0);
+    }
+    for (const oi::Pose2D& p : r.edges) {
+        CHECK(std::fabs(std::hypot(p.x_px - cx, p.y_px - cy) - r_true) < 0.2);
+    }
+}
+
+// 5(圆). 带 _fixtured 的找圆：位姿 (200.4, 150.7, 25°)，scale = 1.0 和 1.2；越界返回 NaN/FAIL。
+void testCircleFixtured(const oi::Registry& reg) {
+    const double pose_x = 200.4;
+    const double pose_y = 150.7;
+    const double pose_ang = 25.0;
+    const double pose_rad = pose_ang * kPi / 180.0;
+    const double cos_p = std::cos(pose_rad);
+    const double sin_p = std::sin(pose_rad);
+
+    const double local_cx = 22.0, local_cy = -14.0, local_r = 45.0;
+
+    for (double scale : {1.0, 1.2}) {
+        const double cx = pose_x + scale * (cos_p * local_cx + sin_p * local_cy);
+        const double cy = pose_y + scale * (-sin_p * local_cx + cos_p * local_cy);
+        const double r_img = local_r * scale;
+        const oi::Image img = renderCircleSupersampled(440, 360, cx, cy, r_img + 0.3, 220.0, 40.0);
+
+        oi::Pose2D pose;
+        pose.x_px = pose_x;
+        pose.y_px = pose_y;
+        pose.angle_deg = pose_ang;
+        pose.scale = scale;
+        const std::vector<oi::Pose2D> poses = {pose};
+
+        const CircleRunResult rf = runFindCircle(reg,
+                                                 {
+                                                     {"center_x", local_cx},
+                                                     {"center_y", local_cy},
+                                                     {"radius", local_r},
+                                                     {"start_angle_deg", 10.0},
+                                                     {"span_deg", 240.0},
+                                                     {"num_calipers", std::int64_t{20}},
+                                                     {"search_length", 24.0},
+                                                     {"projection_length", 8.0},
+                                                     {"polarity", std::string("light_to_dark")},
+                                                     {"pose_index", std::int64_t{0}},
+                                                 },
+                                                 img, /*fixtured=*/true, &poses);
+        const CircleRunResult rd = runFindCircle(reg,
+                                                 {
+                                                     {"center_x", cx},
+                                                     {"center_y", cy},
+                                                     {"radius", r_img},
+                                                     {"start_angle_deg", 10.0 + pose_ang},
+                                                     {"span_deg", 240.0},
+                                                     {"num_calipers", std::int64_t{20}},
+                                                     {"search_length", 24.0 * scale},
+                                                     {"projection_length", 8.0 * scale},
+                                                     {"polarity", std::string("light_to_dark")},
+                                                 },
+                                                 img);
+        CHECK(rf.status.ok() && rd.status.ok() && rf.circles.size() == 1 && rd.circles.size() == 1);
+        if (rf.circles.size() == 1 && rd.circles.size() == 1) {
+            CHECK(std::hypot(rf.circles[0].center_px.x - rd.circles[0].center_px.x,
+                             rf.circles[0].center_px.y - rd.circles[0].center_px.y) < 0.001);
+            CHECK(std::fabs(rf.circles[0].radius_px - rd.circles[0].radius_px) < 0.001);
+            CHECK(std::fabs(rf.measurements[0].value - rd.measurements[0].value) < 0.001);
+        }
+
+        const CircleRunResult roob = runFindCircle(reg,
+                                                   {
+                                                       {"center_x", local_cx},
+                                                       {"center_y", local_cy},
+                                                       {"radius", local_r},
+                                                       {"pose_index", std::int64_t{2}},
+                                                   },
+                                                   img, /*fixtured=*/true, &poses);
+        CHECK(roob.status.ok() && roob.circles.empty() && roob.edges.empty() &&
+              roob.outliers.empty());
+        CHECK(roob.measurements.size() == 1 && std::isnan(roob.measurements[0].value) &&
+              roob.measurements[0].verdict == oi::Verdict::kFail);
+    }
+}
+
+// 6(圆). 毫米模式：正对 0.5 mm/px、倾斜带畸变对拍、部分内点无解、尺寸和相机 ID 不符报错。
+void testCircleMillimetreMode(const oi::Registry& reg, const fs::path& dir) {
+    const double cx = 200.37;
+    const double cy = 200.62;
+    const double r_true = 60.4;
+    oi::Image img = renderCircleSupersampled(400, 400, cx, cy, r_true, 220.0, 40.0);
+    img.camera_id = "cam1";
+
+    const oi::Params base_params = {
+        {"center_x", 200.0},
+        {"center_y", 200.0},
+        {"radius", 60.0},
+        {"num_calipers", std::int64_t{24}},
+        {"search_length", 30.0},
+        {"projection_length", 10.0},
+        {"polarity", std::string("light_to_dark")},
+    };
+
+    const std::string straight_path =
+        writeCalibration(dir, "圆正对.calib.json", straightDownCalib(400, 400));
+    const CircleRunResult r_px = runFindCircle(reg, base_params, img);
+    oi::Params mm_params = base_params;
+    mm_params["calibration_path"] = straight_path;
+    const CircleRunResult r_mm = runFindCircle(reg, mm_params, img);
+
+    CHECK(r_px.status.ok() && r_mm.status.ok() && r_px.circles.size() == 1 &&
+          r_mm.circles.size() == 1);
+    if (r_px.circles.size() == 1 && r_mm.circles.size() == 1) {
+        const oi::Circle2D& cp = r_px.circles[0];
+        const oi::Circle2D& cm = r_mm.circles[0];
+        CHECK(cm.has_physical);
+        CHECK(std::fabs(cm.center_mm.x - (cp.center_px.x - 200.0) * 0.5) < 1e-9);
+        CHECK(std::fabs(cm.center_mm.y - (cp.center_px.y - 200.0) * 0.5) < 1e-9);
+        CHECK(std::fabs(cm.radius_mm - cp.radius_px * 0.5) < 1e-9);
+        CHECK(std::fabs(cm.rms - cp.rms * 0.5) < 1e-9);
+        CHECK(std::fabs(r_mm.measurements[0].value - r_px.measurements[0].value * 0.5) < 1e-9);
+        CHECK(r_mm.measurements[0].unit == "mm");
+    }
+
+    // 倾斜带畸变：与 pixelToPlane + oi::geom::fitCircle 对拍（误差 < 1e-9 mm）。
+    const oi::CameraCalibration tilt = tiltedCalib(400, 400);
+    const std::string tilt_path = writeCalibration(dir, "圆倾斜.calib.json", tilt);
+    img.camera_id = "cam_tilted";
+    oi::Params tilt_params = base_params;
+    tilt_params["calibration_path"] = tilt_path;
+    const CircleRunResult rt = runFindCircle(reg, tilt_params, img);
+    CHECK(rt.status.ok() && rt.circles.size() == 1 && rt.circles[0].has_physical);
+    if (rt.circles.size() == 1 && rt.circles[0].has_physical) {
+        std::vector<oi::Point2D> mm_pts;
+        for (const oi::Pose2D& ep : rt.edges) {
+            oi::Point2D p_mm;
+            CHECK(oi::pixelToPlane(tilt, {ep.x_px, ep.y_px}, &p_mm));
+            mm_pts.push_back(p_mm);
+        }
+        oi::geom::Circle ref_c;
+        double ref_rms = 0.0;
+        CHECK(oi::geom::fitCircle(mm_pts.data(), mm_pts.size(), nullptr, &ref_c, &ref_rms));
+        CHECK(std::hypot(rt.circles[0].center_mm.x - ref_c.center.x,
+                         rt.circles[0].center_mm.y - ref_c.center.y) < 1e-9);
+        CHECK(std::fabs(rt.circles[0].radius_mm - ref_c.radius) < 1e-9);
+        CHECK(std::fabs(rt.circles[0].rms - ref_rms) < 1e-9);
+        CHECK(std::fabs(rt.measurements[0].value - 2.0 * ref_c.radius) < 1e-9);
+    }
+
+    // 陡峭标定下有内点换算不了：测量值为 NaN/FAIL，几何结果只留像素字段。
+    const std::string steep_path = writeCalibration(dir, "圆陡.calib.json", steepCalib(400, 400));
+    const oi::Image low_c = renderCircleSupersampled(400, 400, 200.0, 320.0, 40.0, 220.0, 40.0);
+    const CircleRunResult rs = runFindCircle(reg,
+                                             {
+                                                 {"center_x", 200.0},
+                                                 {"center_y", 320.0},
+                                                 {"radius", 40.0},
+                                                 {"calibration_path", steep_path},
+                                             },
+                                             low_c);
+    CHECK(rs.status.ok() && rs.circles.size() == 1);
+    if (rs.circles.size() == 1) {
+        CHECK(!rs.circles[0].has_physical);
+        CHECK(std::isnan(rs.measurements[0].value));
+        CHECK(rs.measurements[0].verdict == oi::Verdict::kFail);
+        CHECK(rs.measurements[0].unit == "mm");
+    }
+
+    // 图像尺寸和相机 ID 不符报错。
+    oi::Image wrong_size = oi::Image::allocate(320, 240, 1, oi::PixelDepth::kU8);
+    wrong_size.camera_id = "cam1";
+    CHECK(runFindCircle(reg, mm_params, wrong_size).status.code() ==
+          oi::StatusCode::kInvalidArgument);
+    img.camera_id = "cam_other";
+    CHECK(runFindCircle(reg, mm_params, img).status.code() == oi::StatusCode::kInvalidArgument);
+}
+
+// 7(圆). 参数错误（含 search_length >= 2*radius）、三通道图像报错与内点不足检查。
+void testCircleErrorsAndNotFound(const oi::Registry& reg) {
+    auto checkInitErr = [&reg](const std::string& op_name, const oi::Params& params,
+                               const std::string& expect_sub) {
+        std::unique_ptr<oi::IOperator> op = reg.create(op_name);
+        CHECK(op != nullptr);
+        if (!op) return;
+        const oi::Status st = op->init(params);
+        CHECK(st.code() == oi::StatusCode::kInvalidArgument);
+        CHECK(contains(st.message(), expect_sub));
+    };
+
+    checkInitErr("measure.find_circle", {{"radius", 15.0}, {"search_length", 30.0}},
+                 "search_length");
+    checkInitErr("measure.find_circle", {{"radius", 10.0}, {"search_length", 30.0}}, "radius");
+    checkInitErr("measure.find_circle",
+                 {{"min_points", std::int64_t{20}}, {"num_calipers", std::int64_t{16}}},
+                 "min_points");
+    checkInitErr("measure.find_circle", {{"min_points", std::int64_t{2}}}, "min_points");
+    checkInitErr("measure.find_circle", {{"radius", 0.5}}, "radius");
+    checkInitErr("measure.find_circle", {{"span_deg", 361.0}}, "span_deg");
+    checkInitErr("measure.find_circle", {{"search_direction", std::string("clockwise")}},
+                 "search_direction");
+    checkInitErr("measure.find_circle_fixtured", {{"pose_index", std::int64_t{1001}}},
+                 "pose_index");
+
+    // 三通道图像报错。
+    const oi::Image rgb = oi::Image::allocate(160, 160, 3, oi::PixelDepth::kU8);
+    CHECK(runFindCircle(reg, {{"center_x", 80.0}, {"center_y", 80.0}, {"radius", 40.0}}, rgb)
+              .status.code() == oi::StatusCode::kInvalidArgument);
+
+    // 空白图像找不到圆 -> OK，circles/edges 为空，NaN 且 FAIL。
+    const oi::Image blank = oi::Image::allocate(160, 160, 1, oi::PixelDepth::kU8);
+    std::memset(blank.data.get(), 80, static_cast<std::size_t>(blank.height) * blank.stride);
+    const CircleRunResult empty_r =
+        runFindCircle(reg, {{"center_x", 80.0}, {"center_y", 80.0}, {"radius", 40.0}}, blank);
+    CHECK(empty_r.status.ok() && empty_r.circles.empty() && empty_r.edges.empty() &&
+          empty_r.outliers.empty());
+    CHECK(empty_r.measurements.size() == 1 && std::isnan(empty_r.measurements[0].value) &&
+          empty_r.measurements[0].verdict == oi::Verdict::kFail);
+}
+
+// 8(圆). 用 oi::Flow::fromJson 跑一个找圆流程。
+void testCircleFlow(const oi::Registry& reg) {
+    const std::string flow_json = R"({
+  "format": "openinspect.flow",
+  "version": 1,
+  "name": "找圆流程测试",
+  "inputs": [{"name": "image", "type": "Image"}],
+  "nodes": [
+    {
+      "id": "hole",
+      "op": "measure.find_circle",
+      "params": {
+        "center_x": 100.0,
+        "center_y": 100.0,
+        "radius": 40.0,
+        "num_calipers": 24,
+        "search_length": 20.0,
+        "projection_length": 8.0,
+        "polarity": "light_to_dark",
+        "name": "hole_diam",
+        "lower": 80.5,
+        "upper": 81.5
+      },
+      "inputs": {"image": "input.image"}
+    }
+  ],
+  "outputs": ["hole.circles", "hole.measurements"]
+})";
+
+    std::unique_ptr<oi::Flow> flow;
+    const oi::Status st = oi::Flow::fromJson(flow_json, reg, &flow);
+    if (!st.ok()) std::cerr << "Flow::fromJson failed: " << st.message() << "\n";
+    CHECK(st.ok());
+    if (!st.ok()) return;
+
+    const oi::Image img = renderCircleSupersampled(200, 200, 100.3, 99.7, 40.5, 220.0, 30.0);
+    oi::Context ctx;
+    ctx.set("input.image", img);
+    oi::FlowRunReport report;
+    CHECK(flow->run(ctx, &report).ok());
+
+    const auto* circles = ctx.get<std::vector<oi::Circle2D>>("hole.circles");
+    const auto* meas = ctx.get<std::vector<oi::Measurement>>("hole.measurements");
+    CHECK(circles != nullptr && circles->size() == 1);
+    CHECK(meas != nullptr && meas->size() == 1);
+    if (meas && meas->size() == 1) {
+        CHECK((*meas)[0].name == "hole_diam");
+        CHECK(std::fabs((*meas)[0].value - 81.0) < 0.05);
+        CHECK((*meas)[0].verdict == oi::Verdict::kPass);
+    }
+}
+
 void runBench(const oi::Registry& reg) {
     const oi::Image img = renderStepLineExact(1280, 960, 640.37, 480.62, 13.0, 40.0, 200.0);
     const double rad = 13.0 * kPi / 180.0;
@@ -833,6 +1365,38 @@ void runBench(const oi::Registry& reg) {
               << "): median=" << times_ms[kIters / 2]
               << " ms, p95=" << times_ms[static_cast<std::size_t>(kIters * 0.95)]
               << " ms, mean=" << mean << " ms\n";
+
+    // 找圆基准（24 把 30x10 圆弧卡尺，1280x960 图像）
+    const oi::Image cimg = renderCircleSupersampled(1280, 960, 640.37, 480.62, 60.4, 220.0, 40.0);
+    std::unique_ptr<oi::IOperator> cop = reg.create("measure.find_circle");
+    if (!cop) return;
+    cop->init({
+        {"center_x", 640.0},
+        {"center_y", 480.0},
+        {"radius", 60.0},
+        {"num_calipers", std::int64_t{24}},
+        {"search_length", 30.0},
+        {"projection_length", 10.0},
+        {"polarity", std::string("light_to_dark")},
+    });
+    oi::Context cctx;
+    cctx.set("in.image", cimg);
+    for (int i = 0; i < 200; ++i) cop->run(cctx, in, out);
+    times_ms.clear();
+    for (int i = 0; i < kIters; ++i) {
+        const auto t0 = std::chrono::steady_clock::now();
+        cop->run(cctx, in, out);
+        const auto t1 = std::chrono::steady_clock::now();
+        times_ms.push_back(std::chrono::duration<double, std::milli>(t1 - t0).count());
+    }
+    std::sort(times_ms.begin(), times_ms.end());
+    mean = 0.0;
+    for (double t : times_ms) mean += t;
+    mean /= static_cast<double>(kIters);
+    std::cout << "bench find_circle (24 calipers 30x10 on 1280x960, N=" << kIters
+              << "): median=" << times_ms[kIters / 2]
+              << " ms, p95=" << times_ms[static_cast<std::size_t>(kIters * 0.95)]
+              << " ms, mean=" << mean << " ms\n";
 }
 
 }  // namespace
@@ -862,6 +1426,13 @@ int main(int argc, char** argv) {
     testLineMillimetreMode(reg, dir);
     testLineErrorsAndNotFound(reg);
     testLineFlow(reg);
+    testCircleAccuracy(reg);
+    testCircleNoise(reg);
+    testCircleOutliers(reg);
+    testCircleFixtured(reg);
+    testCircleMillimetreMode(reg, dir);
+    testCircleErrorsAndNotFound(reg);
+    testCircleFlow(reg);
 
     fs::remove_all(dir, ec);
 

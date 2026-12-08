@@ -332,5 +332,7 @@ inline oi::Status parseCommonParams(const oi::Params& params, std::int64_t defau
 // 工厂函数声明，由各算子源文件提供。
 std::unique_ptr<oi::IOperator> createFindLine();
 std::unique_ptr<oi::IOperator> createFindLineFixtured();
+std::unique_ptr<oi::IOperator> createFindCircle();
+std::unique_ptr<oi::IOperator> createFindCircleFixtured();
 
 }  // namespace oi_measure_fit
