@@ -176,4 +176,12 @@ if(TARGET oi_cli AND TARGET oi_plugin_example_threshold)
     oi_add_cli_test(oi_cli_run_caliper_mm ${oi_cli_data}/caliper_mm.json ${oi_cli_data}/step64.pgm 0
       "-DEXPECT_STDOUT=edge_x = -1.5 px.*x=30.500 y=15.500 x_mm=-0.5000 y_mm=-?0.0000 ")
   endif()
+
+  # 卡尺带 calibration_path 直接输出毫米：中心 (32, 15.5)，边在 x = 30.5 -> edge_x = -0.75 mm，
+  # 边缘点毫米坐标 (-0.5, 0)。
+  if(TARGET oi_plugin_measure_caliper)
+    oi_add_cli_test(oi_cli_run_caliper_direct_mm ${oi_cli_data}/caliper_direct_mm.json
+      ${oi_cli_data}/step64.pgm 0
+      "-DEXPECT_STDOUT=edge_x = -0.75 mm.*x=30.500 y=15.500 x_mm=-0.5000 y_mm=-?0.0000 ")
+  endif()
 endif()

@@ -18,6 +18,7 @@
 #include <utility>
 #include <vector>
 
+#include "oi/calibration.h"
 #include "oi/cv_bridge.h"
 #include "oi/plugin_api.h"
 
@@ -92,12 +93,13 @@ oi::Status readStringParam(const oi::Params& params, const char* key,
             std::string("parameter '") + key + "' must be a string"};
 }
 
-// 构造未找到目标或越界时的 Measurement（值为 NaN，判定为 FAIL）。
-oi::Measurement makeNotFoundMeasurement(const std::string& name, double lower, double upper) {
+// 构造未找到目标、越界或视线无交点时的 Measurement（值为 NaN，判定为 FAIL）。
+oi::Measurement makeNotFoundMeasurement(const std::string& name, double lower, double upper,
+                                        const char* unit) {
     oi::Measurement m;
     m.name = name;
     m.value = std::numeric_limits<double>::quiet_NaN();
-    m.unit = "px";
+    m.unit = unit;
     m.lower = lower;
     m.upper = upper;
     m.verdict = oi::Verdict::kFail;
@@ -106,11 +108,11 @@ oi::Measurement makeNotFoundMeasurement(const std::string& name, double lower, d
 
 // 构造有效测量值对应的 Measurement，并按公差上下限给出 PASS / FAIL / kUnknown。
 oi::Measurement makeValidMeasurement(const std::string& name, double value, double lower,
-                                     double upper) {
+                                     double upper, const char* unit) {
     oi::Measurement m;
     m.name = name;
     m.value = value;
-    m.unit = "px";
+    m.unit = unit;
     m.lower = lower;
     m.upper = upper;
     if (lower == 0.0 && upper == 0.0) {
@@ -121,6 +123,22 @@ oi::Measurement makeValidMeasurement(const std::string& name, double value, doub
     return m;
 }
 
+// 用核心的 oi::pixelToPlane 将位姿的像素坐标换算到测量平面毫米坐标；视线碰不到平面时填 NaN。
+bool fillPhysicalCoord(const oi::CameraCalibration& calib, oi::Pose2D* pose) {
+    oi::Point2D mm;
+    if (std::isfinite(pose->x_px) && std::isfinite(pose->y_px) &&
+        oi::pixelToPlane(calib, {pose->x_px, pose->y_px}, &mm)) {
+        pose->x_mm = mm.x;
+        pose->y_mm = mm.y;
+        pose->has_physical = true;
+        return true;
+    }
+    pose->x_mm = std::numeric_limits<double>::quiet_NaN();
+    pose->y_mm = std::numeric_limits<double>::quiet_NaN();
+    pose->has_physical = false;
+    return false;
+}
+
 // 卡尺算子核心实现；通过 fixtured_ 区分 measure.caliper 与 measure.caliper_fixtured。
 class CaliperOp : public oi::IOperator {
 public:
@@ -129,7 +147,7 @@ public:
     oi::OperatorInfo info() const override {
         oi::OperatorInfo i;
         i.name = fixtured_ ? "measure.caliper_fixtured" : "measure.caliper";
-        i.version = "0.2.0";
+        i.version = "0.3.0";
         i.license = "Apache-2.0 AND Zlib";
         if (fixtured_) {
             i.summary =
@@ -138,10 +156,13 @@ public:
                 "(center_x, center_y), search angle to angle_deg + pose.angle_deg, and scales "
                 "length/width by scale; search direction d=(cos(theta), -sin(theta)) and normal "
                 "n=(sin(theta), cos(theta)) (CCW-positive in image, same as "
-                "cv::getRotationMatrix2D); outputs measurement in image px; "
-                "subpixel bias up to about 0.036 px per edge (0.061 px for pair width) at default "
-                "sigma=1.5 when samples fall between pixels; set sigma=1.0 to separate narrow "
-                "bars under 6 px";
+                "cv::getRotationMatrix2D); outputs measurement in image px, or in "
+                "measurement-plane "
+                "mm when calibration_path is set (converting center and edges via oi::pixelToPlane "
+                "to edge=sign(px_dist)*||P(edge)-P(center)|| and pair=||P(edge2)-P(edge1)||, "
+                "filling Pose2D x_mm/y_mm); subpixel bias up to about 0.036 px per edge (0.061 px "
+                "for pair width) at default sigma=1.5 when samples fall between pixels; set "
+                "sigma=1.0 to separate narrow bars under 6 px";
             i.inputs = {{"image", "Image"}, {"poses", "std::vector<Pose2D>"}};
         } else {
             i.summary =
@@ -149,10 +170,12 @@ public:
                 "d=(cos(angle_deg), -sin(angle_deg)) and normal "
                 "n=(sin(angle_deg), cos(angle_deg)) (CCW-positive in image, same as "
                 "cv::getRotationMatrix2D); edge mode returns signed distance along d from caliper "
-                "center in px, pair mode returns distance between opposite-polarity edges in px; "
-                "subpixel bias up to about 0.036 px per edge (0.061 px for pair width) at default "
-                "sigma=1.5 when samples fall between pixels; set sigma=1.0 to separate narrow "
-                "bars under 6 px";
+                "center, pair mode returns distance between opposite-polarity edges (unit px, or "
+                "measurement-plane mm when calibration_path is set via oi::pixelToPlane: "
+                "edge=sign(px_dist)*||P(edge)-P(center)||, pair=||P(edge2)-P(edge1)||, filling "
+                "Pose2D x_mm/y_mm); subpixel bias up to about 0.036 px per edge (0.061 px for "
+                "pair width) at default sigma=1.5 when samples fall between pixels; set sigma=1.0 "
+                "to separate narrow bars under 6 px";
             i.inputs = {{"image", "Image"}};
         }
         i.outputs = {{"measurements", "std::vector<Measurement>"},
@@ -174,10 +197,18 @@ public:
             {"min_contrast", "Minimum edge gradient magnitude (gray levels / px)", 20.0, 1.0,
              65535.0},
             {"name", "Output measurement name", std::string("caliper"), 0.0, 0.0},
-            {"lower", "Lower tolerance limit (lower == 0 and upper == 0 disables verdict)", 0.0,
-             0.0, 0.0},
-            {"upper", "Upper tolerance limit (lower == 0 and upper == 0 disables verdict)", 0.0,
-             0.0, 0.0},
+            {"lower",
+             "Lower tolerance limit in output units (px, or mm when calibration_path is set; "
+             "lower == 0 and upper == 0 disables verdict)",
+             0.0, 0.0, 0.0},
+            {"upper",
+             "Upper tolerance limit in output units (px, or mm when calibration_path is set; "
+             "lower == 0 and upper == 0 disables verdict)",
+             0.0, 0.0, 0.0},
+            {"calibration_path",
+             "Optional calibration file; when set, outputs measurement and edge coordinates in mm "
+             "(relative paths are resolved against the flow file's directory)",
+             std::string(), 0.0, 0.0},
         };
         if (fixtured_) {
             i.params.push_back({"pose_index", "Index of pose in poses input to use as fixture",
@@ -189,6 +220,7 @@ public:
     oi::Status init(const oi::Params& params) override {
         try {
             initialized_ = false;
+            has_calibration_ = false;
 
             oi::Status st = readDoubleParam(params, "center_x", 0.0, &center_x_);
             if (!st.ok()) return st;
@@ -219,6 +251,10 @@ public:
             st = readStringParam(params, "select", "first", &select_str);
             if (!st.ok()) return st;
             st = readStringParam(params, "name", "caliper", &name_);
+            if (!st.ok()) return st;
+
+            std::string calibration_path;
+            st = readStringParam(params, "calibration_path", "", &calibration_path);
             if (!st.ok()) return st;
 
             if (fixtured_) {
@@ -290,6 +326,16 @@ public:
                         "parameter 'select' must be 'first', 'last', or 'strongest'"};
             }
 
+            if (!calibration_path.empty()) {
+                oi::CameraCalibration calib;
+                st = oi::loadCalibrationFile(calibration_path, &calib);
+                if (!st.ok()) {
+                    return {st.code(), "parameter 'calibration_path': " + st.message()};
+                }
+                calib_ = std::move(calib);
+                has_calibration_ = true;
+            }
+
             // 预计算一维高斯平滑核（±3σ），避免每次 run() 重复计算与分配内存。
             buildGaussianKernel();
 
@@ -334,6 +380,23 @@ public:
             if (img->channels != 1 ||
                 (img->depth != oi::PixelDepth::kU8 && img->depth != oi::PixelDepth::kU16)) {
                 return {oi::StatusCode::kInvalidArgument, "expects single-channel U8 or U16 image"};
+            }
+            // 给定标定文件时，照 calib.to_world 的规则核对图像尺寸与相机 ID，防止拿错标定。
+            if (has_calibration_) {
+                if (img->width != calib_.image_width || img->height != calib_.image_height) {
+                    return {oi::StatusCode::kInvalidArgument,
+                            "image size " + std::to_string(img->width) + "x" +
+                                std::to_string(img->height) + " does not match the calibration (" +
+                                std::to_string(calib_.image_width) + "x" +
+                                std::to_string(calib_.image_height) + ")"};
+                }
+                if (!img->camera_id.empty() && !calib_.camera_id.empty() &&
+                    img->camera_id != calib_.camera_id) {
+                    return {oi::StatusCode::kInvalidArgument,
+                            "image camera_id \"" + img->camera_id +
+                                "\" does not match the calibration's camera_id \"" +
+                                calib_.camera_id + "\""};
+                }
             }
 
             double cx = center_x_;
@@ -418,10 +481,26 @@ public:
                     emitNotFound(ctx, output_keys);
                     return oi::Status::Ok();
                 }
-                const oi::Measurement meas =
-                    makeValidMeasurement(name_, chosen->pos, lower_, upper_);
+                oi::Pose2D edge_pose = makeEdgePose(*chosen, cx, cy, dx, dy, theta_deg, full_scale);
+                oi::Measurement meas;
+                if (!has_calibration_) {
+                    meas = makeValidMeasurement(name_, chosen->pos, lower_, upper_, "px");
+                } else {
+                    const bool edge_ok = fillPhysicalCoord(calib_, &edge_pose);
+                    oi::Point2D center_mm;
+                    const bool center_ok = oi::pixelToPlane(calib_, {cx, cy}, &center_mm);
+                    if (edge_ok && center_ok) {
+                        const double dist_mm =
+                            std::hypot(edge_pose.x_mm - center_mm.x, edge_pose.y_mm - center_mm.y);
+                        const double signed_mm =
+                            chosen->pos < 0.0 ? -dist_mm : (chosen->pos > 0.0 ? dist_mm : 0.0);
+                        meas = makeValidMeasurement(name_, signed_mm, lower_, upper_, "mm");
+                    } else {
+                        meas = makeNotFoundMeasurement(name_, lower_, upper_, "mm");
+                    }
+                }
                 std::vector<oi::Pose2D> edges;
-                edges.push_back(makeEdgePose(*chosen, cx, cy, dx, dy, theta_deg, full_scale));
+                edges.push_back(edge_pose);
                 ctx.set(output_keys[0], std::vector<oi::Measurement>{meas});
                 ctx.set(output_keys[1], std::move(edges));
                 return oi::Status::Ok();
@@ -433,14 +512,29 @@ public:
                 emitNotFound(ctx, output_keys);
                 return oi::Status::Ok();
             }
-            const double distance_px = chosen_pair->second.pos - chosen_pair->first.pos;
-            const oi::Measurement meas = makeValidMeasurement(name_, distance_px, lower_, upper_);
+            oi::Pose2D edge1 =
+                makeEdgePose(chosen_pair->first, cx, cy, dx, dy, theta_deg, full_scale);
+            oi::Pose2D edge2 =
+                makeEdgePose(chosen_pair->second, cx, cy, dx, dy, theta_deg, full_scale);
+            oi::Measurement meas;
+            if (!has_calibration_) {
+                const double distance_px = chosen_pair->second.pos - chosen_pair->first.pos;
+                meas = makeValidMeasurement(name_, distance_px, lower_, upper_, "px");
+            } else {
+                const bool ok1 = fillPhysicalCoord(calib_, &edge1);
+                const bool ok2 = fillPhysicalCoord(calib_, &edge2);
+                if (ok1 && ok2) {
+                    const double dist_mm =
+                        std::hypot(edge2.x_mm - edge1.x_mm, edge2.y_mm - edge1.y_mm);
+                    meas = makeValidMeasurement(name_, dist_mm, lower_, upper_, "mm");
+                } else {
+                    meas = makeNotFoundMeasurement(name_, lower_, upper_, "mm");
+                }
+            }
             std::vector<oi::Pose2D> edges;
             edges.reserve(2);
-            edges.push_back(
-                makeEdgePose(chosen_pair->first, cx, cy, dx, dy, theta_deg, full_scale));
-            edges.push_back(
-                makeEdgePose(chosen_pair->second, cx, cy, dx, dy, theta_deg, full_scale));
+            edges.push_back(edge1);
+            edges.push_back(edge2);
             ctx.set(output_keys[0], std::vector<oi::Measurement>{meas});
             ctx.set(output_keys[1], std::move(edges));
             return oi::Status::Ok();
@@ -656,13 +750,16 @@ private:
     }
 
     void emitNotFound(oi::Context& ctx, const std::vector<std::string>& output_keys) const {
+        const char* unit = has_calibration_ ? "mm" : "px";
         ctx.set(output_keys[0],
-                std::vector<oi::Measurement>{makeNotFoundMeasurement(name_, lower_, upper_)});
+                std::vector<oi::Measurement>{makeNotFoundMeasurement(name_, lower_, upper_, unit)});
         ctx.set(output_keys[1], std::vector<oi::Pose2D>{});
     }
 
     bool fixtured_ = false;
     bool initialized_ = false;
+    bool has_calibration_ = false;
+    oi::CameraCalibration calib_;
 
     double center_x_ = 0.0;
     double center_y_ = 0.0;

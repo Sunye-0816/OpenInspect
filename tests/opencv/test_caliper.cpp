@@ -8,18 +8,24 @@
 // 传入 --sigma-table 时输出 sigma = 1.0/1.5/2.0 的最坏误差表与窄条最小可分间距表。
 
 #include <algorithm>
+#include <array>
 #include <chrono>
 #include <cmath>
 #include <cstdint>
+#include <filesystem>
+#include <fstream>
 #include <iomanip>
 #include <iostream>
+#include <limits>
 #include <memory>
 #include <opencv2/core.hpp>
 #include <optional>
 #include <random>
 #include <string>
+#include <system_error>
 #include <vector>
 
+#include "oi/calibration.h"
 #include "oi/cv_bridge.h"
 #include "oi/flow.h"
 #include "oi/plugin_loader.h"
@@ -1335,24 +1341,30 @@ void testNoiseRmseAcrossPhases(oi::Registry& reg) {
     runNoiseRmseAcrossPhases(reg, std::nullopt, kDefaultSigma15BaselineRmse);
 }
 
-// 测试 12（任务 008 收尾）：验证默认 sigma = 1.5（元数据与 0.2.0 版本）以及 6
-// 像素窄条在任意相位下可稳定分开。
+// 测试 12（任务 008 收尾 / 任务 010）：验证版本（0.3.0）、默认 sigma = 1.5、calibration_path
+// 参数声明， 以及默认 sigma 下 6 像素窄条在任意相位下可稳定分开。
 void testDefaultSigmaMetadataAndNarrowBar6Px(oi::Registry& reg) {
     for (const char* op_name : {"measure.caliper", "measure.caliper_fixtured"}) {
         auto op = reg.create(op_name);
         CHECK(op != nullptr);
         if (!op) return;
         const oi::OperatorInfo info = op->info();
-        CHECK(info.version == "0.2.0");
+        CHECK(info.version == "0.3.0");
         bool checked_sigma = false;
+        bool checked_calib = false;
         for (const auto& p : info.params) {
             if (p.name == "sigma") {
                 const auto* def = std::get_if<double>(&p.default_value);
                 CHECK(def != nullptr && std::abs(*def - 1.5) < 1e-12);
                 checked_sigma = true;
+            } else if (p.name == "calibration_path") {
+                const auto* def = std::get_if<std::string>(&p.default_value);
+                CHECK(def != nullptr && def->empty());
+                checked_calib = true;
             }
         }
         CHECK(checked_sigma);
+        CHECK(checked_calib);
     }
 
     auto op = reg.create("measure.caliper");
@@ -1482,6 +1494,552 @@ void testObliqueExactPhaseSweep(oi::Registry& reg) {
         // px
         CHECK(worst_err < 0.05);
     }
+}
+
+// 绕 x、y、z 轴依次旋转（角度），返回按行存放的 R = Rz·Ry·Rx（与 test_calib_to_world.cpp 一致）。
+std::array<double, 9> rotationXYZ(double ax_deg, double ay_deg, double az_deg) {
+    const double ax = ax_deg * kPi / 180.0;
+    const double ay = ay_deg * kPi / 180.0;
+    const double az = az_deg * kPi / 180.0;
+    const double cx = std::cos(ax), sx = std::sin(ax);
+    const double cy = std::cos(ay), sy = std::sin(ay);
+    const double cz = std::cos(az), sz = std::sin(az);
+    return {cz * cy,
+            cz * sy * sx - sz * cx,
+            cz * sy * cx + sz * sx,
+            sz * cy,
+            sz * sy * sx + cz * cx,
+            sz * sy * cx - cz * sx,
+            -sy,
+            cy * sx,
+            cy * cx};
+}
+
+// 写出标定文件到指定目录（支持中文路径）并返回 UTF-8 路径字符串。
+std::string writeCalibrationFile(const std::filesystem::path& dir, const std::string& name,
+                                 const oi::CameraCalibration& calib) {
+    const std::filesystem::path path = dir / std::filesystem::u8path(name);
+    std::ofstream(path, std::ios::binary) << oi::calibrationToJson(calib);
+    return path.u8string();
+}
+
+// 运行一次 measure.caliper 或 measure.caliper_fixtured（支持设置 camera_id 与夹具 poses）。
+oi::Status runCaliperExt(oi::Registry& reg, const char* op_name, const oi::Params& params,
+                         const cv::Mat& mat, const std::string& camera_id,
+                         const std::optional<std::vector<oi::Pose2D>>& poses,
+                         oi::Measurement* out_meas, std::vector<oi::Pose2D>* out_edges) {
+    auto op = reg.create(op_name);
+    if (!op) return {oi::StatusCode::kNotFound, std::string(op_name) + " not registered"};
+    oi::Status st = op->init(params);
+    if (!st.ok()) return st;
+
+    oi::Image img;
+    st = oi::fromMat(mat, &img);
+    if (!st.ok()) return st;
+    img.camera_id = camera_id;
+
+    oi::Context ctx;
+    ctx.set("cam.image", img);
+    if (poses) {
+        ctx.set("loc.poses", *poses);
+        st = op->run(ctx, {"cam.image", "loc.poses"}, {"cal.measurements", "cal.edges"});
+    } else {
+        st = op->run(ctx, {"cam.image"}, {"cal.measurements", "cal.edges"});
+    }
+    if (!st.ok()) return st;
+
+    const auto* ms = ctx.get<std::vector<oi::Measurement>>("cal.measurements");
+    const auto* es = ctx.get<std::vector<oi::Pose2D>>("cal.edges");
+    if (!ms || ms->size() != 1 || !es) {
+        return {oi::StatusCode::kInternal, "unexpected output slot contents"};
+    }
+    *out_meas = ms->front();
+    *out_edges = *es;
+    return oi::Status::Ok();
+}
+
+// 测试 13（任务 010）：给定 calibration_path
+// 时直接输出毫米（正对相机、倾斜带畸变、错误核对、视线无交点与中文目录流程）。
+void testCalibrationMillimetres(oi::Registry& reg) {
+    namespace fs = std::filesystem;
+    const fs::path dir = fs::temp_directory_path() / fs::u8path("oi_卡尺毫米测试");
+    std::error_code ec;
+    fs::remove_all(dir, ec);
+    fs::create_directories(dir);
+
+    // 1) 正对测量平面：0.5 mm/像素、无畸变、带 camera_id
+    oi::CameraCalibration straight;
+    straight.camera_id = "cam_caliper";
+    straight.image_width = 320;
+    straight.image_height = 240;
+    straight.fx = 1000.0;
+    straight.fy = 1000.0;
+    straight.cx = 160.0;
+    straight.cy = 120.0;
+    straight.rotation = {1, 0, 0, 0, 1, 0, 0, 0, 1};
+    straight.translation = {0.0, 0.0, 500.0};
+    const std::string straight_path = writeCalibrationFile(dir, "正对相机.calib.json", straight);
+
+    const cv::Mat bar = render1DProfileSupersampled(320, 240, 0.0, 0.0, 0.0, CV_8U, [](double s) {
+        return (s >= 120.25 && s <= 160.75) ? 220.0 : 30.0;
+    });
+
+    auto verifyStraightCase = [&](const char* op_name, const oi::Params& base_params,
+                                  const std::optional<std::vector<oi::Pose2D>>& poses) {
+        oi::Measurement px_m;
+        std::vector<oi::Pose2D> px_edges;
+        CHECK(runCaliperExt(reg, op_name, base_params, bar, "cam_caliper", poses, &px_m, &px_edges)
+                  .ok());
+        CHECK(px_m.unit == "px");
+        CHECK(!px_edges.empty());
+
+        oi::Params mm_params = base_params;
+        mm_params["calibration_path"] = straight_path;
+        oi::Measurement mm_m;
+        std::vector<oi::Pose2D> mm_edges;
+        CHECK(runCaliperExt(reg, op_name, mm_params, bar, "cam_caliper", poses, &mm_m, &mm_edges)
+                  .ok());
+        CHECK(mm_m.unit == "mm");
+        CHECK(std::abs(mm_m.value - px_m.value * 0.5) < 1e-9);
+        CHECK(mm_edges.size() == px_edges.size());
+        for (std::size_t k = 0; k < mm_edges.size() && k < px_edges.size(); ++k) {
+            CHECK(mm_edges[k].has_physical);
+            CHECK(mm_edges[k].x_px == px_edges[k].x_px);
+            CHECK(mm_edges[k].y_px == px_edges[k].y_px);
+            CHECK(mm_edges[k].angle_deg == px_edges[k].angle_deg);
+            CHECK(std::abs(mm_edges[k].x_mm - (px_edges[k].x_px - 160.0) * 0.5) < 1e-9);
+            CHECK(std::abs(mm_edges[k].y_mm - (px_edges[k].y_px - 120.0) * 0.5) < 1e-9);
+        }
+    };
+
+    // measure.caliper：edge（正距离与负距离）与 pair
+    verifyStraightCase("measure.caliper",
+                       {{"center_x", 118.0},
+                        {"center_y", 120.0},
+                        {"length", 61.0},
+                        {"width", 20.0},
+                        {"polarity", std::string("dark_to_light")},
+                        {"mode", std::string("edge")}},
+                       std::nullopt);
+    verifyStraightCase("measure.caliper",
+                       {{"center_x", 123.0},
+                        {"center_y", 120.0},
+                        {"length", 61.0},
+                        {"width", 20.0},
+                        {"polarity", std::string("dark_to_light")},
+                        {"mode", std::string("edge")}},
+                       std::nullopt);
+    verifyStraightCase("measure.caliper",
+                       {{"center_x", 140.5},
+                        {"center_y", 120.0},
+                        {"length", 120.0},
+                        {"width", 20.0},
+                        {"polarity", std::string("dark_to_light")},
+                        {"mode", std::string("pair")}},
+                       std::nullopt);
+
+    // measure.caliper_fixtured：edge 与 pair
+    oi::Pose2D fixture_pose;
+    fixture_pose.x_px = 140.5;
+    fixture_pose.y_px = 120.0;
+    fixture_pose.angle_deg = 0.0;
+    fixture_pose.scale = 1.0;
+    fixture_pose.score = 1.0;
+    const std::vector<oi::Pose2D> fixture_poses = {fixture_pose};
+    verifyStraightCase("measure.caliper_fixtured",
+                       {{"center_x", -18.0},
+                        {"center_y", 0.0},
+                        {"length", 61.0},
+                        {"width", 20.0},
+                        {"polarity", std::string("dark_to_light")},
+                        {"mode", std::string("edge")},
+                        {"pose_index", std::int64_t{0}}},
+                       fixture_poses);
+    verifyStraightCase("measure.caliper_fixtured",
+                       {{"center_x", 0.0},
+                        {"center_y", 0.0},
+                        {"length", 120.0},
+                        {"width", 20.0},
+                        {"polarity", std::string("dark_to_light")},
+                        {"mode", std::string("pair")},
+                        {"pose_index", std::int64_t{0}}},
+                       fixture_poses);
+
+    // 公差按毫米判定 PASS 与 FAIL（亮条宽 40.5 px = 20.25 mm）
+    {
+        oi::Measurement m_pass;
+        std::vector<oi::Pose2D> es;
+        CHECK(runCaliperExt(reg, "measure.caliper",
+                            {{"center_x", 140.5},
+                             {"center_y", 120.0},
+                             {"length", 120.0},
+                             {"width", 20.0},
+                             {"polarity", std::string("dark_to_light")},
+                             {"mode", std::string("pair")},
+                             {"lower", 20.0},
+                             {"upper", 20.5},
+                             {"calibration_path", straight_path}},
+                            bar, "cam_caliper", std::nullopt, &m_pass, &es)
+                  .ok());
+        CHECK(m_pass.unit == "mm");
+        CHECK(m_pass.verdict == oi::Verdict::kPass);
+
+        oi::Measurement m_fail;
+        CHECK(runCaliperExt(reg, "measure.caliper",
+                            {{"center_x", 140.5},
+                             {"center_y", 120.0},
+                             {"length", 120.0},
+                             {"width", 20.0},
+                             {"polarity", std::string("dark_to_light")},
+                             {"mode", std::string("pair")},
+                             {"lower", 20.5},
+                             {"upper", 21.0},
+                             {"calibration_path", straight_path}},
+                            bar, "cam_caliper", std::nullopt, &m_fail, &es)
+                  .ok());
+        CHECK(m_fail.unit == "mm");
+        CHECK(m_fail.verdict == oi::Verdict::kFail);
+    }
+
+    // 2) 倾斜且带畸变的标定：与 pixelToPlane 逐点手算结果一致（误差 < 1e-9 mm）
+    oi::CameraCalibration tilted;
+    tilted.image_width = 320;
+    tilted.image_height = 240;
+    tilted.fx = 600.0;
+    tilted.fy = 598.0;
+    tilted.cx = 162.0;
+    tilted.cy = 118.0;
+    tilted.distortion = {-0.08, 0.1, 0.0004, -0.0003, -0.02};
+    tilted.rotation = rotationXYZ(20.0, -10.0, 30.0);
+    tilted.translation = {-10.0, 8.0, 350.0};
+    const std::string tilted_path = writeCalibrationFile(dir, "倾斜畸变.calib.json", tilted);
+
+    const cv::Mat tilted_bar = render1DProfileSupersampled(
+        320, 240, 160.0, 120.0, 25.0, CV_8U,
+        [](double s) { return (s >= -18.2 && s <= 21.3) ? 225.0 : 30.0; });
+
+    auto verifyTiltedEdge = [&](double cx, double cy) {
+        const oi::Params base = {
+            {"center_x", cx},
+            {"center_y", cy},
+            {"angle_deg", 25.0},
+            {"length", 120.0},
+            {"width", 20.0},
+            {"polarity", std::string("dark_to_light")},
+            {"mode", std::string("edge")},
+        };
+        oi::Measurement px_m;
+        std::vector<oi::Pose2D> px_edges;
+        CHECK(runCaliperExt(reg, "measure.caliper", base, tilted_bar, "", std::nullopt, &px_m,
+                            &px_edges)
+                  .ok());
+        CHECK(px_edges.size() == 1);
+
+        oi::Point2D center_mm;
+        oi::Point2D edge_mm;
+        CHECK(oi::pixelToPlane(tilted, {cx, cy}, &center_mm));
+        CHECK(oi::pixelToPlane(tilted, {px_edges[0].x_px, px_edges[0].y_px}, &edge_mm));
+        const double dist_mm = std::hypot(edge_mm.x - center_mm.x, edge_mm.y - center_mm.y);
+        const double expected_mm = px_m.value < 0.0 ? -dist_mm : dist_mm;
+
+        oi::Params mm_params = base;
+        mm_params["calibration_path"] = tilted_path;
+        oi::Measurement mm_m;
+        std::vector<oi::Pose2D> mm_edges;
+        CHECK(runCaliperExt(reg, "measure.caliper", mm_params, tilted_bar, "any_cam", std::nullopt,
+                            &mm_m, &mm_edges)
+                  .ok());
+        CHECK(mm_m.unit == "mm");
+        CHECK(std::abs(mm_m.value - expected_mm) < 1e-9);
+        CHECK(mm_edges.size() == 1 && mm_edges[0].has_physical);
+        if (mm_edges.size() == 1) {
+            CHECK(std::abs(mm_edges[0].x_mm - edge_mm.x) < 1e-9);
+            CHECK(std::abs(mm_edges[0].y_mm - edge_mm.y) < 1e-9);
+        }
+    };
+    verifyTiltedEdge(160.0, 120.0);  // 负距离（左边缘在中心之前）
+    verifyTiltedEdge(130.0, 134.0);  // 正距离（左边缘在中心之后）
+
+    // 倾斜带畸变 pair 模式（同时覆盖 measure.caliper 与 measure.caliper_fixtured）
+    {
+        const oi::Params base = {
+            {"center_x", 160.0},
+            {"center_y", 120.0},
+            {"angle_deg", 25.0},
+            {"length", 120.0},
+            {"width", 20.0},
+            {"polarity", std::string("dark_to_light")},
+            {"mode", std::string("pair")},
+        };
+        oi::Measurement px_m;
+        std::vector<oi::Pose2D> px_edges;
+        CHECK(runCaliperExt(reg, "measure.caliper", base, tilted_bar, "", std::nullopt, &px_m,
+                            &px_edges)
+                  .ok());
+        CHECK(px_edges.size() == 2);
+
+        oi::Point2D p1_mm;
+        oi::Point2D p2_mm;
+        CHECK(oi::pixelToPlane(tilted, {px_edges[0].x_px, px_edges[0].y_px}, &p1_mm));
+        CHECK(oi::pixelToPlane(tilted, {px_edges[1].x_px, px_edges[1].y_px}, &p2_mm));
+        const double expected_mm = std::hypot(p2_mm.x - p1_mm.x, p2_mm.y - p1_mm.y);
+
+        oi::Params mm_params = base;
+        mm_params["calibration_path"] = tilted_path;
+        oi::Measurement mm_m;
+        std::vector<oi::Pose2D> mm_edges;
+        CHECK(runCaliperExt(reg, "measure.caliper", mm_params, tilted_bar, "", std::nullopt, &mm_m,
+                            &mm_edges)
+                  .ok());
+        CHECK(mm_m.unit == "mm");
+        CHECK(std::abs(mm_m.value - expected_mm) < 1e-9);
+        CHECK(mm_edges.size() == 2);
+        if (mm_edges.size() == 2) {
+            CHECK(mm_edges[0].has_physical && mm_edges[1].has_physical);
+            CHECK(std::abs(mm_edges[0].x_mm - p1_mm.x) < 1e-9);
+            CHECK(std::abs(mm_edges[0].y_mm - p1_mm.y) < 1e-9);
+            CHECK(std::abs(mm_edges[1].x_mm - p2_mm.x) < 1e-9);
+            CHECK(std::abs(mm_edges[1].y_mm - p2_mm.y) < 1e-9);
+        }
+
+        // 夹具版本（等效于上面同一把卡尺）
+        oi::Pose2D p;
+        p.x_px = 160.0;
+        p.y_px = 120.0;
+        p.angle_deg = 25.0;
+        p.scale = 1.0;
+        p.score = 1.0;
+        oi::Measurement fix_m;
+        std::vector<oi::Pose2D> fix_edges;
+        CHECK(runCaliperExt(reg, "measure.caliper_fixtured",
+                            {{"center_x", 0.0},
+                             {"center_y", 0.0},
+                             {"angle_deg", 0.0},
+                             {"length", 120.0},
+                             {"width", 20.0},
+                             {"polarity", std::string("dark_to_light")},
+                             {"mode", std::string("pair")},
+                             {"pose_index", std::int64_t{0}},
+                             {"calibration_path", tilted_path}},
+                            tilted_bar, "", std::vector<oi::Pose2D>{p}, &fix_m, &fix_edges)
+                  .ok());
+        CHECK(fix_m.unit == "mm");
+        CHECK(std::abs(fix_m.value - expected_mm) < 1e-9);
+    }
+
+    // 3) 尺寸核对、camera_id 核对、标定文件错误
+    {
+        oi::Measurement m;
+        std::vector<oi::Pose2D> es;
+        const oi::Params valid_p = {
+            {"center_x", 140.5},
+            {"center_y", 120.0},
+            {"length", 120.0},
+            {"width", 20.0},
+            {"calibration_path", straight_path},
+        };
+        // 图像尺寸不符 -> kInvalidArgument
+        const cv::Mat wrong_size(240, 300, CV_8UC1, cv::Scalar(100));
+        const oi::Status st_size = runCaliperExt(reg, "measure.caliper", valid_p, wrong_size,
+                                                 "cam_caliper", std::nullopt, &m, &es);
+        CHECK(st_size.code() == oi::StatusCode::kInvalidArgument);
+        CHECK(st_size.message().find("300x240") != std::string::npos);
+        CHECK(st_size.message().find("320x240") != std::string::npos);
+
+        // camera_id 不符 -> kInvalidArgument
+        const oi::Status st_cam =
+            runCaliperExt(reg, "measure.caliper", valid_p, bar, "cam_other", std::nullopt, &m, &es);
+        CHECK(st_cam.code() == oi::StatusCode::kInvalidArgument);
+        CHECK(st_cam.message().find("cam_other") != std::string::npos);
+        CHECK(st_cam.message().find("cam_caliper") != std::string::npos);
+
+        // 图像 camera_id 为空时不报错
+        CHECK(runCaliperExt(reg, "measure.caliper", valid_p, bar, "", std::nullopt, &m, &es).ok());
+
+        // 标定文件不存在 / 格式错 / 参数类型错 -> init() 失败且消息带参数名
+        auto op = reg.create("measure.caliper");
+        CHECK(op != nullptr);
+        if (op) {
+            const std::string missing = (dir / fs::u8path("不存在.calib.json")).u8string();
+            const oi::Status st_missing = op->init({{"calibration_path", missing}});
+            CHECK(!st_missing.ok());
+            CHECK(st_missing.message().find("calibration_path") != std::string::npos);
+
+            const fs::path broken = dir / fs::u8path("坏的.calib.json");
+            std::ofstream(broken, std::ios::binary) << R"({"format": "openinspect.calibration"})";
+            const oi::Status st_broken = op->init({{"calibration_path", broken.u8string()}});
+            CHECK(st_broken.code() == oi::StatusCode::kInvalidArgument);
+            CHECK(st_broken.message().find("calibration_path") != std::string::npos);
+
+            const oi::Status st_type = op->init({{"calibration_path", std::int64_t{42}}});
+            CHECK(st_type.code() == oi::StatusCode::kInvalidArgument);
+            CHECK(st_type.message().find("calibration_path") != std::string::npos);
+        }
+
+        // 带标定时找不到边：返回 OK，unit 仍为 mm，值为 NaN、判定 FAIL、edges 为空
+        const cv::Mat flat(240, 320, CV_8UC1, cv::Scalar(128));
+        CHECK(runCaliperExt(reg, "measure.caliper", valid_p, flat, "cam_caliper", std::nullopt, &m,
+                            &es)
+                  .ok());
+        CHECK(m.unit == "mm");
+        CHECK(std::isnan(m.value));
+        CHECK(m.verdict == oi::Verdict::kFail);
+        CHECK(es.empty());
+    }
+
+    // 4) 视线碰不到测量平面（倾斜 70° 的平面，1280x960 下 y >= 844 无交点）
+    {
+        oi::CameraCalibration steep;
+        steep.image_width = 1280;
+        steep.image_height = 960;
+        steep.fx = 1000.0;
+        steep.fy = 1000.0;
+        steep.cx = 640.0;
+        steep.cy = 480.0;
+        steep.rotation = rotationXYZ(70.0, 0.0, 0.0);
+        steep.translation = {0.0, 0.0, 300.0};
+        const std::string steep_path = writeCalibrationFile(dir, "陡坡70度.calib.json", steep);
+
+        // 水平亮条 y ∈ [750.25, 900.75]：y = 750.25 有交点，y = 900.75 视线碰不到平面
+        cv::Mat steep_bar(960, 1280, CV_8UC1, cv::Scalar(30));
+        for (int y = 0; y < 960; ++y) {
+            const double lo = std::max(static_cast<double>(y) - 0.5, 750.25);
+            const double hi = std::min(static_cast<double>(y) + 0.5, 900.75);
+            const double frac = std::max(0.0, hi - lo);
+            const auto val = static_cast<std::uint8_t>(std::llround(30.0 + 190.0 * frac));
+            auto* row = steep_bar.ptr<std::uint8_t>(y);
+            std::fill(row, row + 1280, val);
+        }
+
+        // pair 模式（90° 向上搜索）：edges[0] 在 y≈900.75（无交点），edges[1] 在 y≈750.25（有交点）
+        oi::Measurement m_pair;
+        std::vector<oi::Pose2D> es_pair;
+        CHECK(runCaliperExt(reg, "measure.caliper",
+                            {{"center_x", 640.0},
+                             {"center_y", 825.0},
+                             {"angle_deg", 90.0},
+                             {"length", 221.0},
+                             {"width", 11.0},
+                             {"polarity", std::string("dark_to_light")},
+                             {"mode", std::string("pair")},
+                             {"calibration_path", steep_path}},
+                            steep_bar, "", std::nullopt, &m_pair, &es_pair)
+                  .ok());
+        CHECK(m_pair.unit == "mm");
+        CHECK(std::isnan(m_pair.value));
+        CHECK(m_pair.verdict == oi::Verdict::kFail);
+        CHECK(es_pair.size() == 2);
+        if (es_pair.size() == 2) {
+            CHECK(!es_pair[0].has_physical);
+            CHECK(std::isnan(es_pair[0].x_mm) && std::isnan(es_pair[0].y_mm));
+            CHECK(es_pair[1].has_physical);
+            CHECK(std::isfinite(es_pair[1].x_mm) && std::isfinite(es_pair[1].y_mm));
+        }
+
+        // edge 模式：边缘在 y≈900.75（无交点）
+        oi::Measurement m_edge;
+        std::vector<oi::Pose2D> es_edge;
+        CHECK(runCaliperExt(reg, "measure.caliper",
+                            {{"center_x", 640.0},
+                             {"center_y", 895.0},
+                             {"angle_deg", 90.0},
+                             {"length", 41.0},
+                             {"width", 11.0},
+                             {"polarity", std::string("dark_to_light")},
+                             {"mode", std::string("edge")},
+                             {"calibration_path", steep_path}},
+                            steep_bar, "", std::nullopt, &m_edge, &es_edge)
+                  .ok());
+        CHECK(m_edge.unit == "mm");
+        CHECK(std::isnan(m_edge.value));
+        CHECK(m_edge.verdict == oi::Verdict::kFail);
+        CHECK(es_edge.size() == 1);
+        if (es_edge.size() == 1) {
+            CHECK(!es_edge[0].has_physical);
+            CHECK(std::isnan(es_edge[0].x_mm) && std::isnan(es_edge[0].y_mm));
+        }
+
+        // edge 模式：边缘有交点（y≈750.25），但卡尺中心在 y=850 无交点 -> 测量值
+        // NaN/FAIL，边缘点仍有毫米坐标（采样范围 [743, 957] 完全在 960 高度内）
+        oi::Measurement m_ctr;
+        std::vector<oi::Pose2D> es_ctr;
+        CHECK(runCaliperExt(reg, "measure.caliper",
+                            {{"center_x", 640.0},
+                             {"center_y", 850.0},
+                             {"angle_deg", 90.0},
+                             {"length", 215.0},
+                             {"width", 11.0},
+                             {"polarity", std::string("light_to_dark")},
+                             {"mode", std::string("edge")},
+                             {"calibration_path", steep_path}},
+                            steep_bar, "", std::nullopt, &m_ctr, &es_ctr)
+                  .ok());
+        CHECK(m_ctr.unit == "mm");
+        CHECK(std::isnan(m_ctr.value));
+        CHECK(m_ctr.verdict == oi::Verdict::kFail);
+        CHECK(es_ctr.size() == 1);
+        if (es_ctr.size() == 1) {
+            CHECK(es_ctr[0].has_physical);
+            CHECK(std::isfinite(es_ctr[0].x_mm) && std::isfinite(es_ctr[0].y_mm));
+        }
+    }
+
+    // 5) 流程文件用相对路径引用中文目录中的标定文件
+    {
+        const fs::path flow_path = dir / fs::u8path("直接毫米.json");
+        std::ofstream(flow_path, std::ios::binary) << R"({
+  "format": "openinspect.flow",
+  "version": 1,
+  "name": "卡尺直接毫米流程",
+  "inputs": [{"name": "image", "type": "Image"}],
+  "nodes": [
+    {
+      "id": "cal",
+      "op": "measure.caliper",
+      "params": {
+        "center_x": 140.5,
+        "center_y": 120.0,
+        "length": 120.0,
+        "width": 20.0,
+        "polarity": "dark_to_light",
+        "mode": "pair",
+        "lower": 20.0,
+        "upper": 20.5,
+        "calibration_path": "正对相机.calib.json",
+        "name": "bar_mm"
+      },
+      "inputs": {"image": "input.image"}
+    }
+  ],
+  "outputs": ["cal.measurements", "cal.edges"]
+})";
+        std::unique_ptr<oi::Flow> flow;
+        const oi::Status load_st = oi::Flow::fromFile(flow_path.u8string(), reg, &flow);
+        CHECK(load_st.ok());
+        if (load_st.ok() && flow) {
+            oi::Image oi_img;
+            CHECK(oi::fromMat(bar, &oi_img).ok());
+            oi_img.camera_id = "cam_caliper";
+            oi::Context ctx;
+            ctx.set("input.image", oi_img);
+            oi::FlowRunReport report;
+            CHECK(flow->run(ctx, &report).ok());
+            const auto* ms = ctx.get<std::vector<oi::Measurement>>("cal.measurements");
+            const auto* es = ctx.get<std::vector<oi::Pose2D>>("cal.edges");
+            CHECK(ms != nullptr && ms->size() == 1);
+            CHECK(es != nullptr && es->size() == 2);
+            if (ms && !ms->empty()) {
+                CHECK(ms->front().unit == "mm");
+                CHECK(std::abs(ms->front().value - 20.25) < 0.05);
+                CHECK(ms->front().verdict == oi::Verdict::kPass);
+            }
+            if (es && es->size() == 2) {
+                CHECK((*es)[0].has_physical && (*es)[1].has_physical);
+            }
+        }
+    }
+
+    fs::remove_all(dir, ec);
 }
 
 // 手动开关（--sigma-table）：输出 sigma = 1.0、1.5、2.0 在有无镜头模糊（σ = 0.7）下的
@@ -1774,6 +2332,7 @@ int main(int argc, char** argv) {
     testNoiseRmseAcrossPhases(reg);
     testObliqueExactPhaseSweep(reg);
     testDefaultSigmaMetadataAndNarrowBar6Px(reg);
+    testCalibrationMillimetres(reg);
 
     for (int i = 1; i < argc; ++i) {
         const std::string arg = argv[i];
