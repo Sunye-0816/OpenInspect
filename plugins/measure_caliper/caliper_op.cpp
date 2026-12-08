@@ -138,7 +138,9 @@ public:
                 "(center_x, center_y), search angle to angle_deg + pose.angle_deg, and scales "
                 "length/width by scale; search direction d=(cos(theta), -sin(theta)) and normal "
                 "n=(sin(theta), cos(theta)) (CCW-positive in image, same as "
-                "cv::getRotationMatrix2D); outputs measurement in image px";
+                "cv::getRotationMatrix2D); outputs measurement in image px; "
+                "subpixel bias up to about 0.05 px per edge (0.10 px for pair width) at default "
+                "sigma=1.0 when samples fall between pixels";
             i.inputs = {{"image", "Image"}, {"poses", "std::vector<Pose2D>"}};
         } else {
             i.summary =
@@ -146,7 +148,9 @@ public:
                 "d=(cos(angle_deg), -sin(angle_deg)) and normal "
                 "n=(sin(angle_deg), cos(angle_deg)) (CCW-positive in image, same as "
                 "cv::getRotationMatrix2D); edge mode returns signed distance along d from caliper "
-                "center in px, pair mode returns distance between opposite-polarity edges in px";
+                "center in px, pair mode returns distance between opposite-polarity edges in px; "
+                "subpixel bias up to about 0.05 px per edge (0.10 px for pair width) at default "
+                "sigma=1.0 when samples fall between pixels";
             i.inputs = {{"image", "Image"}};
         }
         i.outputs = {{"measurements", "std::vector<Measurement>"},
