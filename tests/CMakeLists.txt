@@ -43,6 +43,17 @@ if(TARGET oi_plugin_calib_to_world)
   add_test(NAME oi_calib_to_world_tests COMMAND oi_calib_to_world_tests)
 endif()
 
+# io.modbus_tcp 插件：测试里用线程起一个模拟 PLC，不需要真的 PLC。流程测试还要用 example.threshold_count。
+if(TARGET oi_plugin_io_modbus_tcp AND TARGET oi_plugin_example_threshold)
+  add_executable(oi_io_modbus_tcp_tests plugins/test_io_modbus_tcp.cpp)
+  target_link_libraries(oi_io_modbus_tcp_tests PRIVATE oi::core Threads::Threads)
+  add_dependencies(oi_io_modbus_tcp_tests oi_plugin_io_modbus_tcp oi_plugin_example_threshold)
+  target_compile_definitions(oi_io_modbus_tcp_tests PRIVATE
+    OI_IO_MODBUS_TCP_PLUGIN_PATH="$<TARGET_FILE:oi_plugin_io_modbus_tcp>"
+    OI_EXAMPLE_THRESHOLD_PLUGIN_PATH="$<TARGET_FILE:oi_plugin_example_threshold>")
+  add_test(NAME oi_io_modbus_tcp_tests COMMAND oi_io_modbus_tcp_tests)
+endif()
+
 # 检查 oi_add_third_party_library：noisy/ 里故意有警告，打开警告即错误时也必须能编译。
 oi_add_third_party_library(oi_test_noisy_third_party
   SOURCES third_party_build/noisy/noisy.cpp
