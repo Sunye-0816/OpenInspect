@@ -63,6 +63,20 @@ if(TARGET oi::onnxruntime_headers)
   set_tests_properties(oi_onnxruntime_runtime_tests PROPERTIES TIMEOUT 120)
 endif()
 
+# infer.onnxruntime 推理后端插件测试：运行时拼装 ONNX protobuf 字节写入中文临时目录。
+if(TARGET oi_plugin_infer_onnxruntime)
+  add_executable(oi_infer_onnxruntime_tests plugins/test_infer_onnxruntime.cpp)
+  target_link_libraries(oi_infer_onnxruntime_tests PRIVATE oi::core)
+  add_dependencies(oi_infer_onnxruntime_tests oi_plugin_infer_onnxruntime)
+  target_compile_definitions(oi_infer_onnxruntime_tests PRIVATE
+    OI_INFER_ONNXRUNTIME_PLUGIN_PATH="$<TARGET_FILE:oi_plugin_infer_onnxruntime>")
+  if(MSVC)
+    target_compile_definitions(oi_infer_onnxruntime_tests PRIVATE _CRT_SECURE_NO_WARNINGS)
+  endif()
+  add_test(NAME oi_infer_onnxruntime_tests COMMAND oi_infer_onnxruntime_tests)
+  set_tests_properties(oi_infer_onnxruntime_tests PROPERTIES TIMEOUT 120)
+endif()
+
 # calib.to_world 插件：只依赖核心，不带 OpenCV 也编译。
 if(TARGET oi_plugin_calib_to_world)
   add_executable(oi_calib_to_world_tests plugins/test_calib_to_world.cpp)
@@ -253,6 +267,17 @@ if(TARGET oi_cli AND TARGET oi_plugin_example_threshold)
     oi_add_cli_test(oi_cli_run_find_line_width ${oi_cli_data}/find_line_width.json
       ${oi_cli_data}/bar160.pgm 0
       "-DEXPECT_STDOUT=top_edge\\.lines: 1 line.*bottom_edge\\.lines: 1 line.*width = 40\\.(5[89]|6[012])[0-9]* px .40.3, 40.9. PASS.*verdict: PASS")
+  endif()
+
+  if(TARGET oi_plugin_infer_onnxruntime)
+    add_test(NAME oi_cli_list_onnxruntime COMMAND ${CMAKE_COMMAND}
+      "-DOI_CLI=$<TARGET_FILE:oi_cli>"
+      "-DMODE=list"
+      "-DPLUGINS=$<TARGET_FILE_DIR:oi_plugin_infer_onnxruntime>"
+      "-DEXPECT_RC=0"
+      "-DEXPECT_STDOUT=infer\\.onnxruntime[ ]+0\\.1\\.0[ ]+priority=100[ ]+available"
+      -P ${CMAKE_CURRENT_SOURCE_DIR}/cli/check_cli.cmake)
+    set_tests_properties(oi_cli_list_onnxruntime PROPERTIES TIMEOUT 120)
   endif()
 
   # oi_cli bench：重复精度与耗时统计。

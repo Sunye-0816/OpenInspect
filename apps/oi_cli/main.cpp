@@ -4,7 +4,7 @@
 // oi_cli：OpenInspect 命令行工具。
 //
 //   oi_cli [插件目录]
-//       列出插件提供的算子。插件目录默认为当前工作目录下的 plugins。
+//       列出插件提供的算子和推理后端。插件目录默认为当前工作目录下的 plugins。
 //   oi_cli run <流程.json> <图片> [--plugins <插件目录>]
 //       用一张图片运行流程（流程必须有且只有一个 Image 类型的输入），
 //       打印流程的各个输出、每个节点的耗时和总判定。
@@ -45,7 +45,8 @@ constexpr int kExitFail = 2;
 void printUsage() {
     std::cerr
         << "usage:\n"
-           "  oi_cli [plugin_dir]                               list operators\n"
+           "  oi_cli [plugin_dir]                               list operators and inference "
+           "backends\n"
            "  oi_cli run <flow.json> <image> [--plugins <dir>]  run a flow on one image\n"
            "  oi_cli bench <flow.json> <image-or-dir>... [--plugins <dir>] [--repeat <N>]\n"
            "               [--warmup <M>] [--csv <file>]        benchmark repeatability & timing\n"
@@ -198,6 +199,19 @@ int listOperators(const std::string& dir) {
     for (const auto& info : registry.list()) {
         std::cout << info.name << "  " << info.version << "  [" << info.license << "]  "
                   << info.summary << "\n";
+    }
+    const auto backends = registry.listBackends();
+    if (!backends.empty()) {
+        std::cout << "\ninference backends:\n";
+        for (const auto& info : backends) {
+            std::unique_ptr<oi::IInferenceBackend> backend;
+            const bool avail = registry.createBackend(info.name, &backend).ok();
+            std::cout << "  " << info.name << "  " << info.version << "  priority=" << info.priority
+                      << "  " << (avail ? "available" : "unavailable") << "  [" << info.license
+                      << "]";
+            if (!info.summary.empty()) std::cout << "  " << info.summary;
+            std::cout << "\n";
+        }
     }
     return ok ? kExitOk : kExitError;
 }
