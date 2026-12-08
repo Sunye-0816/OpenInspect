@@ -31,8 +31,8 @@ bool isSupportedImageExtension(const std::string& ext) {
     }
     if (lower == ".pgm" || lower == ".ppm") return true;
 #if defined(OI_CLI_WITH_OPENCV)
-    return lower == ".png" || lower == ".jpg" || lower == ".jpeg" || lower == ".bmp" ||
-           lower == ".tif" || lower == ".tiff";
+    // vcpkg.json 里 opencv4 未开启 TIFF 特性，仅支持 PNG、JPEG、BMP 和内置的 PGM/PPM。
+    return lower == ".png" || lower == ".jpg" || lower == ".jpeg" || lower == ".bmp";
 #else
     return false;
 #endif
