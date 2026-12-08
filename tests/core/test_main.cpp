@@ -4,6 +4,10 @@
 // 零依赖的测试程序。退出码 = 失败的检查数。
 #include <cstring>
 #include <iostream>
+#include <memory>
+#include <stdexcept>
+#include <string>
+#include <vector>
 
 #include "oi/license_policy.h"
 #include "oi/plugin_api.h"
@@ -70,7 +74,7 @@ void testContext() {
     CHECK(ctx.find("missing") == nullptr);
 
     // 覆盖 Line2D 与 Circle2D 集合在 Context 中的存取及 ABI 版本号递增。
-    CHECK(OI_PLUGIN_ABI_VERSION == 2);
+    CHECK(OI_PLUGIN_ABI_VERSION == 3);
     oi::Line2D line;
     line.p1_px = {10.5, 20.25};
     line.p2_px = {110.5, 20.25};
@@ -118,6 +122,128 @@ void testRegistryLicenseGate() {
     CHECK(reg.list().size() == 1);
 }
 
+// ---------- 推理后端 ----------
+
+// 假的推理后端。模板参数选 kFakeBackends 里的一组元数据。
+struct FakeBackendSpec {
+    const char* name;
+    int priority;
+    bool available;
+    const char* license;
+};
+constexpr FakeBackendSpec kFakeBackends[] = {
+    {"infer.fast", 300, false, "Apache-2.0"},   // 0：优先级最高，但本机不可用
+    {"infer.mid", 200, true, "MIT"},            // 1
+    {"infer.slow", 100, true, "Apache-2.0"},    // 2
+    {"infer.also_mid", 200, true, "MIT"},       // 3：和 infer.mid 同优先级，名字靠前
+    {"infer.agpl", 50, true, "AGPL-3.0-only"},  // 4：许可证不允许
+    {"fake.bad_name", 10, true, "MIT"},         // 5：名字不以 "infer." 开头
+    {"infer.", 10, true, "MIT"},                // 6：只有前缀
+};
+
+class FakeBackend : public oi::IInferenceBackend {
+public:
+    explicit FakeBackend(const FakeBackendSpec& spec) : spec_(spec) {}
+    oi::BackendInfo info() const override {
+        oi::BackendInfo i;
+        i.name = spec_.name;
+        i.version = "0.0.1";
+        i.license = spec_.license;
+        i.priority = spec_.priority;
+        return i;
+    }
+    bool available() const override { return spec_.available; }
+    oi::Status load(const oi::ModelSpec&) override { return oi::Status::Ok(); }
+    std::vector<oi::TensorDesc> inputs() const override { return {}; }
+    std::vector<oi::TensorDesc> outputs() const override { return {}; }
+    oi::Status infer(const std::vector<oi::Tensor>&, std::vector<oi::Tensor>*) override {
+        return oi::Status::Ok();
+    }
+
+private:
+    FakeBackendSpec spec_;
+};
+
+template <int I>
+std::unique_ptr<oi::IInferenceBackend> makeFakeBackend() {
+    return std::make_unique<FakeBackend>(kFakeBackends[I]);
+}
+std::unique_ptr<oi::IInferenceBackend> makeNullBackend() { return nullptr; }
+std::unique_ptr<oi::IInferenceBackend> makeThrowingBackend() {
+    throw std::runtime_error("driver crashed");
+}
+
+bool contains(const std::string& s, const std::string& sub) {
+    return s.find(sub) != std::string::npos;
+}
+
+std::vector<std::string> backendNames(const oi::Registry& reg) {
+    std::vector<std::string> names;
+    for (const auto& info : reg.listBackends()) names.push_back(info.name);
+    return names;
+}
+
+void testBackendRegistry() {
+    using oi::StatusCode;
+    oi::Registry reg;
+    std::unique_ptr<oi::IInferenceBackend> backend;
+
+    // 还没有注册任何后端。
+    CHECK(reg.listBackends().empty());
+    oi::Status st = reg.createBackend("auto", &backend);
+    CHECK(st.code() == StatusCode::kUnavailable &&
+          contains(st.message(), "no inference backend is registered"));
+    CHECK(reg.createBackend("infer.mid", &backend).code() == StatusCode::kNotFound);
+    CHECK(reg.createBackend("auto", nullptr).code() == StatusCode::kInvalidArgument);
+
+    // 工厂有问题的后端注册不上。
+    CHECK(reg.addBackend(nullptr).code() == StatusCode::kInvalidArgument);
+    CHECK(reg.addBackend(&makeNullBackend).code() == StatusCode::kInvalidArgument);
+    st = reg.addBackend(&makeThrowingBackend);
+    CHECK(st.code() == StatusCode::kInternal && contains(st.message(), "driver crashed"));
+
+    // 只有一个后端且本机不可用："auto" 和按名字创建都返回 kUnavailable，错误信息里有后端名。
+    CHECK(reg.addBackend(&makeFakeBackend<0>).ok());
+    st = reg.createBackend("auto", &backend);
+    CHECK(st.code() == StatusCode::kUnavailable && contains(st.message(), "infer.fast"));
+    CHECK(backend == nullptr);
+    st = reg.createBackend("infer.fast", &backend);
+    CHECK(st.code() == StatusCode::kUnavailable && contains(st.message(), "not available"));
+    CHECK(backend == nullptr);
+
+    CHECK(reg.addBackend(&makeFakeBackend<1>).ok());
+    CHECK(reg.addBackend(&makeFakeBackend<2>).ok());
+    CHECK(reg.addBackend(&makeFakeBackend<3>).ok());
+    CHECK(reg.addBackend(&makeFakeBackend<1>).code() == StatusCode::kAlreadyExists);
+    CHECK(reg.addBackend(&makeFakeBackend<4>).code() == StatusCode::kPermissionDenied);
+    CHECK(reg.addBackend(&makeFakeBackend<5>).code() == StatusCode::kInvalidArgument);
+    CHECK(reg.addBackend(&makeFakeBackend<6>).code() == StatusCode::kInvalidArgument);
+
+    // 按优先级从高到低，同优先级按名字。
+    CHECK((backendNames(reg) ==
+           std::vector<std::string>{"infer.fast", "infer.also_mid", "infer.mid", "infer.slow"}));
+    const auto infos = reg.listBackends();
+    CHECK(infos.size() == 4 && infos[3].priority == 100 && infos[3].license == "Apache-2.0" &&
+          infos[3].version == "0.0.1");
+
+    // "auto" 跳过不可用的 infer.fast，选 infer.also_mid。
+    st = reg.createBackend("auto", &backend);
+    CHECK(st.ok());
+    CHECK(backend != nullptr && backend->info().name == "infer.also_mid");
+    CHECK(reg.createBackend("infer.slow", &backend).ok());
+    CHECK(backend != nullptr && backend->info().name == "infer.slow");
+
+    // 失败时 *out 被清空；被拒绝注册的后端也找不到。
+    st = reg.createBackend("infer.nope", &backend);
+    CHECK(st.code() == StatusCode::kNotFound && contains(st.message(), "infer.nope"));
+    CHECK(backend == nullptr);
+    CHECK(reg.createBackend("infer.agpl", &backend).code() == StatusCode::kNotFound);
+    CHECK(reg.createBackend("", &backend).code() == StatusCode::kNotFound);
+
+    // 注册后端不影响算子。
+    CHECK(reg.list().empty());
+}
+
 void testPluginDirectoryScan() {
 #ifdef OI_TEST_PLUGIN_DIR
     // 用来发现构建（oi_add_plugin）和加载器之间的文件名不一致。
@@ -161,6 +287,7 @@ int main() {
     testLicensePolicy();
     testContext();
     testRegistryLicenseGate();
+    testBackendRegistry();
     testPluginLoad();
     testPluginDirectoryScan();
     std::cout << (g_failures == 0 ? "all tests passed" : "FAILED") << " (" << g_failures

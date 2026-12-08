@@ -6,9 +6,9 @@
 |---|---|
 | `oi/types.h` | `Image`、`Region`、`Pose2D`、`Line2D`、`Circle2D`、`Detection`、`Measurement`、`AnomalyResult`，以及能放进 `Context` 的 `Value` |
 | `oi/context.h` | 一次检测内的共享键值表，键名 `<节点ID>.<端口名>` |
-| `oi/operator.h` | `IOperator`：`info()` 声明名称、版本、许可证、端口、参数；`init()` 加载；`run()` 执行 |
-| `oi/inference.h` | `IInferenceBackend`：TensorRT / OpenVINO / ONNX Runtime 插件实现它 |
-| `oi/registry.h` | 算子注册表；`add()` 时检查许可证 |
+| `oi/operator.h` | `IOperator`：`info()` 声明名称、版本、许可证、端口、参数；`setHost()` 拿到宿主的注册表；`init()` 加载；`run()` 执行 |
+| `oi/inference.h` | `IInferenceBackend`：推理后端插件（`infer.tensorrt`、`infer.openvino`、`infer.onnxruntime`）实现它，见下文“推理后端” |
+| `oi/registry.h` | 算子和推理后端的注册表；`add()`、`addBackend()` 时检查许可证 |
 | `oi/flow.h` | 流程：从 JSON 加载算子图，校验后按拓扑序执行，记录每个节点的耗时 |
 | `oi/calibration.h` | 相机标定：读写标定文件，像素坐标和测量平面毫米坐标互相换算 |
 | `oi/net.h` | 最小的阻塞式 TCP 封装（连接、监听，收发都带超时），给需要联网的插件用 |
@@ -20,8 +20,8 @@
 
 1. `PluginLoader::loadDirectory()` 扫描目录中名为 `oi_plugin_*` 的动态库。
 2. 调用 `oi_plugin_abi_version()`，与宿主的 `OI_PLUGIN_ABI_VERSION` 不一致就拒绝。
-3. 调用 `oi_register_plugin()`，插件在里面对每个算子调用 `Registry::add()`。
-4. `Registry::add()` 读取 `info().license`，不允许闭源商用的许可证直接拒绝（`kPermissionDenied`）。
+3. 调用 `oi_register_plugin()`，插件在里面对每个算子调用 `Registry::add()`，推理后端插件调用 `Registry::addBackend()`。
+4. `Registry::add()`、`addBackend()` 读取 `info().license`，不允许闭源商用的许可证直接拒绝（`kPermissionDenied`）。
 
 插件必须用和宿主相同的编译器、相同版本的 OpenInspect 编译（接口是 C++ 类，不是纯 C ABI）。
 
@@ -97,7 +97,7 @@
 - 名字以 `_path` 结尾的字符串参数如果是相对路径，按流程文件所在的目录解析成绝对路径，这样流程文件和模板图可以放在一起整体搬动。
 - 加载时检查：JSON 语法（报行号和列号）、未知的键、重复的节点 ID、算子不存在、参数不合法、端口没连或连到不存在的来源、
   两端类型不一致、有环。任何一项不通过都不会得到流程对象，错误信息写明位置。
-- 加载时为每个节点创建一个算子实例并调用一次 `init()`；`init()` 失败同样报错并带节点 ID。
+- 加载时为每个节点创建一个算子实例，先调用 `setHost()` 把注册表交给它，再调用一次 `init()`；`init()` 失败同样报错并带节点 ID。
 - 执行顺序是拓扑序，互不依赖的节点按它们在 `nodes` 里的先后执行。版本 1 只在调用线程里顺序执行，不并行。
 - 运行时先检查流程输入是否齐全、类型是否正确，再逐个调用算子的 `run()`，并检查它是否按声明的类型写出了全部输出端口。
   某个节点出错就停止，返回的错误带节点 ID；`FlowRunReport` 里有每个节点的耗时。
@@ -229,6 +229,26 @@ Windows 的 Winsock 和 macOS、Linux 的 socket 写法不同，按 AGENTS.md �
 - 出错断开连接、返回 `kUnavailable`，下一次运行自动重连。连接是上一次运行留下的（PLC 可能已因空闲断开）时，
   失败后立即重连重写一次；PLC 返回异常码时不重试。
 - 只接测量列表。输出位姿、合并几个节点的测量，以后加转换、合并算子再接到这里。
+
+## 推理后端（oi/inference.h）
+
+深度学习算子（检测、分割、缺陷）不直接调用推理运行时，而是通过推理后端插件跑模型。这样同一个算子在有 NVIDIA
+显卡的机器上用 TensorRT，在别的机器上用 OpenVINO 或 ONNX Runtime，流程文件不用改。
+
+- 后端插件命名为 `infer.<运行时>`，例如 `infer.onnxruntime`，在 `oi_register_plugin()` 里调用 `Registry::addBackend()`。
+  注册时和算子一样检查许可证，另外名字必须以 `infer.` 开头，不能重名。一个插件可以同时注册算子和后端。
+- 宿主（`oi::Flow`）在调用算子的 `init()` 之前调用 `IOperator::setHost()`，把注册表交给算子。需要推理的算子重写
+  `setHost()` 记下注册表，在 `init()` 里调用 `Registry::createBackend()` 得到自己独占的后端实例，`load()` 模型，
+  `run()` 里调用 `infer()`。注册表只保证在 `init()` 返回之前有效，之后算子只用后端实例。
+- `createBackend("auto")` 按 `BackendInfo::priority` 从高到低（同优先级按名字）逐个创建，返回第一个 `available()` 的。
+  约定 TensorRT 300、OpenVINO 200、ONNX Runtime 100，即“有 NVIDIA 显卡用 TensorRT，否则 OpenVINO，兜底 ONNX Runtime”。
+  也可以按名字指定，算子一般把它做成字符串参数 `backend`，默认 `"auto"`。
+- 张量在接口上统一用 FP32、行主序，模型的整型输入、输出由后端转换；后端内部可以用 FP16、INT8 计算。
+  `inputs()`、`outputs()` 给出模型的张量名和形状，`-1` 表示动态维度。
+- `ModelSpec::options` 放后端专用的选项，键名写成 `<后端短名>.<选项>`（例如 `onnxruntime.intra_op_threads`）。
+  后端只看自己前缀的键，自己前缀下不认识的键报错，所以同一个流程换后端时参数不用改。
+- 后端实例和算子实例一样不是线程安全的，每个流水线线程用自己的实例。宿主不卸载插件，后端实例可以比注册表活得久。
+- 所有方法都不抛异常；`Registry` 仍然会接住工厂函数抛出的异常，转成 `kInternal`。
 
 ## 命令行工具 oi_cli
 

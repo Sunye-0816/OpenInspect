@@ -402,6 +402,9 @@ Status buildFlow(const json::Value& root, const Registry& registry, const std::s
         Node& node = declared[i];
         Status init_status;
         try {
+            HostServices host;
+            host.registry = &registry;
+            node.instance->setHost(host);
             init_status = node.instance->init(node.params);
         } catch (const std::exception& e) {
             init_status = {StatusCode::kInternal, std::string("exception: ") + e.what()};
