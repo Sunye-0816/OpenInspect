@@ -46,6 +46,8 @@ if(MSVC)
   target_compile_definitions(oi_platform_tests PRIVATE _CRT_SECURE_NO_WARNINGS)
 endif()
 add_test(NAME oi_platform_tests COMMAND oi_platform_tests)
+# 加载动态库出问题时可能卡住（例如系统弹出对话框），给个上限，免得 CI 一直等下去。
+set_tests_properties(oi_platform_tests PROPERTIES TIMEOUT 120)
 
 # ONNX Runtime 官方包：按推理后端插件的做法先关遥测、再按完整路径加载，检查能初始化。
 if(TARGET oi::onnxruntime_headers)
@@ -58,6 +60,7 @@ if(TARGET oi::onnxruntime_headers)
     target_compile_definitions(oi_onnxruntime_runtime_tests PRIVATE _CRT_SECURE_NO_WARNINGS)
   endif()
   add_test(NAME oi_onnxruntime_runtime_tests COMMAND oi_onnxruntime_runtime_tests)
+  set_tests_properties(oi_onnxruntime_runtime_tests PROPERTIES TIMEOUT 120)
 endif()
 
 # calib.to_world 插件：只依赖核心，不带 OpenCV 也编译。

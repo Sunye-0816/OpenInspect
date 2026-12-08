@@ -84,8 +84,15 @@ Status loadLibrary(const std::string& path, void** handle) {
 #if defined(_WIN32)
     // LOAD_WITH_ALTERED_SEARCH_PATH 要求绝对路径，并且分隔符必须是反斜杠。
     abs.make_preferred();
+    // 加载失败时不让系统弹出错误对话框（例如文件不是合法的 DLL）：无人值守的工控机和 CI 上没人点，
+    // 程序会一直卡住。只改当前线程，加载完恢复。
+    DWORD old_mode = 0;
+    const bool mode_changed =
+        SetThreadErrorMode(SEM_FAILCRITICALERRORS | SEM_NOOPENFILEERRORBOX, &old_mode) != FALSE;
     HMODULE h = LoadLibraryExW(abs.c_str(), nullptr, LOAD_WITH_ALTERED_SEARCH_PATH);
-    if (h == nullptr) return {StatusCode::kNotFound, path + ": " + systemError(GetLastError())};
+    const DWORD error = GetLastError();
+    if (mode_changed) SetThreadErrorMode(old_mode, nullptr);
+    if (h == nullptr) return {StatusCode::kNotFound, path + ": " + systemError(error)};
     *handle = reinterpret_cast<void*>(h);
 #else
     void* h = dlopen(abs.c_str(), RTLD_NOW | RTLD_LOCAL);
