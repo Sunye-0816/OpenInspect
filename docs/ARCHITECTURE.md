@@ -168,6 +168,27 @@
 
 - `pixelToPlane` 只换算点；`Pose2D::angle_deg` 仍是图像上的角度。以后需要测量平面上的角度时再改契约。
 
+## 几何测量（measure_geometry）
+
+`plugins/measure_geometry/` 只依赖核心（不依赖 OpenCV），把上游找线、找圆、定位或卡尺得到的点（`std::vector<Pose2D>`）、直线（`std::vector<Line2D>`）和圆（`std::vector<Circle2D>`）组合成几何特征或带公差判定的测量值（`std::vector<Measurement>`）。单个插件注册六个算子：
+
+| 算子 | 输入 | 输出 | 说明 |
+|---|---|---|---|
+| `measure.distance_point_point` | `points_a`、`points_b` | `measurements` | 两点欧氏距离 `‖A − B‖` |
+| `measure.distance_point_line` | `points`、`lines` | `measurements` | 点到无限长直线的距离，`signed` 控制是否保留正负号 |
+| `measure.distance_line_line` | `lines_a`、`lines_b` | `measurements` | 两条接近平行直线的距离 `(\|s(mid_A, B)\| + \|s(mid_B, A)\|) / 2` |
+| `measure.angle_line_line` | `lines_a`、`lines_b` | `measurements` | 两直线夹角（度），`range` 取 `acute`（`[0, 90]`）或 `directed`（`(−180, 180]`） |
+| `measure.intersect_line_line` | `lines_a`、`lines_b` | `points` | 两条无限长直线的交点；平行（`\|sin θ\| < 1e-9`）时输出为空 |
+| `measure.circle_centers` | `circles` | `points` | 把每个圆按顺序转成圆心点（`angle_deg = 0`，`scale = 1`，沿用 `score`） |
+
+规则与约定：
+
+- **`space` 参数**：四个输出测量值的算子都接受 `space`：`image`（默认）用像素坐标计算，距离单位为 `px`；`plane` 用测量平面的毫米坐标计算，距离单位为 `mm`。夹角单位总是 `deg`。`measure.intersect_line_line` 没有 `space` 参数，总是计算像素交点，两条线都带物理坐标（`has_physical`）且在平面内不平行时再计算毫米交点。
+- **有符号距离**：直线 L 的单位方向 `u = (p2 − p1) / ‖p2 − p1‖`，右法向 `n = (−u_y, u_x)`（图像坐标系中从 `p1` 望向 `p2` 时的右手边，例如水平向右的直线，下方的点为正），点 P 到 L 的有符号距离 `s(P, L) = (P − p1)·n`。
+- **夹角约定**：由 `u_A` 到 `u_B` 的有向转角 `θ = atan2(−(u_A × u_B), u_A·u_B)`，在图像上看逆时针为正（与 `Pose2D::angle_deg` 一致）；测量平面坐标系与图像同手性，`plane` 空间使用同一公式。
+- **圆心距离与孔到边距离**：先用 `measure.circle_centers` 把 `std::vector<Circle2D>` 转成 `std::vector<Pose2D>`，再接入 `measure.distance_point_point` 或 `measure.distance_point_line`，不另设圆专用距离算子。
+- **公差与未找到**：公差判定规则与卡尺一致（`lower == 0` 且 `upper == 0` 时为 `kUnknown`，否则 `lower ≤ 值 ≤ upper` 为 PASS，不然 FAIL）。下标越界、输入为空、退化直线或 `plane` 下缺少物理坐标时，`run()` 返回 `Ok`，测量值为 `NaN` 且判定为 `FAIL`（交点算子输出空列表）。
+
 ## 网络（oi/net.h）
 
 需要联网的插件（第一个是任务 009 的 `io.modbus_tcp`）用核心里的 `oi/net.h`，不直接调用系统的 socket API：

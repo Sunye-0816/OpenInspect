@@ -2,12 +2,15 @@
 // SPDX-License-Identifier: Apache-2.0
 //
 // 几何测量插件（measure_geometry）：只依赖核心，不依赖 OpenCV。
-// 当前注册四个输出 Measurement 的算子：
+// 在单个插件内注册六个算子：
 //   - measure.distance_point_point：两点距离
 //   - measure.distance_point_line：点到无限长直线的距离（可选有符号）
 //   - measure.distance_line_line：两条接近平行直线的距离
 //   - measure.angle_line_line：两条直线的夹角（锐角或有向转角）
+//   - measure.intersect_line_line：两条无限长直线的交点
+//   - measure.circle_centers：把圆列表转成圆心点列表
 
+#include <algorithm>
 #include <cmath>
 #include <cstdint>
 #include <exception>
@@ -25,6 +28,7 @@ namespace {
 constexpr double kPi = 3.14159265358979323846;
 constexpr std::int64_t kMaxIndex = 1000;
 constexpr double kMinLineLength = 1e-12;
+constexpr double kParallelSinEps = 1e-9;
 
 enum class Space { kImage, kPlane };
 enum class AngleRange { kAcute, kDirected };
@@ -166,6 +170,24 @@ double directedAngleDeg(const oi::Point2D& u_a, const oi::Point2D& u_b) {
 // 两条直线不考虑方向的锐角（度），范围 [0, 90]。
 double acuteAngleDeg(const oi::Point2D& u_a, const oi::Point2D& u_b) {
     return std::atan2(std::fabs(cross2(u_a, u_b)), std::fabs(dot2(u_a, u_b))) * (180.0 / kPi);
+}
+
+// 单位方向向量在图像坐标系中的方向角（度），逆时针为正，范围 (-180, 180]。
+double directionAngleDeg(const oi::Point2D& u) {
+    double deg = std::atan2(-u.y, u.x) * (180.0 / kPi);
+    if (deg <= -180.0) deg = 180.0;
+    return deg == 0.0 ? 0.0 : deg;
+}
+
+// 计算两条无限长直线的交点；|sin θ| < 1e-9 或结果非有限时返回 false。
+bool intersectLines(const LineGeom& a, const LineGeom& b, oi::Point2D* out) {
+    const double denom = cross2(a.u, b.u);
+    if (std::fabs(denom) < kParallelSinEps) return false;
+    const double t = cross2({b.p1.x - a.p1.x, b.p1.y - a.p1.y}, b.u) / denom;
+    const oi::Point2D pt{a.p1.x + t * a.u.x, a.p1.y + t * a.u.y};
+    if (!isFinitePoint(pt)) return false;
+    *out = pt;
+    return true;
 }
 
 // 四个输出 Measurement 的几何算子的公共基类，统一处理参数校验、异常处理与结果写出。
@@ -487,6 +509,169 @@ private:
     AngleRange range_ = AngleRange::kAcute;
 };
 
+class IntersectLineLineOp : public oi::IOperator {
+public:
+    oi::OperatorInfo info() const override {
+        oi::OperatorInfo i;
+        i.name = "measure.intersect_line_line";
+        i.version = "0.1.0";
+        i.license = "Apache-2.0";
+        i.summary =
+            "Intersection of infinite lines lines_a[index_a] and lines_b[index_b]; always "
+            "computes pixel coordinates (x_px, y_px), and computes plane coordinates "
+            "(x_mm, y_mm, has_physical=true) when both lines have physical coordinates and "
+            "intersect in plane space; angle_deg is line A's image direction "
+            "atan2(-u_A.y, u_A.x) in (-180, 180], scale=1, score=min(score_A, score_B); "
+            "outputs empty points when out of range, degenerate, or parallel (|sin(theta)| < 1e-9)";
+        i.inputs = {{"lines_a", "std::vector<Line2D>"}, {"lines_b", "std::vector<Line2D>"}};
+        i.outputs = {{"points", "std::vector<Pose2D>"}};
+        i.params = {
+            {"index_a", "0-based element index in lines_a", std::int64_t{0}, 0.0,
+             static_cast<double>(kMaxIndex)},
+            {"index_b", "0-based element index in lines_b", std::int64_t{0}, 0.0,
+             static_cast<double>(kMaxIndex)},
+        };
+        return i;
+    }
+
+    oi::Status init(const oi::Params& params) override {
+        try {
+            initialized_ = false;
+            std::size_t idx_a = 0, idx_b = 0;
+            oi::Status st = readIndexParam(params, "index_a", &idx_a);
+            if (!st.ok()) return st;
+            st = readIndexParam(params, "index_b", &idx_b);
+            if (!st.ok()) return st;
+            idx_a_ = idx_a;
+            idx_b_ = idx_b;
+            initialized_ = true;
+            return oi::Status::Ok();
+        } catch (const std::exception& e) {
+            return {oi::StatusCode::kInternal, e.what()};
+        }
+    }
+
+    oi::Status run(oi::Context& ctx, const std::vector<std::string>& in,
+                   const std::vector<std::string>& out) override {
+        try {
+            if (!initialized_) {
+                return {oi::StatusCode::kFailedPrecondition,
+                        "measure.intersect_line_line must be initialized before run"};
+            }
+            if (in.size() != 2 || out.size() != 1) {
+                return {oi::StatusCode::kInvalidArgument,
+                        "expects 2 inputs (lines_a, lines_b) and 1 output (points)"};
+            }
+            const std::vector<oi::Line2D>* lines_a = nullptr;
+            const std::vector<oi::Line2D>* lines_b = nullptr;
+            oi::Status st = requireInput(ctx, in[0], "std::vector<Line2D>", &lines_a);
+            if (!st.ok()) return st;
+            st = requireInput(ctx, in[1], "std::vector<Line2D>", &lines_b);
+            if (!st.ok()) return st;
+
+            std::vector<oi::Pose2D> points;
+            LineGeom a_px, b_px;
+            oi::Point2D pt_px;
+            if (idx_a_ < lines_a->size() && idx_b_ < lines_b->size() &&
+                extractLine((*lines_a)[idx_a_], Space::kImage, &a_px) &&
+                extractLine((*lines_b)[idx_b_], Space::kImage, &b_px) &&
+                intersectLines(a_px, b_px, &pt_px)) {
+                const oi::Line2D& raw_a = (*lines_a)[idx_a_];
+                const oi::Line2D& raw_b = (*lines_b)[idx_b_];
+                oi::Pose2D pose;
+                pose.x_px = pt_px.x;
+                pose.y_px = pt_px.y;
+                pose.angle_deg = directionAngleDeg(a_px.u);
+                pose.scale = 1.0;
+                pose.score = std::min(raw_a.score, raw_b.score);
+                // 两条线都带毫米坐标时，再在测量平面坐标系里求一次交点。
+                LineGeom a_mm, b_mm;
+                oi::Point2D pt_mm;
+                if (extractLine(raw_a, Space::kPlane, &a_mm) &&
+                    extractLine(raw_b, Space::kPlane, &b_mm) &&
+                    intersectLines(a_mm, b_mm, &pt_mm)) {
+                    pose.x_mm = pt_mm.x;
+                    pose.y_mm = pt_mm.y;
+                    pose.has_physical = true;
+                }
+                points.push_back(pose);
+            }
+            ctx.set(out[0], std::move(points));
+            return oi::Status::Ok();
+        } catch (const std::exception& e) {
+            return {oi::StatusCode::kInternal, e.what()};
+        }
+    }
+
+private:
+    bool initialized_ = false;
+    std::size_t idx_a_ = 0;
+    std::size_t idx_b_ = 0;
+};
+
+class CircleCentersOp : public oi::IOperator {
+public:
+    oi::OperatorInfo info() const override {
+        oi::OperatorInfo i;
+        i.name = "measure.circle_centers";
+        i.version = "0.1.0";
+        i.license = "Apache-2.0";
+        i.summary =
+            "Convert each Circle2D in circles into a Pose2D at its center: "
+            "center_px -> (x_px, y_px), center_mm -> (x_mm, y_mm) when has_physical is true, "
+            "angle_deg=0, scale=1, score=circle.score; outputs empty points when circles is empty";
+        i.inputs = {{"circles", "std::vector<Circle2D>"}};
+        i.outputs = {{"points", "std::vector<Pose2D>"}};
+        return i;
+    }
+
+    oi::Status init(const oi::Params& /*params*/) override {
+        initialized_ = true;
+        return oi::Status::Ok();
+    }
+
+    oi::Status run(oi::Context& ctx, const std::vector<std::string>& in,
+                   const std::vector<std::string>& out) override {
+        try {
+            if (!initialized_) {
+                return {oi::StatusCode::kFailedPrecondition,
+                        "measure.circle_centers must be initialized before run"};
+            }
+            if (in.size() != 1 || out.size() != 1) {
+                return {oi::StatusCode::kInvalidArgument,
+                        "expects 1 input (circles) and 1 output (points)"};
+            }
+            const std::vector<oi::Circle2D>* circles = nullptr;
+            const oi::Status st = requireInput(ctx, in[0], "std::vector<Circle2D>", &circles);
+            if (!st.ok()) return st;
+
+            std::vector<oi::Pose2D> points;
+            points.reserve(circles->size());
+            for (const oi::Circle2D& c : *circles) {
+                oi::Pose2D p;
+                p.x_px = c.center_px.x;
+                p.y_px = c.center_px.y;
+                if (c.has_physical) {
+                    p.x_mm = c.center_mm.x;
+                    p.y_mm = c.center_mm.y;
+                    p.has_physical = true;
+                }
+                p.angle_deg = 0.0;
+                p.scale = 1.0;
+                p.score = c.score;
+                points.push_back(p);
+            }
+            ctx.set(out[0], std::move(points));
+            return oi::Status::Ok();
+        } catch (const std::exception& e) {
+            return {oi::StatusCode::kInternal, e.what()};
+        }
+    }
+
+private:
+    bool initialized_ = false;
+};
+
 template <typename Op>
 std::unique_ptr<oi::IOperator> createOp() {
     return std::make_unique<Op>();
@@ -498,10 +683,9 @@ OI_PLUGIN_EXPORT int oi_plugin_abi_version() { return OI_PLUGIN_ABI_VERSION; }
 
 OI_PLUGIN_EXPORT void oi_register_plugin(oi::Registry* registry, oi::Status* out_status) {
     constexpr oi::OperatorFactory kFactories[] = {
-        &createOp<DistancePointPointOp>,
-        &createOp<DistancePointLineOp>,
-        &createOp<DistanceLineLineOp>,
-        &createOp<AngleLineLineOp>,
+        &createOp<DistancePointPointOp>, &createOp<DistancePointLineOp>,
+        &createOp<DistanceLineLineOp>,   &createOp<AngleLineLineOp>,
+        &createOp<IntersectLineLineOp>,  &createOp<CircleCentersOp>,
     };
     for (oi::OperatorFactory factory : kFactories) {
         const oi::Status st = registry->add(factory);
