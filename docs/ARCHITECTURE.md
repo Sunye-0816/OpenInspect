@@ -179,6 +179,18 @@ Windows 的 Winsock 和 macOS、Linux 的 socket 写法不同，按 AGENTS.md �
 - 实例不是线程安全的，可以移动、不能复制，析构时自动关闭。
 - 只做明文 TCP。不做 TLS、UDP 和异步接口，需要时再改契约。
 
+## 输出到 PLC（io.modbus_tcp）
+
+`io.modbus_tcp`（`plugins/io_modbus_tcp/`）是第一个输出插件：做 Modbus TCP 客户端，每次运行把输入的测量列表
+按固定布局写进 PLC 的保持寄存器（总判定、项数、标志、测量值、各项判定），最后单独写序号，PLC 看到序号变了再读。
+协议（FC03、FC06、FC16）在插件里自己实现，网络收发用 `oi/net.h`。寄存器布局、数值格式和 PLC 程序的读法见
+[io-modbus-tcp.md](io-modbus-tcp.md)。
+
+- `init()` 只检查参数、不连 PLC，PLC 没开时流程也能加载。`run()` 在需要时连接，连上后先读回 PLC 上的序号再接着写。
+- 出错断开连接、返回 `kUnavailable`，下一次运行自动重连。连接是上一次运行留下的（PLC 可能已因空闲断开）时，
+  失败后立即重连重写一次；PLC 返回异常码时不重试。
+- 只接测量列表。输出位姿、合并几个节点的测量，以后加转换、合并算子再接到这里。
+
 ## 命令行工具 oi_cli
 
 - `oi_cli [插件目录]`：列出插件提供的算子。插件目录默认是当前工作目录下的 `plugins`。
