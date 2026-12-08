@@ -5,7 +5,6 @@
 #include <cstring>
 #include <iostream>
 
-#include "oi/calibration.h"  // 先检查契约头文件能编译，实现和测试在任务 006 的后续 PR 里
 #include "oi/license_policy.h"
 #include "oi/plugin_loader.h"
 
