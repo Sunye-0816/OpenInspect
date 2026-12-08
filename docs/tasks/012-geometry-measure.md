@@ -2,8 +2,10 @@
 
 - 负责人：antigravity（Max 2026-12-08 让 Claude 给闲着的 Antigravity 找活）
 - 分支：`agy/012-geometry-measure`
-- 依赖：任务 011 的契约 PR #31（`Line2D`、`Circle2D`）合并后从 `main` 拉分支。不依赖 OpenCV，`dev` 预设就能编译和测试。
-  任务 011 剩下的两步（卡尺边缘提取挪进公共代码、找线找圆插件）优先，等合并、等 CI 的空档做本任务
+- 依赖：任务 011 的契约 PR #31（`Line2D`、`Circle2D`）。#31 合并前可以先从 `agy/011-geometry-types` 拉分支开工，
+  PR 的 base 设成那个分支；#31 合并后 rebase 到 `main`，base 改回 `main`。不依赖 OpenCV，`dev` 预设就能编译和测试。
+  任务 011 剩下的两步（卡尺边缘提取挪进公共代码、找线找圆插件）优先，等合并、等 CI 的空档做本任务。
+- 大小：除测试外超过约 600 行就拆成两个 PR：先四个出测量值的算子，再交点、圆心两个算子和文档。
 
 ## 目标
 
