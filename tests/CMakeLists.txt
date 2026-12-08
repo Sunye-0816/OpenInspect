@@ -119,6 +119,10 @@ if(TARGET oi_plugin_locate_shape_match)
     OI_SHAPE_MATCH_PLUGIN_PATH="$<TARGET_FILE:oi_plugin_locate_shape_match>")
   add_test(NAME oi_shape_match_tests COMMAND oi_shape_match_tests)
 
+  add_executable(oi_sbm_edge_scene_tests opencv/test_sbm_edge_scene.cpp)
+  target_link_libraries(oi_sbm_edge_scene_tests PRIVATE oi_shape_based_matching_tp)
+  add_test(NAME oi_sbm_edge_scene_tests COMMAND oi_sbm_edge_scene_tests)
+
   # 性能基准程序：手动运行以评估大图耗时与内存，不加入 ctest（CI 不执行）。
   add_executable(oi_shape_match_bench opencv/bench_shape_match.cpp)
   target_link_libraries(oi_shape_match_bench PRIVATE oi::core oi::cv_bridge oi::cv_imgio)
