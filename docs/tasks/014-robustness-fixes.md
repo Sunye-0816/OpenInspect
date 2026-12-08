@@ -1,11 +1,10 @@
 # 014 健壮性小修：卡尺尺寸上限、形状匹配越界坐标、bench 总次数
 
 - 负责人：antigravity（Max 2026-12-08 在“定 Antigravity 做完 #41 之后的下一个任务”的卡片上选了“先修小问题，同时起草 ONNX”）
-- 依赖：PR #41 合并以后再开始（第 3、5 条要改的文件 #41 也改了）。
 - 分支和 PR：三件事互不相关，分三个 PR，都从最新的 `main` 拉分支，不要叠在一起：
-  - `agy/014-edge-sample-cap`：第 1、4 条
-  - `agy/014-sbm-query-bounds`：第 2 条
-  - `agy/014-bench-run-cap`：第 3、5 条
+  - `agy/014-edge-sample-cap`：第 1、4 条，可以马上开始；
+  - `agy/014-sbm-query-bounds`：第 2 条，可以马上开始；
+  - `agy/014-bench-run-cap`：第 3、5 条，等 PR #41 合并后再拉分支（要改的文件 #41 也改了）。
 
 ## 目标
 
