@@ -41,6 +41,10 @@ if(OI_BUILD_PLUGINS)
   target_compile_definitions(oi_platform_tests PRIVATE
     OI_TEST_PLUGIN_PATH="$<TARGET_FILE:oi_plugin_example_threshold>")
 endif()
+if(MSVC)
+  # 测试里用 std::getenv 读回环境变量，MSVC 会报 C4996。
+  target_compile_definitions(oi_platform_tests PRIVATE _CRT_SECURE_NO_WARNINGS)
+endif()
 add_test(NAME oi_platform_tests COMMAND oi_platform_tests)
 
 # ONNX Runtime 官方包：按推理后端插件的做法先关遥测、再按完整路径加载，检查能初始化。
@@ -50,6 +54,9 @@ if(TARGET oi::onnxruntime_headers)
   oi_copy_onnxruntime_runtime(oi_onnxruntime_runtime_tests)
   target_compile_definitions(oi_onnxruntime_runtime_tests PRIVATE
     OI_TEST_ONNXRUNTIME_DIR="$<TARGET_FILE_DIR:oi_onnxruntime_runtime_tests>/onnxruntime")
+  if(MSVC)
+    target_compile_definitions(oi_onnxruntime_runtime_tests PRIVATE _CRT_SECURE_NO_WARNINGS)
+  endif()
   add_test(NAME oi_onnxruntime_runtime_tests COMMAND oi_onnxruntime_runtime_tests)
 endif()
 
