@@ -15,6 +15,7 @@
 // 只要单把卡尺尺寸不超过预分配上限，热路径不再分配内存。实例不是线程安全的。
 #pragma once
 
+#include <cstddef>
 #include <cstdint>
 #include <opencv2/core.hpp>
 #include <vector>
@@ -23,6 +24,10 @@
 
 namespace oi {
 namespace edge {
+
+// 单把卡尺采样区域总像素上限（4096²）：防止长宽同时取大值时预分配几十 GB 内存；
+// 按上限预分配（U16 2 字节 + 圆弧两张 float 映射表 8 字节）最多占用约 168 MB。
+constexpr std::size_t kMaxSamplePixels = 16777216;
 
 enum class Polarity { kAny, kDarkToLight, kLightToDark };
 enum class Select { kFirst, kLast, kStrongest };
@@ -68,16 +73,17 @@ public:
     bool configure(double sigma, double min_contrast);
 
     // 预分配热路径缓冲区（含可选的圆弧采样映射表），避免每帧内存分配。
+    // 预留像素数不超过 kMaxSamplePixels，超过时按上限截断。
     void reserve(int max_length, int max_width, bool reserve_arc_maps = false);
 
     // 矩形采样并提取全部候选边缘；src 须为单通道 U8 或 U16。
-    // 尺寸不合法或任一采样角点越界时清空候选并返回 false。
+    // 尺寸不合法、长×宽超过 kMaxSamplePixels 或任一采样角点越界时清空候选并返回 false。
     bool extractRect(const cv::Mat& src, const RectSpec& spec);
     bool extractRect(const Image& image, const RectSpec& spec);
 
     // 圆弧采样并提取全部候选边缘；src 须为单通道 U8 或 U16。
-    // 尺寸/半径不合法、搜索线段穿过圆心（min(r_start, r_end) < 0，即 radius < (round(length) -
-    // 1) / 2）或任一采样点越界时清空候选并返回 false。
+    // 尺寸/半径不合法、长×宽超过 kMaxSamplePixels、搜索线段穿过圆心（min(r_start, r_end) < 0，
+    // 即 radius < (round(length) - 1) / 2）或任一采样点越界时清空候选并返回 false。
     bool extractArc(const cv::Mat& src, const ArcSpec& spec);
     bool extractArc(const Image& image, const ArcSpec& spec);
 

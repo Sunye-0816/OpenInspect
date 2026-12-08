@@ -794,6 +794,19 @@ void testLineErrorsAndNotFound(const oi::Registry& reg) {
     checkInitErr("measure.find_line", {{"name", std::string("")}}, "name");
     checkInitErr("measure.find_line_fixtured", {{"pose_index", std::int64_t{-1}}}, "pose_index");
 
+    // 采样总像素上限（4096²）：4096×4096 允许，4097×4096 与 100000×100000 返回 kInvalidArgument。
+    {
+        std::unique_ptr<oi::IOperator> op = reg.create("measure.find_line");
+        CHECK(op != nullptr);
+        if (op) {
+            CHECK(op->init({{"search_length", 4096.0}, {"projection_length", 4096.0}}).ok());
+        }
+    }
+    checkInitErr("measure.find_line", {{"search_length", 4097.0}, {"projection_length", 4096.0}},
+                 "must not exceed");
+    checkInitErr("measure.find_line",
+                 {{"search_length", 100000.0}, {"projection_length", 100000.0}}, "must not exceed");
+
     // 三通道图像报错。
     const oi::Image rgb = oi::Image::allocate(120, 120, 3, oi::PixelDepth::kU8);
     CHECK(runFindLine(
@@ -1254,6 +1267,25 @@ void testCircleErrorsAndNotFound(const oi::Registry& reg) {
     checkInitErr("measure.find_circle_fixtured", {{"pose_index", std::int64_t{1001}}},
                  "pose_index");
 
+    // 采样总像素上限（4096²）：4096×4096（radius 满足 search_length < 2*radius）允许，超限拒绝。
+    {
+        std::unique_ptr<oi::IOperator> op = reg.create("measure.find_circle");
+        CHECK(op != nullptr);
+        if (op) {
+            CHECK(op->init({{"radius", 3000.0},
+                            {"search_length", 4096.0},
+                            {"projection_length", 4096.0}})
+                      .ok());
+        }
+    }
+    checkInitErr("measure.find_circle",
+                 {{"radius", 60000.0}, {"search_length", 4097.0}, {"projection_length", 4096.0}},
+                 "must not exceed");
+    checkInitErr(
+        "measure.find_circle",
+        {{"radius", 60000.0}, {"search_length", 100000.0}, {"projection_length", 100000.0}},
+        "must not exceed");
+
     // 三通道图像报错。
     const oi::Image rgb = oi::Image::allocate(160, 160, 3, oi::PixelDepth::kU8);
     CHECK(runFindCircle(reg, {{"center_x", 80.0}, {"center_y", 80.0}, {"radius", 40.0}}, rgb)
@@ -1320,6 +1352,96 @@ void testCircleFlow(const oi::Registry& reg) {
         CHECK(std::fabs((*meas)[0].value - 81.0) < 0.05);
         CHECK((*meas)[0].verdict == oi::Verdict::kPass);
     }
+}
+
+// 9. 找线与找圆 U16 图像精度用例：灰度与 min_contrast 均乘 257，误差上限沿用对应 U8 用例。
+void testLineU16(const oi::Registry& reg) {
+    const double cx = 200.37;
+    const double cy = 200.62;
+    const double seg_len = 200.0;
+    const std::vector<double> angles = {0.0, 13.0, 45.0, 135.0};
+
+    double worst_pos = 0.0;
+    double worst_ang = 0.0;
+    for (double alpha : angles) {
+        const oi::Image img = renderStepLineExact(400, 400, cx, cy, alpha, 40.0 * 257.0,
+                                                  200.0 * 257.0, oi::PixelDepth::kU16);
+        const double rad = alpha * kPi / 180.0;
+        const double ux = std::cos(rad);
+        const double uy = -std::sin(rad);
+        const double nx = std::sin(rad);
+        const double ny = std::cos(rad);
+        const double offset = 2.3;
+        const oi::Params params = {
+            {"start_x", cx + offset * nx - 0.5 * seg_len * ux},
+            {"start_y", cy + offset * ny - 0.5 * seg_len * uy},
+            {"end_x", cx + offset * nx + 0.5 * seg_len * ux},
+            {"end_y", cy + offset * ny + 0.5 * seg_len * uy},
+            {"num_calipers", std::int64_t{20}},
+            {"search_length", 30.0},
+            {"projection_length", 10.0},
+            {"polarity", std::string("dark_to_light")},
+            {"min_contrast", 20.0 * 257.0},
+        };
+        const LineRunResult r = runFindLine(reg, params, img);
+        CHECK(r.status.ok() && r.lines.size() == 1 && r.measurements.size() == 1);
+        CHECK(r.edges.size() == 20 && r.outliers.empty());
+        if (r.lines.size() == 1 && r.measurements.size() == 1) {
+            const double mid_x = 0.5 * (r.lines[0].p1_px.x + r.lines[0].p2_px.x);
+            const double mid_y = 0.5 * (r.lines[0].p1_px.y + r.lines[0].p2_px.y);
+            const double pos_err = std::fabs((mid_x - cx) * nx + (mid_y - cy) * ny);
+            const double ang_err = std::fabs(wrapAngleDiffDeg(r.measurements[0].value, alpha));
+            worst_pos = std::max(worst_pos, pos_err);
+            worst_ang = std::max(worst_ang, ang_err);
+            CHECK(pos_err < 0.05);
+            CHECK(ang_err < 0.02);
+        }
+    }
+    std::cout << "find_line U16 (4 angles, 20 calipers): worst_pos=" << worst_pos
+              << " px, worst_angle=" << worst_ang << " deg\n";
+}
+
+void testCircleU16(const oi::Registry& reg) {
+    const double cx = 200.37;
+    const double cy = 150.62;
+    const double r_true = 60.4;
+    const double d_true = 2.0 * r_true;
+    const oi::Image img = renderCircleSupersampled(400, 320, cx, cy, r_true, 220.0 * 257.0,
+                                                   40.0 * 257.0, oi::PixelDepth::kU16);
+
+    auto runAndCheck = [&](const char* label, double span_deg, const std::string& dir,
+                           const std::string& pol, double max_c_err, double max_d_err) {
+        const CircleRunResult r = runFindCircle(reg,
+                                                {
+                                                    {"center_x", 200.0},
+                                                    {"center_y", 150.0},
+                                                    {"radius", 60.0},
+                                                    {"start_angle_deg", 15.0},
+                                                    {"span_deg", span_deg},
+                                                    {"search_direction", dir},
+                                                    {"num_calipers", std::int64_t{24}},
+                                                    {"search_length", 30.0},
+                                                    {"projection_length", 10.0},
+                                                    {"polarity", pol},
+                                                    {"min_contrast", 20.0 * 257.0},
+                                                },
+                                                img);
+        CHECK(r.status.ok() && r.circles.size() == 1 && r.measurements.size() == 1);
+        CHECK(r.edges.size() == 24 && r.outliers.empty());
+        if (r.circles.size() == 1 && r.measurements.size() == 1) {
+            const double c_err =
+                std::hypot(r.circles[0].center_px.x - cx, r.circles[0].center_px.y - cy);
+            const double d_err = std::fabs(r.measurements[0].value - d_true);
+            std::cout << "find_circle U16 " << label << ": center_err=" << c_err
+                      << " px, diam_err=" << d_err << " px\n";
+            CHECK(c_err < max_c_err);
+            CHECK(d_err < max_d_err);
+        }
+    };
+
+    runAndCheck("full outward", 360.0, "outward", "light_to_dark", 0.03, 0.05);
+    runAndCheck("full inward", 360.0, "inward", "dark_to_light", 0.03, 0.05);
+    runAndCheck("semi outward", 180.0, "outward", "light_to_dark", 0.05, 0.1);
 }
 
 void runBench(const oi::Registry& reg) {
@@ -1426,6 +1548,7 @@ int main(int argc, char** argv) {
     testLineMillimetreMode(reg, dir);
     testLineErrorsAndNotFound(reg);
     testLineFlow(reg);
+    testLineU16(reg);
     testCircleAccuracy(reg);
     testCircleNoise(reg);
     testCircleOutliers(reg);
@@ -1433,6 +1556,7 @@ int main(int argc, char** argv) {
     testCircleMillimetreMode(reg, dir);
     testCircleErrorsAndNotFound(reg);
     testCircleFlow(reg);
+    testCircleU16(reg);
 
     fs::remove_all(dir, ec);
 

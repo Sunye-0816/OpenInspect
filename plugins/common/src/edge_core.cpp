@@ -31,6 +31,9 @@ bool roundSampleDims(double length, double width, int* out_len, int* out_wid) {
     const long long len_ll = std::llround(length);
     const long long wid_ll = std::llround(width);
     if (len_ll < 3 || wid_ll < 1 || len_ll > 100000 || wid_ll > 100000) return false;
+    const std::uint64_t pixels =
+        static_cast<std::uint64_t>(len_ll) * static_cast<std::uint64_t>(wid_ll);
+    if (pixels > static_cast<std::uint64_t>(kMaxSamplePixels)) return false;
     *out_len = static_cast<int>(len_ll);
     *out_wid = static_cast<int>(wid_ll);
     return true;
@@ -68,7 +71,7 @@ bool EdgeExtractor::configure(double sigma, double min_contrast) {
 void EdgeExtractor::reserve(int max_length, int max_width, bool reserve_arc_maps) {
     const std::size_t len = static_cast<std::size_t>(std::max(max_length, 3));
     const std::size_t wid = static_cast<std::size_t>(std::max(max_width, 1));
-    const std::size_t pixels = len * wid;
+    const std::size_t pixels = (len > kMaxSamplePixels / wid) ? kMaxSamplePixels : (len * wid);
     // 按 U16（2 字节/像素）预留底层缓冲，U8 和 U16 都能零分配复用。
     if (patch_storage_.size() < pixels * 2) {
         patch_storage_.resize(pixels * 2);
@@ -77,9 +80,10 @@ void EdgeExtractor::reserve(int max_length, int max_width, bool reserve_arc_maps
         if (map_x_storage_.size() < pixels) map_x_storage_.resize(pixels);
         if (map_y_storage_.size() < pixels) map_y_storage_.resize(pixels);
     }
-    profile_.reserve(len);
-    smoothed_.reserve(len);
-    gradient_.reserve(len);
+    const std::size_t prof_len = std::min(len, kMaxSamplePixels);
+    profile_.reserve(prof_len);
+    smoothed_.reserve(prof_len);
+    gradient_.reserve(prof_len);
     all_edges_.reserve(64);
 }
 

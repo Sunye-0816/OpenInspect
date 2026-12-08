@@ -359,6 +359,14 @@ void testValidationAndBounds() {
     CHECK(!ext.extractArc(bar, {60.0, 60.0, 5.0, 0.0, 12.0, 5.0, true}));
     CHECK(ext.edges().empty());
 
+    // 采样总像素超过 kMaxSamplePixels（4096²）时返回 false 且清空候选。
+    CHECK(ext.extractRect(bar, {60.0, 60.0, 0.0, 80.0, 10.0}));
+    CHECK(!ext.edges().empty());
+    CHECK(!ext.extractRect(bar, {60.0, 60.0, 0.0, 4097.0, 4096.0}));
+    CHECK(ext.edges().empty());
+    CHECK(!ext.extractArc(bar, {60.0, 60.0, 60000.0, 0.0, 100000.0, 100000.0, true}));
+    CHECK(ext.edges().empty());
+
     // 非法半径、非法图像类型（三通道、F32、空图）。
     CHECK(!ext.extractArc(bar, {60.0, 60.0, 0.0, 0.0, 20.0, 10.0, true}));
     CHECK(!ext.extractArc(bar, {60.0, 60.0, -10.0, 0.0, 20.0, 10.0, true}));
