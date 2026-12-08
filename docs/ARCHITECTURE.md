@@ -250,10 +250,11 @@ Windows 的 Winsock 和 macOS、Linux 的 socket 写法不同，按 AGENTS.md �
   后端只看自己前缀的键，自己前缀下不认识的键报错，所以同一个流程换后端时参数不用改。
 - 后端实例和算子实例一样不是线程安全的，每个流水线线程用自己的实例。宿主不卸载插件，后端实例可以比注册表活得久。
 - 所有方法都不抛异常；`Registry` 仍然会接住工厂函数抛出的异常，转成 `kInternal`。
+- **`infer.onnxruntime`**（`plugins/infer_onnxruntime/`，只在 `OI_WITH_ONNXRUNTIME=ON` 时编译，优先级 100）：兜底推理后端，只使用 CPU 执行提供器（`precision` 只支持 `"fp32"`，`device` 只支持 `"auto"` 和 `"cpu"`）。支持的元素类型为 `float`、`double`、`int8`、`uint8`、`int16`、`uint16`、`int32`、`int64`、`bool`（`float` 输入零拷贝，整型输入先四舍五入再转换，`bool` 按非零转换，输出统一转成 `float`）；支持的专用选项为 `onnxruntime.intra_op_threads`（非负整数，0 表示默认值）和 `onnxruntime.graph_optimization`（`disable`、`basic`、`extended`、`all`，默认 `all`）。插件不链接 ONNX Runtime，运行库与许可证文件放在插件旁的 `onnxruntime/` 目录，进程首次使用时先设置 `ORT_DISABLE_TELEMETRY=1` 关闭遥测，再通过 `oi/platform.h` 按完整路径加载。
 
 ## 命令行工具 oi_cli
 
-- `oi_cli [插件目录]`：列出插件提供的算子。插件目录默认是当前工作目录下的 `plugins`。
+- `oi_cli [插件目录]`：列出插件提供的算子和推理后端（名字、版本、优先级与本机是否可用）。插件目录默认是当前工作目录下的 `plugins`。
 - `oi_cli run <流程.json> <图片> [--plugins <插件目录>]`：加载插件，用一张图片运行流程，打印流程的各个输出、
   每个节点的耗时和总判定。流程必须有且只有一个 `Image` 类型的输入。
 

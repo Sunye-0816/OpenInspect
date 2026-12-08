@@ -12,3 +12,8 @@ if(OI_WITH_OPENCV)
   add_subdirectory(measure_caliper)
   add_subdirectory(measure_fit)
 endif()
+
+# 依赖 ONNX Runtime 的部分只在 OI_WITH_ONNXRUNTIME=ON 时编译。
+if(OI_WITH_ONNXRUNTIME)
+  add_subdirectory(infer_onnxruntime)
+endif()
