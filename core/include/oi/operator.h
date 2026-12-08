@@ -32,7 +32,7 @@ struct PortDef {
     // 流程按字符串完全相等比较两端的类型，可用的写法有：
     // "bool"、"std::int64_t"、"double"、"std::string"、"Image"、"Region"、"Pose2D"、
     // "std::vector<Pose2D>"、"std::vector<Detection>"、"std::vector<Measurement>"、
-    // "AnomalyResult"。
+    // "AnomalyResult"、"std::vector<Line2D>"、"std::vector<Circle2D>"。
     std::string type;
 };
 

@@ -440,6 +440,101 @@ void testValueTypeNames() {
     CHECK(std::string(oi::valueTypeName(std::vector<oi::Measurement>{})) ==
           "std::vector<Measurement>");
     CHECK(std::string(oi::valueTypeName(oi::AnomalyResult{})) == "AnomalyResult");
+    CHECK(std::string(oi::valueTypeName(std::vector<oi::Line2D>{})) == "std::vector<Line2D>");
+    CHECK(std::string(oi::valueTypeName(std::vector<oi::Circle2D>{})) == "std::vector<Circle2D>");
+}
+
+// 流程端口类型校验：识别 std::vector<Line2D> 与 std::vector<Circle2D>，并拒绝错配类型。
+void testGeometryPortTypes() {
+    class LinePassOp : public oi::IOperator {
+    public:
+        oi::OperatorInfo info() const override {
+            auto i = baseInfo("test.line_pass");
+            i.inputs = {{"lines", "std::vector<Line2D>"}};
+            i.outputs = {{"lines", "std::vector<Line2D>"}};
+            return i;
+        }
+        oi::Status init(const oi::Params&) override { return oi::Status::Ok(); }
+        oi::Status run(oi::Context& ctx, const std::vector<std::string>& in,
+                       const std::vector<std::string>& out) override {
+            ctx.set(out[0], *ctx.get<std::vector<oi::Line2D>>(in[0]));
+            return oi::Status::Ok();
+        }
+    };
+    class CirclePassOp : public oi::IOperator {
+    public:
+        oi::OperatorInfo info() const override {
+            auto i = baseInfo("test.circle_pass");
+            i.inputs = {{"circles", "std::vector<Circle2D>"}};
+            i.outputs = {{"circles", "std::vector<Circle2D>"}};
+            return i;
+        }
+        oi::Status init(const oi::Params&) override { return oi::Status::Ok(); }
+        oi::Status run(oi::Context& ctx, const std::vector<std::string>& in,
+                       const std::vector<std::string>& out) override {
+            ctx.set(out[0], *ctx.get<std::vector<oi::Circle2D>>(in[0]));
+            return oi::Status::Ok();
+        }
+    };
+
+    oi::Registry reg;
+    CHECK(reg.add([]() -> std::unique_ptr<oi::IOperator> { return std::make_unique<LinePassOp>(); })
+              .ok());
+    CHECK(
+        reg.add([]() -> std::unique_ptr<oi::IOperator> { return std::make_unique<CirclePassOp>(); })
+            .ok());
+
+    const std::string ok_json = R"({
+      "format": "openinspect.flow", "version": 1,
+      "inputs": [
+        {"name": "lines", "type": "std::vector<Line2D>"},
+        {"name": "circles", "type": "std::vector<Circle2D>"}
+      ],
+      "nodes": [
+        {"id": "l", "op": "test.line_pass", "inputs": {"lines": "input.lines"}},
+        {"id": "c", "op": "test.circle_pass", "inputs": {"circles": "input.circles"}}
+      ],
+      "outputs": ["l.lines", "c.circles"]
+    })";
+    std::unique_ptr<oi::Flow> flow;
+    const oi::Status st = oi::Flow::fromJson(ok_json, reg, &flow);
+    if (!st.ok()) std::cerr << st.message() << "\n";
+    CHECK(st.ok() && flow != nullptr);
+    if (flow) {
+        oi::Line2D ln;
+        ln.p1_px = {1.0, 2.0};
+        ln.p2_px = {3.0, 4.0};
+        oi::Circle2D cr;
+        cr.center_px = {5.0, 6.0};
+        cr.radius_px = 7.0;
+        oi::Context ctx;
+        ctx.set("input.lines", std::vector<oi::Line2D>{ln});
+        ctx.set("input.circles", std::vector<oi::Circle2D>{cr});
+        CHECK(flow->run(ctx).ok());
+        const auto* out_l = ctx.get<std::vector<oi::Line2D>>("l.lines");
+        const auto* out_c = ctx.get<std::vector<oi::Circle2D>>("c.circles");
+        CHECK(out_l != nullptr && out_l->size() == 1 && out_l->front().p2_px.y == 4.0);
+        CHECK(out_c != nullptr && out_c->size() == 1 && out_c->front().radius_px == 7.0);
+
+        // 运行时塞入错的类型（用 Circle2D 冒充 Line2D）应被流程校验拦下。
+        oi::Context bad_ctx;
+        bad_ctx.set("input.lines", std::vector<oi::Circle2D>{cr});
+        bad_ctx.set("input.circles", std::vector<oi::Circle2D>{cr});
+        const oi::Status bad_run = flow->run(bad_ctx);
+        CHECK(!bad_run.ok() && contains(bad_run.message(), "std::vector<Circle2D>") &&
+              contains(bad_run.message(), "std::vector<Line2D>"));
+    }
+
+    // 加载期把 std::vector<Line2D> 接到 std::vector<Circle2D> 端口应报错。
+    const std::string bad_wire = R"({
+      "format": "openinspect.flow", "version": 1,
+      "inputs": [{"name": "lines", "type": "std::vector<Line2D>"}],
+      "nodes": [
+        {"id": "c", "op": "test.circle_pass", "inputs": {"circles": "input.lines"}}
+      ],
+      "outputs": ["c.circles"]
+    })";
+    expectLoadError(reg, bad_wire, "std::vector<Line2D>");
 }
 
 // 用真正的插件跑一遍：example.threshold_count。
@@ -485,6 +580,7 @@ int main() {
     testLoadErrors();
     testRunErrors();
     testValueTypeNames();
+    testGeometryPortTypes();
     testWithExamplePlugin();
     std::cout << (g_failures == 0 ? "all tests passed" : "FAILED") << " (" << g_failures
               << " failures)\n";

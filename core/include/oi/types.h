@@ -91,9 +91,30 @@ struct AnomalyResult {
     Image heatmap;       // F32，与输入同尺寸或缩小后的尺寸
 };
 
+// 直线（找线的结果），用直线上的两个端点表示，方向从 p1 指向 p2。
+struct Line2D {
+    Point2D p1_px, p2_px;  // 图像像素坐标
+    Point2D p1_mm, p2_mm;  // 测量平面上的毫米坐标，has_physical 为 true 时才有效
+    bool has_physical = false;
+    double rms = 0.0;  // 参与拟合的点到直线距离的均方根；has_physical 为 true 时是毫米，否则是像素
+    double score = 0.0;  // 0~1：参与拟合的点数 / 卡尺数
+};
+
+// 圆（找圆的结果）。
+struct Circle2D {
+    Point2D center_px;  // 图像像素坐标
+    double radius_px = 0.0;
+    Point2D center_mm;  // 测量平面上的毫米坐标，has_physical 为 true 时才有效
+    double radius_mm = 0.0;
+    bool has_physical = false;
+    double rms = 0.0;    // 参与拟合的点到圆周距离的均方根，单位同上
+    double score = 0.0;  // 0~1：参与拟合的点数 / 卡尺数
+};
+
 // 能放进 Context 槽位或算子端口的全部类型。
-using Value = std::variant<std::monostate, bool, std::int64_t, double, std::string, Image, Region,
-                           Pose2D, std::vector<Pose2D>, std::vector<Detection>,
-                           std::vector<Measurement>, AnomalyResult>;
+using Value =
+    std::variant<std::monostate, bool, std::int64_t, double, std::string, Image, Region, Pose2D,
+                 std::vector<Pose2D>, std::vector<Detection>, std::vector<Measurement>,
+                 AnomalyResult, std::vector<Line2D>, std::vector<Circle2D>>;
 
 }  // namespace oi

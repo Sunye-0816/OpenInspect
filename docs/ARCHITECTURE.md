@@ -4,7 +4,7 @@
 
 | 头文件 | 作用 |
 |---|---|
-| `oi/types.h` | `Image`、`Region`、`Pose2D`、`Detection`、`Measurement`、`AnomalyResult`，以及能放进 `Context` 的 `Value` |
+| `oi/types.h` | `Image`、`Region`、`Pose2D`、`Line2D`、`Circle2D`、`Detection`、`Measurement`、`AnomalyResult`，以及能放进 `Context` 的 `Value` |
 | `oi/context.h` | 一次检测内的共享键值表，键名 `<节点ID>.<端口名>` |
 | `oi/operator.h` | `IOperator`：`info()` 声明名称、版本、许可证、端口、参数；`init()` 加载；`run()` 执行 |
 | `oi/inference.h` | `IInferenceBackend`：TensorRT / OpenVINO / ONNX Runtime 插件实现它 |

@@ -6,6 +6,7 @@
 #include <iostream>
 
 #include "oi/license_policy.h"
+#include "oi/plugin_api.h"
 #include "oi/plugin_loader.h"
 
 namespace {
@@ -67,6 +68,44 @@ void testContext() {
     CHECK(ctx.get<std::int64_t>("missing") == nullptr);
     CHECK(ctx.find("a.count") != nullptr && ctx.find("a.count")->index() == 2);
     CHECK(ctx.find("missing") == nullptr);
+
+    // 覆盖 Line2D 与 Circle2D 集合在 Context 中的存取及 ABI 版本号递增。
+    CHECK(OI_PLUGIN_ABI_VERSION == 2);
+    oi::Line2D line;
+    line.p1_px = {10.5, 20.25};
+    line.p2_px = {110.5, 20.25};
+    line.p1_mm = {5.25, 10.125};
+    line.p2_mm = {55.25, 10.125};
+    line.has_physical = true;
+    line.rms = 0.015;
+    line.score = 0.95;
+    ctx.set("fit.lines", std::vector<oi::Line2D>{line});
+    const auto* lines = ctx.get<std::vector<oi::Line2D>>("fit.lines");
+    CHECK(lines != nullptr && lines->size() == 1);
+    if (lines && lines->size() == 1) {
+        CHECK(lines->front().p1_px.x == 10.5 && lines->front().p2_px.x == 110.5);
+        CHECK(lines->front().has_physical && lines->front().p2_mm.x == 55.25);
+        CHECK(lines->front().rms == 0.015 && lines->front().score == 0.95);
+    }
+    CHECK(ctx.get<std::vector<oi::Circle2D>>("fit.lines") == nullptr);
+
+    oi::Circle2D circle;
+    circle.center_px = {200.5, 150.25};
+    circle.radius_px = 60.4;
+    circle.center_mm = {100.25, 75.125};
+    circle.radius_mm = 30.2;
+    circle.has_physical = true;
+    circle.rms = 0.02;
+    circle.score = 0.9;
+    ctx.set("fit.circles", std::vector<oi::Circle2D>{circle});
+    const auto* circles = ctx.get<std::vector<oi::Circle2D>>("fit.circles");
+    CHECK(circles != nullptr && circles->size() == 1);
+    if (circles && circles->size() == 1) {
+        CHECK(circles->front().center_px.x == 200.5 && circles->front().radius_px == 60.4);
+        CHECK(circles->front().has_physical && circles->front().radius_mm == 30.2);
+        CHECK(circles->front().rms == 0.02 && circles->front().score == 0.9);
+    }
+    CHECK(ctx.get<std::vector<oi::Line2D>>("fit.circles") == nullptr);
 }
 
 void testRegistryLicenseGate() {

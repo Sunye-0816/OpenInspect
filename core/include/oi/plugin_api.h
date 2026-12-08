@@ -14,7 +14,7 @@
 #endif
 
 // types.h、operator.h、inference.h、registry.h、calibration.h 或 net.h 有不兼容的改动时加一。
-#define OI_PLUGIN_ABI_VERSION 1
+#define OI_PLUGIN_ABI_VERSION 2
 
 // 插件内的写法：
 //   OI_PLUGIN_EXPORT int oi_plugin_abi_version() { return OI_PLUGIN_ABI_VERSION; }
