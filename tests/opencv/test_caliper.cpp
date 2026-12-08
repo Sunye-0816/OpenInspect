@@ -2,9 +2,10 @@
 // SPDX-License-Identifier: Apache-2.0
 //
 // 卡尺测量插件（measure.caliper 与 measure.caliper_fixtured）单元测试：
-// 在内存中用 16 倍超采样合成任意角度台阶边与亮条图像（不提交图片），覆盖全部精度断言、
-// 极性/选择策略、夹具位姿变换、高斯噪声鲁棒性、越界/平坦/公差判定、参数报错及 oi::Flow 集成。
-// 传入 --bench 参数时额外测量长 200、宽 40 卡尺的单次 run() 耗时。
+// 在内存中合成图像（不提交图片），覆盖全部精度断言、任意采样相位扫描（0° 与 90° 精确面积 U16
+// 渲染）、 极性/选择策略、夹具位姿变换、高斯噪声鲁棒性、越界/平坦/公差判定、参数报错及 oi::Flow
+// 集成。 传入 --bench 时测量长 200、宽 40 卡尺的单次 run() 耗时； 传入 --sigma-table 时输出 sigma
+// = 1.0/1.5/2.0 的最坏误差表与窄条最小可分间距表。
 
 #include <algorithm>
 #include <chrono>
@@ -885,6 +886,459 @@ void testFlowIntegration(oi::Registry& reg) {
     }
 }
 
+// 对一维剖面做边界复制的高斯模糊（sigma <= 0 时原样返回），用于模拟镜头光学模糊。
+std::vector<double> blurProfile1D(const std::vector<double>& src, double blur_sigma) {
+    if (blur_sigma <= 0.0 || src.empty()) {
+        return src;
+    }
+    const int radius = std::max(1, static_cast<int>(std::ceil(3.0 * blur_sigma)));
+    std::vector<double> kernel(static_cast<std::size_t>(2 * radius + 1), 0.0);
+    double sum = 0.0;
+    const double inv_two_sigma2 = 0.5 / (blur_sigma * blur_sigma);
+    for (int k = -radius; k <= radius; ++k) {
+        const double w = std::exp(-static_cast<double>(k * k) * inv_two_sigma2);
+        kernel[static_cast<std::size_t>(k + radius)] = w;
+        sum += w;
+    }
+    for (double& w : kernel) {
+        w /= sum;
+    }
+
+    const int n = static_cast<int>(src.size());
+    std::vector<double> dst(src.size(), 0.0);
+    for (int i = 0; i < n; ++i) {
+        double acc = 0.0;
+        for (int k = -radius; k <= radius; ++k) {
+            const int idx = std::clamp(i + k, 0, n - 1);
+            acc +=
+                kernel[static_cast<std::size_t>(k + radius)] * src[static_cast<std::size_t>(idx)];
+        }
+        dst[static_cast<std::size_t>(i)] = acc;
+    }
+    return dst;
+}
+
+// 将一维剖面写入轴向 U16 图像：along_y == false 时剖面沿 x（0°），along_y == true 时沿 y（90°）。
+cv::Mat profileToAxisU16Mat(const std::vector<double>& profile, int len_perp, bool along_y) {
+    const int len_along = static_cast<int>(profile.size());
+    if (!along_y) {
+        cv::Mat img(len_perp, len_along, CV_16UC1);
+        std::vector<std::uint16_t> row_vals(profile.size());
+        for (int x = 0; x < len_along; ++x) {
+            row_vals[static_cast<std::size_t>(x)] = static_cast<std::uint16_t>(
+                std::llround(std::clamp(profile[static_cast<std::size_t>(x)], 0.0, 65535.0)));
+        }
+        for (int y = 0; y < len_perp; ++y) {
+            auto* dst = img.ptr<std::uint16_t>(y);
+            std::copy(row_vals.begin(), row_vals.end(), dst);
+        }
+        return img;
+    }
+    cv::Mat img(len_along, len_perp, CV_16UC1);
+    for (int y = 0; y < len_along; ++y) {
+        const auto val = static_cast<std::uint16_t>(
+            std::llround(std::clamp(profile[static_cast<std::size_t>(y)], 0.0, 65535.0)));
+        auto* dst = img.ptr<std::uint16_t>(y);
+        std::fill(dst, dst + len_perp, val);
+    }
+    return img;
+}
+
+// 按像素覆盖面积精确渲染轴向台阶边 U16 图（不使用超采样，避免超采样量化混入误差）。
+// along_y == false（0°，d = (+1, 0)）：x >= edge_pos 为亮侧；
+// along_y == true（90°，d = (0, -1)）：y <= edge_pos 为亮侧，沿 d 搜索由暗到亮。
+cv::Mat renderExactAxisStepU16(int len_along, int len_perp, bool along_y, double edge_pos,
+                               double low, double high, double blur_sigma = 0.0) {
+    std::vector<double> profile(static_cast<std::size_t>(len_along), low);
+    for (int i = 0; i < len_along; ++i) {
+        const double frac = along_y
+                                ? std::clamp(edge_pos - (static_cast<double>(i) - 0.5), 0.0, 1.0)
+                                : std::clamp((static_cast<double>(i) + 0.5) - edge_pos, 0.0, 1.0);
+        profile[static_cast<std::size_t>(i)] = low + (high - low) * frac;
+    }
+    if (blur_sigma > 0.0) {
+        profile = blurProfile1D(profile, blur_sigma);
+    }
+    return profileToAxisU16Mat(profile, len_perp, along_y);
+}
+
+// 按像素覆盖面积精确渲染轴向亮条 U16 图（[e1, e2] 为亮区，e1 < e2）。
+cv::Mat renderExactAxisBarU16(int len_along, int len_perp, bool along_y, double e1, double e2,
+                              double low, double high, double blur_sigma = 0.0) {
+    std::vector<double> profile(static_cast<std::size_t>(len_along), low);
+    for (int i = 0; i < len_along; ++i) {
+        const double lo = std::max(static_cast<double>(i) - 0.5, e1);
+        const double hi = std::min(static_cast<double>(i) + 0.5, e2);
+        const double frac = std::max(0.0, hi - lo);
+        profile[static_cast<std::size_t>(i)] = low + (high - low) * frac;
+    }
+    if (blur_sigma > 0.0) {
+        profile = blurProfile1D(profile, blur_sigma);
+    }
+    return profileToAxisU16Mat(profile, len_perp, along_y);
+}
+
+// 复用已有算子实例运行一次测量，减少相位扫描的重复构造开销。
+oi::Status runCaliperWithOp(oi::IOperator& op, const oi::Params& params, const oi::Image& oi_img,
+                            oi::Measurement* out_meas, std::vector<oi::Pose2D>* out_edges) {
+    oi::Status st = op.init(params);
+    if (!st.ok()) return st;
+    oi::Context ctx;
+    ctx.set("cam.image", oi_img);
+    st = op.run(ctx, {"cam.image"}, {"cal.measurements", "cal.edges"});
+    if (!st.ok()) return st;
+    const auto* ms = ctx.get<std::vector<oi::Measurement>>("cal.measurements");
+    const auto* es = ctx.get<std::vector<oi::Pose2D>>("cal.edges");
+    if (!ms || ms->size() != 1 || !es) {
+        return {oi::StatusCode::kInternal, "unexpected output slot contents"};
+    }
+    *out_meas = ms->front();
+    *out_edges = *es;
+    return oi::Status::Ok();
+}
+
+// 测试 9（任务 007）：任意采样相位扫描测试（0° 与 90° 台阶边和亮条，精确面积 U16 渲染）。
+// 验证两项性质：
+//   1. 采样点落在像素中心（phase = 0，奇数长度）时算法本身几乎无偏差（单边与宽度误差 < 0.001 px）；
+//   2. 采样点落在像素之间（最坏情况在半像素 / 四分之一像素附近）时，默认 sigma = 1.0 下
+//      双线性插值引起的单边最坏误差 < 0.06 px、亮条宽度最坏误差 < 0.12 px。
+void testPhaseAccuracySweep(oi::Registry& reg) {
+    auto op = reg.create("measure.caliper");
+    CHECK(op != nullptr);
+    if (!op) return;
+
+    constexpr int kImgAlong = 220;
+    constexpr int kImgPerp = 40;
+    constexpr double kLow = 10000.0;
+    constexpr double kHigh = 50000.0;
+    constexpr double kMinContrast = 2000.0;
+    constexpr double kLength = 121.0;  // 奇数长度使 phase = 0 时所有采样点正好落在整数像素中心
+    constexpr double kWidth = 11.0;
+    constexpr double kBaseCenter = 100.0;
+    constexpr double kPerpCenter = 20.0;
+
+    const std::vector<double> phases = {0.0, 0.125, 0.25, 0.375, 0.5, 0.625, 0.75, 0.875};
+    const std::vector<double> step_fracs = {0.0, 0.125, 0.25, 0.375, 0.5, 0.625, 0.75, 0.875};
+    const std::vector<double> bar_fracs = {0.0, 0.25, 0.5, 0.75};
+
+    for (bool along_y : {false, true}) {
+        const double angle_deg = along_y ? 90.0 : 0.0;
+        double worst_edge_aligned = 0.0;
+        double worst_edge_any = 0.0;
+        double worst_width_aligned = 0.0;
+        double worst_width_any = 0.0;
+
+        // 1) 台阶边扫描
+        for (double ef : step_fracs) {
+            const double edge_pos = kBaseCenter + ef;
+            const cv::Mat mat =
+                renderExactAxisStepU16(kImgAlong, kImgPerp, along_y, edge_pos, kLow, kHigh);
+            oi::Image oi_img;
+            CHECK(oi::fromMat(mat, &oi_img).ok());
+
+            for (double phase : phases) {
+                const double cx = along_y ? kPerpCenter : (kBaseCenter + phase);
+                const double cy = along_y ? (kBaseCenter - phase) : kPerpCenter;
+                oi::Measurement m;
+                std::vector<oi::Pose2D> edges;
+                const oi::Status st =
+                    runCaliperWithOp(*op,
+                                     {
+                                         {"center_x", cx},
+                                         {"center_y", cy},
+                                         {"angle_deg", angle_deg},
+                                         {"length", kLength},
+                                         {"width", kWidth},
+                                         {"polarity", std::string("dark_to_light")},
+                                         {"mode", std::string("edge")},
+                                         {"select", std::string("first")},
+                                         {"sigma", 1.0},
+                                         {"min_contrast", kMinContrast},
+                                     },
+                                     oi_img, &m, &edges);
+                CHECK(st.ok());
+                CHECK(edges.size() == 1);
+                if (edges.size() == 1) {
+                    const double expected_pos = along_y ? (cy - edge_pos) : (edge_pos - cx);
+                    const double err_pos = std::abs(m.value - expected_pos);
+                    const double edge_coord = along_y ? edges[0].y_px : edges[0].x_px;
+                    const double err_coord = std::abs(edge_coord - edge_pos);
+                    const double err = std::max(err_pos, err_coord);
+                    worst_edge_any = std::max(worst_edge_any, err);
+                    if (phase == 0.0) {
+                        worst_edge_aligned = std::max(worst_edge_aligned, err);
+                    }
+                }
+            }
+        }
+
+        // 2) 亮条宽度扫描（覆盖两侧相位相反的最坏组合，例如 80.25 与 120.75 在半像素采样下）
+        for (double f1 : bar_fracs) {
+            for (double f2 : bar_fracs) {
+                const double e1 = 80.0 + f1;
+                const double e2 = 120.0 + f2;
+                const double true_w = e2 - e1;
+                const cv::Mat mat =
+                    renderExactAxisBarU16(kImgAlong, kImgPerp, along_y, e1, e2, kLow, kHigh);
+                oi::Image oi_img;
+                CHECK(oi::fromMat(mat, &oi_img).ok());
+
+                for (double phase : phases) {
+                    const double cx = along_y ? kPerpCenter : (kBaseCenter + phase);
+                    const double cy = along_y ? (kBaseCenter - phase) : kPerpCenter;
+                    oi::Measurement m;
+                    std::vector<oi::Pose2D> edges;
+                    const oi::Status st =
+                        runCaliperWithOp(*op,
+                                         {
+                                             {"center_x", cx},
+                                             {"center_y", cy},
+                                             {"angle_deg", angle_deg},
+                                             {"length", kLength},
+                                             {"width", kWidth},
+                                             {"polarity", std::string("dark_to_light")},
+                                             {"mode", std::string("pair")},
+                                             {"select", std::string("first")},
+                                             {"sigma", 1.0},
+                                             {"min_contrast", kMinContrast},
+                                         },
+                                         oi_img, &m, &edges);
+                    CHECK(st.ok());
+                    CHECK(edges.size() == 2);
+                    if (edges.size() == 2) {
+                        const double err = std::abs(m.value - true_w);
+                        worst_width_any = std::max(worst_width_any, err);
+                        if (phase == 0.0) {
+                            worst_width_aligned = std::max(worst_width_aligned, err);
+                        }
+                    }
+                }
+            }
+        }
+
+        std::cout << std::fixed << std::setprecision(5) << "phase sweep (" << angle_deg
+                  << " deg, U16 exact area): edge_aligned=" << worst_edge_aligned
+                  << " px, edge_any=" << worst_edge_any
+                  << " px, width_aligned=" << worst_width_aligned
+                  << " px, width_any=" << worst_width_any << " px\n";
+
+        CHECK(worst_edge_aligned < 0.001);
+        CHECK(worst_edge_any < 0.06);
+        CHECK(worst_width_aligned < 0.001);
+        CHECK(worst_width_any < 0.12);
+    }
+}
+
+// 手动开关（--sigma-table）：输出 sigma = 1.0、1.5、2.0 在有无镜头模糊（σ = 0.7）下的
+// 最坏相位误差表，以及窄条（4、6、8、10 px 及 3~12 px 细扫）最小可分间距表，供 PR 描述引用。
+void runSigmaTable(oi::Registry& reg) {
+    auto op = reg.create("measure.caliper");
+    if (!op) return;
+
+    constexpr int kImgAlong = 220;
+    constexpr int kImgPerp = 32;
+    constexpr double kLow = 10000.0;
+    constexpr double kHigh = 50000.0;
+    constexpr double kMinContrast = 2000.0;
+    constexpr double kLength = 121.0;
+    constexpr double kWidth = 11.0;
+    constexpr double kBaseCenter = 100.0;
+    constexpr double kPerpCenter = 16.0;
+
+    const std::vector<double> sigmas = {1.0, 1.5, 2.0};
+    const std::vector<double> blurs = {0.0, 0.7};
+    const std::vector<double> phases = {0.0, 0.125, 0.25, 0.375, 0.5, 0.625, 0.75, 0.875};
+    const std::vector<double> bar_fracs = {0.0, 0.125, 0.25, 0.375, 0.5, 0.625, 0.75, 0.875};
+
+    std::cout
+        << "\n=== Table 1: Worst-case error over all sampling phases (0 deg, U16 exact) ===\n";
+    std::cout << "sigma | blur | edge_aligned | edge_any | width_aligned | width_any\n";
+    for (double blur : blurs) {
+        for (double sigma : sigmas) {
+            double worst_edge_aligned = 0.0;
+            double worst_edge_any = 0.0;
+            double worst_width_aligned = 0.0;
+            double worst_width_any = 0.0;
+
+            // 单边：边缘小数每 0.05 像素扫一次，卡尺相位每 0.125 像素扫一次
+            for (int ei = 0; ei < 20; ++ei) {
+                const double edge_pos = kBaseCenter + 0.05 * static_cast<double>(ei);
+                const cv::Mat mat =
+                    renderExactAxisStepU16(kImgAlong, kImgPerp, false, edge_pos, kLow, kHigh, blur);
+                oi::Image oi_img;
+                if (!oi::fromMat(mat, &oi_img).ok()) continue;
+                for (double phase : phases) {
+                    oi::Measurement m;
+                    std::vector<oi::Pose2D> edges;
+                    const double cx = kBaseCenter + phase;
+                    if (!runCaliperWithOp(*op,
+                                          {
+                                              {"center_x", cx},
+                                              {"center_y", kPerpCenter},
+                                              {"angle_deg", 0.0},
+                                              {"length", kLength},
+                                              {"width", kWidth},
+                                              {"polarity", std::string("dark_to_light")},
+                                              {"mode", std::string("edge")},
+                                              {"select", std::string("first")},
+                                              {"sigma", sigma},
+                                              {"min_contrast", kMinContrast},
+                                          },
+                                          oi_img, &m, &edges)
+                             .ok() ||
+                        edges.size() != 1) {
+                        continue;
+                    }
+                    const double err = std::abs(edges[0].x_px - edge_pos);
+                    worst_edge_any = std::max(worst_edge_any, err);
+                    if (phase == 0.0) {
+                        worst_edge_aligned = std::max(worst_edge_aligned, err);
+                    }
+                }
+            }
+
+            // 亮条：左右边小数各 8 个值 × 8 个卡尺相位
+            for (double f1 : bar_fracs) {
+                for (double f2 : bar_fracs) {
+                    const double e1 = 80.0 + f1;
+                    const double e2 = 120.0 + f2;
+                    const double true_w = e2 - e1;
+                    const cv::Mat mat = renderExactAxisBarU16(kImgAlong, kImgPerp, false, e1, e2,
+                                                              kLow, kHigh, blur);
+                    oi::Image oi_img;
+                    if (!oi::fromMat(mat, &oi_img).ok()) continue;
+                    for (double phase : phases) {
+                        oi::Measurement m;
+                        std::vector<oi::Pose2D> edges;
+                        const double cx = kBaseCenter + phase;
+                        if (!runCaliperWithOp(*op,
+                                              {
+                                                  {"center_x", cx},
+                                                  {"center_y", kPerpCenter},
+                                                  {"angle_deg", 0.0},
+                                                  {"length", kLength},
+                                                  {"width", kWidth},
+                                                  {"polarity", std::string("dark_to_light")},
+                                                  {"mode", std::string("pair")},
+                                                  {"select", std::string("first")},
+                                                  {"sigma", sigma},
+                                                  {"min_contrast", kMinContrast},
+                                              },
+                                              oi_img, &m, &edges)
+                                 .ok() ||
+                            edges.size() != 2) {
+                            continue;
+                        }
+                        const double err = std::abs(m.value - true_w);
+                        worst_width_any = std::max(worst_width_any, err);
+                        if (phase == 0.0) {
+                            worst_width_aligned = std::max(worst_width_aligned, err);
+                        }
+                    }
+                }
+            }
+
+            std::cout << std::fixed << std::setprecision(4) << sigma << " | " << blur << " | "
+                      << worst_edge_aligned << " | " << worst_edge_any << " | "
+                      << worst_width_aligned << " | " << worst_width_any << "\n";
+        }
+    }
+
+    std::cout << "\n=== Table 2: Narrow bar separation (pair mode, error < 0.1 px) ===\n";
+    std::cout << "sigma | blur | w=4 (aln/any) | w=6 (aln/any) | w=8 (aln/any) | w=10 (aln/any) | "
+                 "min_in_{4,6,8,10} (aln/any) | min_int_3..12 (aln/any)\n";
+    const std::vector<double> shift_fracs = {0.0, 0.25, 0.5, 0.75};
+    for (double blur : blurs) {
+        for (double sigma : sigmas) {
+            auto measureBar = [&](int w, double* out_aligned_err, double* out_worst_err) {
+                bool aligned_found = false;
+                double aligned_err = 999.0;
+                bool all_found = true;
+                double worst_err = 0.0;
+                for (double f : shift_fracs) {
+                    const double e1 = kBaseCenter - 0.5 * static_cast<double>(w) + f;
+                    const double e2 = kBaseCenter + 0.5 * static_cast<double>(w) + f;
+                    const cv::Mat mat = renderExactAxisBarU16(kImgAlong, kImgPerp, false, e1, e2,
+                                                              kLow, kHigh, blur);
+                    oi::Image oi_img;
+                    if (!oi::fromMat(mat, &oi_img).ok()) {
+                        all_found = false;
+                        continue;
+                    }
+                    for (double phase : phases) {
+                        oi::Measurement m;
+                        std::vector<oi::Pose2D> edges;
+                        const double cx = kBaseCenter + phase;
+                        const bool ok =
+                            runCaliperWithOp(*op,
+                                             {
+                                                 {"center_x", cx},
+                                                 {"center_y", kPerpCenter},
+                                                 {"angle_deg", 0.0},
+                                                 {"length", kLength},
+                                                 {"width", kWidth},
+                                                 {"polarity", std::string("dark_to_light")},
+                                                 {"mode", std::string("pair")},
+                                                 {"select", std::string("first")},
+                                                 {"sigma", sigma},
+                                                 {"min_contrast", kMinContrast},
+                                             },
+                                             oi_img, &m, &edges)
+                                .ok() &&
+                            edges.size() == 2 && std::isfinite(m.value);
+                        if (!ok) {
+                            all_found = false;
+                        } else {
+                            const double err = std::abs(m.value - static_cast<double>(w));
+                            worst_err = std::max(worst_err, err);
+                            if (f == 0.0 && phase == 0.0) {
+                                aligned_found = true;
+                                aligned_err = err;
+                            }
+                        }
+                    }
+                }
+                *out_aligned_err = aligned_found ? aligned_err : -1.0;
+                *out_worst_err = all_found ? worst_err : -1.0;
+            };
+
+            std::cout << std::fixed << std::setprecision(4) << sigma << " | " << blur;
+            int min_grid_aln = -1;
+            int min_grid_any = -1;
+            for (int w : {4, 6, 8, 10}) {
+                double aln = 0.0;
+                double any = 0.0;
+                measureBar(w, &aln, &any);
+                if (aln >= 0.0 && aln < 0.1 && min_grid_aln < 0) min_grid_aln = w;
+                if (any >= 0.0 && any < 0.1 && min_grid_any < 0) min_grid_any = w;
+                std::cout << " | ";
+                if (aln < 0.0) {
+                    std::cout << "MISS";
+                } else {
+                    std::cout << aln;
+                }
+                std::cout << "/";
+                if (any < 0.0) {
+                    std::cout << "MISS";
+                } else {
+                    std::cout << any;
+                }
+            }
+            int min_int_aln = -1;
+            int min_int_any = -1;
+            for (int w = 3; w <= 12; ++w) {
+                double aln = 0.0;
+                double any = 0.0;
+                measureBar(w, &aln, &any);
+                if (aln >= 0.0 && aln < 0.1 && min_int_aln < 0) min_int_aln = w;
+                if (any >= 0.0 && any < 0.1 && min_int_any < 0) min_int_any = w;
+            }
+            std::cout << " | " << min_grid_aln << "/" << min_grid_any << " | " << min_int_aln << "/"
+                      << min_int_any << "\n";
+        }
+    }
+}
+
 // 测量一把长 200、宽 40 卡尺每次 run() 的耗时（供手动加 --bench 运行）。
 void runCaliperBenchmark(oi::Registry& reg) {
     const cv::Mat img = render1DProfileSupersampled(
@@ -961,10 +1415,14 @@ int main(int argc, char** argv) {
     testOutOfBoundsFlatAndTolerances(reg);
     testInvalidParamsAndImageTypes(reg);
     testFlowIntegration(reg);
+    testPhaseAccuracySweep(reg);
 
     for (int i = 1; i < argc; ++i) {
-        if (std::string(argv[i]) == "--bench") {
+        const std::string arg = argv[i];
+        if (arg == "--bench") {
             runCaliperBenchmark(reg);
+        } else if (arg == "--sigma-table") {
+            runSigmaTable(reg);
         }
     }
 
