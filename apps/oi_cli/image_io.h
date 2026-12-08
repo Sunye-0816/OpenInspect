@@ -1,0 +1,22 @@
+// Copyright 2026 The OpenInspect Authors
+// SPDX-License-Identifier: Apache-2.0
+//
+// oi_cli 公共的图片读取和扩展名判断：run 与 bench 共用，避免重复代码。
+#pragma once
+
+#include <string>
+
+#include "oi/status.h"
+#include "oi/types.h"
+
+namespace oi {
+namespace cli {
+
+// 按 UTF-8 路径读取图片：带 OpenCV 编译时用 oi::readImageFile，否则读 PGM/PPM。
+Status readImage(const std::string& utf8_path, Image* out);
+
+// 判断文件扩展名（含前导点，例如 ".png"、".PGM"，不分大小写）是否是当前构建支持的图片格式。
+bool isSupportedImageExtension(const std::string& ext);
+
+}  // namespace cli
+}  // namespace oi

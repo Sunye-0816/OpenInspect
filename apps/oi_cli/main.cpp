@@ -8,6 +8,9 @@
 //   oi_cli run <流程.json> <图片> [--plugins <插件目录>]
 //       用一张图片运行流程（流程必须有且只有一个 Image 类型的输入），
 //       打印流程的各个输出、每个节点的耗时和总判定。
+//   oi_cli bench <流程.json> <图片或目录>... [--plugins <目录>] [--repeat <N>] [--warmup <M>]
+//       在一批图片上重复运行流程，统计各输出的离散程度（均值、标准差、极差）和耗时（均值、p50、p95、最大值），见
+//       bench.h。
 //   oi_cli calibrate --board <列>x<行> --square <毫米> --plane <图片> --out <文件>
 //                    [--camera-id <ID>] <图片>...
 //       用棋盘格图片标定相机和测量平面，写出标定文件（只在带 OpenCV 时可用），见 calibrate.h。
@@ -24,13 +27,12 @@
 #include <variant>
 #include <vector>
 
-#include "netpbm.h"
+#include "bench.h"
+#include "image_io.h"
 #include "oi/flow.h"
 #include "oi/plugin_loader.h"
 #if defined(OI_CLI_WITH_OPENCV)
 #include "calibrate.h"
-#include "oi/cv_bridge.h"
-#include "oi/cv_imgio.h"
 #endif
 
 namespace {
@@ -44,6 +46,8 @@ void printUsage() {
         << "usage:\n"
            "  oi_cli [plugin_dir]                               list operators\n"
            "  oi_cli run <flow.json> <image> [--plugins <dir>]  run a flow on one image\n"
+           "  oi_cli bench <flow.json> <image-or-dir>... [--plugins <dir>] [--repeat <N>]\n"
+           "               [--warmup <M>]                       benchmark repeatability & timing\n"
            "  oi_cli calibrate --board <cols>x<rows> --square <mm> --plane <image> --out <file>\n"
            "                   [--camera-id <id>] <image>...    calibrate with a chessboard\n";
 }
@@ -197,17 +201,6 @@ int listOperators(const std::string& dir) {
     return ok ? kExitOk : kExitError;
 }
 
-oi::Status readImage(const std::string& path, oi::Image* out) {
-#if defined(OI_CLI_WITH_OPENCV)
-    cv::Mat mat;
-    oi::Status st = oi::readImageFile(path, &mat, cv::IMREAD_ANYDEPTH | cv::IMREAD_ANYCOLOR);
-    if (!st.ok()) return st;
-    return oi::fromMat(mat, out);
-#else
-    return oi::cli::readNetpbm(path, out);
-#endif
-}
-
 int runFlow(const std::string& flow_path, const std::string& image_path,
             const std::string& plugin_dir) {
     oi::Registry registry;
@@ -225,7 +218,7 @@ int runFlow(const std::string& flow_path, const std::string& image_path,
         return kExitError;
     }
     oi::Image image;
-    st = readImage(image_path, &image);
+    st = oi::cli::readImage(image_path, &image);
     if (!st.ok()) {
         std::cerr << "error: " << st.message() << "\n";
         return kExitError;
@@ -300,6 +293,9 @@ int main(int argc, char** argv) {
             return kExitError;
         }
         return runFlow(positional[0], positional[1], plugin_dir);
+    }
+    if (!args.empty() && args[0] == "bench") {
+        return oi::cli::runBenchCommand(std::vector<std::string>(args.begin() + 1, args.end()));
     }
     if (!args.empty() && args[0] == "calibrate") {
 #if defined(OI_CLI_WITH_OPENCV)

@@ -145,11 +145,17 @@ if(TARGET oi_plugin_measure_fit)
   add_test(NAME oi_measure_fit_tests COMMAND oi_measure_fit_tests)
 endif()
 
-# oi_cli：PGM/PPM 读取的单元测试，以及用示例插件跑 oi_cli run（检查退出码和输出）。
+# oi_cli：PGM/PPM 读取和 bench 统计的单元测试，以及用示例插件跑 oi_cli run/bench（检查退出码和输出）。
 if(TARGET oi_cli_netpbm)
   add_executable(oi_netpbm_tests cli/test_netpbm.cpp)
   target_link_libraries(oi_netpbm_tests PRIVATE oi_cli_netpbm)
   add_test(NAME oi_netpbm_tests COMMAND oi_netpbm_tests)
+endif()
+
+if(TARGET oi_cli_bench_stats)
+  add_executable(oi_bench_stats_tests cli/test_bench_stats.cpp)
+  target_link_libraries(oi_bench_stats_tests PRIVATE oi_cli_bench_stats)
+  add_test(NAME oi_bench_stats_tests COMMAND oi_bench_stats_tests)
 endif()
 
 # oi_cli calibrate：用合成的棋盘格图片标定并检查精度（只在带 OpenCV 时编译）。
@@ -213,5 +219,52 @@ if(TARGET oi_cli AND TARGET oi_plugin_example_threshold)
     oi_add_cli_test(oi_cli_run_find_line_width ${oi_cli_data}/find_line_width.json
       ${oi_cli_data}/bar160.pgm 0
       "-DEXPECT_STDOUT=top_edge\\.lines: 1 line.*bottom_edge\\.lines: 1 line.*width = 40\\.(5[89]|6[012])[0-9]* px .40.3, 40.9. PASS.*verdict: PASS")
+  endif()
+
+  # oi_cli bench：重复精度与耗时统计。
+  set(oi_cli_bench_cn_dir "${CMAKE_CURRENT_BINARY_DIR}/基准测试目录")
+  configure_file(${oi_cli_data}/bright6.pgm "${oi_cli_bench_cn_dir}/样本1.pgm" COPYONLY)
+  configure_file(${oi_cli_data}/bright6.pgm "${oi_cli_bench_cn_dir}/样本2.pgm" COPYONLY)
+  file(WRITE "${oi_cli_bench_cn_dir}/说明.txt" "not an image\n")
+  set(oi_cli_bench_empty_dir "${CMAKE_CURRENT_BINARY_DIR}/bench_empty_dir")
+  file(MAKE_DIRECTORY "${oi_cli_bench_empty_dir}")
+  file(WRITE "${oi_cli_bench_empty_dir}/readme.txt" "no images here\n")
+
+  function(oi_add_cli_bench_test name flow inputs expect_rc)
+    add_test(NAME ${name} COMMAND ${CMAKE_COMMAND}
+      "-DOI_CLI=$<TARGET_FILE:oi_cli>"
+      "-DFLOW=${flow}"
+      "-DINPUTS=${inputs}"
+      "-DPLUGINS=$<TARGET_FILE_DIR:oi_plugin_example_threshold>"
+      "-DEXPECT_RC=${expect_rc}"
+      ${ARGN}
+      -P ${CMAKE_CURRENT_SOURCE_DIR}/cli/check_cli_bench.cmake)
+  endfunction()
+
+  oi_add_cli_bench_test(oi_cli_bench_count_bright ${oi_cli_data}/count_bright.json
+    ${oi_cli_data}/bright6.pgm 0
+    "-DEXTRA_ARGS=--repeat|3"
+    "-DEXPECT_STDOUT=bright_pixels .px.: n=3/3 mean=6\\.0000 std=0\\.0000.*pass=3 fail=0 unknown=0.*timing .ms, 3 run.s..:.*total:")
+  oi_add_cli_bench_test(oi_cli_bench_chinese_dir "${oi_cli_cn_dir}/亮点计数.json"
+    "${oi_cli_bench_cn_dir}" 0
+    "-DEXPECT_STDOUT=images: 2 file.s., repeat 1, warmup 1, 2 run.s..*bright_pixels .px.: n=2/2 mean=6\\.0000 std=0\\.0000")
+  oi_add_cli_bench_test(oi_cli_bench_fail_verdict ${oi_cli_data}/count_bright_strict.json
+    ${oi_cli_data}/bright6.pgm 0
+    "-DEXPECT_STDOUT=bright_pixels .px.: n=1/1 mean=6\\.0000 std=- .*pass=0 fail=1 unknown=0")
+  oi_add_cli_bench_test(oi_cli_bench_missing_image ${oi_cli_data}/count_bright.json
+    ${oi_cli_data}/no_such_image.pgm 1
+    "-DEXPECT_STDERR=error: .*no_such_image\\.pgm:")
+  oi_add_cli_bench_test(oi_cli_bench_bad_repeat ${oi_cli_data}/count_bright.json
+    ${oi_cli_data}/bright6.pgm 1
+    "-DEXTRA_ARGS=--repeat|0"
+    "-DEXPECT_STDERR=--repeat must be an integer")
+  oi_add_cli_bench_test(oi_cli_bench_empty_dir ${oi_cli_data}/count_bright.json
+    "${oi_cli_bench_empty_dir}" 1
+    "-DEXPECT_STDERR=no supported image")
+
+  if(TARGET oi_plugin_measure_caliper)
+    oi_add_cli_bench_test(oi_cli_bench_caliper_shift ${oi_cli_data}/caliper_direct_mm.json
+      "${oi_cli_data}/step64.pgm|${oi_cli_data}/step64_shift.pgm" 0
+      "-DEXPECT_STDOUT=caliper\\.edges\\[0\\]:.*x_px \\(px\\): n=2/2 mean=(30\\.999[0-9]|31\\.000[0-9]) std=0\\.707[0-2] min=(30\\.499[0-9]|30\\.500[0-9]) max=(31\\.499[0-9]|31\\.500[0-9]) range=(0\\.999[0-9]|1\\.000[0-9])")
   endif()
 endif()
