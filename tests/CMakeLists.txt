@@ -14,6 +14,10 @@ target_link_libraries(oi_json_tests PRIVATE oi::core)
 target_include_directories(oi_json_tests PRIVATE ${PROJECT_SOURCE_DIR}/core/src)
 add_test(NAME oi_json_tests COMMAND oi_json_tests)
 
+add_executable(oi_calibration_tests core/test_calibration.cpp)
+target_link_libraries(oi_calibration_tests PRIVATE oi::core)
+add_test(NAME oi_calibration_tests COMMAND oi_calibration_tests)
+
 add_executable(oi_flow_tests core/test_flow.cpp)
 target_link_libraries(oi_flow_tests PRIVATE oi::core)
 if(OI_BUILD_PLUGINS)
@@ -40,6 +44,11 @@ if(TARGET oi::cv_bridge)
   add_executable(oi_cv_imgio_tests opencv/test_cv_imgio.cpp)
   target_link_libraries(oi_cv_imgio_tests PRIVATE oi::cv_imgio)
   add_test(NAME oi_cv_imgio_tests COMMAND oi_cv_imgio_tests)
+
+  # 标定换算和 OpenCV 的 projectPoints 对拍。
+  add_executable(oi_calibration_cv_tests opencv/test_calibration_cv.cpp)
+  target_link_libraries(oi_calibration_cv_tests PRIVATE oi::core opencv_calib3d)
+  add_test(NAME oi_calibration_cv_tests COMMAND oi_calibration_cv_tests)
 endif()
 
 if(TARGET oi::eigen)

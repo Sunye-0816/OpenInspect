@@ -1,5 +1,6 @@
 # oi_core 编译成动态库，这样宿主程序和所有插件共用同一份注册表。
 add_library(oi_core SHARED
+  src/calibration.cpp
   src/flow.cpp
   src/image.cpp
   src/json.cpp
