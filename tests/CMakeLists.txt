@@ -73,6 +73,15 @@ if(TARGET oi_plugin_locate_shape_match)
     OI_SHAPE_MATCH_PLUGIN_PATH="$<TARGET_FILE:oi_plugin_locate_shape_match>")
 endif()
 
+if(TARGET oi_plugin_measure_caliper)
+  add_executable(oi_caliper_tests opencv/test_caliper.cpp)
+  target_link_libraries(oi_caliper_tests PRIVATE oi::core oi::cv_bridge)
+  add_dependencies(oi_caliper_tests oi_plugin_measure_caliper)
+  target_compile_definitions(oi_caliper_tests PRIVATE
+    OI_CALIPER_PLUGIN_PATH="$<TARGET_FILE:oi_plugin_measure_caliper>")
+  add_test(NAME oi_caliper_tests COMMAND oi_caliper_tests)
+endif()
+
 # oi_cli：PGM/PPM 读取的单元测试，以及用示例插件跑 oi_cli run（检查退出码和输出）。
 if(TARGET oi_cli_netpbm)
   add_executable(oi_netpbm_tests cli/test_netpbm.cpp)
