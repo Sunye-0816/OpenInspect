@@ -1,0 +1,26 @@
+{
+  "format": "openinspect.flow",
+  "version": 1,
+  "name": "找圆测直径示例",
+  "inputs": [{"name": "image", "type": "Image"}],
+  "nodes": [
+    {
+      "id": "find",
+      "op": "measure.find_circle",
+      "params": {
+        "center_x": 64.0,
+        "center_y": 64.0,
+        "radius": 32.0,
+        "num_calipers": 24,
+        "search_length": 20.0,
+        "projection_length": 8.0,
+        "polarity": "light_to_dark",
+        "name": "diameter",
+        "lower": 64.5,
+        "upper": 65.5
+      },
+      "inputs": {"image": "input.image"}
+    }
+  ],
+  "outputs": ["find.circles", "find.measurements"]
+}

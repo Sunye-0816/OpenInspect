@@ -168,6 +168,19 @@
 
 - `pixelToPlane` 只换算点；`Pose2D::angle_deg` 仍是图像上的角度。以后需要测量平面上的角度时再改契约。
 
+## 找线和找圆（measure_fit）
+
+`plugins/measure_fit/`（依赖 OpenCV，链接 `oi::edge_core` 与 `oi::geom_fit`，许可证 `Apache-2.0 AND Zlib`）在单个插件内注册四个算子：`measure.find_line`、`measure.find_line_fixtured`、`measure.find_circle`、`measure.find_circle_fixtured`。它们在一维卡尺提取（`oi/edge_core.h`）与稳健几何拟合（`oi/geom_fit.h`）之上，输出几何元素（`std::vector<Line2D>` 或 `std::vector<Circle2D>`）、测量值（`std::vector<Measurement>`）、参与拟合的内点（`edges`）和离群点（`outliers`）。
+
+- **卡尺布置与采样**：
+  - **找线**：沿期望线段 `S → E`（长 `L_s`，方向角 `α`）均匀布置 `num_calipers` 把矩形卡尺，中心在 `S + (k + 0.5)·(L_s / N)·u`，搜索角 `θ = α − 90°`（从起点望向终点，从左手边往右手边搜；交换起点终点则反方向搜）。
+  - **找圆**：在角度 `φ_k = start_angle_deg + (k + 0.5)·span_deg / N`（图像上逆时针为正）布置 `num_calipers` 把卡尺，`search_direction` 选 `outward` 或 `inward`（`init()` 要求 `search_length < 2·radius`，避免搜索线段穿过圆心）。采样采用**圆弧采样**（`cv::remap` 复用映射表），在同一半径上沿圆弧投影求平均，消除了矩形卡尺在圆弧上约 `W² / (24R)` 的半径收缩偏差。
+- **稳健拟合与输出**：
+  - 所有找到的候选边缘先在图像像素坐标系下按 `outlier_px` 做 LMedS + 迭代最小二乘稳健拟合（`RobustLineFitter` / `RobustCircleFitter`）。内点少于 `min_points` 或位姿越界时，`run()` 返回 `Ok`，几何输出与 `edges` 为空，`outliers` 放全部已找到的点，测量值为 `NaN` 且判定为 `FAIL`。
+  - 找线的 `Line2D` 端点 `p1`、`p2` 是搜索线段起终点在拟合直线上的垂足，测量值为直线角度 `atan2(−Δy, Δx)`（`(−180, 180]` 度）；找圆的测量值为直径 `2r`（像素模式下单位 `px`）。
+  - 带 `_fixtured` 的算子按 `poses[pose_index]` 做平移、旋转和缩放（中心/端点换算为 `参考点 + scale·R(θ)·v`，搜索长度、投影宽度与半径乘以 `scale`，起始角加上位姿角度）。
+- **毫米模式**：配置 `calibration_path` 后，按标定核对图像尺寸和 `camera_id`；仍在像素坐标上筛选内点，再把全部内点用 `oi::pixelToPlane` 换算到测量平面后用 `oi::geom::fitLine` / `oi::geom::fitCircle` 重拟合，填写 `_mm` 字段、`has_physical = true`、平面 `rms`（毫米）和平面测量值（找线为平面角度，单位 `deg`；找圆为平面直径，单位 `mm`），同时保留像素字段供显示。若有内点无法换算到平面，测量值为 `NaN` 且判定 `FAIL`，几何结果只留像素字段（`has_physical = false`）。
+
 ## 几何测量（measure_geometry）
 
 `plugins/measure_geometry/` 只依赖核心（不依赖 OpenCV），把上游找线、找圆、定位或卡尺得到的点（`std::vector<Pose2D>`）、直线（`std::vector<Line2D>`）和圆（`std::vector<Circle2D>`）组合成几何特征或带公差判定的测量值（`std::vector<Measurement>`）。单个插件注册六个算子：
@@ -233,6 +246,7 @@ Windows 的 Winsock 和 macOS、Linux 的 socket 写法不同，按 AGENTS.md �
 - 位姿有物理坐标时（经过 `calib.to_world`，或卡尺给定了 `calibration_path`），同时打印 `x_mm`、`y_mm`。
   卡尺（`measure.caliper`、`measure.caliper_fixtured`）给了 `calibration_path` 就直接输出毫米测量值与边缘毫米坐标，
   无需再接 `calib.to_world`（示例流程 `tests/data/cli/caliper_direct_mm.json`；另见 `tests/data/cli/caliper_mm.json`）。
+  找圆示例流程见 `tests/data/cli/find_circle.json`（配合成图 `tests/data/cli/circle128.pgm`）。
 - Windows 上命令行参数按 UTF-8 传入（见 `apps/oi_cli/oi_cli.manifest`，需要 Windows 10 1903 或更新），
   中文路径可以直接用；要在控制台里正常显示中文输出，先执行 `chcp 65001`。
 

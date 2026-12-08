@@ -1,7 +1,7 @@
 // Copyright 2026 The OpenInspect Authors
 // SPDX-License-Identifier: Apache-2.0
 //
-// measure_fit 插件入口：注册找线（以及后续 PR 补充的找圆）算子。
+// measure_fit 插件入口：注册找线和找圆四个算子。
 
 #include "fit_common.h"
 #include "oi/plugin_api.h"
@@ -12,6 +12,8 @@ OI_PLUGIN_EXPORT void oi_register_plugin(oi::Registry* registry, oi::Status* out
     constexpr oi::OperatorFactory kFactories[] = {
         &oi_measure_fit::createFindLine,
         &oi_measure_fit::createFindLineFixtured,
+        &oi_measure_fit::createFindCircle,
+        &oi_measure_fit::createFindCircleFixtured,
     };
     for (oi::OperatorFactory factory : kFactories) {
         const oi::Status st = registry->add(factory);
