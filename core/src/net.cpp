@@ -100,111 +100,60 @@ bool isTransientAcceptError(int error) {
 #endif
 }
 
-// 常见错误的英文说明加系统错误码。不用 strerror 和 FormatMessage：前者不是线程安全的，
+// 常见错误的英文说明。不用 strerror 和 FormatMessage：前者不是线程安全的，
 // 后者在中文 Windows 上返回本地代码页的文字，和 UTF-8 的消息混在一起会乱码。
+struct ErrorName {
+    int code;
+    const char* text;
+};
+
+#if defined(_WIN32)
+constexpr ErrorName kErrorNames[] = {
+    {WSAECONNREFUSED, "connection refused"},
+    {WSAETIMEDOUT, "timed out"},
+    {WSAEHOSTUNREACH, "host unreachable"},
+    {WSAENETUNREACH, "network unreachable"},
+    {WSAENETDOWN, "network is down"},
+    {WSAECONNRESET, "connection reset by peer"},
+    {WSAECONNABORTED, "connection aborted"},
+    {WSAEADDRINUSE, "address already in use"},
+    {WSAEADDRNOTAVAIL, "address not available"},
+    {WSAEACCES, "permission denied"},
+    {WSAEAFNOSUPPORT, "address family not supported"},
+    {WSAENOTCONN, "not connected"},
+    {WSAESHUTDOWN, "connection shut down"},
+    {WSAEMFILE, "too many open sockets"},
+    {WSAENOBUFS, "no buffer space"},
+};
+#else
+constexpr ErrorName kErrorNames[] = {
+    {ECONNREFUSED, "connection refused"},
+    {ETIMEDOUT, "timed out"},
+    {EHOSTUNREACH, "host unreachable"},
+    {ENETUNREACH, "network unreachable"},
+    {ENETDOWN, "network is down"},
+    {ECONNRESET, "connection reset by peer"},
+    {ECONNABORTED, "connection aborted"},
+    {EADDRINUSE, "address already in use"},
+    {EADDRNOTAVAIL, "address not available"},
+    {EACCES, "permission denied"},
+    {EAFNOSUPPORT, "address family not supported"},
+    {ENOTCONN, "not connected"},
+    {EPIPE, "broken pipe"},
+    {EMFILE, "too many open files"},
+    {ENOBUFS, "no buffer space"},
+};
+#endif
+
+// 错误说明加系统错误码，例如 "connection refused (error 111)"。
 std::string describeSocketError(int error) {
     const char* what = "socket error";
-#if defined(_WIN32)
-    switch (error) {
-        case WSAECONNREFUSED:
-            what = "connection refused";
+    for (const ErrorName& name : kErrorNames) {
+        if (name.code == error) {
+            what = name.text;
             break;
-        case WSAETIMEDOUT:
-            what = "timed out";
-            break;
-        case WSAEHOSTUNREACH:
-            what = "host unreachable";
-            break;
-        case WSAENETUNREACH:
-            what = "network unreachable";
-            break;
-        case WSAENETDOWN:
-            what = "network is down";
-            break;
-        case WSAECONNRESET:
-            what = "connection reset by peer";
-            break;
-        case WSAECONNABORTED:
-            what = "connection aborted";
-            break;
-        case WSAEADDRINUSE:
-            what = "address already in use";
-            break;
-        case WSAEADDRNOTAVAIL:
-            what = "address not available";
-            break;
-        case WSAEACCES:
-            what = "permission denied";
-            break;
-        case WSAEAFNOSUPPORT:
-            what = "address family not supported";
-            break;
-        case WSAENOTCONN:
-            what = "not connected";
-            break;
-        case WSAESHUTDOWN:
-            what = "connection shut down";
-            break;
-        case WSAEMFILE:
-            what = "too many open sockets";
-            break;
-        case WSAENOBUFS:
-            what = "no buffer space";
-            break;
-        default:
-            break;
+        }
     }
-#else
-    switch (error) {
-        case ECONNREFUSED:
-            what = "connection refused";
-            break;
-        case ETIMEDOUT:
-            what = "timed out";
-            break;
-        case EHOSTUNREACH:
-            what = "host unreachable";
-            break;
-        case ENETUNREACH:
-            what = "network unreachable";
-            break;
-        case ENETDOWN:
-            what = "network is down";
-            break;
-        case ECONNRESET:
-            what = "connection reset by peer";
-            break;
-        case ECONNABORTED:
-            what = "connection aborted";
-            break;
-        case EADDRINUSE:
-            what = "address already in use";
-            break;
-        case EADDRNOTAVAIL:
-            what = "address not available";
-            break;
-        case EACCES:
-            what = "permission denied";
-            break;
-        case EAFNOSUPPORT:
-            what = "address family not supported";
-            break;
-        case ENOTCONN:
-            what = "not connected";
-            break;
-        case EPIPE:
-            what = "broken pipe";
-            break;
-        case EMFILE:
-            what = "too many open files";
-            break;
-        case ENOBUFS:
-            what = "no buffer space";
-            break;
-        default:
-            break;
-    }
-#endif
     return std::string(what) + " (error " + std::to_string(error) + ")";
 }
 
