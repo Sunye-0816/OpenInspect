@@ -2,10 +2,10 @@
 // SPDX-License-Identifier: Apache-2.0
 //
 // 卡尺测量插件（measure.caliper 与 measure.caliper_fixtured）单元测试：
-// 在内存中合成图像（不提交图片），覆盖全部精度断言、任意采样相位扫描（0° 与 90° 精确面积 U16
-// 渲染）、 极性/选择策略、夹具位姿变换、高斯噪声鲁棒性、越界/平坦/公差判定、参数报错及 oi::Flow
-// 集成。 传入 --bench 时测量长 200、宽 40 卡尺的单次 run() 耗时； 传入 --sigma-table 时输出 sigma
-// = 1.0/1.5/2.0 的最坏误差表与窄条最小可分间距表。
+// 在内存中合成图像（不提交图片），覆盖全部精度断言、0°/90°/30°/135° 精确面积相位扫描、
+// 噪声总误差回归、极性/选择策略、夹具位姿变换、越界/平坦/公差判定、参数报错及 oi::Flow 集成。
+// 传入 --bench 时测量长 200、宽 40 卡尺的单次 run() 耗时；
+// 传入 --sigma-table 时输出 sigma = 1.0/1.5/2.0 的最坏误差表与窄条最小可分间距表。
 
 #include <algorithm>
 #include <chrono>
@@ -1129,6 +1129,258 @@ void testPhaseAccuracySweep(oi::Registry& reg) {
     }
 }
 
+// 计算单位像素方格 [-0.5, 0.5]^2 与半平面 dx * u + dy * v + c >= 0 的精确相交面积（多边形裁剪）。
+double clipUnitSquareHalfPlaneArea(double dx, double dy, double c) {
+    const double half_span = 0.5 * (std::abs(dx) + std::abs(dy));
+    if (c >= half_span) return 1.0;
+    if (c <= -half_span) return 0.0;
+
+    struct Pt {
+        double x;
+        double y;
+    };
+    constexpr Pt kSquare[4] = {{-0.5, -0.5}, {0.5, -0.5}, {0.5, 0.5}, {-0.5, 0.5}};
+    Pt poly[6];
+    int n = 0;
+    for (int i = 0; i < 4; ++i) {
+        const Pt& a = kSquare[i];
+        const Pt& b = kSquare[(i + 1) & 3];
+        const double fa = dx * a.x + dy * a.y + c;
+        const double fb = dx * b.x + dy * b.y + c;
+        const bool in_a = (fa >= 0.0);
+        const bool in_b = (fb >= 0.0);
+        if (in_a) {
+            poly[n++] = a;
+        }
+        if (in_a != in_b) {
+            const double t = fa / (fa - fb);
+            poly[n++] = Pt{a.x + t * (b.x - a.x), a.y + t * (b.y - a.y)};
+        }
+    }
+    if (n < 3) return 0.0;
+    double area2 = 0.0;
+    for (int i = 0; i < n; ++i) {
+        const Pt& p = poly[i];
+        const Pt& q = poly[(i + 1) % n];
+        area2 += p.x * q.y - q.x * p.y;
+    }
+    return std::clamp(0.5 * std::abs(area2), 0.0, 1.0);
+}
+
+// 按精确像素覆盖面积渲染任意角度斜向台阶边 U16 图（不使用超采样）。
+// 搜索方向 d = (cos θ, -sin θ)，半平面 (p - origin) · d >= edge_s 为亮侧（high）。
+cv::Mat renderExactObliqueStepU16(int width, int height, double origin_x, double origin_y,
+                                  double angle_deg, double edge_s, double low, double high) {
+    const double rad = angle_deg * kPi / 180.0;
+    const double dx = std::cos(rad);
+    const double dy = -std::sin(rad);
+
+    cv::Mat img(height, width, CV_16UC1);
+    for (int y = 0; y < height; ++y) {
+        auto* row = img.ptr<std::uint16_t>(y);
+        const double y_term = (static_cast<double>(y) - origin_y) * dy - edge_s;
+        for (int x = 0; x < width; ++x) {
+            const double c = (static_cast<double>(x) - origin_x) * dx + y_term;
+            const double frac = clipUnitSquareHalfPlaneArea(dx, dy, c);
+            const double val = low + (high - low) * frac;
+            row[x] = static_cast<std::uint16_t>(std::llround(std::clamp(val, 0.0, 65535.0)));
+        }
+    }
+    return img;
+}
+
+// 基于 std::mt19937 的确定性均匀分布与标准正态分布（Box-Muller），
+// 保证 macOS / Linux / Windows 三平台生成逐位一致的噪声与随机相位样本。
+struct DeterministicRng {
+    explicit DeterministicRng(std::uint32_t seed) : rng(seed) {}
+
+    double uniform01() {
+        const std::uint64_t a = static_cast<std::uint64_t>(rng() >> 5);
+        const std::uint64_t b = static_cast<std::uint64_t>(rng() >> 6);
+        return static_cast<double>((a << 26) | b) * (1.0 / 9007199254740992.0);
+    }
+
+    double normal(double sigma) {
+        if (has_spare) {
+            has_spare = false;
+            return spare * sigma;
+        }
+        double u1 = uniform01();
+        if (u1 < 1e-12) u1 = 1e-12;
+        const double u2 = uniform01();
+        const double r = std::sqrt(-2.0 * std::log(u1));
+        const double theta = 2.0 * kPi * u2;
+        spare = r * std::sin(theta);
+        has_spare = true;
+        return r * std::cos(theta) * sigma;
+    }
+
+    std::mt19937 rng;
+    bool has_spare = false;
+    double spare = 0.0;
+};
+
+// 测试 10（任务 008）：噪声下的总误差（8 位图、对比度 160，噪声 σ = 1/3/8，卡尺宽 1/10/40，各 200
+// 次）。 每次随机取边缘小数与卡尺相位（0~1），统计相对真值的
+// RMSE，断言每格不大于旧抛物线基线的 1.05 倍。
+void testNoiseRmseAcrossPhases(oi::Registry& reg) {
+    auto op = reg.create("measure.caliper");
+    CHECK(op != nullptr);
+    if (!op) return;
+
+    constexpr int kTrials = 200;
+    constexpr int kImgW = 160;
+    constexpr double kLow = 48.0;
+    constexpr double kHigh = 208.0;  // 对比度 160，两侧各留 47~48 灰度余量避免 σ = 8 截断
+    constexpr double kBaseEdge = 80.0;
+    constexpr double kLength = 101.0;
+
+    constexpr double kNoiseSigmas[3] = {1.0, 3.0, 8.0};
+    constexpr int kCaliperWidths[3] = {1, 10, 40};
+    // 旧三点抛物线（sigma = 1.0）在相同随机种子与数据上的实测 RMSE 基线（px）
+    constexpr double kParabolaBaselineRmse[3][3] = {
+        {0.03326, 0.03240, 0.03316},
+        {0.04167, 0.03125, 0.03203},
+        {0.07902, 0.03562, 0.03612},
+    };
+
+    std::cout << "noise RMSE (U8 contrast=160, N=" << kTrials
+              << ", random edge_frac & phase in [0,1)):\n";
+    for (int si = 0; si < 3; ++si) {
+        const double noise_sigma = kNoiseSigmas[si];
+        for (int wi = 0; wi < 3; ++wi) {
+            const int cal_w = kCaliperWidths[wi];
+            const int img_h = cal_w + 4;
+            const double cy = 0.5 * static_cast<double>(img_h - 1);
+            DeterministicRng rng(20261208u + static_cast<std::uint32_t>(si * 100 + wi));
+
+            cv::Mat noisy(img_h, kImgW, CV_8UC1);
+            double sq_err_sum = 0.0;
+            int found_count = 0;
+
+            for (int t = 0; t < kTrials; ++t) {
+                const double edge_frac = rng.uniform01();
+                const double phase = rng.uniform01();
+                const double edge_x = kBaseEdge + edge_frac;
+                const double cx = kBaseEdge + phase;
+
+                for (int y = 0; y < img_h; ++y) {
+                    auto* row = noisy.ptr<std::uint8_t>(y);
+                    for (int x = 0; x < kImgW; ++x) {
+                        const double frac =
+                            std::clamp((static_cast<double>(x) + 0.5) - edge_x, 0.0, 1.0);
+                        const double clean = kLow + (kHigh - kLow) * frac;
+                        const double v = clean + rng.normal(noise_sigma);
+                        row[x] = static_cast<std::uint8_t>(std::llround(std::clamp(v, 0.0, 255.0)));
+                    }
+                }
+
+                oi::Image oi_img;
+                CHECK(oi::fromMat(noisy, &oi_img).ok());
+                oi::Measurement m;
+                std::vector<oi::Pose2D> edges;
+                const oi::Status st =
+                    runCaliperWithOp(*op,
+                                     {
+                                         {"center_x", cx},
+                                         {"center_y", cy},
+                                         {"angle_deg", 0.0},
+                                         {"length", kLength},
+                                         {"width", static_cast<double>(cal_w)},
+                                         {"polarity", std::string("dark_to_light")},
+                                         {"mode", std::string("edge")},
+                                         {"select", std::string("strongest")},
+                                         {"sigma", 1.0},
+                                         {"min_contrast", 20.0},
+                                     },
+                                     oi_img, &m, &edges);
+                CHECK(st.ok());
+                if (edges.size() == 1 && std::isfinite(edges[0].x_px)) {
+                    const double err = edges[0].x_px - edge_x;
+                    sq_err_sum += err * err;
+                    ++found_count;
+                }
+            }
+
+            CHECK(found_count == kTrials);
+            const double rmse =
+                found_count > 0 ? std::sqrt(sq_err_sum / static_cast<double>(found_count)) : 999.0;
+            std::cout << std::fixed << std::setprecision(5) << "  noise_sigma=" << noise_sigma
+                      << ", width=" << cal_w << ": rmse=" << rmse
+                      << " px (baseline=" << kParabolaBaselineRmse[si][wi] << " px)\n";
+            CHECK(rmse <= kParabolaBaselineRmse[si][wi] * 1.05);
+        }
+    }
+}
+
+// 测试 11（任务 008）：30° 与 135° 斜向台阶边的精确面积相位扫描（U16，不用超采样）。
+void testObliqueExactPhaseSweep(oi::Registry& reg) {
+    auto op = reg.create("measure.caliper");
+    CHECK(op != nullptr);
+    if (!op) return;
+
+    constexpr int kImgSize = 220;
+    constexpr double kOriginX = 110.0;
+    constexpr double kOriginY = 110.0;
+    constexpr double kLow = 10000.0;
+    constexpr double kHigh = 50000.0;
+    constexpr double kMinContrast = 2000.0;
+    constexpr double kLength = 121.0;
+    constexpr double kWidth = 21.0;
+
+    const std::vector<double> phases = {0.0, 0.125, 0.25, 0.375, 0.5, 0.625, 0.75, 0.875};
+    const std::vector<double> edge_fracs = {0.0, 0.125, 0.25, 0.375, 0.5, 0.625, 0.75, 0.875};
+
+    for (double angle_deg : {30.0, 135.0}) {
+        const double rad = angle_deg * kPi / 180.0;
+        const double dx = std::cos(rad);
+        const double dy = -std::sin(rad);
+        double worst_err = 0.0;
+
+        for (double ef : edge_fracs) {
+            const cv::Mat mat = renderExactObliqueStepU16(kImgSize, kImgSize, kOriginX, kOriginY,
+                                                          angle_deg, ef, kLow, kHigh);
+            oi::Image oi_img;
+            CHECK(oi::fromMat(mat, &oi_img).ok());
+
+            for (double phase : phases) {
+                const double cx = kOriginX + phase * dx;
+                const double cy = kOriginY + phase * dy;
+                oi::Measurement m;
+                std::vector<oi::Pose2D> edges;
+                const oi::Status st =
+                    runCaliperWithOp(*op,
+                                     {
+                                         {"center_x", cx},
+                                         {"center_y", cy},
+                                         {"angle_deg", angle_deg},
+                                         {"length", kLength},
+                                         {"width", kWidth},
+                                         {"polarity", std::string("dark_to_light")},
+                                         {"mode", std::string("edge")},
+                                         {"select", std::string("first")},
+                                         {"sigma", 1.0},
+                                         {"min_contrast", kMinContrast},
+                                     },
+                                     oi_img, &m, &edges);
+                CHECK(st.ok());
+                CHECK(edges.size() == 1);
+                if (edges.size() == 1) {
+                    const double expected_pos = ef - phase;
+                    const double err = std::abs(m.value - expected_pos);
+                    worst_err = std::max(worst_err, err);
+                }
+            }
+        }
+
+        std::cout << std::fixed << std::setprecision(5) << "oblique phase sweep (" << angle_deg
+                  << " deg, U16 exact area): worst_edge=" << worst_err << " px\n";
+        // 旧三点抛物线（sigma = 1.0）实测 30° 为 0.03718 px、135° 为 0.03619 px，留余量断言 < 0.05
+        // px
+        CHECK(worst_err < 0.05);
+    }
+}
+
 // 手动开关（--sigma-table）：输出 sigma = 1.0、1.5、2.0 在有无镜头模糊（σ = 0.7）下的
 // 最坏相位误差表，以及窄条（4、6、8、10 px 及 3~12 px 细扫）最小可分间距表，供 PR 描述引用。
 void runSigmaTable(oi::Registry& reg) {
@@ -1416,6 +1668,8 @@ int main(int argc, char** argv) {
     testInvalidParamsAndImageTypes(reg);
     testFlowIntegration(reg);
     testPhaseAccuracySweep(reg);
+    testNoiseRmseAcrossPhases(reg);
+    testObliqueExactPhaseSweep(reg);
 
     for (int i = 1; i < argc; ++i) {
         const std::string arg = argv[i];
