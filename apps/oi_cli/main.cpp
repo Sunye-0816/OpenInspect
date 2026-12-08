@@ -95,11 +95,33 @@ std::string describeImage(const oi::Image& img) {
            std::to_string(img.channels) + " channel(s), " + depthName(img.depth);
 }
 
-// 有物理坐标（calib.to_world 填的）时再打印毫米坐标。
+// 有物理坐标（calib.to_world 或卡尺标定填的）时再打印毫米坐标。
 std::string describePose(const oi::Pose2D& p) {
     std::string s = "x=" + fmt(p.x_px) + " y=" + fmt(p.y_px);
     if (p.has_physical) s += " x_mm=" + fmt(p.x_mm, 4) + " y_mm=" + fmt(p.y_mm, 4);
     return s + " angle=" + fmt(p.angle_deg) + " scale=" + fmt(p.scale) + " score=" + fmt(p.score);
+}
+
+std::string describeLine(const oi::Line2D& l) {
+    std::string s = "p1=(" + fmt(l.p1_px.x) + ", " + fmt(l.p1_px.y) + ") p2=(" + fmt(l.p2_px.x) +
+                    ", " + fmt(l.p2_px.y) + ")";
+    if (l.has_physical) {
+        s += " p1_mm=(" + fmt(l.p1_mm.x, 4) + ", " + fmt(l.p1_mm.y, 4) + ") p2_mm=(" +
+             fmt(l.p2_mm.x, 4) + ", " + fmt(l.p2_mm.y, 4) + ")";
+    }
+    return s + " rms=" + fmt(l.rms, l.has_physical ? 4 : 3) + (l.has_physical ? "mm" : "px") +
+           " score=" + fmt(l.score);
+}
+
+std::string describeCircle(const oi::Circle2D& c) {
+    std::string s =
+        "center=(" + fmt(c.center_px.x) + ", " + fmt(c.center_px.y) + ") r=" + fmt(c.radius_px);
+    if (c.has_physical) {
+        s += " center_mm=(" + fmt(c.center_mm.x, 4) + ", " + fmt(c.center_mm.y, 4) +
+             ") r_mm=" + fmt(c.radius_mm, 4);
+    }
+    return s + " rms=" + fmt(c.rms, c.has_physical ? 4 : 3) + (c.has_physical ? "mm" : "px") +
+           " score=" + fmt(c.score);
 }
 
 std::string describeRegion(const oi::Region& r) {
@@ -147,6 +169,14 @@ struct ValuePrinter {
     }
     void operator()(const oi::AnomalyResult& v) const {
         os << " score=" << fmt(v.score) << " heatmap " << describeImage(v.heatmap) << "\n";
+    }
+    void operator()(const std::vector<oi::Line2D>& v) const {
+        os << " " << v.size() << " line(s)\n";
+        for (const auto& l : v) os << "  " << describeLine(l) << "\n";
+    }
+    void operator()(const std::vector<oi::Circle2D>& v) const {
+        os << " " << v.size() << " circle(s)\n";
+        for (const auto& c : v) os << "  " << describeCircle(c) << "\n";
     }
 };
 

@@ -32,7 +32,9 @@ const char* valueTypeName(const Value& value) {
                                              "std::vector<Pose2D>",
                                              "std::vector<Detection>",
                                              "std::vector<Measurement>",
-                                             "AnomalyResult"};
+                                             "AnomalyResult",
+                                             "std::vector<Line2D>",
+                                             "std::vector<Circle2D>"};
     static_assert(sizeof(kNames) / sizeof(kNames[0]) == std::variant_size_v<Value>,
                   "update kNames when oi::Value changes");
     return kNames[value.index()];
