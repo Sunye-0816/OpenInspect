@@ -13,7 +13,7 @@
 #define OI_PLUGIN_EXPORT extern "C" __attribute__((visibility("default")))
 #endif
 
-// types.h、operator.h、inference.h 或 registry.h 有不兼容的改动时加一。
+// types.h、operator.h、inference.h、registry.h 或 calibration.h 有不兼容的改动时加一。
 #define OI_PLUGIN_ABI_VERSION 1
 
 // 插件内的写法：
