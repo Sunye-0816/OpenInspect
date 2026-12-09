@@ -18,6 +18,12 @@ add_executable(oi_calibration_tests core/test_calibration.cpp)
 target_link_libraries(oi_calibration_tests PRIVATE oi::core)
 add_test(NAME oi_calibration_tests COMMAND oi_calibration_tests)
 
+add_executable(oi_model_meta_tests core/test_model_meta.cpp)
+target_link_libraries(oi_model_meta_tests PRIVATE oi::core)
+target_compile_definitions(oi_model_meta_tests PRIVATE
+  OI_TEST_DATA_DIR="${CMAKE_CURRENT_SOURCE_DIR}/data")
+add_test(NAME oi_model_meta_tests COMMAND oi_model_meta_tests)
+
 add_executable(oi_flow_tests core/test_flow.cpp)
 target_link_libraries(oi_flow_tests PRIVATE oi::core)
 if(OI_BUILD_PLUGINS)

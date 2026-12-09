@@ -11,6 +11,7 @@
 | `oi/registry.h` | 算子和推理后端的注册表；`add()`、`addBackend()` 时检查许可证 |
 | `oi/flow.h` | 流程：从 JSON 加载算子图，校验后按拓扑序执行，记录每个节点的耗时 |
 | `oi/calibration.h` | 相机标定：读写标定文件，像素坐标和测量平面毫米坐标互相换算 |
+| `oi/model_meta.h` | 读取模型元数据 `model.json`（输入尺寸、预处理方式、类别名），见下文“模型元数据 model.json” |
 | `oi/net.h` | 最小的阻塞式 TCP 封装（连接、监听，收发都带超时），给需要联网的插件用 |
 | `oi/platform.h` | 按完整路径加载动态库、查模块所在路径、设置环境变量（例如推理后端插件加载 ONNX Runtime） |
 | `oi/plugin_api.h` | 插件导出的两个 C 符号和 ABI 版本号 |
@@ -251,6 +252,68 @@ Windows 的 Winsock 和 macOS、Linux 的 socket 写法不同，按 AGENTS.md �
 - 后端实例和算子实例一样不是线程安全的，每个流水线线程用自己的实例。宿主不卸载插件，后端实例可以比注册表活得久。
 - 所有方法都不抛异常；`Registry` 仍然会接住工厂函数抛出的异常，转成 `kInternal`。
 - **`infer.onnxruntime`**（`plugins/infer_onnxruntime/`，只在 `OI_WITH_ONNXRUNTIME=ON` 时编译，优先级 100）：兜底推理后端，只使用 CPU 执行提供器（`precision` 只支持 `"fp32"`，`device` 只支持 `"auto"` 和 `"cpu"`）。支持的元素类型为 `float`、`double`、`int8`、`uint8`、`int16`、`uint16`、`int32`、`int64`、`bool`（`float` 输入零拷贝，整型输入先四舍五入再转换，`bool` 按非零转换，输出统一转成 `float`）；支持的专用选项为 `onnxruntime.intra_op_threads`（非负整数，0 表示默认值）和 `onnxruntime.graph_optimization`（`disable`、`basic`、`extended`、`all`，默认 `all`）。插件不链接 ONNX Runtime，运行库与许可证文件放在插件旁的 `onnxruntime/` 目录，进程首次使用时先设置 `ORT_DISABLE_TELEMETRY=1` 关闭遥测，再通过 `oi/platform.h` 按完整路径加载。
+
+## 模型元数据 model.json（格式版本 2）
+
+`python/oi_tools` 导出的每个模型是一个目录，里面是 `model.onnx` 和 `model.json`。用模型的算子默认在 `.onnx`
+同一目录找 `model.json`，用核心的 `oi::loadModelMetaFile()`（`oi/model_meta.h`）读取；Python 端是
+`oi_tools.model_meta.ModelMeta`。两边的检查规则相同，`tests/data/model_meta/` 里的样例两边的测试都读。
+
+```json
+{
+  "name": "rf-detr-medium-coco",
+  "task": "detect",
+  "architecture": "rf-detr-medium",
+  "license": "Apache-2.0",
+  "input_width": 576,
+  "input_height": 576,
+  "input_channels": 3,
+  "source": "权重的下载地址、预训练和训练数据",
+  "color": "rgb",
+  "resize": "stretch",
+  "mean": [0.485, 0.456, 0.406],
+  "std": [0.229, 0.224, 0.225],
+  "classes": ["", "person", "bicycle", "..."],
+  "max_detections": 300,
+  "onnx_opset": 17,
+  "schema_version": 2
+}
+```
+
+| 键 | 必填 | 含义 |
+|---|---|---|
+| `schema_version` | 是 | 格式版本，必须是 2；读取时先看它，版本不对直接报错 |
+| `name`、`architecture` | 是 | 模型名、模型结构（例如 `rf-detr-medium`），都不能为空；算子用 `architecture` 确认输出格式 |
+| `task` | 是 | `detect`、`segment`、`anomaly` 或 `classify` |
+| `license` | 是 | 权重的 SPDX 许可证表达式；随产品发布的模型只能用 `dependencies.json` 里已批准的权重 |
+| `source` | 否 | 权重来源，默认空 |
+| `input_width`、`input_height` | 是 | 模型输入尺寸，1~16384 的整数 |
+| `input_channels`、`color` | 否 | 默认 3 和 `"rgb"`；`"bgr"` 也是 3 通道，`"gray"` 必须配 1 通道 |
+| `resize` | 否 | 目前只有 `"stretch"`（默认） |
+| `mean`、`std` | 否 | 每个通道一个数，默认 ImageNet 的值；`std` 必须为正 |
+| `classes` | 检测、分割、分类必填 | 按类别槽位排列的类别名，至少有一个不为空 |
+| `max_detections` | 否 | 检测、分割最多取多少个结果再按阈值过滤，默认 0（不限制） |
+| `onnx_opset` | 否 | 默认 17，不能小于 17 |
+
+不认识的键直接报错，防止拼错的键被悄悄忽略。
+
+**预处理约定**（C++ 算子必须和训练时一致）：
+
+1. 像素值换算到 0~1：U8 除以 255；U16 先整除 257 变成 8 位再除以 255（与 rfdetr 读 16 位灰度图的做法相同）；
+   F32 视为已经在 0~1 之间。
+2. 通道：`oi::Image` 的 3 通道是 B、G、R（见 `oi/types.h`）。`color` 是 `"rgb"` 时换成 R、G、B，`"bgr"` 时不换；
+   1 通道图给 3 通道模型时复制成 3 个通道；3 通道图给 `"gray"` 模型时按 OpenCV 的 `COLOR_BGR2GRAY` 转灰度；
+   4 通道图去掉第 4 个通道。
+3. 缩放（`"stretch"`）：不保持长宽比，直接缩放到 `input_width × input_height`。双线性、像素中心对齐、不做抗锯齿，
+   即 OpenCV 的 `INTER_LINEAR`，与 rfdetr 推理时的 `antialias=False` 一致。先转成浮点再缩放，结果更接近 PyTorch。
+4. 按模型的通道顺序算 `(x - mean[c]) / std[c]`，排成 NCHW 的 float32。
+
+**类别槽位**：`classes[i]` 是模型第 `i` 个类别输出的名字。空字符串表示这个槽位不用，落在上面的结果不报告。
+rfdetr 的 COCO 预训练模型有 91 个槽位，槽位号就是 COCO 的类别 ID（1~90，中间有空号，槽位 0 不用）；
+用从 0 开始的连续类别 ID 训练的模型，最后一个槽位是没训练过的“无目标”槽位，也写成空字符串。
+
+**`max_detections`**：DETR 类检测模型（RF-DETR）的后处理先把所有（查询，类别）组合按得分从高到低排序
+（得分相同按展平后的下标从小到大），取前 `max_detections` 个，再按阈值过滤。一个查询可以在多个类别上都留下结果。
 
 ## 命令行工具 oi_cli
 
