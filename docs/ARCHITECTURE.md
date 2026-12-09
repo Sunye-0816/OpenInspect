@@ -352,7 +352,8 @@ rfdetr 的 COCO 预训练模型有 91 个槽位，槽位号就是 COCO 的类别
   - 相机断开或者不再响应返回 `kUnavailable`，这时析构相机实例，重新 `open()`；
   - 不完整的帧（丢包）驱动直接丢掉，调用方从 `Frame::frame_id` 不连续发现丢帧。
 - `Frame::image` 的 `camera_id` 是相机的 ID，标定文件里的 `camera_id` 要和它一致；`timestamp_ns` 是主机收到这一帧时
-  `std::chrono::steady_clock` 的读数（纳秒），用来统计从取图开始的节拍。`device_timestamp` 是相机自己的时钟。
+  `std::chrono::steady_clock` 的读数（纳秒），用来统计从取图开始的节拍。`device_timestamp` 是相机自己的时钟（纳秒），
+  不同相机的时钟互不同步。
 - 驱动可以零拷贝地把内部缓冲区交给 `Frame::image`，在最后一个引用释放时收回，所以长时间拿着很多帧会让驱动没有空的
   缓冲区而丢帧。缓冲区个数用 `CameraOpenSpec::buffer_count` 设置。交出的图在相机析构以后仍然有效。
 - 相机实例不是线程安全的，一台相机由一个线程使用。宿主不卸载插件，相机实例可以比驱动对象活得久。

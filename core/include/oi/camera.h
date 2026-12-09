@@ -63,8 +63,8 @@ struct Frame {
     Image image;
     // 相机给的帧号（GigE Vision 的 block ID），不连续说明中间有帧丢了；相机不提供时为 0。
     std::uint64_t frame_id = 0;
-    // 相机自己的时间戳，单位是相机时钟的计数（频率见相机的 GevTimestampTickFrequency 等参数）。
-    // 相机不提供时为 0。
+    // 相机自己的时钟给的时间戳，单位纳秒（驱动按相机的时钟频率换算）。相机不提供、或者驱动换算
+    // 不了时为 0。不同相机的时钟互不同步，除非用 PTP 等方式同步过。
     std::uint64_t device_timestamp = 0;
 };
 
