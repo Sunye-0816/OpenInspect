@@ -13,8 +13,16 @@ add_library(oi_cli_camera_utils STATIC camera_grab_utils.cpp)
 target_include_directories(oi_cli_camera_utils PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 target_link_libraries(oi_cli_camera_utils PUBLIC oi::core)
 
+# live 的工位运行逻辑、重连、软件触发、总判定与统计只用标准 C++，单独编成静态库供测试直接链接。
+find_package(Threads REQUIRED)
+add_library(oi_cli_live STATIC live_runner.cpp)
+target_include_directories(oi_cli_live PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
+target_link_libraries(oi_cli_live
+  PUBLIC oi::core oi_cli_bench_stats oi_cli_camera_utils
+  PRIVATE Threads::Threads)
+
 add_executable(oi_cli main.cpp image_io.cpp bench.cpp camera_cli.cpp)
-target_link_libraries(oi_cli PRIVATE oi_cli_netpbm oi_cli_bench_stats oi_cli_camera_utils oi::core)
+target_link_libraries(oi_cli PRIVATE oi_cli_netpbm oi_cli_live oi::core)
 if(WIN32)
   # 让命令行参数按 UTF-8 传进来（中文路径），见 oi_cli.manifest。
   target_sources(oi_cli PRIVATE oi_cli.manifest)

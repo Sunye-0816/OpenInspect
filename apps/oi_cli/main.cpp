@@ -36,6 +36,7 @@
 #include "bench.h"
 #include "camera_cli.h"
 #include "image_io.h"
+#include "live_runner.h"
 #include "oi/flow.h"
 #include "oi/plugin_loader.h"
 #if defined(OI_CLI_WITH_OPENCV)
@@ -267,15 +268,8 @@ int runFlow(const std::string& flow_path, const std::string& image_path,
                 continue;
             }
             std::visit(ValuePrinter{std::cout}, *value);
-            if (const auto* ms = std::get_if<std::vector<oi::Measurement>>(value)) {
-                for (const auto& m : *ms) {
-                    if (m.verdict == oi::Verdict::kFail) verdict = oi::Verdict::kFail;
-                    if (m.verdict == oi::Verdict::kPass && verdict == oi::Verdict::kUnknown) {
-                        verdict = oi::Verdict::kPass;
-                    }
-                }
-            }
         }
+        verdict = oi::cli::overallVerdict(ctx, flow->outputs());
         std::cout << "\n";
     }
 
