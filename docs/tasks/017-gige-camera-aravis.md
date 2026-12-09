@@ -8,7 +8,7 @@
   - 契约 PR #55：Aravis 编译集成，vcpkg 的 `camera` 特性（Aravis 0.8.36，只开 GigE Vision），
     CMake 选项 `OI_WITH_ARAVIS` 和目标 `oi::aravis`，预设 `dev-camera`、`windows-msvc-camera`，CI 的相机作业，
     以及 `dependencies.json` 里 Aravis、GLib 等的登记和插件要声明的许可证表达式；
-  - Claude 另开的小 PR：Windows 上 `PluginLoader` 在插件自己的目录里找它依赖的 DLL（Aravis、GLib 的 DLL
+  - PR #56：Windows 上 `PluginLoader` 在插件自己的目录里找它依赖的 DLL（Aravis、GLib 的 DLL
     和插件放在一起）。
 
 ## 目标
