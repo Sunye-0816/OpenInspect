@@ -1,0 +1,700 @@
+// Copyright 2026 The OpenInspect Authors
+// SPDX-License-Identifier: Apache-2.0
+//
+// detect.rf_detr 插件测试：使用假推理后端（无需真实模型）验证预处理、解码、坐标换算、
+// 许可证闸门与各类错误处理。退出码 = 失败的检查数。
+#include <cmath>
+#include <cstdint>
+#include <filesystem>
+#include <fstream>
+#include <iostream>
+#include <memory>
+#include <opencv2/imgproc.hpp>
+#include <string>
+#include <system_error>
+#include <vector>
+
+#include "oi/cv_bridge.h"
+#include "oi/inference.h"
+#include "oi/plugin_loader.h"
+
+namespace fs = std::filesystem;
+
+namespace {
+
+int g_failures = 0;
+#define CHECK(cond)                                                                    \
+    do {                                                                               \
+        if (!(cond)) {                                                                 \
+            ++g_failures;                                                              \
+            std::cerr << __FILE__ << ":" << __LINE__ << ": CHECK failed: " #cond "\n"; \
+        }                                                                              \
+    } while (0)
+
+bool near(double a, double b, double tol = 1e-5) {
+    return std::isfinite(a) && std::fabs(a - b) <= tol;
+}
+
+bool contains(const std::string& s, const std::string& sub) {
+    return s.find(sub) != std::string::npos;
+}
+
+// ---------- 假推理后端（参照 tests/core/test_flow.cpp 的 DoubleBackend） ----------
+
+struct FakeConfig {
+    std::vector<oi::TensorDesc> inputs;
+    std::vector<oi::TensorDesc> outputs;
+    std::vector<oi::Tensor> next_outputs;
+    // 记录最近一次 infer() 收到的输入张量与数据指针，便于校验预处理和缓冲区复用。
+    oi::Tensor last_input;
+    const float* last_input_ptr = nullptr;
+    int infer_calls = 0;
+};
+
+FakeConfig g_fake;
+
+class FakeDetectBackend : public oi::IInferenceBackend {
+public:
+    oi::BackendInfo info() const override {
+        oi::BackendInfo i;
+        i.name = "infer.fake_detect";
+        i.version = "0.0.1";
+        i.license = "Apache-2.0";
+        i.priority = 100;
+        return i;
+    }
+
+    bool available() const override { return true; }
+
+    oi::Status load(const oi::ModelSpec& spec) override {
+        if (loaded_) return {oi::StatusCode::kFailedPrecondition, "already loaded"};
+        if (spec.onnx_path.empty()) return {oi::StatusCode::kInvalidArgument, "empty onnx_path"};
+        loaded_ = true;
+        return oi::Status::Ok();
+    }
+
+    std::vector<oi::TensorDesc> inputs() const override {
+        return loaded_ ? g_fake.inputs : std::vector<oi::TensorDesc>{};
+    }
+
+    std::vector<oi::TensorDesc> outputs() const override {
+        return loaded_ ? g_fake.outputs : std::vector<oi::TensorDesc>{};
+    }
+
+    oi::Status infer(const std::vector<oi::Tensor>& in, std::vector<oi::Tensor>* out) override {
+        if (!loaded_) return {oi::StatusCode::kFailedPrecondition, "not loaded"};
+        if (in.size() != 1 || out == nullptr) {
+            return {oi::StatusCode::kInvalidArgument, "bad infer call"};
+        }
+        g_fake.last_input = in[0];
+        g_fake.last_input_ptr = in[0].data.data();
+        ++g_fake.infer_calls;
+
+        out->resize(g_fake.next_outputs.size());
+        for (std::size_t i = 0; i < g_fake.next_outputs.size(); ++i) {
+            (*out)[i].name = g_fake.next_outputs[i].name;
+            (*out)[i].shape = g_fake.next_outputs[i].shape;
+            (*out)[i].data.assign(g_fake.next_outputs[i].data.begin(),
+                                  g_fake.next_outputs[i].data.end());
+        }
+        return oi::Status::Ok();
+    }
+
+private:
+    bool loaded_ = false;
+};
+
+std::unique_ptr<oi::IInferenceBackend> makeFakeBackend() {
+    return std::make_unique<FakeDetectBackend>();
+}
+
+// ---------- 辅助函数 ----------
+
+std::string writeModelDir(const fs::path& dir, const std::string& meta_json,
+                          bool write_meta = true) {
+    std::error_code ec;
+    fs::remove_all(dir, ec);
+    fs::create_directories(dir);
+    const fs::path onnx_path = dir / "model.onnx";
+    std::ofstream(onnx_path, std::ios::binary) << "";
+    if (write_meta) {
+        std::ofstream(dir / "model.json", std::ios::binary) << meta_json;
+    }
+    return onnx_path.u8string();
+}
+
+std::string makeMetaJson(int w, int h, int ch, const std::string& color,
+                         const std::string& mean_json, const std::string& std_json,
+                         const std::string& classes_json, int max_det = 300,
+                         const std::string& task = "detect",
+                         const std::string& arch = "rf-detr-medium",
+                         const std::string& license = "Apache-2.0") {
+    return "{\n"
+           "  \"schema_version\": 2,\n"
+           "  \"name\": \"test-rfdetr\",\n"
+           "  \"task\": \"" +
+           task +
+           "\",\n"
+           "  \"architecture\": \"" +
+           arch +
+           "\",\n"
+           "  \"license\": \"" +
+           license +
+           "\",\n"
+           "  \"input_width\": " +
+           std::to_string(w) +
+           ",\n"
+           "  \"input_height\": " +
+           std::to_string(h) +
+           ",\n"
+           "  \"input_channels\": " +
+           std::to_string(ch) +
+           ",\n"
+           "  \"color\": \"" +
+           color +
+           "\",\n"
+           "  \"resize\": \"stretch\",\n"
+           "  \"mean\": " +
+           mean_json +
+           ",\n"
+           "  \"std\": " +
+           std_json +
+           ",\n"
+           "  \"classes\": " +
+           classes_json +
+           ",\n"
+           "  \"max_detections\": " +
+           std::to_string(max_det) +
+           ",\n"
+           "  \"onnx_opset\": 17\n"
+           "}\n";
+}
+
+void setFakeShape(int batch, int ch, int h, int w, int q, int c, bool reverse_outputs = false) {
+    g_fake = FakeConfig{};
+    g_fake.inputs = {{"input", {batch, ch, h, w}}};
+    oi::TensorDesc dets{"dets", {1, q, 4}};
+    oi::TensorDesc labels{"labels", {1, q, c}};
+    oi::Tensor dets_t{"dets", {1, q, 4}, std::vector<float>(static_cast<std::size_t>(q) * 4, 0.0f)};
+    oi::Tensor labels_t{
+        "labels", {1, q, c}, std::vector<float>(static_cast<std::size_t>(q) * c, -10.0f)};
+    if (reverse_outputs) {
+        g_fake.outputs = {labels, dets};
+        g_fake.next_outputs = {labels_t, dets_t};
+    } else {
+        g_fake.outputs = {dets, labels};
+        g_fake.next_outputs = {dets_t, labels_t};
+    }
+}
+
+std::unique_ptr<oi::IOperator> createAndInit(const oi::Registry& reg, const oi::Params& params,
+                                             oi::Status* out_status, bool set_host = true) {
+    auto op = reg.create("detect.rf_detr");
+    if (!op) {
+        *out_status = {oi::StatusCode::kNotFound, "detect.rf_detr not registered"};
+        return nullptr;
+    }
+    if (set_host) op->setHost({&reg});
+    *out_status = op->init(params);
+    return op;
+}
+
+// ---------- 测试用例 ----------
+
+void testInfo(const oi::Registry& reg) {
+    auto op = reg.create("detect.rf_detr");
+    CHECK(op != nullptr);
+    if (!op) return;
+    const oi::OperatorInfo info = op->info();
+    CHECK(info.name == "detect.rf_detr");
+    CHECK(info.version == "0.1.0");
+    CHECK(info.license == "Apache-2.0 AND Zlib");
+    CHECK(contains(info.summary, "0.5"));
+    CHECK(info.inputs.size() == 1 && info.inputs[0].name == "image" &&
+          info.inputs[0].type == "Image");
+    CHECK(info.outputs.size() == 2 && info.outputs[0].name == "detections" &&
+          info.outputs[0].type == "std::vector<Detection>" && info.outputs[1].name == "count" &&
+          info.outputs[1].type == "std::int64_t");
+    CHECK(info.params.size() == 4);
+}
+
+void testPreprocessNoResize(const oi::Registry& reg, const fs::path& root) {
+    // 2x2 小图，无缩放，逐元素核对各深度和通道组合。
+    const std::string rgb_meta =
+        makeMetaJson(2, 2, 3, "rgb", "[0.1, 0.2, 0.3]", "[0.5, 0.4, 0.2]", R"(["", "obj"])");
+    const std::string rgb_onnx = writeModelDir(root / fs::u8path("预处理_rgb"), rgb_meta);
+
+    // 1. U8 BGR -> RGB，除以 255，(x - mean) / std，NCHW 排列。
+    {
+        setFakeShape(1, 3, 2, 2, 1, 2);
+        oi::Status st;
+        auto op = createAndInit(reg, {{"model_path", rgb_onnx}}, &st);
+        CHECK(st.ok());
+        if (!st.ok()) return;
+
+        oi::Image img = oi::Image::allocate(2, 2, 3, oi::PixelDepth::kU8);
+        // 像素 BGR: (0,0)=(51,102,153), (1,0)=(255,0,51), (0,1)=(0,255,102), (1,1)=(102,51,255)
+        const std::uint8_t px[12] = {51, 102, 153, 255, 0, 51, 0, 255, 102, 102, 51, 255};
+        for (int i = 0; i < 12; ++i) img.data[i] = px[i];
+
+        oi::Context ctx;
+        ctx.set("in.image", img);
+        CHECK(op->run(ctx, {"in.image"}, {"det.detections", "det.count"}).ok());
+        CHECK((g_fake.last_input.shape == std::vector<std::int64_t>{1, 3, 2, 2}));
+        CHECK(g_fake.last_input.data.size() == 12);
+        const float mean[3] = {0.1f, 0.2f, 0.3f};
+        const float sd[3] = {0.5f, 0.4f, 0.2f};
+        for (int p = 0; p < 4; ++p) {
+            const float rgb[3] = {px[p * 3 + 2] / 255.0f, px[p * 3 + 1] / 255.0f,
+                                  px[p * 3 + 0] / 255.0f};
+            for (int c = 0; c < 3; ++c) {
+                const float want = (rgb[c] - mean[c]) / sd[c];
+                CHECK(
+                    near(g_fake.last_input.data[static_cast<std::size_t>(c) * 4 + p], want, 1e-5));
+            }
+        }
+    }
+
+    // 2. U16：65535 -> 1.0，257*k + 256 与 257*k 结果完全相同。
+    {
+        const std::string u16_meta = makeMetaJson(2, 2, 1, "gray", "[0.0]", "[1.0]", R"(["obj"])");
+        const std::string u16_onnx = writeModelDir(root / fs::u8path("预处理_u16"), u16_meta);
+        setFakeShape(1, 1, 2, 2, 1, 1);
+        oi::Status st;
+        auto op = createAndInit(reg, {{"model_path", u16_onnx}}, &st);
+        CHECK(st.ok());
+        if (st.ok()) {
+            oi::Image img = oi::Image::allocate(2, 2, 1, oi::PixelDepth::kU16);
+            auto* ptr = reinterpret_cast<std::uint16_t*>(img.data.get());
+            ptr[0] = 65535;            // 65535 / 257 = 255 -> 1.0
+            ptr[1] = 257 * 100;        // 100 / 255
+            ptr[2] = 257 * 100 + 256;  // 同样整除 257 得 100 -> 100 / 255
+            ptr[3] = 256;              // 256 / 257 = 0 -> 0.0
+            oi::Context ctx;
+            ctx.set("in.image", img);
+            CHECK(op->run(ctx, {"in.image"}, {"det.detections", "det.count"}).ok());
+            CHECK(g_fake.last_input.data.size() == 4);
+            if (g_fake.last_input.data.size() == 4) {
+                CHECK(near(g_fake.last_input.data[0], 1.0, 1e-6));
+                CHECK(near(g_fake.last_input.data[1], 100.0 / 255.0, 1e-6));
+                CHECK(g_fake.last_input.data[1] == g_fake.last_input.data[2]);
+                CHECK(g_fake.last_input.data[3] == 0.0f);
+            }
+        }
+    }
+
+    // 3. F32 原样（不再除 255）+ 1 通道给 3 通道模型复制 3 份 + 4 通道丢弃第 4 通道。
+    {
+        const std::string id_rgb =
+            makeMetaJson(2, 2, 3, "rgb", "[0.0, 0.0, 0.0]", "[1.0, 1.0, 1.0]", R"(["obj"])");
+        const std::string id_onnx = writeModelDir(root / fs::u8path("预处理_f32"), id_rgb);
+        setFakeShape(1, 3, 2, 2, 1, 1);
+        oi::Status st;
+        auto op = createAndInit(reg, {{"model_path", id_onnx}}, &st);
+        CHECK(st.ok());
+        if (st.ok()) {
+            // F32 单通道复制 3 份。
+            oi::Image f32_gray = oi::Image::allocate(2, 2, 1, oi::PixelDepth::kF32);
+            auto* f = reinterpret_cast<float*>(f32_gray.data.get());
+            f[0] = 0.25f;
+            f[1] = 0.5f;
+            f[2] = 0.75f;
+            f[3] = 1.0f;
+            oi::Context ctx;
+            ctx.set("in.image", f32_gray);
+            CHECK(op->run(ctx, {"in.image"}, {"det.detections", "det.count"}).ok());
+            CHECK(g_fake.last_input.data.size() == 12);
+            for (int c = 0; c < 3; ++c) {
+                for (int p = 0; p < 4; ++p) {
+                    CHECK(near(g_fake.last_input.data[static_cast<std::size_t>(c) * 4 + p], f[p],
+                               1e-6));
+                }
+            }
+
+            // 4 通道 U8 BGRA -> RGB（丢弃 Alpha）。
+            oi::Image bgra = oi::Image::allocate(2, 2, 4, oi::PixelDepth::kU8);
+            for (int p = 0; p < 4; ++p) {
+                bgra.data[static_cast<std::size_t>(p) * 4 + 0] = 51;   // B -> 0.2
+                bgra.data[static_cast<std::size_t>(p) * 4 + 1] = 102;  // G -> 0.4
+                bgra.data[static_cast<std::size_t>(p) * 4 + 2] = 153;  // R -> 0.6
+                bgra.data[static_cast<std::size_t>(p) * 4 + 3] = 123;  // A（应忽略）
+            }
+            ctx.set("in.image", bgra);
+            CHECK(op->run(ctx, {"in.image"}, {"det.detections", "det.count"}).ok());
+            for (int p = 0; p < 4; ++p) {
+                CHECK(near(g_fake.last_input.data[0 * 4 + p], 153.0 / 255.0, 1e-6));
+                CHECK(near(g_fake.last_input.data[1 * 4 + p], 102.0 / 255.0, 1e-6));
+                CHECK(near(g_fake.last_input.data[2 * 4 + p], 51.0 / 255.0, 1e-6));
+            }
+        }
+    }
+
+    // 4. 3 通道给 gray 模型（COLOR_BGR2GRAY）。
+    {
+        const std::string gray_meta = makeMetaJson(2, 2, 1, "gray", "[0.0]", "[1.0]", R"(["obj"])");
+        const std::string gray_onnx = writeModelDir(root / fs::u8path("预处理_gray"), gray_meta);
+        setFakeShape(1, 1, 2, 2, 1, 1);
+        oi::Status st;
+        auto op = createAndInit(reg, {{"model_path", gray_onnx}}, &st);
+        CHECK(st.ok());
+        if (st.ok()) {
+            oi::Image bgr = oi::Image::allocate(2, 2, 3, oi::PixelDepth::kU8);
+            const std::uint8_t px[12] = {10, 80, 200, 30, 120, 60, 255, 0, 0, 0, 255, 255};
+            for (int i = 0; i < 12; ++i) bgr.data[i] = px[i];
+            cv::Mat f32;
+            oi::toMat(bgr).convertTo(f32, CV_32F, 1.0 / 255.0);
+            cv::Mat want_gray;
+            cv::cvtColor(f32, want_gray, cv::COLOR_BGR2GRAY);
+
+            oi::Context ctx;
+            ctx.set("in.image", bgr);
+            CHECK(op->run(ctx, {"in.image"}, {"det.detections", "det.count"}).ok());
+            CHECK(g_fake.last_input.data.size() == 4);
+            for (int y = 0; y < 2; ++y) {
+                for (int x = 0; x < 2; ++x) {
+                    CHECK(near(g_fake.last_input.data[static_cast<std::size_t>(y) * 2 + x],
+                               want_gray.at<float>(y, x), 1e-6));
+                }
+            }
+        }
+    }
+
+    // 5. bgr 模型不换通道。
+    {
+        const std::string bgr_meta =
+            makeMetaJson(2, 2, 3, "bgr", "[0.0, 0.0, 0.0]", "[1.0, 1.0, 1.0]", R"(["obj"])");
+        const std::string bgr_onnx = writeModelDir(root / fs::u8path("预处理_bgr"), bgr_meta);
+        setFakeShape(1, 3, 2, 2, 1, 1);
+        oi::Status st;
+        auto op = createAndInit(reg, {{"model_path", bgr_onnx}}, &st);
+        CHECK(st.ok());
+        if (st.ok()) {
+            oi::Image bgr = oi::Image::allocate(2, 2, 3, oi::PixelDepth::kU8);
+            for (int p = 0; p < 4; ++p) {
+                bgr.data[static_cast<std::size_t>(p) * 3 + 0] = 51;   // B
+                bgr.data[static_cast<std::size_t>(p) * 3 + 1] = 102;  // G
+                bgr.data[static_cast<std::size_t>(p) * 3 + 2] = 153;  // R
+            }
+            oi::Context ctx;
+            ctx.set("in.image", bgr);
+            CHECK(op->run(ctx, {"in.image"}, {"det.detections", "det.count"}).ok());
+            for (int p = 0; p < 4; ++p) {
+                CHECK(near(g_fake.last_input.data[0 * 4 + p], 51.0 / 255.0, 1e-6));
+                CHECK(near(g_fake.last_input.data[1 * 4 + p], 102.0 / 255.0, 1e-6));
+                CHECK(near(g_fake.last_input.data[2 * 4 + p], 153.0 / 255.0, 1e-6));
+            }
+        }
+    }
+}
+
+void testPreprocessResize(const oi::Registry& reg, const fs::path& root) {
+    // 5x3 BGR 缩放到 4x4 RGB，对照手工 cv::resize(INTER_LINEAR) + 归一化结果。
+    const std::string meta = makeMetaJson(4, 4, 3, "rgb", "[0.485, 0.456, 0.406]",
+                                          "[0.229, 0.224, 0.225]", R"(["obj"])");
+    const std::string onnx = writeModelDir(root / fs::u8path("预处理_缩放"), meta);
+    setFakeShape(-1, 3, 4, 4, 1, 1);  // 同时测试输入动态 batch = -1
+
+    oi::Status st;
+    auto op = createAndInit(reg, {{"model_path", onnx}}, &st);
+    CHECK(st.ok());
+    if (!st.ok()) return;
+
+    oi::Image img = oi::Image::allocate(5, 3, 3, oi::PixelDepth::kU8);
+    for (int y = 0; y < 3; ++y) {
+        for (int x = 0; x < 5; ++x) {
+            const std::size_t off = (static_cast<std::size_t>(y) * 5 + x) * 3;
+            img.data[off + 0] = static_cast<std::uint8_t>(x * 40 + y * 10);
+            img.data[off + 1] = static_cast<std::uint8_t>(20 + y * 70);
+            img.data[off + 2] = static_cast<std::uint8_t>(200 - x * 30);
+        }
+    }
+
+    cv::Mat f32, rgb, resized;
+    oi::toMat(img).convertTo(f32, CV_32F, 1.0 / 255.0);
+    cv::cvtColor(f32, rgb, cv::COLOR_BGR2RGB);
+    cv::resize(rgb, resized, cv::Size(4, 4), 0.0, 0.0, cv::INTER_LINEAR);
+
+    oi::Context ctx;
+    ctx.set("in.image", img);
+    CHECK(op->run(ctx, {"in.image"}, {"det.detections", "det.count"}).ok());
+    CHECK(g_fake.last_input.data.size() == 3 * 16);
+
+    const float mean[3] = {0.485f, 0.456f, 0.406f};
+    const float sd[3] = {0.229f, 0.224f, 0.225f};
+    for (int c = 0; c < 3; ++c) {
+        for (int y = 0; y < 4; ++y) {
+            for (int x = 0; x < 4; ++x) {
+                const float v = resized.at<cv::Vec3f>(y, x)[c];
+                const float want = (v - mean[c]) / sd[c];
+                const std::size_t idx =
+                    static_cast<std::size_t>(c) * 16 + static_cast<std::size_t>(y) * 4 + x;
+                CHECK(near(g_fake.last_input.data[idx], want, 1e-6));
+            }
+        }
+    }
+}
+
+void testDecodeAndRepeatability(const oi::Registry& reg, const fs::path& root) {
+    // 3 个查询 Q=3，4 个槽位 C=4：槽位 0 为空，1="cat"，2="dog"，3=""。
+    // 同时使用反转的输出顺序（labels 在前、dets 在后），测试按名字找输出。
+    const std::string meta = makeMetaJson(2, 2, 3, "rgb", "[0.0, 0.0, 0.0]", "[1.0, 1.0, 1.0]",
+                                          R"(["", "cat", "dog", ""])", /*max_det=*/4);
+    const std::string onnx = writeModelDir(root / fs::u8path("解码测试"), meta);
+
+    // 准备 3 个框（原图 100x50）：
+    // q=0: 中心 (0.5, 0.5), 宽高 (0.4, 0.4) -> xyxy=(30, 15, 70, 35) -> oi cx=49.5, cy=24.5, w=40,
+    // h=20 q=1: 越界框 (0.05, 0.95), 宽高 (0.2, 0.2) -> xyxy=(-5->0, 42.5, 15, 52.5->50) -> oi
+    // cx=7.0, cy=45.75, w=15, h=7.5 q=2: 中心 (0.2, 0.2), 宽高 (0.2, 0.2) -> xyxy=(10, 5, 30, 15)
+    // -> oi cx=19.5, cy=9.5, w=20, h=10
+    auto setupFakeOutputs = []() {
+        setFakeShape(1, 3, 2, 2, 3, 4, /*reverse_outputs=*/true);
+        // next_outputs[0] = labels, next_outputs[1] = dets
+        g_fake.next_outputs[1].data = {
+            0.5f,  0.5f,  0.4f, 0.4f,  // q=0
+            0.05f, 0.95f, 0.2f, 0.2f,  // q=1（越界裁剪）
+            0.2f,  0.2f,  0.2f, 0.2f,  // q=2
+        };
+        // logits：sigmoid(0) == 0.5（严格大于 0.5 不保留）；
+        // q=0, c=0（空槽位）logit=3.0（最高分，应占 top-K 的一个名额但最终不报告）；
+        // q=0, c=1（cat）logit=2.0；q=0, c=2（dog）logit=1.0（同一查询多类别）；
+        // q=1, c=1（cat）logit=2.0（与 q=0,c=1 同分，下标 1*4+1=5 > 0*4+1=1，应排在后面）；
+        // q=2, c=2（dog）logit=0.8（第 5 高，超过 K=4 应被截掉）；
+        // q=2, c=1（cat）logit=0.0（恰好等于阈值 0.5，不保留）。
+        g_fake.next_outputs[0].data = {
+            3.0f,  2.0f, 1.0f,  -5.0f,  // q=0
+            -5.0f, 2.0f, -5.0f, -5.0f,  // q=1
+            -5.0f, 0.0f, 0.8f,  -5.0f,  // q=2
+        };
+    };
+
+    setupFakeOutputs();
+    oi::Status st;
+    auto op = createAndInit(reg, {{"model_path", onnx}, {"score_threshold", 0.5}}, &st);
+    CHECK(st.ok());
+    if (!st.ok()) return;
+
+    oi::Image img = oi::Image::allocate(100, 50, 3, oi::PixelDepth::kU8);
+    oi::Context ctx;
+    ctx.set("in.image", img);
+    CHECK(op->run(ctx, {"in.image"}, {"det.detections", "det.count"}).ok());
+    const float* first_in_ptr = g_fake.last_input_ptr;
+
+    const auto* dets = ctx.get<std::vector<oi::Detection>>("det.detections");
+    const auto* count = ctx.get<std::int64_t>("det.count");
+    CHECK(dets != nullptr && count != nullptr);
+    if (dets != nullptr && count != nullptr) {
+        // top-4 为 (q=0,c=0 空)、(q=0,c=1)、(q=1,c=1)、(q=0,c=2)；去掉空槽位后剩 3 个。
+        CHECK(*count == 3 && dets->size() == 3);
+        if (dets->size() == 3) {
+            const float s2 = 1.0f / (1.0f + std::exp(-2.0f));
+            const float s1 = 1.0f / (1.0f + std::exp(-1.0f));
+
+            // 第 0 个：q=0, c=1 (cat)
+            CHECK((*dets)[0].class_id == 1 && (*dets)[0].class_name == "cat");
+            CHECK(near((*dets)[0].confidence, s2, 1e-6));
+            CHECK((*dets)[0].box.kind == oi::Region::Kind::kRect);
+            CHECK(near((*dets)[0].box.cx, 49.5, 1e-6) && near((*dets)[0].box.cy, 24.5, 1e-6));
+            CHECK(near((*dets)[0].box.width, 40.0, 1e-6) &&
+                  near((*dets)[0].box.height, 20.0, 1e-6));
+            CHECK((*dets)[0].mask.empty());
+
+            // 第 1 个：q=1, c=1 (cat)（与第 0 个同分，展平下标更大故排在后面；框经裁剪）
+            CHECK((*dets)[1].class_id == 1 && (*dets)[1].class_name == "cat");
+            CHECK(near((*dets)[1].confidence, s2, 1e-6));
+            CHECK(near((*dets)[1].box.cx, 7.0, 1e-5) && near((*dets)[1].box.cy, 45.75, 1e-5));
+            CHECK(near((*dets)[1].box.width, 15.0, 1e-5) && near((*dets)[1].box.height, 7.5, 1e-5));
+
+            // 第 2 个：q=0, c=2 (dog)（同一查询 q=0 的第二个类别）
+            CHECK((*dets)[2].class_id == 2 && (*dets)[2].class_name == "dog");
+            CHECK(near((*dets)[2].confidence, s1, 1e-6));
+            CHECK(near((*dets)[2].box.cx, 49.5, 1e-6) && near((*dets)[2].box.cy, 24.5, 1e-6));
+        }
+    }
+
+    // 同一实例连续运行第二次，结果完全相同且输入张量缓冲区指针不变。
+    oi::Context ctx2;
+    ctx2.set("in.image", img);
+    CHECK(op->run(ctx2, {"in.image"}, {"det.detections", "det.count"}).ok());
+    CHECK(g_fake.last_input_ptr == first_in_ptr);
+    const auto* dets2 = ctx2.get<std::vector<oi::Detection>>("det.detections");
+    const auto* count2 = ctx2.get<std::int64_t>("det.count");
+    CHECK(dets != nullptr && dets2 != nullptr && count2 != nullptr && *count2 == 3 &&
+          dets2->size() == dets->size());
+    if (dets != nullptr && dets2 != nullptr && dets->size() == dets2->size()) {
+        for (std::size_t i = 0; i < dets->size(); ++i) {
+            CHECK((*dets)[i].class_id == (*dets2)[i].class_id &&
+                  (*dets)[i].class_name == (*dets2)[i].class_name &&
+                  (*dets)[i].confidence == (*dets2)[i].confidence &&
+                  (*dets)[i].box.cx == (*dets2)[i].box.cx &&
+                  (*dets)[i].box.cy == (*dets2)[i].box.cy &&
+                  (*dets)[i].box.width == (*dets2)[i].box.width &&
+                  (*dets)[i].box.height == (*dets2)[i].box.height);
+        }
+    }
+
+    // max_detections 参数覆盖 model.json 的 4：改成 2 后只保留 (q=0,c=0 空) 和 (q=0,c=1)，输出 1
+    // 个。
+    setupFakeOutputs();
+    auto op_k2 = createAndInit(
+        reg, {{"model_path", onnx}, {"score_threshold", 0.5}, {"max_detections", std::int64_t{2}}},
+        &st);
+    CHECK(st.ok());
+    if (st.ok()) {
+        oi::Context ctx3;
+        ctx3.set("in.image", img);
+        CHECK(op_k2->run(ctx3, {"in.image"}, {"det.detections", "det.count"}).ok());
+        const auto* dets3 = ctx3.get<std::vector<oi::Detection>>("det.detections");
+        const auto* count3 = ctx3.get<std::int64_t>("det.count");
+        CHECK(dets3 != nullptr && count3 != nullptr && *count3 == 1 && dets3->size() == 1);
+        if (dets3 != nullptr && dets3->size() == 1) {
+            CHECK((*dets3)[0].class_id == 1 && near((*dets3)[0].box.cx, 49.5, 1e-6));
+        }
+    }
+
+    // max_detections 覆盖成 10：全部 4 个非空高于阈值的组合（包括 q=2,c=2）均保留，q=2,c=1（恰好
+    // 0.5）仍不保留。
+    setupFakeOutputs();
+    auto op_k10 = createAndInit(
+        reg, {{"model_path", onnx}, {"score_threshold", 0.5}, {"max_detections", std::int64_t{10}}},
+        &st);
+    CHECK(st.ok());
+    if (st.ok()) {
+        oi::Context ctx4;
+        ctx4.set("in.image", img);
+        CHECK(op_k10->run(ctx4, {"in.image"}, {"det.detections", "det.count"}).ok());
+        const auto* dets4 = ctx4.get<std::vector<oi::Detection>>("det.detections");
+        const auto* count4 = ctx4.get<std::int64_t>("det.count");
+        CHECK(dets4 != nullptr && count4 != nullptr && *count4 == 4 && dets4->size() == 4);
+    }
+}
+
+void testInitAndRunErrors(const oi::Registry& reg, const fs::path& root) {
+    const std::string good_meta = makeMetaJson(4, 4, 3, "rgb", "[0.0, 0.0, 0.0]", "[1.0, 1.0, 1.0]",
+                                               R"(["", "person", "car"])");
+    const std::string good_onnx = writeModelDir(root / fs::u8path("错误测试_正常"), good_meta);
+
+    oi::Status st;
+    // 缺 model_path。
+    setFakeShape(1, 3, 4, 4, 2, 3);
+    createAndInit(reg, {}, &st);
+    CHECK(st.code() == oi::StatusCode::kInvalidArgument);
+
+    // model.json 不存在 -> kNotFound。
+    const std::string no_meta_onnx =
+        writeModelDir(root / fs::u8path("错误测试_无元数据"), "", /*write_meta=*/false);
+    createAndInit(reg, {{"model_path", no_meta_onnx}}, &st);
+    CHECK(st.code() == oi::StatusCode::kNotFound);
+
+    // task 不是 detect。
+    const std::string seg_onnx = writeModelDir(
+        root / fs::u8path("错误测试_任务"),
+        makeMetaJson(4, 4, 3, "rgb", "[0,0,0]", "[1,1,1]", R"(["a"])", 10, "segment"));
+    createAndInit(reg, {{"model_path", seg_onnx}}, &st);
+    CHECK(st.code() == oi::StatusCode::kInvalidArgument);
+
+    // architecture 不以 rf-detr- 开头。
+    const std::string arch_onnx = writeModelDir(
+        root / fs::u8path("错误测试_结构"),
+        makeMetaJson(4, 4, 3, "rgb", "[0,0,0]", "[1,1,1]", R"(["a"])", 10, "detect", "d-fine-m"));
+    createAndInit(reg, {{"model_path", arch_onnx}}, &st);
+    CHECK(st.code() == oi::StatusCode::kInvalidArgument);
+
+    // 许可证被拒（AGPL-3.0-only -> kPermissionDenied）。
+    const std::string agpl_onnx =
+        writeModelDir(root / fs::u8path("错误测试_许可"),
+                      makeMetaJson(4, 4, 3, "rgb", "[0,0,0]", "[1,1,1]", R"(["a"])", 10, "detect",
+                                   "rf-detr-medium", "AGPL-3.0-only"));
+    createAndInit(reg, {{"model_path", agpl_onnx}}, &st);
+    CHECK(st.code() == oi::StatusCode::kPermissionDenied);
+
+    // 未调用 setHost -> kFailedPrecondition。
+    setFakeShape(1, 3, 4, 4, 2, 3);
+    createAndInit(reg, {{"model_path", good_onnx}}, &st, /*set_host=*/false);
+    CHECK(st.code() == oi::StatusCode::kFailedPrecondition);
+
+    // 后端名字不存在 -> kNotFound。
+    createAndInit(reg, {{"model_path", good_onnx}, {"backend", std::string("infer.nope")}}, &st);
+    CHECK(st.code() == oi::StatusCode::kNotFound);
+
+    // score_threshold 超出 0~1。
+    createAndInit(reg, {{"model_path", good_onnx}, {"score_threshold", -0.01}}, &st);
+    CHECK(st.code() == oi::StatusCode::kInvalidArgument);
+    createAndInit(reg, {{"model_path", good_onnx}, {"score_threshold", 1.01}}, &st);
+    CHECK(st.code() == oi::StatusCode::kInvalidArgument);
+
+    // 输入形状与 model.json 不符。
+    setFakeShape(1, 3, 8, 8, 2, 3);
+    createAndInit(reg, {{"model_path", good_onnx}}, &st);
+    CHECK(st.code() == oi::StatusCode::kInvalidArgument);
+
+    // C 和 classes 长度不同（model.json 有 3 个槽位，后端报告 4 个）。
+    setFakeShape(1, 3, 4, 4, 2, 4);
+    createAndInit(reg, {{"model_path", good_onnx}}, &st);
+    CHECK(st.code() == oi::StatusCode::kInvalidArgument);
+
+    // 多一个输出。
+    setFakeShape(1, 3, 4, 4, 2, 3);
+    g_fake.outputs.push_back({"masks", {1, 2, 4, 4}});
+    createAndInit(reg, {{"model_path", good_onnx}}, &st);
+    CHECK(st.code() == oi::StatusCode::kInvalidArgument);
+
+    // run() 错误：未初始化、空图、不支持的通道数、不支持的位深。
+    auto uninit_op = reg.create("detect.rf_detr");
+    CHECK(uninit_op != nullptr);
+    if (uninit_op) {
+        oi::Context ctx;
+        ctx.set("in.image", oi::Image::allocate(4, 4, 3, oi::PixelDepth::kU8));
+        CHECK(uninit_op->run(ctx, {"in.image"}, {"det.detections", "det.count"}).code() ==
+              oi::StatusCode::kFailedPrecondition);
+    }
+
+    setFakeShape(1, 3, 4, 4, 2, 3);
+    auto op = createAndInit(reg, {{"model_path", good_onnx}}, &st);
+    CHECK(st.ok());
+    if (st.ok()) {
+        oi::Context ctx;
+        ctx.set("in.image", oi::Image{});
+        CHECK(op->run(ctx, {"in.image"}, {"det.detections", "det.count"}).code() ==
+              oi::StatusCode::kInvalidArgument);
+
+        oi::Image two_ch = oi::Image::allocate(4, 4, 2, oi::PixelDepth::kU8);
+        ctx.set("in.image", two_ch);
+        CHECK(op->run(ctx, {"in.image"}, {"det.detections", "det.count"}).code() ==
+              oi::StatusCode::kInvalidArgument);
+
+        oi::Image bad_depth = oi::Image::allocate(4, 4, 3, oi::PixelDepth::kU8);
+        bad_depth.depth = static_cast<oi::PixelDepth>(99);
+        ctx.set("in.image", bad_depth);
+        CHECK(op->run(ctx, {"in.image"}, {"det.detections", "det.count"}).code() ==
+              oi::StatusCode::kInvalidArgument);
+    }
+}
+
+}  // namespace
+
+int main() {
+    oi::Registry reg;
+    oi::PluginLoader loader;
+    const oi::Status load = loader.load(OI_DETECT_RF_DETR_PLUGIN_PATH, reg);
+    if (!load.ok()) std::cerr << "failed to load plugin: " << load.message() << "\n";
+    CHECK(load.ok());
+    if (!load.ok()) return g_failures;
+
+    CHECK(reg.addBackend(&makeFakeBackend).ok());
+
+    const fs::path root = fs::temp_directory_path() / fs::u8path("oi_检测算子测试");
+    std::error_code ec;
+    fs::remove_all(root, ec);
+    fs::create_directories(root);
+
+    testInfo(reg);
+    testPreprocessNoResize(reg, root);
+    testPreprocessResize(reg, root);
+    testDecodeAndRepeatability(reg, root);
+    testInitAndRunErrors(reg, root);
+
+    fs::remove_all(root, ec);
+    std::cout << (g_failures == 0 ? "all tests passed" : "FAILED") << " (" << g_failures
+              << " failures)\n";
+    return g_failures;
+}

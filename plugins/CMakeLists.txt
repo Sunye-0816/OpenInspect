@@ -11,6 +11,7 @@ if(OI_WITH_OPENCV)
   add_subdirectory(locate_shape_match)
   add_subdirectory(measure_caliper)
   add_subdirectory(measure_fit)
+  add_subdirectory(detect_rf_detr)
 endif()
 
 # 依赖 ONNX Runtime 的部分只在 OI_WITH_ONNXRUNTIME=ON 时编译。
