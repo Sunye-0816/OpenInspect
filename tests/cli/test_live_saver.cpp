@@ -82,10 +82,14 @@ void testFileNameFormatAndMatch() {
     CHECK(oi::cli::isLiveSavedImageName(n3));
     CHECK(oi::cli::isLiveSavedImageName(n4));
 
-    // 手动样例与非法样例
-    CHECK(oi::cli::isLiveSavedImageName("20261210_023512_045_top_12_FAIL.png"));
-    CHECK(oi::cli::isLiveSavedImageName("20261210_023512_045_cam_top_1_999_ERROR.png"));
-    CHECK(!oi::cli::isLiveSavedImageName("other.png"));
+    // 手动样例（含解析工位 ID，覆盖工位 ID 带下划线）与非法样例
+    std::string parsed_id;
+    CHECK(oi::cli::parseLiveSavedImageName("20261210_023512_045_top_12_FAIL.png", &parsed_id) &&
+          parsed_id == "top");
+    CHECK(oi::cli::parseLiveSavedImageName("20261210_023512_045_cam_top_1_999_ERROR.png",
+                                           &parsed_id) &&
+          parsed_id == "cam_top_1");
+    CHECK(!oi::cli::parseLiveSavedImageName("other.png", &parsed_id) && parsed_id.empty());
     CHECK(!oi::cli::isLiveSavedImageName("keep.txt"));
     CHECK(!oi::cli::isLiveSavedImageName("20261210_023512_04_top_1_PASS.png"));
     CHECK(!oi::cli::isLiveSavedImageName("20261210_023512_045_1bad_1_PASS.png"));
@@ -172,6 +176,90 @@ void testMaxFilesRotationPreservesOtherFiles() {
     CHECK(matching_pngs == 2);
 }
 
+void testSharedDirRotationScopedPerStation() {
+    TempDir tmp("oi_live_saver_shared");
+    namespace fs = std::filesystem;
+
+    // 预置两个工位（top、side）上次运行各自留下的 2 张旧图，以及 1 个无关文件。
+    const fs::path top_old1 = tmp.path / "20250101_000000_000_top_1_PASS.png";
+    const fs::path side_old1 = tmp.path / "20250101_000001_000_side_1_PASS.png";
+    const fs::path top_old2 = tmp.path / "20250101_000002_000_top_2_PASS.png";
+    const fs::path side_old2 = tmp.path / "20250101_000003_000_side_2_PASS.png";
+    const fs::path keep_txt = tmp.path / "keep.txt";
+    for (const auto& p : {top_old1, side_old1, top_old2, side_old2, keep_txt}) {
+        std::ofstream ofs(p);
+        ofs << "seed";
+    }
+
+    auto makeSharedStations = [&](int top_max, int side_max) {
+        oi::StationFile sf;
+        oi::StationConfig top_cfg;
+        top_cfg.id = "top";
+        top_cfg.save_when = oi::SaveImagesWhen::kAll;
+        top_cfg.save_dir = tmp.path.u8string();
+        top_cfg.save_max_files = top_max;
+        sf.stations.push_back(top_cfg);
+
+        oi::StationConfig side_cfg;
+        side_cfg.id = "side";
+        side_cfg.save_when = oi::SaveImagesWhen::kAll;
+        side_cfg.save_dir = tmp.path.u8string();
+        side_cfg.save_max_files = side_max;
+        sf.stations.push_back(side_cfg);
+        return sf;
+    };
+
+    // 阶段 1（重启后仅 top 存 1 张）：top 应只删 top_old1、保留 top_old2 和新图（共 2 张）；
+    // side 的 2 张旧图和 keep.txt 一张都不能少。
+    {
+        oi::cli::LiveImageSaver saver;
+        CHECK(saver.init(makeSharedStations(2, 2), &dummyWriteFile).ok());
+        const auto tp = std::chrono::system_clock::now();
+        saver.enqueue(0, makeResult("top", 1, oi::cli::CycleOutcome::kFail), tp);
+        saver.stop();
+    }
+    CHECK(!fs::exists(top_old1));
+    CHECK(fs::exists(top_old2));
+    CHECK(fs::exists(side_old1));
+    CHECK(fs::exists(side_old2));
+    CHECK(fs::exists(keep_txt));
+
+    // 阶段 2（再次重启，top 的 max_files=2 存 3 张，side 的 max_files=3 存 2 张）：
+    // 每个工位最终保留张数各自等于自己的 max_files，互不误删。
+    {
+        oi::cli::LiveImageSaver saver;
+        CHECK(saver.init(makeSharedStations(2, 3), &dummyWriteFile).ok());
+        const auto base_tp = std::chrono::system_clock::now() + std::chrono::seconds(1);
+        for (std::uint64_t seq = 1; seq <= 3; ++seq) {
+            saver.enqueue(0, makeResult("top", seq, oi::cli::CycleOutcome::kPass),
+                          base_tp + std::chrono::milliseconds(static_cast<int>(seq * 10)));
+        }
+        for (std::uint64_t seq = 1; seq <= 2; ++seq) {
+            saver.enqueue(1, makeResult("side", seq, oi::cli::CycleOutcome::kFail),
+                          base_tp + std::chrono::milliseconds(static_cast<int>(seq * 10 + 5)));
+        }
+        saver.stop();
+    }
+
+    CHECK(!fs::exists(top_old2));
+    CHECK(!fs::exists(side_old1));
+    CHECK(fs::exists(side_old2));
+    CHECK(fs::exists(keep_txt));
+
+    int top_count = 0;
+    int side_count = 0;
+    for (const auto& entry : fs::directory_iterator(tmp.path)) {
+        const std::string name = entry.path().filename().u8string();
+        std::string sid;
+        if (oi::cli::parseLiveSavedImageName(name, &sid)) {
+            if (sid == "top") ++top_count;
+            if (sid == "side") ++side_count;
+        }
+    }
+    CHECK(top_count == 2);
+    CHECK(side_count == 3);
+}
+
 void testQueueFullDropsWithoutBlockingAndNgFilter() {
     TempDir tmp("oi_live_saver_q");
 
@@ -251,6 +339,7 @@ int main() {
     testFileNameFormatAndMatch();
     testShouldSavePolicy();
     testMaxFilesRotationPreservesOtherFiles();
+    testSharedDirRotationScopedPerStation();
     testQueueFullDropsWithoutBlockingAndNgFilter();
 
     const int failures = g_failures.load(std::memory_order_relaxed);

@@ -101,7 +101,8 @@ std::string formatLiveImageFileName(std::chrono::system_clock::time_point tp,
            outcomeLabel(outcome) + ".png";
 }
 
-bool isLiveSavedImageName(const std::string& filename) {
+bool parseLiveSavedImageName(const std::string& filename, std::string* station_id) {
+    if (station_id != nullptr) station_id->clear();
     // 固定前缀：<8位年月日>_<6位时分秒>_<3位毫秒>_（共 20 字节）+ 固定后缀 ".png"
     constexpr std::size_t kPrefixLen = 20;
     constexpr std::size_t kExtLen = 4;
@@ -128,7 +129,16 @@ bool isLiveSavedImageName(const std::string& filename) {
     const std::size_t seq_len = last_us - seq_us - 1;
     if (!isAllDigits(filename, seq_us + 1, seq_len)) return false;
 
-    return isValidStationId(filename, kPrefixLen, seq_us - kPrefixLen);
+    const std::size_t id_len = seq_us - kPrefixLen;
+    if (!isValidStationId(filename, kPrefixLen, id_len)) return false;
+    if (station_id != nullptr) {
+        *station_id = filename.substr(kPrefixLen, id_len);
+    }
+    return true;
+}
+
+bool isLiveSavedImageName(const std::string& filename) {
+    return parseLiveSavedImageName(filename, nullptr);
 }
 
 LiveImageSaver::~LiveImageSaver() { stop(); }
@@ -185,7 +195,9 @@ Status LiveImageSaver::init(const StationFile& station_file, WriteFn writer, Err
                     std::error_code file_ec;
                     if (!it->is_regular_file(file_ec) || file_ec) continue;
                     const std::string name = it->path().filename().u8string();
-                    if (isLiveSavedImageName(name)) {
+                    std::string parsed_station_id;
+                    if (parseLiveSavedImageName(name, &parsed_station_id) &&
+                        parsed_station_id == cfg.id) {
                         existing.push_back(name);
                     }
                 }

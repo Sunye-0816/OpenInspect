@@ -37,8 +37,12 @@ std::string formatLiveImageFileName(std::chrono::system_clock::time_point tp,
                                     const std::string& station_id, std::uint64_t seq,
                                     CycleOutcome outcome);
 
-// 判断一个文件名（不含目录）是否符合 oi_cli live 的存图命名规则；
-// max_files 轮转时只计数、只删除匹配此规则的 .png，不碰目录里别的文件。
+// 解析并校验一个文件名（不含目录）是否符合 oi_cli live 的存图命名规则；
+// 匹配时返回 true，并在 station_id 非空时写出其中的工位 ID；不匹配时清空 *station_id 并返回 false。
+// max_files 轮转时只计数、只删除匹配此规则且属于本工位的 .png，不碰别的工位和目录里别的文件。
+bool parseLiveSavedImageName(const std::string& filename, std::string* station_id = nullptr);
+
+// 判断一个文件名（不含目录）是否符合 oi_cli live 的存图命名规则。
 bool isLiveSavedImageName(const std::string& filename);
 
 struct SaveCounts {
