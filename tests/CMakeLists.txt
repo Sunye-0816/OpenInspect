@@ -8,6 +8,36 @@ if(OI_BUILD_PLUGINS)
 endif()
 add_test(NAME oi_core_tests COMMAND oi_core_tests)
 
+# PluginLoader 要能找到放在插件旁边的依赖库（Windows 默认只在程序目录、系统目录和 PATH 里找）。
+# 测试插件 oi_plugin_test_dep 链接 oi_test_plugin_dep，两个都输出到 bin/plugin_dep_test/，不和测试程序放在一起，
+# 也不在 bin/plugins/ 里（那里的插件会被目录扫描的测试和 oi_cli 加载）。
+if(OI_BUILD_PLUGINS)
+  set(oi_plugin_dep_dir ${CMAKE_BINARY_DIR}/bin/plugin_dep_test)
+  add_library(oi_test_plugin_dep SHARED plugin_dep/dep_library.cpp)
+  target_include_directories(oi_test_plugin_dep PRIVATE
+    $<TARGET_PROPERTY:oi_core,INTERFACE_INCLUDE_DIRECTORIES>)
+  add_library(oi_plugin_test_dep MODULE plugin_dep/dep_plugin.cpp)
+  target_link_libraries(oi_plugin_test_dep PRIVATE oi::core oi_test_plugin_dep)
+  set_target_properties(oi_plugin_test_dep PROPERTIES
+    PREFIX ""
+    SUFFIX "${CMAKE_SHARED_LIBRARY_SUFFIX}")
+  foreach(target oi_test_plugin_dep oi_plugin_test_dep)
+    set_target_properties(${target} PROPERTIES
+      LIBRARY_OUTPUT_DIRECTORY ${oi_plugin_dep_dir}
+      RUNTIME_OUTPUT_DIRECTORY ${oi_plugin_dep_dir})
+    foreach(cfg Debug Release RelWithDebInfo MinSizeRel)
+      string(TOUPPER ${cfg} CFG)
+      set_target_properties(${target} PROPERTIES
+        LIBRARY_OUTPUT_DIRECTORY_${CFG} ${oi_plugin_dep_dir}
+        RUNTIME_OUTPUT_DIRECTORY_${CFG} ${oi_plugin_dep_dir})
+    endforeach()
+  endforeach()
+  add_dependencies(oi_core_tests oi_plugin_test_dep)
+  target_compile_definitions(oi_core_tests PRIVATE
+    OI_TEST_DEP_PLUGIN_PATH="$<TARGET_FILE:oi_plugin_test_dep>"
+    OI_TEST_DEP_LIBRARY_PATH="$<TARGET_FILE:oi_test_plugin_dep>")
+endif()
+
 # 核心内部的 JSON 解析器（core/src/json.h 不是公开头文件，测试直接包含它）。
 add_executable(oi_json_tests core/test_json.cpp)
 target_link_libraries(oi_json_tests PRIVATE oi::core)

@@ -5,6 +5,7 @@
 #include <chrono>
 #include <cstdint>
 #include <cstring>
+#include <filesystem>
 #include <iostream>
 #include <memory>
 #include <stdexcept>
@@ -12,6 +13,7 @@
 #include <vector>
 
 #include "oi/license_policy.h"
+#include "oi/platform.h"
 #include "oi/plugin_api.h"
 #include "oi/plugin_loader.h"
 
@@ -484,6 +486,28 @@ void testCameraUsage() {
     CHECK(!kept.empty());  // 相机析构以后，交出的图仍然有效
 }
 
+// 插件依赖的动态库和插件放在同一个目录（例如相机驱动插件旁边的 Aravis、GLib），加载器要能找到它。
+// Windows 默认只在程序目录、系统目录和 PATH 里找依赖的 DLL，所以加载器要用 oi::loadLibrary 的规则。
+void testPluginDependencyNextToPlugin() {
+#ifdef OI_TEST_DEP_PLUGIN_PATH
+    namespace fs = std::filesystem;
+    const fs::path plugin = fs::u8path(OI_TEST_DEP_PLUGIN_PATH);
+    const fs::path dependency = fs::u8path(OI_TEST_DEP_LIBRARY_PATH);
+    // 前提：依赖库和插件在同一个目录，不在测试程序的目录里。
+    static const char kAnchor = 0;
+    const fs::path program_dir = fs::u8path(oi::modulePath(&kAnchor)).parent_path();
+    std::error_code ec;
+    CHECK(fs::equivalent(plugin.parent_path(), dependency.parent_path(), ec) && !ec);
+    CHECK(!fs::equivalent(program_dir, dependency.parent_path(), ec) && !ec);
+
+    oi::Registry reg;
+    oi::PluginLoader loader;
+    const oi::Status st = loader.load(OI_TEST_DEP_PLUGIN_PATH, reg);
+    if (!st.ok()) std::cerr << st.message() << "\n";
+    CHECK(st.ok());
+#endif
+}
+
 void testPluginDirectoryScan() {
 #ifdef OI_TEST_PLUGIN_DIR
     // 用来发现构建（oi_add_plugin）和加载器之间的文件名不一致。
@@ -531,6 +555,7 @@ int main() {
     testCameraDriverRegistry();
     testCameraUsage();
     testPluginLoad();
+    testPluginDependencyNextToPlugin();
     testPluginDirectoryScan();
     std::cout << (g_failures == 0 ? "all tests passed" : "FAILED") << " (" << g_failures
               << " failures)\n";
