@@ -594,10 +594,12 @@ while (running) {
 ```
 
 - `oi_cli live <工位文件> [--plugins <目录>] [--cycles <N>] [--duration <秒>] [--stats-interval <秒>] [--quiet]`：
-  - `--cycles N`：每个工位检测满 N 次自动停（测试用）；`--duration S`：运行 S 秒后停；都不写时持续运行直到 `Ctrl+C`（`SIGINT`）。
+  - `--cycles N`：每个工位检测满 N 次自动停（测试用）；`--duration S`：运行 S 秒后停；都不写时持续运行，直到按 `Ctrl+C`（`SIGINT`）或者收到 `SIGTERM`。
+  - 收到停止信号后打印 `stopping (press Ctrl+C again to force quit)`，等各工位停下、存图队列写完再退出；队列里还有图时打印 `writing N queued image(s)...`。这时再按一次 `Ctrl+C`（或者再发一次 `SIGTERM`）会立刻强制退出，没写完的图就不要了。
   - `--stats-interval S`：每隔 S 秒打印一次区间统计（默认 10，`0` 表示只在结束时打印全程统计），包含每工位的检测次数、PASS/FAIL/NONE/ERROR 计数、速率、丢帧、重连、存图与丢弃张数，以及 `flow_ms` 和 `latency_ms` 的 `p50`、`p95`、`max`。
   - 默认逐件打印一行（`[<工位>] #<序号> frame <帧号> <PASS|FAIL|NONE> flow <耗时> ms latency <延迟> ms`，流程出错时打印 `ERROR <消息>`）；`--quiet` 只打印统计、流程出错和相机连接变化。
-  - **异步存图**：所有工位共用一个后台写盘线程与有界队列（上限 64 张，满则丢弃计数，不阻塞检测），停止时把队列中已入队的图写完再退出；存图文件按本地时间命名为 `<年月日>_<时分秒>_<毫秒>_<工位ID>_<序号>_<PASS|FAIL|NONE|ERROR>.png`（U16 自动存成 16 位 PNG，支持 UTF-8 中文目录）；`save_images.max_files > 0` 时按本工位统计，只计数并删除符合该命名规则且属于本工位的最旧 `.png`（多个工位共用同一存图目录时互不误删），不碰目录里别的文件。不带 OpenCV 编译时，工位配置了存图会在启动时报错退出。
+  - 打印由单独的线程负责，工位线程不等控制台。控制台写得慢或者被卡住时（例如 Windows 控制台开着“快速编辑模式”时选中了文字），最多排 1000 行，多出来的行丢掉，统计块末尾显示 `console lines dropped: N`；统计块和提示不会丢。
+  - **异步存图**：所有工位共用一个后台写盘线程与有界队列（最多 64 张、合计 512 MiB，每张按 `stride × height` 计，哪个先到上限就丢弃并计数，不阻塞检测；队列为空时单张超过 512 MiB 也收下），停止时把队列中已入队的图写完再退出；存图文件按本地时间命名为 `<年月日>_<时分秒>_<毫秒>_<工位ID>_<序号>_<PASS|FAIL|NONE|ERROR>.png`（U16 自动存成 16 位 PNG，支持 UTF-8 中文目录）；`save_images.max_files > 0` 时按本工位统计，只计数并删除符合该命名规则且属于本工位的最旧 `.png`（多个工位共用同一存图目录时互不误删），不碰目录里别的文件。不带 OpenCV 编译时，工位配置了存图会在启动时报错退出。
   - 退出码：正常停止（`Ctrl+C`、`--cycles`、`--duration`）为 `0`，启动失败或参数错误为 `1`（运行中流程出错和相机断开只计数，不影响退出码）。示例工位文件见 `tests/data/cli/live_fake.json`。
 
 ### 阶段一关口怎么测
