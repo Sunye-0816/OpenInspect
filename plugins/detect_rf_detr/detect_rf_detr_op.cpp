@@ -383,8 +383,8 @@ public:
             std::vector<oi::Detection> detections;
             decode(dets_tensor.data, labels_tensor.data, image->width, image->height, &detections);
 
-            ctx.set(output_keys[0], detections);
             ctx.set(output_keys[1], static_cast<std::int64_t>(detections.size()));
+            ctx.set(output_keys[0], std::move(detections));
             return oi::Status::Ok();
         } catch (const std::exception& e) {
             return {oi::StatusCode::kInternal, e.what()};
