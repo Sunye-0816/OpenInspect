@@ -274,6 +274,12 @@ if(TARGET oi_cli_bench_stats)
   add_test(NAME oi_bench_stats_tests COMMAND oi_bench_stats_tests)
 endif()
 
+if(TARGET oi_cli_camera_utils)
+  add_executable(oi_camera_grab_utils_tests cli/test_camera_grab_utils.cpp)
+  target_link_libraries(oi_camera_grab_utils_tests PRIVATE oi_cli_camera_utils)
+  add_test(NAME oi_camera_grab_utils_tests COMMAND oi_camera_grab_utils_tests)
+endif()
+
 # oi_cli calibrate：用合成的棋盘格图片标定并检查精度（只在带 OpenCV 时编译）。
 if(TARGET oi_cli_calibrate)
   add_executable(oi_calibrate_tests opencv/test_calibrate.cpp)
