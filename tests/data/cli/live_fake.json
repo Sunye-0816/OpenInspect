@@ -1,0 +1,25 @@
+{
+  "format": "openinspect.station",
+  "version": 1,
+  "name": "模拟相机连续运行示例",
+  "stations": [
+    {
+      "id": "sim",
+      "flow": "count_bright.json",
+      "cameras": [
+        {
+          "input": "image",
+          "driver": "acquire.aravis",
+          "id": "Fake_1",
+          "features": [
+            {"name": "Width", "value": "64"},
+            {"name": "Height", "value": "48"},
+            {"name": "PixelFormat", "value": "Mono8"},
+            {"name": "AcquisitionFramePeriod", "value": "5000"}
+          ]
+        }
+      ],
+      "grab_timeout_ms": 1000
+    }
+  ]
+}

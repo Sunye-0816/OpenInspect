@@ -586,6 +586,20 @@ while (running) {
   - `start()` 后抓取 N 帧（默认 1，超时默认 5000 ms），逐帧打印帧号、尺寸、位深与上一帧间隔。保存文件命名规则：帧号非 0 时存成 `<目录>/frame_<帧号>.png`，相机不提供帧号（`frame_id == 0`）时按取图序号（从 1 开始）存成 `<目录>/frame_seq<序号>.png`（U16 自动存成 16 位 PNG，支持 UTF-8 中文目录）；
   - 结束时打印抓帧数与丢帧数（按帧号不连续累计）；存 PNG 和取图在同一个线程里执行，帧率较高时出现的丢帧可能是存盘太慢造成的，不一定是网络问题。参数错误、打开/配置/超时或写盘失败时退出码为 1。
 
+`oi_cli live`：按工位文件（见“工位文件（格式版本 1）”）连续取图、运行流程、按需异步存图与定时打印统计，适合产线连续运行和含采图/传图的端到端节拍评估。
+
+```sh
+./build/dev-camera/bin/oi_cli live station.json --plugins build/dev-camera/bin/plugins \
+    --stats-interval 10
+```
+
+- `oi_cli live <工位文件> [--plugins <目录>] [--cycles <N>] [--duration <秒>] [--stats-interval <秒>] [--quiet]`：
+  - `--cycles N`：每个工位检测满 N 次自动停（测试用）；`--duration S`：运行 S 秒后停；都不写时持续运行直到 `Ctrl+C`（`SIGINT`）。
+  - `--stats-interval S`：每隔 S 秒打印一次区间统计（默认 10，`0` 表示只在结束时打印全程统计），包含每工位的检测次数、PASS/FAIL/NONE/ERROR 计数、速率、丢帧、重连、存图与丢弃张数，以及 `flow_ms` 和 `latency_ms` 的 `p50`、`p95`、`max`。
+  - 默认逐件打印一行（`[<工位>] #<序号> frame <帧号> <PASS|FAIL|NONE> flow <耗时> ms latency <延迟> ms`，流程出错时打印 `ERROR <消息>`）；`--quiet` 只打印统计、流程出错和相机连接变化。
+  - **异步存图**：所有工位共用一个后台写盘线程与有界队列（上限 64 张，满则丢弃计数，不阻塞检测），停止时把队列中已入队的图写完再退出；存图文件按本地时间命名为 `<年月日>_<时分秒>_<毫秒>_<工位ID>_<序号>_<PASS|FAIL|NONE|ERROR>.png`（U16 自动存成 16 位 PNG，支持 UTF-8 中文目录）；`save_images.max_files > 0` 时只计数并删除符合该命名规则的最旧 `.png`，不碰目录里别的文件。不带 OpenCV 编译时，工位配置了存图会在启动时报错退出。
+  - 退出码：正常停止（`Ctrl+C`、`--cycles`、`--duration`）为 `0`，启动失败或参数错误为 `1`（运行中流程出错和相机断开只计数，不影响退出码）。示例工位文件见 `tests/data/cli/live_fake.json`。
+
 ### 阶段一关口怎么测
 
 验证路线图阶段一关口（标准件上定位重复精度 ≤ 0.1 像素，节拍 ≤ 200 ms）的标准步骤：

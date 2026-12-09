@@ -1,0 +1,261 @@
+// Copyright 2026 The OpenInspect Authors
+// SPDX-License-Identifier: Apache-2.0
+//
+// oi_cli live 异步存图器与文件名规则（apps/oi_cli/live_saver.h）的单元测试（不依赖 OpenCV /
+// Aravis）。 退出码 = 失败的检查数。
+#include <atomic>
+#include <chrono>
+#include <condition_variable>
+#include <cstdint>
+#include <filesystem>
+#include <fstream>
+#include <iostream>
+#include <mutex>
+#include <random>
+#include <string>
+#include <vector>
+
+#include "live_saver.h"
+#include "oi/station.h"
+
+namespace {
+
+std::atomic<int> g_failures{0};
+
+#define CHECK(cond)                                                                    \
+    do {                                                                               \
+        if (!(cond)) {                                                                 \
+            g_failures.fetch_add(1, std::memory_order_relaxed);                        \
+            std::cerr << __FILE__ << ":" << __LINE__ << ": CHECK failed: " #cond "\n"; \
+        }                                                                              \
+    } while (0)
+
+struct TempDir {
+    std::filesystem::path path;
+
+    explicit TempDir(const std::string& prefix) {
+        std::random_device rd;
+        const std::uint64_t nonce =
+            (static_cast<std::uint64_t>(rd()) << 32) ^ static_cast<std::uint64_t>(rd()) ^
+            static_cast<std::uint64_t>(std::chrono::steady_clock::now().time_since_epoch().count());
+        path = std::filesystem::temp_directory_path() / (prefix + "_" + std::to_string(nonce));
+        std::filesystem::create_directories(path);
+    }
+
+    ~TempDir() {
+        std::error_code ec;
+        std::filesystem::remove_all(path, ec);
+    }
+};
+
+oi::cli::CycleResult makeResult(const std::string& station_id, std::uint64_t seq,
+                                oi::cli::CycleOutcome outcome) {
+    oi::cli::CycleResult r;
+    r.station_id = station_id;
+    r.seq = seq;
+    r.frame_id = seq;
+    r.outcome = outcome;
+    r.image = oi::Image::allocate(8, 8, 1, oi::PixelDepth::kU8);
+    return r;
+}
+
+oi::Status dummyWriteFile(const std::string& utf8_path, const oi::Image& /*image*/) {
+    std::ofstream ofs(std::filesystem::u8path(utf8_path), std::ios::binary);
+    if (!ofs) return {oi::StatusCode::kUnavailable, "cannot open " + utf8_path};
+    ofs << "PNG";
+    return oi::Status::Ok();
+}
+
+void testFileNameFormatAndMatch() {
+    const auto now = std::chrono::system_clock::now();
+    const std::string n1 =
+        oi::cli::formatLiveImageFileName(now, "top", 1, oi::cli::CycleOutcome::kPass);
+    const std::string n2 =
+        oi::cli::formatLiveImageFileName(now, "line_1_side", 42, oi::cli::CycleOutcome::kFail);
+    const std::string n3 =
+        oi::cli::formatLiveImageFileName(now, "camA", 999, oi::cli::CycleOutcome::kNone);
+    const std::string n4 =
+        oi::cli::formatLiveImageFileName(now, "cam_b", 7, oi::cli::CycleOutcome::kError);
+
+    CHECK(oi::cli::isLiveSavedImageName(n1));
+    CHECK(oi::cli::isLiveSavedImageName(n2));
+    CHECK(oi::cli::isLiveSavedImageName(n3));
+    CHECK(oi::cli::isLiveSavedImageName(n4));
+
+    // 手动样例与非法样例
+    CHECK(oi::cli::isLiveSavedImageName("20261210_023512_045_top_12_FAIL.png"));
+    CHECK(oi::cli::isLiveSavedImageName("20261210_023512_045_cam_top_1_999_ERROR.png"));
+    CHECK(!oi::cli::isLiveSavedImageName("other.png"));
+    CHECK(!oi::cli::isLiveSavedImageName("keep.txt"));
+    CHECK(!oi::cli::isLiveSavedImageName("20261210_023512_04_top_1_PASS.png"));
+    CHECK(!oi::cli::isLiveSavedImageName("20261210_023512_045_1bad_1_PASS.png"));
+    CHECK(!oi::cli::isLiveSavedImageName("20261210_023512_045_top_1_OK.png"));
+    CHECK(!oi::cli::isLiveSavedImageName("20261210_023512_045_top__PASS.png"));
+    CHECK(!oi::cli::isLiveSavedImageName("20261210_023512_045__1_PASS.png"));
+    CHECK(!oi::cli::isLiveSavedImageName("20261210_023512_045_top_1_PASS.jpg"));
+}
+
+void testShouldSavePolicy() {
+    using oi::SaveImagesWhen;
+    using oi::cli::CycleOutcome;
+    using oi::cli::shouldSaveImage;
+
+    CHECK(!shouldSaveImage(SaveImagesWhen::kNever, CycleOutcome::kPass));
+    CHECK(!shouldSaveImage(SaveImagesWhen::kNever, CycleOutcome::kFail));
+    CHECK(!shouldSaveImage(SaveImagesWhen::kNever, CycleOutcome::kNone));
+    CHECK(!shouldSaveImage(SaveImagesWhen::kNever, CycleOutcome::kError));
+
+    CHECK(!shouldSaveImage(SaveImagesWhen::kNg, CycleOutcome::kPass));
+    CHECK(shouldSaveImage(SaveImagesWhen::kNg, CycleOutcome::kFail));
+    CHECK(!shouldSaveImage(SaveImagesWhen::kNg, CycleOutcome::kNone));
+    CHECK(shouldSaveImage(SaveImagesWhen::kNg, CycleOutcome::kError));
+
+    CHECK(shouldSaveImage(SaveImagesWhen::kAll, CycleOutcome::kPass));
+    CHECK(shouldSaveImage(SaveImagesWhen::kAll, CycleOutcome::kFail));
+    CHECK(shouldSaveImage(SaveImagesWhen::kAll, CycleOutcome::kNone));
+    CHECK(shouldSaveImage(SaveImagesWhen::kAll, CycleOutcome::kError));
+}
+
+void testMaxFilesRotationPreservesOtherFiles() {
+    TempDir tmp("oi_live_saver_rot");
+    namespace fs = std::filesystem;
+
+    // 预置 2 张旧的符合命名规则的图，以及 2 个无关文件（不得被删除）。
+    const fs::path old1 = tmp.path / "20250101_000000_000_top_1_PASS.png";
+    const fs::path old2 = tmp.path / "20250101_000001_000_top_2_PASS.png";
+    const fs::path keep_txt = tmp.path / "keep.txt";
+    const fs::path other_png = tmp.path / "reference.png";
+    for (const auto& p : {old1, old2, keep_txt, other_png}) {
+        std::ofstream ofs(p);
+        ofs << "seed";
+    }
+
+    oi::StationFile sf;
+    oi::StationConfig cfg;
+    cfg.id = "top";
+    cfg.save_when = oi::SaveImagesWhen::kAll;
+    cfg.save_dir = tmp.path.u8string();
+    cfg.save_max_files = 2;
+    sf.stations.push_back(cfg);
+
+    oi::cli::LiveImageSaver saver;
+    CHECK(saver.init(sf, &dummyWriteFile).ok());
+
+    const auto base_tp = std::chrono::system_clock::now();
+    saver.enqueue(0, makeResult("top", 1, oi::cli::CycleOutcome::kPass), base_tp);
+    saver.enqueue(0, makeResult("top", 2, oi::cli::CycleOutcome::kFail),
+                  base_tp + std::chrono::milliseconds(10));
+    saver.enqueue(0, makeResult("top", 3, oi::cli::CycleOutcome::kError),
+                  base_tp + std::chrono::milliseconds(20));
+    saver.stop();
+
+    const auto counts = saver.totalCounts();
+    CHECK(counts.size() == 1);
+    if (counts.size() == 1) {
+        CHECK(counts[0].saved == 3);
+        CHECK(counts[0].dropped == 0);
+    }
+
+    // 2 张旧匹配图已被删掉，目录里只保留最新的 2 张匹配图，2 个无关文件完好无损。
+    CHECK(!fs::exists(old1));
+    CHECK(!fs::exists(old2));
+    CHECK(fs::exists(keep_txt));
+    CHECK(fs::exists(other_png));
+
+    int matching_pngs = 0;
+    for (const auto& entry : fs::directory_iterator(tmp.path)) {
+        const std::string name = entry.path().filename().u8string();
+        if (oi::cli::isLiveSavedImageName(name)) {
+            ++matching_pngs;
+        }
+    }
+    CHECK(matching_pngs == 2);
+}
+
+void testQueueFullDropsWithoutBlockingAndNgFilter() {
+    TempDir tmp("oi_live_saver_q");
+
+    oi::StationFile sf;
+    oi::StationConfig cfg;
+    cfg.id = "ng_st";
+    cfg.save_when = oi::SaveImagesWhen::kNg;
+    cfg.save_dir = tmp.path.u8string();
+    cfg.save_max_files = 0;
+    sf.stations.push_back(cfg);
+
+    std::mutex gate_mu;
+    std::condition_variable gate_cv;
+    bool first_entered = false;
+    bool allow_finish = false;
+
+    oi::cli::LiveImageSaver saver;
+    CHECK(saver
+              .init(
+                  sf,
+                  [&](const std::string& path, const oi::Image& img) -> oi::Status {
+                      {
+                          std::unique_lock<std::mutex> lock(gate_mu);
+                          if (!first_entered) {
+                              first_entered = true;
+                              gate_cv.notify_all();
+                              gate_cv.wait(lock, [&]() { return allow_finish; });
+                          }
+                      }
+                      return dummyWriteFile(path, img);
+                  },
+                  {}, /*max_queue_size=*/2)
+              .ok());
+
+    const auto tp = std::chrono::system_clock::now();
+    // PASS / NONE 在 kNg 下应被直接过滤，既不入队也不计丢弃。
+    saver.enqueue(0, makeResult("ng_st", 1, oi::cli::CycleOutcome::kPass), tp);
+    saver.enqueue(0, makeResult("ng_st", 2, oi::cli::CycleOutcome::kNone), tp);
+
+    // 第 1 张 FAIL 被后台线程取出后卡在 gate 里。
+    saver.enqueue(0, makeResult("ng_st", 3, oi::cli::CycleOutcome::kFail), tp);
+    {
+        std::unique_lock<std::mutex> lock(gate_mu);
+        CHECK(gate_cv.wait_for(lock, std::chrono::seconds(3), [&]() { return first_entered; }));
+    }
+
+    // 队列上限为 2：再入队 5 张（4、5 占满队列，6、7、8 立即被丢弃且不阻塞）。
+    for (std::uint64_t seq = 4; seq <= 8; ++seq) {
+        saver.enqueue(0, makeResult("ng_st", seq, oi::cli::CycleOutcome::kFail),
+                      tp + std::chrono::milliseconds(static_cast<int>(seq)));
+    }
+
+    {
+        std::lock_guard<std::mutex> lock(gate_mu);
+        allow_finish = true;
+    }
+    gate_cv.notify_all();
+
+    // stop() 必须把队列里剩下的 2 张也写完再返回。
+    saver.stop();
+
+    const auto total = saver.totalCounts();
+    CHECK(total.size() == 1);
+    if (total.size() == 1) {
+        CHECK(total[0].saved == 3);
+        CHECK(total[0].dropped == 3);
+    }
+    const auto iv1 = saver.takeIntervalCounts();
+    CHECK(iv1.size() == 1 && iv1[0].saved == 3 && iv1[0].dropped == 3);
+    const auto iv2 = saver.takeIntervalCounts();
+    CHECK(iv2.size() == 1 && iv2[0].saved == 0 && iv2[0].dropped == 0);
+}
+
+}  // namespace
+
+int main() {
+    testFileNameFormatAndMatch();
+    testShouldSavePolicy();
+    testMaxFilesRotationPreservesOtherFiles();
+    testQueueFullDropsWithoutBlockingAndNgFilter();
+
+    const int failures = g_failures.load(std::memory_order_relaxed);
+    if (failures == 0) {
+        std::cout << "all oi_cli live_saver tests passed\n";
+    }
+    return failures;
+}

@@ -285,6 +285,13 @@ if(TARGET oi_cli_camera_utils)
   add_test(NAME oi_camera_grab_utils_tests COMMAND oi_camera_grab_utils_tests)
 endif()
 
+if(TARGET oi_cli_live)
+  add_executable(oi_live_saver_tests cli/test_live_saver.cpp)
+  target_link_libraries(oi_live_saver_tests PRIVATE oi_cli_live Threads::Threads)
+  add_test(NAME oi_live_saver_tests COMMAND oi_live_saver_tests)
+  set_tests_properties(oi_live_saver_tests PROPERTIES TIMEOUT 60)
+endif()
+
 if(TARGET oi_cli_live AND TARGET oi_plugin_example_threshold)
   add_executable(oi_live_runner_tests cli/test_live_runner.cpp)
   target_link_libraries(oi_live_runner_tests PRIVATE oi_cli_live Threads::Threads)
@@ -421,6 +428,111 @@ if(TARGET oi_cli AND TARGET oi_plugin_example_threshold)
       "-DEXPECT_STDERR=error:"
       -P ${CMAKE_CURRENT_SOURCE_DIR}/cli/check_cli_camera.cmake)
     set_tests_properties(oi_cli_grab_error PROPERTIES TIMEOUT 120)
+
+    # oi_cli live：用模拟相机 Fake_1 与 example.threshold_count 检查连续运行、出错退出码及存图（ng / all / max_files）。
+    add_test(NAME oi_cli_live_fake COMMAND ${CMAKE_COMMAND}
+      "-DOI_CLI=$<TARGET_FILE:oi_cli>"
+      "-DMODE=live"
+      "-DSTATION=${oi_cli_data}/live_fake.json"
+      "-DEXTRA_ARGS=--cycles|3|--stats-interval|0"
+      "-DPLUGINS=$<TARGET_FILE_DIR:oi_plugin_acquire_aravis>"
+      "-DEXPECT_RC=0"
+      "-DEXPECT_STDOUT=\\[sim\\] #1 frame [0-9]+.*\\[sim\\] #2 frame [0-9]+.*\\[sim\\] #3 frame [0-9]+.*stats \\(total\\):.*\\[sim\\].*cycles=3"
+      -P ${CMAKE_CURRENT_SOURCE_DIR}/cli/check_cli.cmake)
+    set_tests_properties(oi_cli_live_fake PROPERTIES TIMEOUT 120)
+
+    add_test(NAME oi_cli_live_missing_flow COMMAND ${CMAKE_COMMAND}
+      "-DOI_CLI=$<TARGET_FILE:oi_cli>"
+      "-DMODE=live"
+      "-DSTATION=${oi_cli_data}/live_missing_flow.json"
+      "-DPLUGINS=$<TARGET_FILE_DIR:oi_plugin_acquire_aravis>"
+      "-DEXPECT_RC=1"
+      "-DEXPECT_STDERR=broken.*cannot open flow file"
+      -P ${CMAKE_CURRENT_SOURCE_DIR}/cli/check_cli.cmake)
+    set_tests_properties(oi_cli_live_missing_flow PROPERTIES TIMEOUT 120)
+
+    set(oi_cli_live_save_root "${CMAKE_CURRENT_BINARY_DIR}/cli_live_save")
+    configure_file(${oi_cli_data}/count_bright.json "${oi_cli_live_save_root}/count_bright.json" COPYONLY)
+    file(WRITE "${oi_cli_live_save_root}/count_bright_pass.json"
+      "{\n"
+      "  \"format\": \"openinspect.flow\",\n"
+      "  \"version\": 1,\n"
+      "  \"inputs\": [{\"name\": \"image\", \"type\": \"Image\"}],\n"
+      "  \"nodes\": [{\"id\": \"count\", \"op\": \"example.threshold_count\", \"params\": {\"threshold\": 255, \"max_count\": 10}, \"inputs\": {\"image\": \"input.image\"}}],\n"
+      "  \"outputs\": [\"count.measurements\"]\n"
+      "}\n")
+    file(WRITE "${oi_cli_live_save_root}/live_save_ng_fail.json"
+      "{\n"
+      "  \"format\": \"openinspect.station\", \"version\": 1,\n"
+      "  \"stations\": [{\n"
+      "    \"id\": \"sim_ng\", \"flow\": \"count_bright.json\",\n"
+      "    \"cameras\": [{\"input\": \"image\", \"driver\": \"acquire.aravis\", \"id\": \"Fake_1\",\n"
+      "      \"features\": [{\"name\": \"Width\", \"value\": \"64\"}, {\"name\": \"Height\", \"value\": \"48\"}, {\"name\": \"PixelFormat\", \"value\": \"Mono8\"}, {\"name\": \"AcquisitionFramePeriod\", \"value\": \"5000\"}]}],\n"
+      "    \"save_images\": {\"when\": \"ng\", \"dir\": \"ng_fail_shots\", \"max_files\": 10}\n"
+      "  }]\n"
+      "}\n")
+    file(WRITE "${oi_cli_live_save_root}/live_save_ng_pass.json"
+      "{\n"
+      "  \"format\": \"openinspect.station\", \"version\": 1,\n"
+      "  \"stations\": [{\n"
+      "    \"id\": \"sim_ok\", \"flow\": \"count_bright_pass.json\",\n"
+      "    \"cameras\": [{\"input\": \"image\", \"driver\": \"acquire.aravis\", \"id\": \"Fake_1\",\n"
+      "      \"features\": [{\"name\": \"Width\", \"value\": \"64\"}, {\"name\": \"Height\", \"value\": \"48\"}, {\"name\": \"PixelFormat\", \"value\": \"Mono8\"}, {\"name\": \"AcquisitionFramePeriod\", \"value\": \"5000\"}]}],\n"
+      "    \"save_images\": {\"when\": \"ng\", \"dir\": \"ng_pass_shots\", \"max_files\": 10}\n"
+      "  }]\n"
+      "}\n")
+    file(WRITE "${oi_cli_live_save_root}/live_save_all_max2.json"
+      "{\n"
+      "  \"format\": \"openinspect.station\", \"version\": 1,\n"
+      "  \"stations\": [{\n"
+      "    \"id\": \"sim_all\", \"flow\": \"count_bright.json\",\n"
+      "    \"cameras\": [{\"input\": \"image\", \"driver\": \"acquire.aravis\", \"id\": \"Fake_1\",\n"
+      "      \"features\": [{\"name\": \"Width\", \"value\": \"64\"}, {\"name\": \"Height\", \"value\": \"48\"}, {\"name\": \"PixelFormat\", \"value\": \"Mono8\"}, {\"name\": \"AcquisitionFramePeriod\", \"value\": \"5000\"}]}],\n"
+      "    \"save_images\": {\"when\": \"all\", \"dir\": \"存图轮转_max2\", \"max_files\": 2}\n"
+      "  }]\n"
+      "}\n")
+
+    add_test(NAME oi_cli_live_save_ng_fail COMMAND ${CMAKE_COMMAND}
+      "-DOI_CLI=$<TARGET_FILE:oi_cli>"
+      "-DMODE=live"
+      "-DSTATION=${oi_cli_live_save_root}/live_save_ng_fail.json"
+      "-DEXTRA_ARGS=--cycles|3|--stats-interval|0|--quiet"
+      "-DPLUGINS=$<TARGET_FILE_DIR:oi_plugin_acquire_aravis>"
+      "-DEXPECT_RC=0"
+      "-DEXPECT_STDOUT=stats \\(total\\):.*\\[sim_ng\\].*cycles=3.*FAIL=3.*saved=3 \\(drop=0\\)"
+      "-DSAVE_DIR=${oi_cli_live_save_root}/ng_fail_shots"
+      "-DEXPECT_LIVE_PNG_COUNT=3"
+      "-DEXPECT_PNG_BIT_DEPTH=8"
+      -P ${CMAKE_CURRENT_SOURCE_DIR}/cli/check_cli.cmake)
+    set_tests_properties(oi_cli_live_save_ng_fail PROPERTIES TIMEOUT 120)
+
+    add_test(NAME oi_cli_live_save_ng_pass COMMAND ${CMAKE_COMMAND}
+      "-DOI_CLI=$<TARGET_FILE:oi_cli>"
+      "-DMODE=live"
+      "-DSTATION=${oi_cli_live_save_root}/live_save_ng_pass.json"
+      "-DEXTRA_ARGS=--cycles|3|--stats-interval|0|--quiet"
+      "-DPLUGINS=$<TARGET_FILE_DIR:oi_plugin_acquire_aravis>"
+      "-DEXPECT_RC=0"
+      "-DEXPECT_STDOUT=stats \\(total\\):.*\\[sim_ok\\].*cycles=3.*PASS=3.*saved=0 \\(drop=0\\)"
+      "-DSAVE_DIR=${oi_cli_live_save_root}/ng_pass_shots"
+      "-DEXPECT_LIVE_PNG_COUNT=0"
+      -P ${CMAKE_CURRENT_SOURCE_DIR}/cli/check_cli.cmake)
+    set_tests_properties(oi_cli_live_save_ng_pass PROPERTIES TIMEOUT 120)
+
+    add_test(NAME oi_cli_live_save_all_max2 COMMAND ${CMAKE_COMMAND}
+      "-DOI_CLI=$<TARGET_FILE:oi_cli>"
+      "-DMODE=live"
+      "-DSTATION=${oi_cli_live_save_root}/live_save_all_max2.json"
+      "-DEXTRA_ARGS=--cycles|5|--stats-interval|0"
+      "-DPLUGINS=$<TARGET_FILE_DIR:oi_plugin_acquire_aravis>"
+      "-DEXPECT_RC=0"
+      "-DEXPECT_STDOUT=stats \\(total\\):.*\\[sim_all\\].*cycles=5.*saved=5 \\(drop=0\\)"
+      "-DSAVE_DIR=${oi_cli_live_save_root}/存图轮转_max2"
+      "-DSEED_FILES=keep.txt|other.png"
+      "-DEXPECT_LIVE_PNG_COUNT=2"
+      "-DEXPECT_PNG_BIT_DEPTH=8"
+      -P ${CMAKE_CURRENT_SOURCE_DIR}/cli/check_cli.cmake)
+    set_tests_properties(oi_cli_live_save_all_max2 PROPERTIES TIMEOUT 120)
   endif()
 
   # oi_cli bench：重复精度与耗时统计。
