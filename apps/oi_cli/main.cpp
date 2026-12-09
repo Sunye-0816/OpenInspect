@@ -15,6 +15,11 @@
 //   oi_cli calibrate --board <列>x<行> --square <毫米> --plane <图片> --out <文件>
 //                    [--camera-id <ID>] <图片>...
 //       用棋盘格图片标定相机和测量平面，写出标定文件（只在带 OpenCV 时可用），见 calibrate.h。
+//   oi_cli cameras [--plugins <插件目录>]
+//       列出已注册的相机驱动以及每个驱动找到的相机，见 camera_cli.h。
+//   oi_cli grab --driver <驱动> --camera <ID 或 IP> [--feature <名>=<值>]... [--count <N>]
+//               [--trigger software] [--timeout <毫秒>] --out <目录> [--plugins <插件目录>]
+//       配置相机并抓取 N 帧存成 PNG（U16 存 16 位 PNG，只在带 OpenCV 时可用），见 camera_cli.h。
 //
 // 总判定只看流程输出里的测量：有一项 FAIL 就是 FAIL，否则有 PASS 就是 PASS，都没有时为 -。
 // run 的退出码：0 表示运行成功且总判定不是 FAIL，1 表示出错，2 表示总判定为 FAIL。
@@ -29,6 +34,7 @@
 #include <vector>
 
 #include "bench.h"
+#include "camera_cli.h"
 #include "image_io.h"
 #include "oi/flow.h"
 #include "oi/plugin_loader.h"
@@ -51,7 +57,11 @@ void printUsage() {
            "  oi_cli bench <flow.json> <image-or-dir>... [--plugins <dir>] [--repeat <N>]\n"
            "               [--warmup <M>] [--csv <file>]        benchmark repeatability & timing\n"
            "  oi_cli calibrate --board <cols>x<rows> --square <mm> --plane <image> --out <file>\n"
-           "                   [--camera-id <id>] <image>...    calibrate with a chessboard\n";
+           "                   [--camera-id <id>] <image>...    calibrate with a chessboard\n"
+           "  oi_cli cameras [--plugins <dir>]                  list camera drivers and cameras\n"
+           "  oi_cli grab --driver <driver> --camera <id-or-ip> [--feature <name>=<value>]...\n"
+           "              [--count <N>] [--trigger software] [--timeout <ms>] --out <dir>\n"
+           "              [--plugins <dir>]                     grab frames from a camera to PNG\n";
 }
 
 std::string fmt(double v, int precision = 3) {
@@ -319,6 +329,12 @@ int main(int argc, char** argv) {
         std::cerr << "error: oi_cli calibrate needs OpenCV; build with an -opencv preset\n";
         return kExitError;
 #endif
+    }
+    if (!args.empty() && args[0] == "cameras") {
+        return oi::cli::runCamerasCommand(std::vector<std::string>(args.begin() + 1, args.end()));
+    }
+    if (!args.empty() && args[0] == "grab") {
+        return oi::cli::runGrabCommand(std::vector<std::string>(args.begin() + 1, args.end()));
     }
     if (args.size() > 1) {
         printUsage();

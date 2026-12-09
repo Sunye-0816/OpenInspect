@@ -470,6 +470,21 @@ while (running) {
 - `--csv <文件>`：以 UTF-8（带 BOM）写出长格式逐次明细（`run,image,output,index,field,unit,value`），包含所有有限数值字段与耗时行，可直接用 Excel 或脚本进一步分析。
 - 统计范围覆盖 `Pose2D`、`Line2D`（中点、方向角、rms、score）、`Circle2D`、`Measurement`（按测量名并计 PASS / FAIL / 不判定次数）、`double`、`std::int64_t`；角度字段按首个有效值展开后统计。总判定为 FAIL 不算运行出错，全部运行成功时退出码为 0，参数错误、读图失败或节点报错时退出码为 1。
 
+`oi_cli cameras` 与 `oi_cli grab`：列出相机驱动和在线相机，或者直接从相机抓图存盘（用于现场连机验证和采样本；`grab` 写 PNG 需要用 `-camera` 或 `-opencv` 预设编译）。
+
+```sh
+./build/dev-camera/bin/oi_cli cameras --plugins build/dev-camera/bin/plugins
+./build/dev-camera/bin/oi_cli grab --driver acquire.aravis --camera 192.168.1.20 \
+    --feature ExposureTime=5000 --feature PixelFormat=Mono8 --count 10 --out shots \
+    --plugins build/dev-camera/bin/plugins
+```
+
+- `oi_cli cameras [--plugins <目录>]`：列出已注册的相机驱动（版本、本机是否可用、许可证）以及每个驱动 `enumerate()` 找到的相机（ID、厂商、型号、序列号、接口、IP）。
+- `oi_cli grab --driver <驱动> --camera <ID 或 IP> [--feature <名>=<值>]... [--count <N>] [--trigger software] [--timeout <毫秒>] --out <目录> [--plugins <目录>]`：
+  - 按命令行给出的顺序调用 `setFeature()` 配置参数；`--trigger software` 会在未显式指定 `TriggerMode`/`TriggerSource` 时设为软触发，并在每帧 `grab()` 前执行一次 `TriggerSoftware`；
+  - `start()` 后抓取 N 帧（默认 1，超时默认 5000 ms），存成 `<目录>/frame_<帧号>.png`（U16 自动存成 16 位 PNG，支持 UTF-8 中文目录），逐帧打印帧号、尺寸、位深与上一帧间隔；
+  - 结束时打印抓帧数与丢帧数（按帧号不连续累计）；参数错误、打开/配置/超时或写盘失败时退出码为 1。
+
 ### 阶段一关口怎么测
 
 验证路线图阶段一关口（标准件上定位重复精度 ≤ 0.1 像素，节拍 ≤ 200 ms）的标准步骤：
