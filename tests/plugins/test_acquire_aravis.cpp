@@ -12,6 +12,7 @@
 #include <arv.h>
 
 #include <atomic>
+#include <chrono>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
@@ -466,6 +467,95 @@ void testFakeCameraFeaturesAndAcquisition(const oi::Registry& registry) {
     CHECK(std::memcmp(detached.data.get(), snapshot.data(), snapshot.size()) == 0);
 }
 
+void testFrameHostTimestamp(const oi::Registry& registry) {
+    std::unique_ptr<oi::ICameraDriver> driver;
+    CHECK(registry.createCameraDriver("acquire.aravis", &driver).ok());
+    if (!driver) return;
+
+    std::unique_ptr<oi::ICamera> cam;
+    oi::CameraOpenSpec spec;
+    spec.id = "Fake_1";
+    CHECK(driver->open(spec, &cam).ok());
+    if (!cam) return;
+
+    // 使用默认 25 Hz（40 ms/帧），start() 后先睡 300 ms 再 grab()，第一帧已在队列里等过约 260 ms。
+    CHECK(cam->setFeature("Width", "64").ok());
+    CHECK(cam->setFeature("Height", "48").ok());
+    CHECK(cam->setFeature("PixelFormat", "Mono8").ok());
+    CHECK(cam->start().ok());
+
+    std::this_thread::sleep_for(std::chrono::milliseconds(300));
+
+    using Clock = std::chrono::steady_clock;
+    auto steadyNowNs = []() -> std::int64_t {
+        return std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now().time_since_epoch())
+            .count();
+    };
+
+    oi::Frame frame;
+    CHECK(cam->grab(2000, &frame).ok());
+    const std::int64_t first_after_ns = steadyNowNs();
+    CHECK(frame.image.timestamp_ns <= first_after_ns);
+    CHECK(first_after_ns - frame.image.timestamp_ns >= 100LL * 1000 * 1000);
+
+    std::int64_t prev_ts = frame.image.timestamp_ns;
+    for (int i = 0; i < 4; ++i) {
+        CHECK(cam->grab(2000, &frame).ok());
+        const std::int64_t after_ns = steadyNowNs();
+        CHECK(frame.image.timestamp_ns > prev_ts);
+        CHECK(frame.image.timestamp_ns <= after_ns);
+        prev_ts = frame.image.timestamp_ns;
+    }
+
+    CHECK(cam->stop().ok());
+}
+
+void testGvOpenByIpMatchesEnumerate(const oi::Registry& registry) {
+    // 构造回环 GigE 模拟器，并清空 GigE Vision 标准引导寄存器里的序列号（0x00d8，16 字节）：
+    // 这样发现包里序列号为空，Aravis 的 enumerate() 会用 MAC 地址拼规范 ID；
+    // 若不先调 enumerate() 就按 IP 打开且驱动不刷新设备列表，就只能退回成 "127.0.0.1"。
+    ArvGvFakeCamera* sim = arv_gv_fake_camera_new("127.0.0.1", "GV02");
+    CHECK(sim != nullptr);
+    if (sim == nullptr) return;
+    CHECK(arv_gv_fake_camera_is_running(sim));
+
+    ArvFakeCamera* fake = arv_gv_fake_camera_get_fake_camera(sim);
+    CHECK(fake != nullptr);
+    if (fake != nullptr) {
+        const char zeros[16] = {};
+        CHECK(arv_fake_camera_write_memory(fake, 0x00d8, sizeof(zeros), zeros));
+    }
+
+    {
+        std::unique_ptr<oi::ICameraDriver> driver;
+        CHECK(registry.createCameraDriver("acquire.aravis", &driver).ok());
+        if (driver) {
+            std::unique_ptr<oi::ICamera> cam;
+            oi::CameraOpenSpec spec;
+            spec.id = "127.0.0.1";
+            CHECK(driver->open(spec, &cam).ok());
+            if (cam) {
+                const std::string opened_id = cam->device().id;
+                std::vector<oi::CameraDeviceInfo> listed;
+                CHECK(driver->enumerate(&listed).ok());
+                bool found_gv_sim = false;
+                for (const auto& d : listed) {
+                    if (d.address == "127.0.0.1") {
+                        found_gv_sim = true;
+                        CHECK(opened_id == d.id);
+                    }
+                }
+                if (!found_gv_sim) {
+                    std::cout << "note: enumerate() did not find 127.0.0.1 simulator; skipping "
+                                 "IP-open ID consistency check\n";
+                }
+            }
+        }
+    }
+
+    g_object_unref(sim);
+}
+
 void testSoftwareTriggerWithGvSimulator(const oi::Registry& registry) {
     // Aravis 0.8.36 的 Fake_1（ArvFakeStream）不检查 TriggerMode/TriggerSoftware，总是按 25Hz
     // 出图； 这里用 Aravis 自带的回环 GigE 模拟器（ArvGvFakeCamera，127.0.0.1）端到端测试软件触发、
@@ -486,8 +576,25 @@ void testSoftwareTriggerWithGvSimulator(const oi::Registry& registry) {
             CHECK(open_st.ok());
 
             if (cam) {
+                const std::string opened_id = cam->device().id;
                 CHECK(cam->device().transport == "gige");
                 CHECK(cam->device().address == "127.0.0.1");
+
+                // 没先调 enumerate() 就按 IP 打开时，device().id 应与 enumerate() 返回的规范 ID
+                // 一致。
+                std::vector<oi::CameraDeviceInfo> listed;
+                CHECK(driver->enumerate(&listed).ok());
+                bool found_gv_sim = false;
+                for (const auto& d : listed) {
+                    if (d.address == "127.0.0.1") {
+                        found_gv_sim = true;
+                        CHECK(opened_id == d.id);
+                    }
+                }
+                if (!found_gv_sim) {
+                    std::cout << "note: enumerate() did not find 127.0.0.1 simulator (listed "
+                              << listed.size() << " device(s)); skipping IP-open ID check\n";
+                }
 
                 // 同一台 GigE 相机不能打开两次（控制权已被占用 -> kUnavailable）
                 std::unique_ptr<oi::ICamera> cam2;
@@ -605,6 +712,8 @@ int main() {
 
     testRegistrationAndOpenErrors(registry);
     testFakeCameraFeaturesAndAcquisition(registry);
+    testFrameHostTimestamp(registry);
+    testGvOpenByIpMatchesEnumerate(registry);
     testSoftwareTriggerWithGvSimulator(registry);
     testConcurrentMultiCamera(registry);
 

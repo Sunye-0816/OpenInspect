@@ -15,6 +15,7 @@
 #include <utility>
 #include <vector>
 
+#include "camera_grab_utils.h"
 #include "image_io.h"
 #include "oi/camera.h"
 #include "oi/plugin_loader.h"
@@ -77,17 +78,6 @@ const char* depthName(PixelDepth d) {
             return "F32";
     }
     return "?";
-}
-
-// 计算相邻两帧之间的丢帧数（兼容 GigE Vision 1.x 的 16 位帧号 65535 -> 1 回绕）。
-// 任一帧号为 0 表示相机不提供帧号，不计丢帧。
-std::uint64_t countDroppedFrames(std::uint64_t prev_id, std::uint64_t curr_id) {
-    if (prev_id == 0 || curr_id == 0) return 0;
-    if (curr_id > prev_id) return curr_id - prev_id - 1;
-    if (prev_id <= 65535 && curr_id < prev_id) {
-        return (65535 - prev_id) + curr_id - 1;
-    }
-    return 0;
 }
 #endif
 
@@ -274,6 +264,7 @@ int runGrabCommand(const std::vector<std::string>& args) {
         return kExitError;
     }
 
+    bool user_set_trigger_selector = false;
     bool user_set_trigger_mode = false;
     bool user_set_trigger_source = false;
     for (const auto& kv : features) {
@@ -283,25 +274,18 @@ int runGrabCommand(const std::vector<std::string>& args) {
                       << "): " << st.message() << "\n";
             return kExitError;
         }
+        if (kv.first == "TriggerSelector") user_set_trigger_selector = true;
         if (kv.first == "TriggerMode") user_set_trigger_mode = true;
         if (kv.first == "TriggerSource") user_set_trigger_source = true;
     }
 
     const bool software_trigger = (trigger_mode == "software");
     if (software_trigger) {
-        if (!user_set_trigger_mode) {
-            st = camera->setFeature("TriggerMode", "On");
-            if (!st.ok()) {
-                std::cerr << "error: setFeature(TriggerMode=On): " << st.message() << "\n";
-                return kExitError;
-            }
-        }
-        if (!user_set_trigger_source) {
-            st = camera->setFeature("TriggerSource", "Software");
-            if (!st.ok()) {
-                std::cerr << "error: setFeature(TriggerSource=Software): " << st.message() << "\n";
-                return kExitError;
-            }
+        st = configureSoftwareTrigger(*camera, user_set_trigger_selector, user_set_trigger_mode,
+                                      user_set_trigger_source);
+        if (!st.ok()) {
+            std::cerr << "error: " << st.message() << "\n";
+            return kExitError;
         }
     }
 
@@ -334,7 +318,8 @@ int runGrabCommand(const std::vector<std::string>& args) {
             return kExitError;
         }
 
-        const fs::path file_path = out_path / ("frame_" + std::to_string(frame.frame_id) + ".png");
+        const fs::path file_path =
+            out_path / grabFrameFileName(frame.frame_id, static_cast<std::uint64_t>(i + 1));
         const std::string file_utf8 = file_path.u8string();
         st = writeImage(file_utf8, frame.image);
         if (!st.ok()) {

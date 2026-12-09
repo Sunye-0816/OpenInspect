@@ -481,9 +481,9 @@ while (running) {
 
 - `oi_cli cameras [--plugins <目录>]`：列出已注册的相机驱动（版本、本机是否可用、许可证）以及每个驱动 `enumerate()` 找到的相机（ID、厂商、型号、序列号、接口、IP）。
 - `oi_cli grab --driver <驱动> --camera <ID 或 IP> [--feature <名>=<值>]... [--count <N>] [--trigger software] [--timeout <毫秒>] --out <目录> [--plugins <目录>]`：
-  - 按命令行给出的顺序调用 `setFeature()` 配置参数；`--trigger software` 会在未显式指定 `TriggerMode`/`TriggerSource` 时设为软触发，并在每帧 `grab()` 前执行一次 `TriggerSoftware`；
-  - `start()` 后抓取 N 帧（默认 1，超时默认 5000 ms），存成 `<目录>/frame_<帧号>.png`（U16 自动存成 16 位 PNG，支持 UTF-8 中文目录），逐帧打印帧号、尺寸、位深与上一帧间隔；
-  - 结束时打印抓帧数与丢帧数（按帧号不连续累计）；参数错误、打开/配置/超时或写盘失败时退出码为 1。
+  - 按命令行给出的顺序调用 `setFeature()` 配置参数；`--trigger software` 会在未显式指定 `TriggerSelector` 和 `TriggerMode` 时先关闭 `AcquisitionStart`/`FrameBurstStart`/`FrameStart`，再按 `FrameStart` → `FrameBurstStart` → `AcquisitionStart` 选中第一个受支持的触发选择器设为 `TriggerMode=On`（没有 `TriggerSelector` 时直接设 `TriggerMode=On`），未指定 `TriggerSource` 时设为 `Software`，并在每帧 `grab()` 前执行一次 `TriggerSoftware`；
+  - `start()` 后抓取 N 帧（默认 1，超时默认 5000 ms），逐帧打印帧号、尺寸、位深与上一帧间隔。保存文件命名规则：帧号非 0 时存成 `<目录>/frame_<帧号>.png`，相机不提供帧号（`frame_id == 0`）时按取图序号（从 1 开始）存成 `<目录>/frame_seq<序号>.png`（U16 自动存成 16 位 PNG，支持 UTF-8 中文目录）；
+  - 结束时打印抓帧数与丢帧数（按帧号不连续累计）；存 PNG 和取图在同一个线程里执行，帧率较高时出现的丢帧可能是存盘太慢造成的，不一定是网络问题。参数错误、打开/配置/超时或写盘失败时退出码为 1。
 
 ### 阶段一关口怎么测
 

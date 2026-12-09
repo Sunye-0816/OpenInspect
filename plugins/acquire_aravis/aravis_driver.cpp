@@ -15,6 +15,7 @@
 #include <cstdint>
 #include <cstring>
 #include <exception>
+#include <limits>
 #include <memory>
 #include <mutex>
 #include <string>
@@ -209,6 +210,26 @@ struct GFreeDeleter {
     void operator()(char* ptr) const noexcept { g_free(ptr); }
 };
 using GCharPtr = std::unique_ptr<char, GFreeDeleter>;
+
+// 把 Aravis 缓冲区记录的系统到达时间（纳秒，来自 g_get_real_time()）换算到 steady_clock，
+// 避免帧在流队列里等待的时间算进主机到达时刻；若系统时间戳缺失或时钟回拨则退回 steady_now。
+std::int64_t hostTimestampFromSystemNs(std::uint64_t system_ts_ns) {
+    const std::int64_t steady_now_ns = std::chrono::duration_cast<std::chrono::nanoseconds>(
+                                           std::chrono::steady_clock::now().time_since_epoch())
+                                           .count();
+    const gint64 real_now_us = g_get_real_time();
+    if (system_ts_ns == 0 || real_now_us <= 0 ||
+        real_now_us > std::numeric_limits<std::int64_t>::max() / 1000 ||
+        system_ts_ns > static_cast<std::uint64_t>(std::numeric_limits<std::int64_t>::max())) {
+        return steady_now_ns;
+    }
+    const std::int64_t real_now_ns = static_cast<std::int64_t>(real_now_us) * 1000;
+    const std::int64_t age_ns = real_now_ns - static_cast<std::int64_t>(system_ts_ns);
+    if (age_ns < 0) {
+        return steady_now_ns;
+    }
+    return steady_now_ns - age_ns;
+}
 
 // 保证从 stream 取出的 ArvBuffer 在任何路径下都会立刻还回 stream。
 struct BufferReturnGuard {
@@ -644,6 +665,8 @@ public:
                     static_cast<std::uint64_t>(arv_buffer_get_frame_id(buffer));
                 const std::uint64_t device_ts =
                     static_cast<std::uint64_t>(arv_buffer_get_timestamp(buffer));
+                const std::uint64_t system_ts_ns =
+                    static_cast<std::uint64_t>(arv_buffer_get_system_timestamp(buffer));
 
                 // 转换完成后立刻归还缓冲区，再去填充返回结构。
                 guard.releaseNow();
@@ -652,9 +675,7 @@ public:
 
                 dst.camera_id = device_info_.id;
                 dst.calibration_id.clear();
-                dst.timestamp_ns = std::chrono::duration_cast<std::chrono::nanoseconds>(
-                                       Clock::now().time_since_epoch())
-                                       .count();
+                dst.timestamp_ns = hostTimestampFromSystemNs(system_ts_ns);
 
                 out->image = std::move(dst);
                 out->frame_id = frame_id;
@@ -969,20 +990,45 @@ private:
         }
 
         // 优先从 Aravis 设备列表匹配规范设备 ID（与 enumerate() 一致）。
-        const unsigned int count = arv_get_n_devices();
-        for (unsigned int i = 0; i < count; ++i) {
-            const std::string dev_id = safeStr(arv_get_device_id(i));
-            const std::string dev_addr = safeStr(arv_get_device_address(i));
-            if (dev_id == requested_id || (!info.address.empty() && dev_addr == info.address)) {
-                info.id = dev_id;
-                if (info.vendor.empty()) info.vendor = safeStr(arv_get_device_vendor(i));
-                if (info.model.empty()) info.model = safeStr(arv_get_device_model(i));
-                if (info.serial.empty()) info.serial = safeStr(arv_get_device_serial_nbr(i));
-                if (info.transport.empty()) {
-                    info.transport = mapProtocolToTransport(arv_get_device_protocol(i));
+        // 先查缓存列表避免每次 open() 都等 1 秒发现；缓存里匹配不到（例如没先调 enumerate() 就按
+        // IP 打开，或同一 IP 换了相机）时，在当前全局锁内刷新一次设备列表再匹配。
+        auto matchFromDeviceList = [&](bool strict_cached_match) -> bool {
+            const unsigned int count = arv_get_n_devices();
+            for (unsigned int i = 0; i < count; ++i) {
+                const std::string dev_id = safeStr(arv_get_device_id(i));
+                const std::string dev_addr = safeStr(arv_get_device_address(i));
+                bool matched = (dev_id == requested_id);
+                if (!matched && !info.address.empty() && dev_addr == info.address) {
+                    if (!strict_cached_match) {
+                        matched = true;
+                    } else {
+                        const std::string dev_vendor = safeStr(arv_get_device_vendor(i));
+                        const std::string dev_model = safeStr(arv_get_device_model(i));
+                        const std::string dev_serial = safeStr(arv_get_device_serial_nbr(i));
+                        matched =
+                            (info.vendor.empty() || dev_vendor.empty() ||
+                             dev_vendor == info.vendor) &&
+                            (info.model.empty() || dev_model.empty() || dev_model == info.model) &&
+                            (info.serial.empty() || dev_serial == info.serial);
+                    }
                 }
-                break;
+                if (matched) {
+                    info.id = dev_id;
+                    if (info.vendor.empty()) info.vendor = safeStr(arv_get_device_vendor(i));
+                    if (info.model.empty()) info.model = safeStr(arv_get_device_model(i));
+                    if (info.serial.empty()) info.serial = safeStr(arv_get_device_serial_nbr(i));
+                    if (info.transport.empty()) {
+                        info.transport = mapProtocolToTransport(arv_get_device_protocol(i));
+                    }
+                    return true;
+                }
             }
+            return false;
+        };
+
+        if (!matchFromDeviceList(/*strict_cached_match=*/true) && !is_fake) {
+            arv_update_device_list();
+            matchFromDeviceList(/*strict_cached_match=*/false);
         }
 
         if (info.id.empty()) {
