@@ -79,8 +79,8 @@ OpenInspect 是一套开源的机器视觉标准检测软件：C++17 核心框�
 
 - 契约改动**不要**混在功能 PR 里。功能做到一半发现契约不够用，先停下，单独开一个"契约变更"PR，
   标题以 `[契约]` 开头。
-- 不兼容地改了 `types.h`、`operator.h`、`inference.h`、`registry.h`、`calibration.h`、`net.h`，要把 `plugin_api.h` 里的
-  `OI_PLUGIN_ABI_VERSION` 加一。
+- 不兼容地改了 `types.h`、`operator.h`、`inference.h`、`camera.h`、`registry.h`、`calibration.h`、`net.h`、`status.h`，
+  要把 `plugin_api.h` 里的 `OI_PLUGIN_ABI_VERSION` 加一。
 
 ## 4. 目录分工
 
@@ -97,7 +97,7 @@ OpenInspect 是一套开源的机器视觉标准检测软件：C++17 核心框�
 | `docs/` | `ARCHITECTURE.md`、决策记录 `adr/`、任务单 `tasks/` |
 | `models/` | 只放说明。模型文件不提交 |
 
-插件命名：`<层>.<算法>`，如 `locate.shape_match`、`detect.rf_detr`、`anomaly.dinomaly2`、
+插件命名：`<层>.<算法>`，如 `acquire.aravis`、`locate.shape_match`、`detect.rf_detr`、`anomaly.dinomaly2`、
 `infer.tensorrt`、`io.modbus_tcp`。目录名用下划线：`plugins/locate_shape_match/`。
 
 ## 5. 任务怎么分

@@ -13,14 +13,16 @@
 #define OI_PLUGIN_EXPORT extern "C" __attribute__((visibility("default")))
 #endif
 
-// types.h、operator.h、inference.h、registry.h、calibration.h 或 net.h 有不兼容的改动时加一。
+// types.h、operator.h、inference.h、camera.h、registry.h、calibration.h、net.h 或 status.h
+// 有不兼容的改动时加一。
 // 3：IOperator 加了 setHost()，推理后端接口改版并可以注册到 Registry。
-#define OI_PLUGIN_ABI_VERSION 3
+// 4：加了相机接口 camera.h，相机驱动可以注册到 Registry；StatusCode 加了 kDeadlineExceeded。
+#define OI_PLUGIN_ABI_VERSION 4
 
 // 插件内的写法：
 //   OI_PLUGIN_EXPORT int oi_plugin_abi_version() { return OI_PLUGIN_ABI_VERSION; }
 //   OI_PLUGIN_EXPORT void oi_register_plugin(oi::Registry* r, oi::Status* s) {
-//       *s = r->add(&create);  // 推理后端插件用 r->addBackend(&createBackend)
+//       *s = r->add(&create);  // 推理后端插件用 r->addBackend，相机驱动插件用 r->addCameraDriver
 //   }
 using OiPluginAbiVersionFn = int (*)();
 using OiRegisterPluginFn = void (*)(oi::Registry* registry, oi::Status* out_status);
