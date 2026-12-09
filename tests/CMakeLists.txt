@@ -290,6 +290,11 @@ if(TARGET oi_cli_live)
   target_link_libraries(oi_live_saver_tests PRIVATE oi_cli_live Threads::Threads)
   add_test(NAME oi_live_saver_tests COMMAND oi_live_saver_tests)
   set_tests_properties(oi_live_saver_tests PROPERTIES TIMEOUT 60)
+
+  add_executable(oi_live_printer_tests cli/test_live_printer.cpp)
+  target_link_libraries(oi_live_printer_tests PRIVATE oi_cli_live Threads::Threads)
+  add_test(NAME oi_live_printer_tests COMMAND oi_live_printer_tests)
+  set_tests_properties(oi_live_printer_tests PROPERTIES TIMEOUT 60)
 endif()
 
 if(TARGET oi_cli_live AND TARGET oi_plugin_example_threshold)

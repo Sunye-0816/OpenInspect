@@ -204,6 +204,7 @@ struct LiveRunner::StationRuntime {
     std::thread worker;
 
     mutable std::mutex stats_mutex;
+    std::atomic<std::int64_t> finished_time_ns{0};
     std::int64_t interval_start_ns = 0;
     StatsBucket interval;
     StatsBucket total;
@@ -355,11 +356,11 @@ Status LiveRunner::start() {
     }
 
     // 不重置 stop_requested_：保留 init() 与 start() 之间收到的停止请求，让工位线程立刻退出。
-    finished_time_ns_.store(0, std::memory_order_release);
     start_time_ns_ = steadyNowNs();
     active_stations_.store(stations_.size(), std::memory_order_release);
 
     for (auto& rt : stations_) {
+        rt->finished_time_ns.store(0, std::memory_order_release);
         std::lock_guard<std::mutex> lock(rt->stats_mutex);
         rt->interval_start_ns = start_time_ns_;
         rt->interval.reset();
@@ -394,36 +395,48 @@ void LiveRunner::wait() {
 
 std::vector<StationStatsSnapshot> LiveRunner::takeIntervalStats() {
     const std::int64_t now_ns = steadyNowNs();
-    const std::int64_t finished_ns = finished_time_ns_.load(std::memory_order_acquire);
-    const std::int64_t end_ns = (finished_ns > 0 && finished_ns < now_ns) ? finished_ns : now_ns;
 
     std::vector<StationStatsSnapshot> out;
     out.reserve(stations_.size());
     for (auto& rt : stations_) {
-        std::lock_guard<std::mutex> lock(rt->stats_mutex);
-        const std::int64_t begin_ns =
-            rt->interval_start_ns > 0 ? rt->interval_start_ns : start_time_ns_;
+        StatsBucket local;
+        std::int64_t begin_ns = 0;
+        std::int64_t end_ns = 0;
+        {
+            std::lock_guard<std::mutex> lock(rt->stats_mutex);
+            const std::int64_t st_finished = rt->finished_time_ns.load(std::memory_order_acquire);
+            end_ns = st_finished > 0 ? st_finished : now_ns;
+            begin_ns = rt->interval_start_ns > 0 ? rt->interval_start_ns : start_time_ns_;
+            std::swap(local, rt->interval);
+            if (end_ns > rt->interval_start_ns) {
+                rt->interval_start_ns = end_ns;
+            }
+        }
         const double elapsed_sec =
             end_ns > begin_ns ? static_cast<double>(end_ns - begin_ns) / 1e9 : 0.0;
-        out.push_back(rt->interval.toSnapshot(rt->config.id, elapsed_sec));
-        rt->interval.reset();
-        rt->interval_start_ns = end_ns;
+        out.push_back(local.toSnapshot(rt->config.id, elapsed_sec));
     }
     return out;
 }
 
 std::vector<StationStatsSnapshot> LiveRunner::totalStats() const {
-    const std::int64_t finished_ns = finished_time_ns_.load(std::memory_order_acquire);
-    const std::int64_t end_ns = finished_ns > 0 ? finished_ns : steadyNowNs();
-    const double elapsed_sec = (started_ && end_ns > start_time_ns_)
-                                   ? static_cast<double>(end_ns - start_time_ns_) / 1e9
-                                   : 0.0;
+    const std::int64_t now_ns = steadyNowNs();
 
     std::vector<StationStatsSnapshot> out;
     out.reserve(stations_.size());
     for (const auto& rt : stations_) {
-        std::lock_guard<std::mutex> lock(rt->stats_mutex);
-        out.push_back(rt->total.toSnapshot(rt->config.id, elapsed_sec));
+        StatsBucket local;
+        std::int64_t end_ns = 0;
+        {
+            std::lock_guard<std::mutex> lock(rt->stats_mutex);
+            const std::int64_t st_finished = rt->finished_time_ns.load(std::memory_order_acquire);
+            end_ns = st_finished > 0 ? st_finished : now_ns;
+            local = rt->total;
+        }
+        const double elapsed_sec = (started_ && end_ns > start_time_ns_)
+                                       ? static_cast<double>(end_ns - start_time_ns_) / 1e9
+                                       : 0.0;
+        out.push_back(local.toSnapshot(rt->config.id, elapsed_sec));
     }
     return out;
 }
@@ -451,10 +464,9 @@ void LiveRunner::runStation(StationRuntime& rt) {
         LiveRunner* self;
         StationRuntime* runtime;
         ~FinishGuard() {
+            runtime->finished_time_ns.store(steadyNowNs(), std::memory_order_release);
             closeCamera(&runtime->camera);
-            if (self->active_stations_.fetch_sub(1, std::memory_order_acq_rel) == 1) {
-                self->finished_time_ns_.store(steadyNowNs(), std::memory_order_release);
-            }
+            self->active_stations_.fetch_sub(1, std::memory_order_acq_rel);
         }
     } finish_guard{this, &rt};
 

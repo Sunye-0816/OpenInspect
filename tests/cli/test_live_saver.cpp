@@ -49,13 +49,13 @@ struct TempDir {
 };
 
 oi::cli::CycleResult makeResult(const std::string& station_id, std::uint64_t seq,
-                                oi::cli::CycleOutcome outcome) {
+                                oi::cli::CycleOutcome outcome, int width = 8, int height = 8) {
     oi::cli::CycleResult r;
     r.station_id = station_id;
     r.seq = seq;
     r.frame_id = seq;
     r.outcome = outcome;
-    r.image = oi::Image::allocate(8, 8, 1, oi::PixelDepth::kU8);
+    r.image = oi::Image::allocate(width, height, 1, oi::PixelDepth::kU8);
     return r;
 }
 
@@ -333,6 +333,151 @@ void testQueueFullDropsWithoutBlockingAndNgFilter() {
     CHECK(iv2.size() == 1 && iv2[0].saved == 0 && iv2[0].dropped == 0);
 }
 
+void testByteCapDropsBeforeCountCapAndPendingCount() {
+    TempDir tmp("oi_live_saver_bytes");
+
+    oi::StationFile sf;
+    oi::StationConfig cfg;
+    cfg.id = "cam";
+    cfg.save_when = oi::SaveImagesWhen::kAll;
+    cfg.save_dir = tmp.path.u8string();
+    cfg.save_max_files = 0;
+    sf.stations.push_back(cfg);
+
+    // 校验 max_queue_bytes == 0 报错。
+    {
+        oi::cli::LiveImageSaver bad;
+        CHECK(bad.init(sf, &dummyWriteFile, {}, 64, 0).code() == oi::StatusCode::kInvalidArgument);
+    }
+
+    std::mutex gate_mu;
+    std::condition_variable gate_cv;
+    bool first_entered = false;
+    bool allow_finish = false;
+
+    // 每张图 20x10 U8 = 200 字节；张数上限 64、字节上限 450（队列里最多放 2 张 = 400 字节）。
+    oi::cli::LiveImageSaver saver;
+    CHECK(saver
+              .init(
+                  sf,
+                  [&](const std::string& path, const oi::Image& img) -> oi::Status {
+                      {
+                          std::unique_lock<std::mutex> lock(gate_mu);
+                          if (!first_entered) {
+                              first_entered = true;
+                              gate_cv.notify_all();
+                              gate_cv.wait(lock, [&]() { return allow_finish; });
+                          }
+                      }
+                      return dummyWriteFile(path, img);
+                  },
+                  {}, /*max_queue_size=*/64, /*max_queue_bytes=*/450)
+              .ok());
+
+    const auto tp = std::chrono::system_clock::now();
+    // 第 1 张被后台线程取出后卡在闸门里，pendingCount 应为 1。
+    saver.enqueue(0, makeResult("cam", 1, oi::cli::CycleOutcome::kPass, 20, 10), tp);
+    {
+        std::unique_lock<std::mutex> lock(gate_mu);
+        CHECK(gate_cv.wait_for(lock, std::chrono::seconds(3), [&]() { return first_entered; }));
+    }
+    CHECK(saver.pendingCount() == 1);
+
+    // 再入队 5 张 200 字节的图：第 2、3 张入队（400 <= 450），第 4、5、6 张按字节上限丢弃。
+    for (std::uint64_t seq = 2; seq <= 6; ++seq) {
+        saver.enqueue(0, makeResult("cam", seq, oi::cli::CycleOutcome::kPass, 20, 10),
+                      tp + std::chrono::milliseconds(static_cast<int>(seq)));
+    }
+    // 正在写的 1 张 + 队列中的 2 张 = 3 张待完成。
+    CHECK(saver.pendingCount() == 3);
+
+    {
+        std::lock_guard<std::mutex> lock(gate_mu);
+        allow_finish = true;
+    }
+    gate_cv.notify_all();
+
+    saver.stop();
+    CHECK(saver.pendingCount() == 0);
+
+    const auto total = saver.totalCounts();
+    CHECK(total.size() == 1);
+    if (total.size() == 1) {
+        CHECK(total[0].saved == 3);
+        CHECK(total[0].dropped == 3);
+    }
+}
+
+void testEmptyQueueAcceptsOversizedImage() {
+    TempDir tmp("oi_live_saver_oversize");
+
+    oi::StationFile sf;
+    oi::StationConfig cfg;
+    cfg.id = "big";
+    cfg.save_when = oi::SaveImagesWhen::kAll;
+    cfg.save_dir = tmp.path.u8string();
+    cfg.save_max_files = 0;
+    sf.stations.push_back(cfg);
+
+    std::mutex gate_mu;
+    std::condition_variable gate_cv;
+    bool first_entered = false;
+    bool allow_finish = false;
+
+    // 字节上限 100，小于单张大图（32x32 = 1024 字节）。
+    oi::cli::LiveImageSaver saver;
+    CHECK(saver
+              .init(
+                  sf,
+                  [&](const std::string& path, const oi::Image& img) -> oi::Status {
+                      {
+                          std::unique_lock<std::mutex> lock(gate_mu);
+                          if (!first_entered) {
+                              first_entered = true;
+                              gate_cv.notify_all();
+                              gate_cv.wait(lock, [&]() { return allow_finish; });
+                          }
+                      }
+                      return dummyWriteFile(path, img);
+                  },
+                  {}, /*max_queue_size=*/64, /*max_queue_bytes=*/100)
+              .ok());
+
+    const auto tp = std::chrono::system_clock::now();
+    // 第 1 张小图被后台线程取出并卡在闸门里，此时队列为空。
+    saver.enqueue(0, makeResult("big", 1, oi::cli::CycleOutcome::kPass, 8, 8), tp);
+    {
+        std::unique_lock<std::mutex> lock(gate_mu);
+        CHECK(gate_cv.wait_for(lock, std::chrono::seconds(3), [&]() { return first_entered; }));
+    }
+
+    // 队列为空时，哪怕单张 1024 字节超过 100 字节上限也必须收下。
+    saver.enqueue(0, makeResult("big", 2, oi::cli::CycleOutcome::kPass, 32, 32),
+                  tp + std::chrono::milliseconds(10));
+    CHECK(saver.pendingCount() == 2);
+
+    // 队列已非空且已超过字节上限，紧接着来的小图（64 字节）必须被丢弃。
+    saver.enqueue(0, makeResult("big", 3, oi::cli::CycleOutcome::kPass, 8, 8),
+                  tp + std::chrono::milliseconds(20));
+    CHECK(saver.pendingCount() == 2);
+
+    {
+        std::lock_guard<std::mutex> lock(gate_mu);
+        allow_finish = true;
+    }
+    gate_cv.notify_all();
+
+    saver.stop();
+    CHECK(saver.pendingCount() == 0);
+
+    const auto total = saver.totalCounts();
+    CHECK(total.size() == 1);
+    if (total.size() == 1) {
+        CHECK(total[0].saved == 2);
+        CHECK(total[0].dropped == 1);
+    }
+}
+
 }  // namespace
 
 int main() {
@@ -341,6 +486,8 @@ int main() {
     testMaxFilesRotationPreservesOtherFiles();
     testSharedDirRotationScopedPerStation();
     testQueueFullDropsWithoutBlockingAndNgFilter();
+    testByteCapDropsBeforeCountCapAndPendingCount();
+    testEmptyQueueAcceptsOversizedImage();
 
     const int failures = g_failures.load(std::memory_order_relaxed);
     if (failures == 0) {

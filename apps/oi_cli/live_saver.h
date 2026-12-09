@@ -58,6 +58,7 @@ public:
     using ErrorFn = std::function<void(const std::string& station_id, const std::string& message)>;
 
     static constexpr std::size_t kDefaultMaxQueueSize = 64;
+    static constexpr std::size_t kDefaultMaxQueueBytes = std::size_t{512} * 1024 * 1024;
 
     LiveImageSaver() = default;
     ~LiveImageSaver();
@@ -67,12 +68,18 @@ public:
 
     // 启动准备（主线程调用）：为需要存图的工位创建目录、扫描已有匹配文件并启动写盘线程。
     // 若所有工位均为 SaveImagesWhen::kNever，则不创建目录也不启动线程。
+    // 队列同时受张数（max_queue_size）和字节数（max_queue_bytes，按 stride * height 计）限制；
+    // 队列为空时总是收下，哪怕单张就超过字节上限。
     Status init(const StationFile& station_file, WriteFn writer, ErrorFn on_error = {},
-                std::size_t max_queue_size = kDefaultMaxQueueSize);
+                std::size_t max_queue_size = kDefaultMaxQueueSize,
+                std::size_t max_queue_bytes = kDefaultMaxQueueBytes);
 
     // 尝试将单件结果加入写盘队列（工位线程调用，不等待写盘；队列满时丢弃并计数）。
     void enqueue(std::size_t station_index, const CycleResult& result,
                  std::chrono::system_clock::time_point tp = std::chrono::system_clock::now());
+
+    // 返回当前待写完的图片数（队列中的张数 + 正在写盘的那 1 张，线程安全）。
+    std::size_t pendingCount() const;
 
     // 停止接收新图，写完队列中剩余全部图片后等待写盘线程退出。可安全重复调用。
     void stop();
@@ -95,6 +102,7 @@ private:
         std::size_t station_index = 0;
         std::string filename;
         Image image;
+        std::size_t bytes = 0;
     };
 
     void writerLoop();
@@ -102,11 +110,14 @@ private:
     WriteFn writer_;
     ErrorFn on_error_;
     std::size_t max_queue_size_ = kDefaultMaxQueueSize;
+    std::size_t max_queue_bytes_ = kDefaultMaxQueueBytes;
     std::vector<StationSaveState> stations_;
 
     mutable std::mutex mutex_;
     std::condition_variable cv_;
     std::deque<SaveJob> queue_;
+    std::size_t queued_bytes_ = 0;
+    bool in_flight_ = false;
     bool stopping_ = false;
     std::vector<SaveCounts> interval_counts_;
     std::vector<SaveCounts> total_counts_;

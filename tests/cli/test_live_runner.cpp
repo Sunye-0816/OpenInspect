@@ -1047,6 +1047,59 @@ void testFlowErrorContinuesRunning(const oi::Registry& registry) {
     }
 }
 
+void testPerStationElapsedTimeAndRate(const oi::Registry& registry) {
+    FakeCameraBroker::instance().reset();
+    auto cam_fast = FakeCameraBroker::instance().addCamera("CamFast");
+    auto cam_slow = FakeCameraBroker::instance().addCamera("CamSlow");
+
+    // fast 连续立刻出 3 帧；slow 每帧前先超时 120 ms 再出帧（总耗时约 >= 360 ms）。
+    for (std::uint64_t f = 1; f <= 3; ++f) {
+        cam_fast->script.push_back({GrabAction::Kind::kFrame, f, makeBrightU8(6), true});
+        cam_slow->script.push_back({GrabAction::Kind::kTimeout, 0, {}, true});
+        cam_slow->script.push_back({GrabAction::Kind::kFrame, f, makeBrightU8(6), true});
+    }
+
+    oi::StationFile sf;
+    sf.stations.push_back(makeStation("fast", cliDataPath("count_bright.json"), "CamFast",
+                                      /*grab_timeout_ms=*/120, /*reconnect_interval_ms=*/100));
+    sf.stations.push_back(makeStation("slow", cliDataPath("count_bright.json"), "CamSlow",
+                                      /*grab_timeout_ms=*/120, /*reconnect_interval_ms=*/100));
+
+    oi::cli::LiveRunner runner;
+    const bool init_ok = runner.init(sf, registry, {}, {3}).ok();
+    CHECK(init_ok);
+    if (!init_ok) return;
+    const bool start_ok = runner.start().ok();
+    CHECK(start_ok);
+    if (!start_ok) return;
+    CHECK(waitUntil([&]() { return runner.allFinished(); }, 5000));
+    runner.wait();
+
+    const auto total = runner.totalStats();
+    CHECK(total.size() == 2);
+    if (total.size() != 2) return;
+    CHECK(total[0].cycles == 3 && total[1].cycles == 3);
+    CHECK(total[1].elapsed_sec >= 0.25);
+    // 先跑完的 fast 工位按自己的结束时刻计算 elapsed_sec，应明显小于 slow，且速率明显更高。
+    CHECK(total[0].elapsed_sec < total[1].elapsed_sec * 0.5);
+    CHECK(total[0].rate_per_sec > total[1].rate_per_sec * 2.0);
+
+    // 区间统计同样按各工位各自的结束时刻计算，且再次取区间时已结束工位耗时为 0。
+    const auto iv1 = runner.takeIntervalStats();
+    CHECK(iv1.size() == 2);
+    if (iv1.size() == 2) {
+        CHECK(iv1[0].cycles == 3 && iv1[1].cycles == 3);
+        CHECK(iv1[0].elapsed_sec < iv1[1].elapsed_sec * 0.5);
+        CHECK(iv1[0].rate_per_sec > iv1[1].rate_per_sec * 2.0);
+    }
+    const auto iv2 = runner.takeIntervalStats();
+    CHECK(iv2.size() == 2);
+    if (iv2.size() == 2) {
+        CHECK(iv2[0].cycles == 0 && iv2[0].elapsed_sec == 0.0);
+        CHECK(iv2[1].cycles == 0 && iv2[1].elapsed_sec == 0.0);
+    }
+}
+
 void testTwoStationsConcurrent(const oi::Registry& registry) {
     FakeCameraBroker::instance().reset();
     auto cam_top = FakeCameraBroker::instance().addCamera("CamTop");
@@ -1142,6 +1195,7 @@ int main() {
     testSoftwareTriggerIntervalAndNoCatchup(registry);
     testStopResponsiveness(registry);
     testFlowErrorContinuesRunning(registry);
+    testPerStationElapsedTimeAndRate(registry);
     testTwoStationsConcurrent(registry);
 
     const int failures = g_failures.load(std::memory_order_relaxed);

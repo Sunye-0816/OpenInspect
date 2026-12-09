@@ -13,7 +13,6 @@
 #include <iostream>
 #include <locale>
 #include <map>
-#include <mutex>
 #include <sstream>
 #include <string>
 #include <thread>
@@ -21,6 +20,7 @@
 #include <vector>
 
 #include "image_io.h"
+#include "live_printer.h"
 #include "live_runner.h"
 #include "live_saver.h"
 #include "oi/plugin_loader.h"
@@ -38,21 +38,31 @@ constexpr double kMaxDurationSec = 365.0 * 86400.0;
 constexpr double kDefaultStatsIntervalSec = 10.0;
 constexpr double kMaxStatsIntervalSec = 86400.0;
 
-static_assert(std::atomic<bool>::is_always_lock_free, "SIGINT stop flag must be always lock-free");
+static_assert(std::atomic<bool>::is_always_lock_free, "stop signal flag must be always lock-free");
 
-std::atomic<bool> g_sigint_stop{false};
+std::atomic<bool> g_stop_signal{false};
 
-void handleSigInt(int /*signum*/) { g_sigint_stop.store(true, std::memory_order_relaxed); }
+void handleStopSignal(int signum) {
+    g_stop_signal.store(true, std::memory_order_relaxed);
+    // 恢复成默认处理，使 macOS/Linux 上第二次 Ctrl+C / SIGTERM 也能立刻强制退出（与 Windows
+    // 一致）。
+    std::signal(signum, SIG_DFL);
+}
 
-struct SigIntGuard {
-    void (*prev_handler)(int) = SIG_DFL;
+struct StopSignalGuard {
+    void (*prev_sigint)(int) = SIG_DFL;
+    void (*prev_sigterm)(int) = SIG_DFL;
 
-    SigIntGuard() {
-        g_sigint_stop.store(false, std::memory_order_release);
-        prev_handler = std::signal(SIGINT, &handleSigInt);
+    StopSignalGuard() {
+        g_stop_signal.store(false, std::memory_order_release);
+        prev_sigint = std::signal(SIGINT, &handleStopSignal);
+        prev_sigterm = std::signal(SIGTERM, &handleStopSignal);
     }
 
-    ~SigIntGuard() { std::signal(SIGINT, prev_handler); }
+    ~StopSignalGuard() {
+        if (prev_sigint != SIG_ERR) std::signal(SIGINT, prev_sigint);
+        if (prev_sigterm != SIG_ERR) std::signal(SIGTERM, prev_sigterm);
+    }
 };
 
 void printLiveUsage() {
@@ -99,14 +109,9 @@ std::string fmtFixed(double v, int precision) {
     return os.str();
 }
 
-void writeLine(std::mutex& mu, std::ostream& os, const std::string& line) {
-    std::lock_guard<std::mutex> lock(mu);
-    os << line << "\n" << std::flush;
-}
-
-void printStatsBlock(std::mutex& print_mu, const char* label,
-                     const std::vector<StationStatsSnapshot>& stats,
-                     const std::vector<SaveCounts>& saves) {
+std::string formatStatsBlock(const char* label, const std::vector<StationStatsSnapshot>& stats,
+                             const std::vector<SaveCounts>& saves,
+                             std::uint64_t console_lines_dropped) {
     std::ostringstream os;
     os.imbue(std::locale::classic());
     os << "stats (" << label << "):\n";
@@ -132,15 +137,17 @@ void printStatsBlock(std::mutex& print_mu, const char* label,
             os << "        flow_ms: -  latency_ms: -\n";
         }
     }
-    std::lock_guard<std::mutex> lock(print_mu);
-    std::cout << os.str() << std::flush;
+    if (console_lines_dropped > 0) {
+        os << "  console lines dropped: " << console_lines_dropped << "\n";
+    }
+    return os.str();
 }
 
-void loadPlugins(const std::string& dir, Registry& registry) {
+void loadPlugins(const std::string& dir, Registry& registry, LivePrinter& printer) {
     PluginLoader loader;
     const auto failures = loader.loadDirectory(dir, registry);
     for (const auto& st : failures) {
-        std::cerr << "[plugin error] " << st.message() << "\n";
+        printer.printBlock("[plugin error] " + st.message() + "\n", /*to_stderr=*/true);
     }
 }
 
@@ -220,23 +227,29 @@ int runLiveCommand(const std::vector<std::string>& args) {
     }
 #endif
 
-    std::mutex print_mu;
+    // 生命周期顺序：printer > saver > runner，保证退出时先停 runner，再停 saver，最后停 printer。
+    LivePrinter printer([](bool to_stderr, const std::string& text) {
+        std::ostream& os = to_stderr ? std::cerr : std::cout;
+        os << text << std::flush;
+    });
+
     LiveImageSaver saver;
     st = saver.init(station_file, &writeImage,
-                    [&print_mu](const std::string& station_id, const std::string& msg) {
-                        writeLine(print_mu, std::cerr,
-                                  "[" + station_id + "] save image error: " + msg);
+                    [&printer](const std::string& station_id, const std::string& msg) {
+                        printer.printLine("[" + station_id + "] save image error: " + msg,
+                                          /*to_stderr=*/true);
                     });
     if (!st.ok()) {
-        std::cerr << "error: " << st.message() << "\n";
+        printer.printBlock("error: " + st.message() + "\n", /*to_stderr=*/true);
+        printer.stop();
         return kExitError;
     }
 
-    SigIntGuard sigint_guard;
+    StopSignalGuard signal_guard;
 
     // Registry 声明在 LiveRunner 之前，保证生命周期长于 LiveRunner。
     Registry registry;
-    loadPlugins(plugin_dir, registry);
+    loadPlugins(plugin_dir, registry, printer);
 
     std::map<std::string, std::size_t> station_index_by_id;
     for (std::size_t i = 0; i < station_file.stations.size(); ++i) {
@@ -244,41 +257,35 @@ int runLiveCommand(const std::vector<std::string>& args) {
     }
 
     LiveCallbacks callbacks;
-    callbacks.on_cycle = [&print_mu, &saver, &station_index_by_id, quiet](const CycleResult& r) {
+    callbacks.on_cycle = [&printer, &saver, &station_index_by_id, quiet](const CycleResult& r) {
         const auto it = station_index_by_id.find(r.station_id);
         if (it != station_index_by_id.end()) {
             saver.enqueue(it->second, r);
         }
         if (r.outcome == CycleOutcome::kError) {
-            writeLine(print_mu, std::cout,
-                      "[" + r.station_id + "] #" + std::to_string(r.seq) + " frame " +
-                          std::to_string(r.frame_id) + " ERROR " + r.error_message);
+            printer.printLine("[" + r.station_id + "] #" + std::to_string(r.seq) + " frame " +
+                              std::to_string(r.frame_id) + " ERROR " + r.error_message);
         } else if (!quiet) {
-            writeLine(print_mu, std::cout,
-                      "[" + r.station_id + "] #" + std::to_string(r.seq) + " frame " +
-                          std::to_string(r.frame_id) + " " + outcomeLabel(r.outcome) + " flow " +
-                          fmtFixed(r.flow_ms, 1) + " ms latency " + fmtFixed(r.latency_ms, 1) +
-                          " ms");
+            printer.printLine("[" + r.station_id + "] #" + std::to_string(r.seq) + " frame " +
+                              std::to_string(r.frame_id) + " " + outcomeLabel(r.outcome) +
+                              " flow " + fmtFixed(r.flow_ms, 1) + " ms latency " +
+                              fmtFixed(r.latency_ms, 1) + " ms");
         }
     };
-    callbacks.on_camera_event = [&print_mu](const CameraEvent& ev) {
+    callbacks.on_camera_event = [&printer](const CameraEvent& ev) {
         switch (ev.kind) {
             case CameraEventKind::kWaiting:
-                writeLine(print_mu, std::cout,
-                          "[" + ev.station_id + "] waiting for camera: " + ev.message);
+                printer.printLine("[" + ev.station_id + "] waiting for camera: " + ev.message);
                 break;
             case CameraEventKind::kConnected:
-                writeLine(print_mu, std::cout,
-                          "[" + ev.station_id + "] " +
-                              (ev.is_reconnect ? "camera reconnected" : "camera connected"));
+                printer.printLine("[" + ev.station_id + "] " +
+                                  (ev.is_reconnect ? "camera reconnected" : "camera connected"));
                 break;
             case CameraEventKind::kDisconnected:
-                writeLine(print_mu, std::cout,
-                          "[" + ev.station_id + "] camera disconnected: " + ev.message);
+                printer.printLine("[" + ev.station_id + "] camera disconnected: " + ev.message);
                 break;
             case CameraEventKind::kReconnectError:
-                writeLine(print_mu, std::cout,
-                          "[" + ev.station_id + "] camera reconnect error: " + ev.message);
+                printer.printLine("[" + ev.station_id + "] camera reconnect error: " + ev.message);
                 break;
         }
     };
@@ -290,17 +297,30 @@ int runLiveCommand(const std::vector<std::string>& args) {
     st = runner.init(station_file, registry, std::move(callbacks), run_opts);
     if (!st.ok()) {
         saver.stop();
-        std::cerr << "error: " << st.message() << "\n";
+        printer.printBlock("error: " + st.message() + "\n", /*to_stderr=*/true);
+        printer.stop();
         return kExitError;
     }
 
-    if (g_sigint_stop.load(std::memory_order_acquire)) {
-        runner.requestStop();
-    }
+    bool stop_notice_printed = false;
+    auto checkStopSignal = [&]() {
+        if (g_stop_signal.load(std::memory_order_acquire)) {
+            if (!stop_notice_printed) {
+                stop_notice_printed = true;
+                std::signal(SIGINT, SIG_DFL);
+                std::signal(SIGTERM, SIG_DFL);
+                printer.printBlock("stopping (press Ctrl+C again to force quit)\n");
+            }
+            runner.requestStop();
+        }
+    };
+
+    checkStopSignal();
     st = runner.start();
     if (!st.ok()) {
         saver.stop();
-        std::cerr << "error: " << st.message() << "\n";
+        printer.printBlock("error: " + st.message() + "\n", /*to_stderr=*/true);
+        printer.stop();
         return kExitError;
     }
 
@@ -315,25 +335,30 @@ int runLiveCommand(const std::vector<std::string>& args) {
     auto next_stats = run_start + stats_interval;
 
     while (!runner.allFinished()) {
-        if (g_sigint_stop.load(std::memory_order_acquire)) {
-            runner.requestStop();
-        }
+        checkStopSignal();
         const auto now = SteadyClock::now();
         if (has_duration && now >= duration_deadline) {
             runner.requestStop();
         }
         if (has_stats_interval && !runner.stopRequested() && now >= next_stats) {
-            printStatsBlock(print_mu, "interval", runner.takeIntervalStats(),
-                            saver.takeIntervalCounts());
+            printer.printBlock(formatStatsBlock("interval", runner.takeIntervalStats(),
+                                                saver.takeIntervalCounts(),
+                                                printer.takeIntervalDropped()));
             next_stats = SteadyClock::now() + stats_interval;
         }
         std::this_thread::sleep_for(std::chrono::milliseconds(20));
     }
 
     runner.wait();
-    // 停止时把存图队列里的图片全部写完再输出全程统计与退出。
+    const std::size_t pending_images = saver.pendingCount();
+    if (pending_images > 0) {
+        printer.printBlock("writing " + std::to_string(pending_images) + " queued image(s)...\n");
+    }
+    // 停止时先写完存图队列，再输出全程统计，最后停打印器确保全部输出落盘。
     saver.stop();
-    printStatsBlock(print_mu, "total", runner.totalStats(), saver.totalCounts());
+    printer.printBlock(formatStatsBlock("total", runner.totalStats(), saver.totalCounts(),
+                                        printer.totalDropped()));
+    printer.stop();
     return kExitOk;
 }
 
