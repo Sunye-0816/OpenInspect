@@ -107,6 +107,21 @@ if(TARGET oi::aravis)
   set_tests_properties(oi_aravis_runtime_tests PROPERTIES TIMEOUT 120)
 endif()
 
+# acquire.aravis 相机驱动插件测试：像素格式纯函数 + 模拟相机（Fake_1 与回环 GigE 模拟器）。
+if(TARGET oi_plugin_acquire_aravis)
+  add_executable(oi_acquire_aravis_tests plugins/test_acquire_aravis.cpp)
+  target_link_libraries(oi_acquire_aravis_tests PRIVATE
+    oi::core
+    oi_acquire_aravis_pixel_convert
+    oi::aravis
+    Threads::Threads)
+  add_dependencies(oi_acquire_aravis_tests oi_plugin_acquire_aravis)
+  target_compile_definitions(oi_acquire_aravis_tests PRIVATE
+    OI_ACQUIRE_ARAVIS_PLUGIN_PATH="$<TARGET_FILE:oi_plugin_acquire_aravis>")
+  add_test(NAME oi_acquire_aravis_tests COMMAND oi_acquire_aravis_tests)
+  set_tests_properties(oi_acquire_aravis_tests PROPERTIES TIMEOUT 120)
+endif()
+
 # infer.onnxruntime 推理后端插件测试：运行时拼装 ONNX protobuf 字节写入中文临时目录。
 if(TARGET oi_plugin_infer_onnxruntime)
   add_executable(oi_infer_onnxruntime_tests plugins/test_infer_onnxruntime.cpp)
