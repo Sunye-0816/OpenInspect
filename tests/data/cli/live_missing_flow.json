@@ -1,0 +1,18 @@
+{
+  "format": "openinspect.station",
+  "version": 1,
+  "name": "流程不存在示例",
+  "stations": [
+    {
+      "id": "broken",
+      "flow": "no_such_flow.json",
+      "cameras": [
+        {
+          "input": "image",
+          "driver": "acquire.aravis",
+          "id": "Fake_1"
+        }
+      ]
+    }
+  ]
+}

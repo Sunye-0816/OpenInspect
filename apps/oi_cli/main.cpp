@@ -20,6 +20,9 @@
 //   oi_cli grab --driver <驱动> --camera <ID 或 IP> [--feature <名>=<值>]... [--count <N>]
 //               [--trigger software] [--timeout <毫秒>] --out <目录> [--plugins <插件目录>]
 //       配置相机并抓取 N 帧存成 PNG（U16 存 16 位 PNG，只在带 OpenCV 时可用），见 camera_cli.h。
+//   oi_cli live <工位文件> [--plugins <目录>] [--cycles <N>] [--duration <秒>]
+//               [--stats-interval <秒>] [--quiet]
+//       按工位文件连续取图运行流程、按需异步存图、定时统计与 Ctrl+C 停止，见 live_cli.h。
 //
 // 总判定只看流程输出里的测量：有一项 FAIL 就是 FAIL，否则有 PASS 就是 PASS，都没有时为 -。
 // run 的退出码：0 表示运行成功且总判定不是 FAIL，1 表示出错，2 表示总判定为 FAIL。
@@ -36,6 +39,7 @@
 #include "bench.h"
 #include "camera_cli.h"
 #include "image_io.h"
+#include "live_cli.h"
 #include "live_runner.h"
 #include "oi/flow.h"
 #include "oi/plugin_loader.h"
@@ -62,7 +66,9 @@ void printUsage() {
            "  oi_cli cameras [--plugins <dir>]                  list camera drivers and cameras\n"
            "  oi_cli grab --driver <driver> --camera <id-or-ip> [--feature <name>=<value>]...\n"
            "              [--count <N>] [--trigger software] [--timeout <ms>] --out <dir>\n"
-           "              [--plugins <dir>]                     grab frames from a camera to PNG\n";
+           "              [--plugins <dir>]                     grab frames from a camera to PNG\n"
+           "  oi_cli live <station.json> [--plugins <dir>] [--cycles <N>] [--duration <sec>]\n"
+           "              [--stats-interval <sec>] [--quiet]    run stations continuously\n";
 }
 
 std::string fmt(double v, int precision = 3) {
@@ -329,6 +335,9 @@ int main(int argc, char** argv) {
     }
     if (!args.empty() && args[0] == "grab") {
         return oi::cli::runGrabCommand(std::vector<std::string>(args.begin() + 1, args.end()));
+    }
+    if (!args.empty() && args[0] == "live") {
+        return oi::cli::runLiveCommand(std::vector<std::string>(args.begin() + 1, args.end()));
     }
     if (args.size() > 1) {
         printUsage();
