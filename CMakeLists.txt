@@ -13,6 +13,8 @@ option(OI_WARNINGS_AS_ERRORS "Treat compiler warnings as errors" OFF)
 option(OI_WITH_OPENCV "Build OpenCV-based plugins and tests (OpenCV from vcpkg, see AGENTS.md)" OFF)
 option(OI_WITH_ONNXRUNTIME
   "Build the ONNX Runtime inference backend (downloads the official package, see AGENTS.md)" OFF)
+option(OI_WITH_ARAVIS
+  "Build the Aravis GigE Vision camera driver and tests (Aravis from vcpkg, see AGENTS.md)" OFF)
 
 set(CMAKE_RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/bin)
 set(CMAKE_LIBRARY_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/bin)
@@ -53,6 +55,11 @@ endif()
 # ONNX Runtime 用官方预编译包：配置时下载并校验 SHA256，插件运行时按完整路径加载（cmake/OiOnnxRuntime.cmake）。
 if(OI_WITH_ONNXRUNTIME)
   include(OiOnnxRuntime)
+endif()
+
+# Aravis 和 GLib 来自 vcpkg.json 的 camera 特性，LGPL，只能动态链接（cmake/OiAravis.cmake）。
+if(OI_WITH_ARAVIS)
+  include(OiAravis)
 endif()
 
 if(OI_BUILD_PLUGINS)

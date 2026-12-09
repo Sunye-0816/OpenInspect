@@ -45,7 +45,7 @@ OpenInspect 是一套开源的机器视觉标准检测软件：C++17 核心框�
 
 | 层 | 首选 | 备选 | 许可证 |
 |---|---|---|---|
-| 采集 | Harvesters + 厂商 GenTL | Aravis（动态链接） | Apache-2.0 / LGPL |
+| 采集 | Aravis 直连 GigE Vision 相机（动态链接） | 厂商 GenTL（GenICam 官方运行库的许可证待定） | LGPL-2.0-or-later |
 | 预处理与标定 | OpenCV | | Apache-2.0 |
 | 亚像素精定位 | shape_based_matching subpixel 分支 | OpenCV cornerSubPix 等 | BSD-2-Clause |
 | 检测 | RF-DETR-L（小设备用 S/N） | D-FINE（COCO 权重） | Apache-2.0 |
@@ -75,7 +75,7 @@ OpenInspect 是一套开源的机器视觉标准检测软件：C++17 核心框�
 | `core/src/license_policy.cpp` + `third_party/license_policy.json` | 许可证白名单（两处必须一致） |
 | `third_party/dependencies.json` | 第三方组件登记表 |
 | `python/oi_tools/model_meta.py` + `core/include/oi/model_meta.h` | `model.json` 格式，C++ 和 Python 共用（两处必须一致） |
-| `AGENTS.md`、`CLAUDE.md`、`.github/`、根 `CMakeLists.txt`、`vcpkg.json`、`cmake/OiOnnxRuntime.cmake` | 协作规则、CI、构建、ONNX Runtime 的版本和 SHA256 |
+| `AGENTS.md`、`CLAUDE.md`、`.github/`、根 `CMakeLists.txt`、`vcpkg.json`、`cmake/OiOnnxRuntime.cmake`、`cmake/OiAravis.cmake`、`cmake/vcpkg-triplets/` | 协作规则、CI、构建、ONNX Runtime 的版本和 SHA256、LGPL 库的链接方式 |
 
 - 契约改动**不要**混在功能 PR 里。功能做到一半发现契约不够用，先停下，单独开一个"契约变更"PR，
   标题以 `[契约]` 开头。
@@ -203,6 +203,30 @@ Windows 上把 `VCPKG_ROOT` 设成 vcpkg 目录，用 `windows-msvc-opencv` 预�
   Windows 的 System32 里有同名的旧版本。
 - 离线编译：把解压好的官方包目录传给 `-DOI_ONNXRUNTIME_ROOT=<目录>`。升级版本：改 `cmake/OiOnnxRuntime.cmake`
   的版本号和 SHA256，同时更新 `third_party/dependencies.json`，单独提契约 PR。
+
+**需要相机（Aravis）的部分**：相机驱动插件和相关测试只在 `OI_WITH_ARAVIS=ON` 时编译。用带 `-camera` 的预设，
+它同时打开 OpenCV：
+
+```sh
+cmake --preset dev-camera          # macOS、Linux 上三元组和 dev-opencv 不同，第一次会把 OpenCV 也重新编译一次
+cmake --build --preset dev-camera
+ctest --preset dev-camera
+```
+
+Windows 上用 `windows-msvc-camera` 预设。
+
+- Aravis 0.8（LGPL-2.0-or-later）和它依赖的 GLib 等来自 `vcpkg.json` 的 `camera` 特性，只启用 GigE Vision，
+  不带 USB3 Vision。LGPL 只能动态链接：Windows 上本来就是 DLL；macOS、Linux 上由 `cmake/vcpkg-triplets` 里的
+  三元组把 Aravis、GLib、libintl、libiconv 编成动态库，其余库照旧静态链接。配置时 `cmake/OiAravis.cmake`
+  会检查，`oi_aravis_runtime_tests` 运行时再查一次。
+- 插件链接 `oi::aravis`（`#include <arv.h>`），不要自己用 pkg-config 或 `find_library` 找 Aravis。
+- 链接了 Aravis 的插件声明的许可证至少要有
+  `Apache-2.0 AND LGPL-2.0-or-later AND LGPL-2.1-or-later AND LGPL-2.1-only AND MIT AND BSD-3-Clause AND Zlib`
+  （插件自己、Aravis、GLib、libintl、libiconv、libxml2、libffi、pcre2、zlib），用到 OpenCV 再加上它的许可证。
+- 发行版要带上这些动态库和它们的许可证文本（`vcpkg_installed/<三元组>/share/<库名>/copyright`），让用户能
+  换掉这些库。
+- Linux 上 vcpkg 编译 GLib 前要先装 bison（`sudo apt-get install bison`）：它要先编译 gettext 的命令行工具
+  （GPL，只在编译机上运行，不链接、不分发）。
 
 **跨平台规则**：
 

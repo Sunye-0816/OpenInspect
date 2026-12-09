@@ -6,7 +6,7 @@
     "LicenseRef-OpenInspect-Commercial", "LicenseRef-NVIDIA-TensorRT"
   ],
   "dynamic_only": [
-    "LGPL-2.1-only", "LGPL-2.1-or-later", "LGPL-3.0-only", "LGPL-3.0-or-later"
+    "LGPL-2.0-or-later", "LGPL-2.1-only", "LGPL-2.1-or-later", "LGPL-3.0-only", "LGPL-3.0-or-later"
   ],
   "tooling_only": [
     "LicenseRef-Meta-SAM"

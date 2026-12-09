@@ -33,6 +33,7 @@ const std::set<std::string> kAllowed = {
 // END-ALLOWED
 // BEGIN-DYNAMIC-ONLY
 const std::set<std::string> kDynamicOnly = {
+    "LGPL-2.0-or-later",
     "LGPL-2.1-only",
     "LGPL-2.1-or-later",
     "LGPL-3.0-only",

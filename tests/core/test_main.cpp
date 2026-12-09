@@ -62,6 +62,12 @@ void testLicensePolicy() {
     CHECK(evaluateLicense("IJG AND BSD-3-Clause AND Zlib") == LicenseDecision::kAllowed);
     CHECK(evaluateLicense("Apache-2.0 AND BSD-2-Clause AND BSD-3-Clause AND MIT AND Zlib AND "
                           "MPL-2.0") == LicenseDecision::kAllowed);
+    // Aravis 是 LGPL-2.0-or-later；链接 Aravis 的相机驱动插件要声明的组合许可证（含 GLib 等）。
+    CHECK(evaluateLicense("LGPL-2.0-or-later") == LicenseDecision::kAllowedDynamicOnly);
+    CHECK(evaluateLicense("LGPL-2.0-only") == LicenseDecision::kDenied);
+    CHECK(evaluateLicense("Apache-2.0 AND LGPL-2.0-or-later AND LGPL-2.1-or-later AND "
+                          "LGPL-2.1-only AND MIT AND BSD-3-Clause AND Zlib") ==
+          LicenseDecision::kAllowedDynamicOnly);
 }
 
 void testContext() {

@@ -60,18 +60,32 @@ jobs:
 
   # 打开 OI_WITH_OPENCV，用 vcpkg 编译 OpenCV。vcpkg 固定在 vcpkg.json 的 builtin-baseline，
   # 编好的二进制包用 actions/cache 缓存，只有第一次（或 vcpkg.json 改动后）需要从源码编译 OpenCV。
+  # cpp-camera 这一组再加上 Aravis（vcpkg.json 的 camera 特性）。macOS、Linux 上它用 cmake/vcpkg-triplets
+  # 里的三元组，所有 vcpkg 包的编号都和 cpp-opencv 不同，所以二进制包分开缓存。
   cpp-opencv:
-    name: cpp-opencv (${{ matrix.os }})
+    name: ${{ matrix.group }} (${{ matrix.os }})
     strategy:
       fail-fast: false
       matrix:
         include:
-          - os: windows-latest
+          - group: cpp-opencv
+            os: windows-latest
             preset: windows-msvc-opencv
-          - os: macos-latest
+          - group: cpp-opencv
+            os: macos-latest
             preset: dev-opencv
-          - os: ubuntu-latest
+          - group: cpp-opencv
+            os: ubuntu-latest
             preset: dev-opencv
+          - group: cpp-camera
+            os: windows-latest
+            preset: windows-msvc-camera
+          - group: cpp-camera
+            os: macos-latest
+            preset: dev-camera
+          - group: cpp-camera
+            os: ubuntu-latest
+            preset: dev-camera
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
@@ -100,16 +114,23 @@ jobs:
       - name: Bootstrap vcpkg (macOS / Linux)
         if: runner.os != 'Windows'
         run: '"$VCPKG_ROOT/bootstrap-vcpkg.sh" -disableMetrics'
+      # cpp-camera 在 Windows 上和 cpp-opencv 用同一个三元组（x64-windows），还没有自己的缓存时先用 cpp-opencv
+      # 的缓存，省掉重新编译 OpenCV；macOS、Linux 上三元组不同，用不上，只找自己的缓存。
       - name: Cache vcpkg binary packages
         uses: actions/cache@v4
         with:
           path: ${{ env.VCPKG_DEFAULT_BINARY_CACHE }}
-          key: vcpkg-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('vcpkg.json') }}
+          key: ${{ matrix.group == 'cpp-camera' && 'vcpkg-camera' || 'vcpkg' }}-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('vcpkg.json', 'cmake/vcpkg-triplets/*.cmake') }}
           restore-keys: |
-            vcpkg-${{ runner.os }}-${{ runner.arch }}-
+            ${{ matrix.group == 'cpp-camera' && 'vcpkg-camera' || 'vcpkg' }}-${{ runner.os }}-${{ runner.arch }}-
+            ${{ (matrix.group == 'cpp-camera' && runner.os != 'Windows') && 'vcpkg-camera' || 'vcpkg' }}-${{ runner.os }}-${{ runner.arch }}-
       - name: Install Ninja
         if: runner.os != 'Windows'
         run: ${{ runner.os == 'macOS' && 'brew install ninja' || 'sudo apt-get update && sudo apt-get install -y ninja-build' }}
+      # GLib 编译时 vcpkg 要先编 gettext 的命令行工具（只在编译机上运行），它需要 bison。
+      - name: Install bison
+        if: matrix.group == 'cpp-camera' && runner.os == 'Linux'
+        run: sudo apt-get install -y bison
       - run: cmake --preset ${{ matrix.preset }}
       - run: cmake --build --preset ${{ matrix.preset }}
       - run: ctest --preset ${{ matrix.preset }}
