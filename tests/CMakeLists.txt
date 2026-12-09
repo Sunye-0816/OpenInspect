@@ -285,6 +285,17 @@ if(TARGET oi_cli_camera_utils)
   add_test(NAME oi_camera_grab_utils_tests COMMAND oi_camera_grab_utils_tests)
 endif()
 
+if(TARGET oi_cli_live AND TARGET oi_plugin_example_threshold)
+  add_executable(oi_live_runner_tests cli/test_live_runner.cpp)
+  target_link_libraries(oi_live_runner_tests PRIVATE oi_cli_live Threads::Threads)
+  add_dependencies(oi_live_runner_tests oi_plugin_example_threshold)
+  target_compile_definitions(oi_live_runner_tests PRIVATE
+    OI_TEST_PLUGIN_PATH="$<TARGET_FILE:oi_plugin_example_threshold>"
+    OI_CLI_TEST_DATA_DIR="${CMAKE_CURRENT_SOURCE_DIR}/data/cli")
+  add_test(NAME oi_live_runner_tests COMMAND oi_live_runner_tests)
+  set_tests_properties(oi_live_runner_tests PROPERTIES TIMEOUT 120)
+endif()
+
 # oi_cli calibrate：用合成的棋盘格图片标定并检查精度（只在带 OpenCV 时编译）。
 if(TARGET oi_cli_calibrate)
   add_executable(oi_calibrate_tests opencv/test_calibrate.cpp)
