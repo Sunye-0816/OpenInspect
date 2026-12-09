@@ -55,6 +55,11 @@ std::tm toLocalTm(std::time_t tt) {
     return out;
 }
 
+std::size_t imageByteSize(const Image& image) {
+    if (image.height <= 0 || image.stride == 0) return 0;
+    return image.stride * static_cast<std::size_t>(image.height);
+}
+
 }  // namespace
 
 const char* outcomeLabel(CycleOutcome outcome) {
@@ -144,12 +149,15 @@ bool isLiveSavedImageName(const std::string& filename) {
 LiveImageSaver::~LiveImageSaver() { stop(); }
 
 Status LiveImageSaver::init(const StationFile& station_file, WriteFn writer, ErrorFn on_error,
-                            std::size_t max_queue_size) {
+                            std::size_t max_queue_size, std::size_t max_queue_bytes) {
     if (writer_thread_.joinable()) {
         return {StatusCode::kFailedPrecondition, "LiveImageSaver is already initialized"};
     }
     if (max_queue_size == 0) {
         return {StatusCode::kInvalidArgument, "max_queue_size must be positive"};
+    }
+    if (max_queue_bytes == 0) {
+        return {StatusCode::kInvalidArgument, "max_queue_bytes must be positive"};
     }
 
     namespace fs = std::filesystem;
@@ -213,10 +221,13 @@ Status LiveImageSaver::init(const StationFile& station_file, WriteFn writer, Err
     writer_ = std::move(writer);
     on_error_ = std::move(on_error);
     max_queue_size_ = max_queue_size;
+    max_queue_bytes_ = max_queue_bytes;
     stations_ = std::move(built);
     {
         std::lock_guard<std::mutex> lock(mutex_);
         queue_.clear();
+        queued_bytes_ = 0;
+        in_flight_ = false;
         stopping_ = false;
         interval_counts_.assign(stations_.size(), SaveCounts{});
         total_counts_.assign(stations_.size(), SaveCounts{});
@@ -234,17 +245,36 @@ void LiveImageSaver::enqueue(std::size_t station_index, const CycleResult& resul
     const StationSaveState& st = stations_[station_index];
     if (!shouldSaveImage(st.when, result.outcome) || result.image.empty()) return;
 
+    const std::size_t job_bytes = imageByteSize(result.image);
     std::string fname = formatLiveImageFileName(tp, st.station_id, result.seq, result.outcome);
     {
         std::lock_guard<std::mutex> lock(mutex_);
-        if (stopping_ || queue_.size() >= max_queue_size_) {
+        if (stopping_) {
             ++interval_counts_[station_index].dropped;
             ++total_counts_[station_index].dropped;
             return;
         }
-        queue_.push_back({station_index, std::move(fname), result.image});
+        // 队列为空时总是收下（哪怕单张超过 max_queue_bytes，否则大图永远存不了）；
+        // 队列非空时张数或字节数任一达到上限就丢弃。
+        if (!queue_.empty()) {
+            const bool count_full = queue_.size() >= max_queue_size_;
+            const bool bytes_full =
+                job_bytes > max_queue_bytes_ || queued_bytes_ > max_queue_bytes_ - job_bytes;
+            if (count_full || bytes_full) {
+                ++interval_counts_[station_index].dropped;
+                ++total_counts_[station_index].dropped;
+                return;
+            }
+        }
+        queued_bytes_ += job_bytes;
+        queue_.push_back({station_index, std::move(fname), result.image, job_bytes});
     }
     cv_.notify_one();
+}
+
+std::size_t LiveImageSaver::pendingCount() const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return queue_.size() + (in_flight_ ? std::size_t{1} : std::size_t{0});
 }
 
 void LiveImageSaver::stop() {
@@ -276,6 +306,7 @@ void LiveImageSaver::writerLoop() {
         SaveJob job;
         {
             std::unique_lock<std::mutex> lock(mutex_);
+            in_flight_ = false;
             cv_.wait(lock, [this]() { return stopping_ || !queue_.empty(); });
             if (queue_.empty()) {
                 if (stopping_) break;
@@ -283,6 +314,8 @@ void LiveImageSaver::writerLoop() {
             }
             job = std::move(queue_.front());
             queue_.pop_front();
+            queued_bytes_ -= job.bytes;
+            in_flight_ = true;
         }
 
         StationSaveState& st = stations_[job.station_index];
