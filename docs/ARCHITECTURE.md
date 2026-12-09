@@ -315,6 +315,21 @@ rfdetr 的 COCO 预训练模型有 91 个槽位，槽位号就是 COCO 的类别
 **`max_detections`**：DETR 类检测模型（RF-DETR）的后处理先把所有（查询，类别）组合按得分从高到低排序
 （得分相同按展平后的下标从小到大），取前 `max_detections` 个，再按阈值过滤。一个查询可以在多个类别上都留下结果。
 
+## 目标检测（detect.rf_detr）
+
+`detect.rf_detr`（`plugins/detect_rf_detr/`，依赖 OpenCV `oi::cv_bridge` 与 `opencv_imgproc`，许可证 `Apache-2.0 AND Zlib`）是阶段二的第一个深度学习检测算子：编译时不依赖 ONNX Runtime，运行前由宿主（`oi::Flow`）通过 `setHost()` 传入注册表，在 `init()` 中调用 `Registry::createBackend` 创建推理后端并加载模型。
+
+- **模型目录**：包含导出的 `model.onnx` 与同目录的 `model.json`（格式版本 2）。`init()` 读取 `model.json` 并校验 `task == "detect"`、`architecture` 以 `"rf-detr-"` 开头、`resize == "stretch"`，且用 `oi::evaluateLicense` 检查 `model.json` 声明的权重许可证（不合规时返回 `kPermissionDenied`）。
+- **参数**：
+  - `model_path`（必填字符串）：`model.onnx` 路径（以 `_path` 结尾，在流程文件中按流程文件所在目录解析相对路径）；
+  - `backend`（字符串，默认 `"auto"`）：传给 `Registry::createBackend` 的后端名；
+  - `score_threshold`（浮点，默认 `0.5`，范围 `[0, 1]`）：只保留 sigmoid 得分**严格大于**该阈值的检测；
+  - `max_detections`（整数，默认 `0`）：先取前 K 个（查询，类别）组合再按阈值过滤；`0` 表示沿用 `model.json` 的值（两者均为 `0` 时不限制）。
+- **输入与输出**：输入 `image`（`Image`，支持 U8 / U16 / F32，1 / 3 / 4 通道）；输出 `detections`（`std::vector<Detection>`，按得分降序、同分按展平下标 `q * C + c` 升序排列，已丢弃空类别槽位）和 `count`（`std::int64_t`）。输入张量、输出张量与缩放中间图像均在 `init()` 中预分配并在 `run()` 中复用。
+- **框的坐标约定**：模型输出归一化的 `(cx, cy, w, h)` 先换算为原图像素坐标 `(x1, y1, x2, y2)` 并裁剪到 `[0, width] × [0, height]`（与 `rfdetr` 输出一致），再按 OpenInspect 左上角像素中心为原点的坐标系转为 `Region::Kind::kRect`：`cx = (x1 + x2) / 2 - 0.5`、`cy = (y1 + y2) / 2 - 0.5`、`width = x2 - x1`、`height = y2 - y1`。
+- **导出模型**：在开发机上安装 `python[detect]` 后，使用 `python3 -m oi_tools.export_rfdetr --variant <nano|small|medium|large> --out <输出目录>`（自训练检查点另传 `--checkpoint <路径> --license <SPDX>`）生成 `model.onnx` 和 `model.json`。
+- **权重许可证状态**：仅支持 Apache-2.0 许可的 `nano`、`small`、`medium`、`large` 四个尺寸（`atto`/`femto`/`pico`/`xlarge`/`2xlarge` 为 PML 付费许可，已排除）。官方预训练 COCO 权重在 `third_party/dependencies.json` 中状态为 `pending`（因论文含 Objects365 预训练），仅用于本地开发、测试与对比，不随产品发布，也不用于初始化随产品发布的模型。
+
 ## 命令行工具 oi_cli
 
 - `oi_cli [插件目录]`：列出插件提供的算子和推理后端（名字、版本、优先级与本机是否可用）。插件目录默认是当前工作目录下的 `plugins`。

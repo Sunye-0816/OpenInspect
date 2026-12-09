@@ -199,6 +199,15 @@ if(TARGET oi_plugin_measure_fit)
   add_test(NAME oi_measure_fit_tests COMMAND oi_measure_fit_tests)
 endif()
 
+if(TARGET oi_plugin_detect_rf_detr)
+  add_executable(oi_detect_rf_detr_tests opencv/test_detect_rf_detr.cpp)
+  target_link_libraries(oi_detect_rf_detr_tests PRIVATE oi::core oi::cv_bridge opencv_imgproc)
+  add_dependencies(oi_detect_rf_detr_tests oi_plugin_detect_rf_detr)
+  target_compile_definitions(oi_detect_rf_detr_tests PRIVATE
+    OI_DETECT_RF_DETR_PLUGIN_PATH="$<TARGET_FILE:oi_plugin_detect_rf_detr>")
+  add_test(NAME oi_detect_rf_detr_tests COMMAND oi_detect_rf_detr_tests)
+endif()
+
 # oi_cli：PGM/PPM 读取和 bench 统计的单元测试，以及用示例插件跑 oi_cli run/bench（检查退出码和输出）。
 if(TARGET oi_cli_netpbm)
   add_executable(oi_netpbm_tests cli/test_netpbm.cpp)
