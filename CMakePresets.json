@@ -15,6 +15,16 @@
       "cacheVariables": { "VCPKG_MANIFEST_FEATURES": "opencv", "OI_WITH_OPENCV": "ON" }
     },
     {
+      "name": "vcpkg-camera",
+      "hidden": true,
+      "inherits": "vcpkg-opencv",
+      "cacheVariables": {
+        "VCPKG_MANIFEST_FEATURES": "opencv;camera",
+        "VCPKG_OVERLAY_TRIPLETS": "${sourceDir}/cmake/vcpkg-triplets",
+        "OI_WITH_ARAVIS": "ON"
+      }
+    },
+    {
       "name": "dev",
       "displayName": "Dev (Ninja, Debug, no third-party deps)",
       "inherits": "base",
@@ -39,6 +49,17 @@
       "name": "windows-msvc-opencv",
       "displayName": "Windows MSVC x64 + OpenCV from vcpkg",
       "inherits": ["windows-msvc", "vcpkg-opencv"]
+    },
+    {
+      "name": "dev-camera",
+      "displayName": "Dev + OpenCV + Aravis (Ninja, Debug, from vcpkg; macOS / Linux)",
+      "inherits": ["dev", "vcpkg-camera"],
+      "condition": { "type": "notEquals", "lhs": "${hostSystemName}", "rhs": "Windows" }
+    },
+    {
+      "name": "windows-msvc-camera",
+      "displayName": "Windows MSVC x64 + OpenCV + Aravis from vcpkg",
+      "inherits": ["windows-msvc", "vcpkg-camera"]
     }
   ],
   "buildPresets": [
@@ -48,6 +69,12 @@
     {
       "name": "windows-msvc-opencv",
       "configurePreset": "windows-msvc-opencv",
+      "configuration": "Release"
+    },
+    { "name": "dev-camera", "configurePreset": "dev-camera" },
+    {
+      "name": "windows-msvc-camera",
+      "configurePreset": "windows-msvc-camera",
       "configuration": "Release"
     }
   ],
@@ -67,6 +94,17 @@
     {
       "name": "windows-msvc-opencv",
       "configurePreset": "windows-msvc-opencv",
+      "configuration": "Release",
+      "output": { "outputOnFailure": true }
+    },
+    {
+      "name": "dev-camera",
+      "configurePreset": "dev-camera",
+      "output": { "outputOnFailure": true }
+    },
+    {
+      "name": "windows-msvc-camera",
+      "configurePreset": "windows-msvc-camera",
       "configuration": "Release",
       "output": { "outputOnFailure": true }
     }

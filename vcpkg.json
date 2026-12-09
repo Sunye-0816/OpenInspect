@@ -24,6 +24,19 @@
         "eigen3"
       ]
     },
+    "camera": {
+      "description": "Aravis 0.8 for GigE Vision cameras (acquire.aravis plugin). LGPL: linked dynamically on every platform (see cmake/vcpkg-triplets)",
+      "dependencies": [
+        {
+          "name": "aravis",
+          "default-features": false
+        },
+        {
+          "name": "pkgconf",
+          "host": true
+        }
+      ]
+    },
     "python": {
       "description": "Embedded Python host for Python plugins",
       "dependencies": [

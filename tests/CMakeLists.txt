@@ -69,6 +69,14 @@ if(TARGET oi::onnxruntime_headers)
   set_tests_properties(oi_onnxruntime_runtime_tests PROPERTIES TIMEOUT 120)
 endif()
 
+# Aravis（vcpkg 的 camera 特性）：检查版本、动态链接，并用 Aravis 自带的模拟相机取几帧。
+if(TARGET oi::aravis)
+  add_executable(oi_aravis_runtime_tests camera/test_aravis_runtime.cpp)
+  target_link_libraries(oi_aravis_runtime_tests PRIVATE oi::core oi::aravis)
+  add_test(NAME oi_aravis_runtime_tests COMMAND oi_aravis_runtime_tests)
+  set_tests_properties(oi_aravis_runtime_tests PROPERTIES TIMEOUT 120)
+endif()
+
 # infer.onnxruntime 推理后端插件测试：运行时拼装 ONNX protobuf 字节写入中文临时目录。
 if(TARGET oi_plugin_infer_onnxruntime)
   add_executable(oi_infer_onnxruntime_tests plugins/test_infer_onnxruntime.cpp)
