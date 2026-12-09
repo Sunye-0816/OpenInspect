@@ -1,0 +1,84 @@
+// Copyright 2026 The OpenInspect Authors
+// SPDX-License-Identifier: Apache-2.0
+//
+// 工位文件：一台检测机上有哪些工位，每个工位用哪台相机、跑哪条流程、怎么存图，供连续运行使用。
+// 本文件是契约文件（见 AGENTS.md 第 3 节）；JSON 格式和运行时的约定见 docs/ARCHITECTURE.md
+// 的“工位文件”一节。
+// 这里只有数据结构和解析：不打开相机，不加载流程。插件不使用本文件，改动它不影响插件 ABI。
+#pragma once
+
+#include <string>
+#include <vector>
+
+#include "oi/camera.h"
+#include "oi/status.h"
+
+namespace oi {
+
+// 打开相机后设置的一个参数，含义同 ICamera::setFeature()：GenICam 标准特性名和字符串值。
+struct StationFeature {
+    std::string name;
+    std::string value;
+};
+
+// 工位上的一台相机。
+struct StationCamera {
+    // 取到的图放进流程的哪个输入，Context 里的键名是 "input.<input>"；流程里这个输入的类型必须是
+    // Image。
+    std::string input = "image";
+    // 相机驱动名，例如 "acquire.aravis"。
+    std::string driver;
+    // 相机 ID 或 IP、帧缓冲区个数和驱动专用的选项，原样交给 ICameraDriver::open()。
+    CameraOpenSpec open;
+    // 打开相机以后、start() 之前按顺序设置；断线重新打开以后再按顺序设置一遍。
+    std::vector<StationFeature> features;
+    // 大于 0 时，运行时每隔这么多毫秒对这台相机执行一次 TriggerSoftware，用于测试和演示
+    // （要先在 features 里把相机设成软件触发）。0 表示不发，相机自由运行或者由外部硬件触发。
+    int software_trigger_interval_ms = 0;
+};
+
+// 什么时候把取到的图存盘。
+enum class SaveImagesWhen {
+    kNever,  // 不存
+    kNg,     // 总判定为 FAIL，或者流程出错
+    kAll,    // 每张都存
+};
+
+// 一个工位：一台相机加一条流程。运行时每个工位一个线程，各自加载一份流程。
+struct StationConfig {
+    // 工位 ID：字母、数字、下划线，不以数字开头，文件内唯一。
+    std::string id;
+    // 流程文件的路径（UTF-8）。文件里写的相对路径已经按工位文件所在的目录解析成绝对路径。
+    std::string flow_path;
+    // 格式版本 1 每个工位正好一台相机。同一个工件几个视角一起检测（几台相机配对）以后再加。
+    std::vector<StationCamera> cameras;
+    // 每次 grab() 最多等多少毫秒。等不到帧不算出错（触发模式下没有触发就是这样），
+    // 这个值只决定停止运行时多快退出。
+    int grab_timeout_ms = 1000;
+    // 相机打不开（启动时还没上电，或者运行中断开）时，每隔多少毫秒再试一次。
+    int reconnect_interval_ms = 2000;
+    SaveImagesWhen save_when = SaveImagesWhen::kNever;
+    // 存图目录（UTF-8），save_when 不是 kNever 时必填；相对路径已按工位文件所在的目录解析。
+    std::string save_dir;
+    // 存图目录里最多保留多少张，超出时删掉最旧的；0 表示不限。
+    int save_max_files = 1000;
+};
+
+// 一个工位文件的内容。
+struct StationFile {
+    std::string name;
+    std::vector<StationConfig> stations;
+};
+
+// 解析工位文件的 JSON 文本，检查格式和取值：未知的键、缺少的键、类型和范围、重复的工位 ID、
+// 同一台相机写在两个工位里。不检查相机在不在、流程文件能不能加载，这些在运行开始时检查。
+// base_dir 用来把相对路径（flow、save_images 的
+// dir）解析成绝对路径，为空时保持原样（按当前工作目录）。 失败时 *out 保持不变，返回
+// kInvalidArgument，消息带行号和列号。
+Status parseStationFile(const std::string& json_text, const std::string& base_dir,
+                        StationFile* out);
+
+// 按 UTF-8 路径读取工位文件，相对路径按文件所在的目录解析。文件打不开时返回 kNotFound。
+Status loadStationFile(const std::string& utf8_path, StationFile* out);
+
+}  // namespace oi

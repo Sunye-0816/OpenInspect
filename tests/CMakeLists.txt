@@ -54,6 +54,11 @@ target_compile_definitions(oi_model_meta_tests PRIVATE
   OI_TEST_DATA_DIR="${CMAKE_CURRENT_SOURCE_DIR}/data")
 add_test(NAME oi_model_meta_tests COMMAND oi_model_meta_tests)
 
+# 工位文件（oi/station.h）的解析。
+add_executable(oi_station_tests core/test_station.cpp)
+target_link_libraries(oi_station_tests PRIVATE oi::core)
+add_test(NAME oi_station_tests COMMAND oi_station_tests)
+
 add_executable(oi_flow_tests core/test_flow.cpp)
 target_link_libraries(oi_flow_tests PRIVATE oi::core)
 if(OI_BUILD_PLUGINS)
