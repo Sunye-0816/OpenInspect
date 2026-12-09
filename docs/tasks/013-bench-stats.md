@@ -157,12 +157,13 @@ timing (ms, 10 run(s)):
 
 ## 验收
 
-- [ ] `dev` 和 `dev-opencv` 两个预设在 Mac 上编译、测试都通过，CI 三个平台通过
-- [ ] `python3 tools/check_licenses.py` 通过
-- [ ] 第 7 条的单元测试和 CTest 都有并通过，中文目录名的用例在 Windows 上也通过
-- [ ] PR 描述贴出 Mac 上 Release 跑 `find_circle.json --repeat 1000` 的输出
+- [x] `dev` 和 `dev-opencv` 两个预设在 Mac 上编译、测试都通过，CI 三个平台通过
+- [x] `python3 tools/check_licenses.py` 通过
+- [x] 第 7 条的单元测试和 CTest 都有并通过，中文目录名的用例在 Windows 上也通过
+- [x] PR 描述贴出 Mac 上 Release 跑 `find_circle.json --repeat 1000` 的输出（#40）
 
 ## 待确认
 
-- 关口的“定位重复精度 ≤ 0.1 像素”按 1σ 还是 3σ 算：工具输出 std，3σ 就是 3 × std，由 Max 定。不影响本任务的实现。
+- 关口的“定位重复精度 ≤ 0.1 像素”按 1σ 算（Max 2026-12-10 定，并要求精度按高的来）：看位姿 `x_px`、`y_px`
+  两个方向的 std，取较大的那个对照 0.1 像素。
 - 关口的“节拍 ≤ 200 ms”是否包含采图和传图：本工具只统计流程本身的耗时。
