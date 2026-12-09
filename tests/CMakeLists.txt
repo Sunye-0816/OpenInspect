@@ -348,6 +348,59 @@ if(TARGET oi_cli AND TARGET oi_plugin_example_threshold)
     set_tests_properties(oi_cli_list_onnxruntime PROPERTIES TIMEOUT 120)
   endif()
 
+  # oi_cli cameras / grab：用模拟相机 Fake_1 检查列驱动、抓 3 帧存 PNG、U16 16 位 PNG（中文目录）与出错退出码。
+  if(TARGET oi_plugin_acquire_aravis)
+    set(oi_cli_grab_dir "${CMAKE_CURRENT_BINARY_DIR}/cli_grab_fake")
+    set(oi_cli_grab_u16_dir "${CMAKE_CURRENT_BINARY_DIR}/相机抓图_U16")
+    set(oi_cli_grab_err_dir "${CMAKE_CURRENT_BINARY_DIR}/cli_grab_error")
+
+    add_test(NAME oi_cli_cameras COMMAND ${CMAKE_COMMAND}
+      "-DOI_CLI=$<TARGET_FILE:oi_cli>"
+      "-DSUBCMD=cameras"
+      "-DPLUGINS=$<TARGET_FILE_DIR:oi_plugin_acquire_aravis>"
+      "-DEXPECT_RC=0"
+      "-DEXPECT_STDOUT=acquire\\.aravis[ ]+0\\.1\\.0[ ]+available"
+      "-DFORBID_STDOUT=Fake_"
+      -P ${CMAKE_CURRENT_SOURCE_DIR}/cli/check_cli_camera.cmake)
+    set_tests_properties(oi_cli_cameras PROPERTIES TIMEOUT 120)
+
+    add_test(NAME oi_cli_grab_fake COMMAND ${CMAKE_COMMAND}
+      "-DOI_CLI=$<TARGET_FILE:oi_cli>"
+      "-DSUBCMD=grab"
+      "-DPLUGINS=$<TARGET_FILE_DIR:oi_plugin_acquire_aravis>"
+      "-DARGS=--driver|acquire.aravis|--camera|Fake_1|--feature|Width=64|--feature|Height=48|--feature|PixelFormat=Mono8|--feature|AcquisitionFramePeriod=5000|--count|3|--out|${oi_cli_grab_dir}"
+      "-DEXPECT_RC=0"
+      "-DEXPECT_STDOUT=frame [0-9]+: 64x48, 1 channel\\(s\\), U8, interval=-.*frame [0-9]+: 64x48, 1 channel\\(s\\), U8, interval=[0-9]+\\.[0-9]+ ms.*grabbed 3 frame\\(s\\), dropped: 0"
+      "-DOUT_DIR=${oi_cli_grab_dir}"
+      "-DEXPECT_PNG_COUNT=3"
+      "-DEXPECT_PNG_BIT_DEPTH=8"
+      -P ${CMAKE_CURRENT_SOURCE_DIR}/cli/check_cli_camera.cmake)
+    set_tests_properties(oi_cli_grab_fake PROPERTIES TIMEOUT 120)
+
+    add_test(NAME oi_cli_grab_fake_u16_cn COMMAND ${CMAKE_COMMAND}
+      "-DOI_CLI=$<TARGET_FILE:oi_cli>"
+      "-DSUBCMD=grab"
+      "-DPLUGINS=$<TARGET_FILE_DIR:oi_plugin_acquire_aravis>"
+      "-DARGS=--driver|acquire.aravis|--camera|Fake_1|--feature|Width=64|--feature|Height=48|--feature|PixelFormat=Mono16|--trigger|software|--timeout|2000|--count|1|--out|${oi_cli_grab_u16_dir}"
+      "-DEXPECT_RC=0"
+      "-DEXPECT_STDOUT=frame [0-9]+: 64x48, 1 channel\\(s\\), U16, interval=-.*grabbed 1 frame\\(s\\), dropped: 0"
+      "-DOUT_DIR=${oi_cli_grab_u16_dir}"
+      "-DEXPECT_PNG_COUNT=1"
+      "-DEXPECT_PNG_BIT_DEPTH=16"
+      -P ${CMAKE_CURRENT_SOURCE_DIR}/cli/check_cli_camera.cmake)
+    set_tests_properties(oi_cli_grab_fake_u16_cn PROPERTIES TIMEOUT 120)
+
+    add_test(NAME oi_cli_grab_error COMMAND ${CMAKE_COMMAND}
+      "-DOI_CLI=$<TARGET_FILE:oi_cli>"
+      "-DSUBCMD=grab"
+      "-DPLUGINS=$<TARGET_FILE_DIR:oi_plugin_acquire_aravis>"
+      "-DARGS=--driver|acquire.aravis|--camera|NoSuchCamera_CLI_999|--out|${oi_cli_grab_err_dir}"
+      "-DEXPECT_RC=1"
+      "-DEXPECT_STDERR=error:"
+      -P ${CMAKE_CURRENT_SOURCE_DIR}/cli/check_cli_camera.cmake)
+    set_tests_properties(oi_cli_grab_error PROPERTIES TIMEOUT 120)
+  endif()
+
   # oi_cli bench：重复精度与耗时统计。
   set(oi_cli_bench_cn_dir "${CMAKE_CURRENT_BINARY_DIR}/基准测试目录")
   configure_file(${oi_cli_data}/bright6.pgm "${oi_cli_bench_cn_dir}/样本1.pgm" COPYONLY)

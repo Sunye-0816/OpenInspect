@@ -24,6 +24,20 @@ Status readImage(const std::string& utf8_path, Image* out) {
 #endif
 }
 
+Status writeImage(const std::string& utf8_path, const Image& image) {
+#if defined(OI_CLI_WITH_OPENCV)
+    if (image.empty()) {
+        return {StatusCode::kInvalidArgument, "cannot write empty image: " + utf8_path};
+    }
+    return writeImageFile(utf8_path, toMat(image));
+#else
+    (void)utf8_path;
+    (void)image;
+    return {StatusCode::kUnavailable,
+            "writing PNG images needs OpenCV; build with an -opencv or -camera preset"};
+#endif
+}
+
 bool isSupportedImageExtension(const std::string& ext) {
     std::string lower = ext;
     for (char& c : lower) {

@@ -8,7 +8,7 @@ add_library(oi_cli_bench_stats STATIC bench_stats.cpp)
 target_include_directories(oi_cli_bench_stats PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 target_link_libraries(oi_cli_bench_stats PUBLIC oi::core)
 
-add_executable(oi_cli main.cpp image_io.cpp bench.cpp)
+add_executable(oi_cli main.cpp image_io.cpp bench.cpp camera_cli.cpp)
 target_link_libraries(oi_cli PRIVATE oi_cli_netpbm oi_cli_bench_stats oi::core)
 if(WIN32)
   # 让命令行参数按 UTF-8 传进来（中文路径），见 oi_cli.manifest。
