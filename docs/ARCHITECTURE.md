@@ -8,7 +8,8 @@
 | `oi/context.h` | 一次检测内的共享键值表，键名 `<节点ID>.<端口名>` |
 | `oi/operator.h` | `IOperator`：`info()` 声明名称、版本、许可证、端口、参数；`setHost()` 拿到宿主的注册表；`init()` 加载；`run()` 执行 |
 | `oi/inference.h` | `IInferenceBackend`：推理后端插件（`infer.tensorrt`、`infer.openvino`、`infer.onnxruntime`）实现它，见下文“推理后端” |
-| `oi/registry.h` | 算子和推理后端的注册表；`add()`、`addBackend()` 时检查许可证 |
+| `oi/camera.h` | `ICameraDriver`、`ICamera`：相机驱动插件（`acquire.aravis` 等）实现它，枚举、打开相机，读写参数，取图，见下文“相机” |
+| `oi/registry.h` | 算子、推理后端和相机驱动的注册表；`add()`、`addBackend()`、`addCameraDriver()` 时检查许可证 |
 | `oi/flow.h` | 流程：从 JSON 加载算子图，校验后按拓扑序执行，记录每个节点的耗时 |
 | `oi/calibration.h` | 相机标定：读写标定文件，像素坐标和测量平面毫米坐标互相换算 |
 | `oi/model_meta.h` | 读取模型元数据 `model.json`（输入尺寸、预处理方式、类别名），见下文“模型元数据 model.json” |
@@ -22,8 +23,10 @@
 
 1. `PluginLoader::loadDirectory()` 扫描目录中名为 `oi_plugin_*` 的动态库。
 2. 调用 `oi_plugin_abi_version()`，与宿主的 `OI_PLUGIN_ABI_VERSION` 不一致就拒绝。
-3. 调用 `oi_register_plugin()`，插件在里面对每个算子调用 `Registry::add()`，推理后端插件调用 `Registry::addBackend()`。
-4. `Registry::add()`、`addBackend()` 读取 `info().license`，不允许闭源商用的许可证直接拒绝（`kPermissionDenied`）。
+3. 调用 `oi_register_plugin()`，插件在里面对每个算子调用 `Registry::add()`，推理后端插件调用 `Registry::addBackend()`，
+   相机驱动插件调用 `Registry::addCameraDriver()`。
+4. `Registry::add()`、`addBackend()`、`addCameraDriver()` 读取 `info().license`，不允许闭源商用的许可证直接拒绝
+   （`kPermissionDenied`）。
 
 插件必须用和宿主相同的编译器、相同版本的 OpenInspect 编译（接口是 C++ 类，不是纯 C ABI）。
 
@@ -329,6 +332,77 @@ rfdetr 的 COCO 预训练模型有 91 个槽位，槽位号就是 COCO 的类别
 - **框的坐标约定**：模型输出归一化的 `(cx, cy, w, h)` 先换算为原图像素坐标 `(x1, y1, x2, y2)` 并裁剪到 `[0, width] × [0, height]`（与 `rfdetr` 输出一致），再按 OpenInspect 左上角像素中心为原点的坐标系转为 `Region::Kind::kRect`：`cx = (x1 + x2) / 2 - 0.5`、`cy = (y1 + y2) / 2 - 0.5`、`width = x2 - x1`、`height = y2 - y1`。
 - **导出模型**：在开发机上安装 `python[detect]` 后，使用 `python3 -m oi_tools.export_rfdetr --variant <nano|small|medium|large> --out <输出目录>`（自训练检查点另传 `--checkpoint <路径> --license <SPDX>`）生成 `model.onnx` 和 `model.json`。
 - **权重许可证状态**：仅支持 Apache-2.0 许可的 `nano`、`small`、`medium`、`large` 四个尺寸（`atto`/`femto`/`pico`/`xlarge`/`2xlarge` 为 PML 付费许可，已排除）。官方预训练 COCO 权重在 `third_party/dependencies.json` 中状态为 `pending`（因论文含 Objects365 预训练），仅用于本地开发、测试与对比，不随产品发布，也不用于初始化随产品发布的模型。
+
+## 相机（oi/camera.h）
+
+取图在流程外面做：程序打开相机、取到一帧，放进流程的输入（例如 `input.image`），再运行流程。一台相机在整个运行期间
+只打开一次，触发模式下等待超时是正常情况，这些都不适合放进每次检测都执行一遍的算子里。
+
+- 相机驱动插件命名为 `acquire.<方式>`，例如 `acquire.aravis`（用 Aravis 直连 GigE Vision、USB3 Vision 相机），在
+  `oi_register_plugin()` 里调用 `Registry::addCameraDriver()`。注册时和算子一样检查许可证（LGPL 的 Aravis 只能动态链接，
+  允许注册），名字必须以 `acquire.` 开头，不能重名。`Registry::createCameraDriver()` 按名字创建驱动实例，驱动在本机
+  不可用（例如找不到运行库）时返回 `kUnavailable`。
+- 驱动的 `enumerate()` 列出相机，`open()` 按 `CameraDeviceInfo::id` 打开一台（GigE 相机也可以写 IP 地址，驱动支持时）。
+  `CameraOpenSpec::options` 放驱动专用的选项，键名写成 `<驱动短名>.<选项>`，规则和推理后端的 `ModelSpec::options` 相同。
+- 参数一律用 GenICam 标准特性名（SFNC）和字符串值读写，例如 `setFeature("ExposureTime", "5000")`、
+  `setFeature("TriggerMode", "On")`、`executeCommand("TriggerSoftware")`。相机没有这个特性返回 `kNotFound`，
+  值不对返回 `kInvalidArgument`，当前不可写（例如采集中改 `Width`）返回 `kFailedPrecondition`。
+- `start()` 之后反复调用 `grab(timeout_ms, &frame)`：
+  - 超时返回 `kDeadlineExceeded`。触发模式下没有触发信号时这是正常情况，接着再调用即可；
+  - 相机断开或者不再响应返回 `kUnavailable`，这时析构相机实例，重新 `open()`；
+  - 不完整的帧（丢包）驱动直接丢掉，调用方从 `Frame::frame_id` 不连续发现丢帧。
+- `Frame::image` 的 `camera_id` 是相机的 ID，标定文件里的 `camera_id` 要和它一致；`timestamp_ns` 是主机收到这一帧时
+  `std::chrono::steady_clock` 的读数（纳秒），用来统计从取图开始的节拍。`device_timestamp` 是相机自己的时钟（纳秒），
+  不同相机的时钟互不同步。
+- 驱动可以零拷贝地把内部缓冲区交给 `Frame::image`，在最后一个引用释放时收回，所以长时间拿着很多帧会让驱动没有空的
+  缓冲区而丢帧。缓冲区个数用 `CameraOpenSpec::buffer_count` 设置。交出的图在相机析构以后仍然有效。
+- 相机实例不是线程安全的，一台相机由一个线程使用。宿主不卸载插件，相机实例可以比驱动对象活得久。
+- 同一台相机同时只能打开一次，已经被本进程或别的程序打开时 `open()` 返回 `kUnavailable`。
+
+**多台相机**：软件不限数量。
+
+- 不同的相机实例可以在不同线程里同时使用，驱动负责保护它内部共享的状态。同一个驱动实例的 `enumerate()`、`open()`
+  不要从多个线程同时调用：启动时在一个线程里打开全部相机，再把每台相机交给自己的线程。
+- 各自独立的工位：每台相机一个线程，取图后运行这个线程自己的流程实例（算子不是线程安全的，见上文）。
+- 同一个工件的几个视角：用硬件触发同时触发几台相机，一个线程从每台相机各取一帧，按触发顺序配对（各相机的
+  `frame_id` 分别连续），放进同一个流程的几个图像输入（例如 `input.top`、`input.side`）。
+- 实际能接几台由硬件决定：网络带宽（一个千兆网口约 110 MB/s，一台 500 万像素黑白相机 20 帧/秒就要 100 MB/s，
+  所以一台相机一个网口，并开巨型帧）、收包占用的 CPU、推理的吞吐（深度学习模型共用 GPU 或 CPU）、内存（每台相机
+  `buffer_count` 乘以单帧大小）。
+
+像素格式统一换成下面几种 `oi::Image`，算子不用关心相机的原始格式：
+
+| 相机的 `PixelFormat` | `oi::Image` |
+|---|---|
+| `Mono8` | U8 单通道 |
+| `Mono10`、`Mono12`、`Mono14`、`Mono16`（包括打包格式，例如 `Mono12p`） | U16 单通道，数值左移到 16 位的高位（`Mono12` 的 4095 变成 65520） |
+| `BayerRG8`、`BayerGR8`、`BayerGB8`、`BayerBG8` | U8 三通道 B、G、R，由驱动做去马赛克 |
+| `RGB8`、`BGR8` | U8 三通道 B、G、R |
+| 其它 | `start()` 返回 `kInvalidArgument`，错误信息写明格式名 |
+
+16 位数据左移到高位，是为了让 U16 的满量程总是 65535：阈值和深度学习的预处理（U16 先整除 257）不用随相机的位深变。
+
+典型用法：
+
+```cpp
+std::unique_ptr<oi::ICameraDriver> driver;
+oi::Status st = registry.createCameraDriver("acquire.aravis", &driver);
+oi::CameraOpenSpec spec;
+spec.id = "192.168.1.20";  // 或者 enumerate() 给的 id
+std::unique_ptr<oi::ICamera> camera;
+st = driver->open(spec, &camera);
+st = camera->setFeature("TriggerMode", "On");
+st = camera->setFeature("TriggerSource", "Line0");
+st = camera->start();
+oi::Frame frame;
+while (running) {
+    st = camera->grab(1000, &frame);
+    if (st.code() == oi::StatusCode::kDeadlineExceeded) continue;  // 还没有触发信号
+    if (!st.ok()) break;                                           // 相机断开等，重新打开
+    ctx.set("input.image", frame.image);
+    st = flow.run(ctx);
+}
+```
 
 ## 命令行工具 oi_cli
 

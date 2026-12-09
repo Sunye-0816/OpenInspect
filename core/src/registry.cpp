@@ -16,6 +16,8 @@ namespace {
 constexpr char kBackendPrefix[] = "infer.";
 constexpr std::size_t kBackendPrefixLen = sizeof(kBackendPrefix) - 1;
 constexpr char kAutoBackend[] = "auto";
+constexpr char kCameraDriverPrefix[] = "acquire.";
+constexpr std::size_t kCameraDriverPrefixLen = sizeof(kCameraDriverPrefix) - 1;
 
 }  // namespace
 
@@ -146,6 +148,74 @@ std::vector<BackendInfo> Registry::listBackends() const {
     std::vector<BackendInfo> out;
     out.reserve(backends_.size());
     for (const BackendEntry* entry : backendsByPriority()) out.push_back(entry->info);
+    return out;
+}
+
+Status Registry::addCameraDriver(CameraDriverFactory factory) {
+    if (factory == nullptr) return {StatusCode::kInvalidArgument, "null camera driver factory"};
+    CameraDriverInfo info;
+    try {
+        auto probe = factory();
+        if (!probe) return {StatusCode::kInvalidArgument, "camera driver factory returned null"};
+        info = probe->info();
+    } catch (const std::exception& e) {
+        return {StatusCode::kInternal, std::string("camera driver factory threw: ") + e.what()};
+    } catch (...) {
+        return {StatusCode::kInternal, "camera driver factory threw an unknown exception"};
+    }
+
+    if (info.name.size() <= kCameraDriverPrefixLen ||
+        info.name.rfind(kCameraDriverPrefix, 0) != 0) {
+        return {StatusCode::kInvalidArgument,
+                "camera driver name '" + info.name + "' must start with \"acquire.\""};
+    }
+    if (evaluateLicense(info.license) == LicenseDecision::kDenied) {
+        return {StatusCode::kPermissionDenied,
+                "camera driver '" + info.name + "' declares license '" + info.license +
+                    "', which does not allow closed-source commercial use"};
+    }
+    if (camera_drivers_.count(info.name)) {
+        return {StatusCode::kAlreadyExists, "camera driver '" + info.name + "' already registered"};
+    }
+    std::string key = info.name;
+    camera_drivers_.emplace(std::move(key), CameraDriverEntry{std::move(info), factory});
+    return Status::Ok();
+}
+
+Status Registry::createCameraDriver(const std::string& name,
+                                    std::unique_ptr<ICameraDriver>* out) const {
+    if (out == nullptr) {
+        return {StatusCode::kInvalidArgument, "null output for createCameraDriver"};
+    }
+    out->reset();
+    auto it = camera_drivers_.find(name);
+    if (it == camera_drivers_.end()) {
+        return {StatusCode::kNotFound, "unknown camera driver '" + name + "'"};
+    }
+    try {
+        std::unique_ptr<ICameraDriver> driver = it->second.factory();
+        if (!driver) {
+            return {StatusCode::kInternal,
+                    "camera driver factory for '" + name + "' returned null"};
+        }
+        if (!driver->available()) {
+            return {StatusCode::kUnavailable,
+                    "camera driver '" + name + "' is not available on this machine"};
+        }
+        *out = std::move(driver);
+        return Status::Ok();
+    } catch (const std::exception& e) {
+        return {StatusCode::kInternal,
+                "camera driver '" + name + "' threw: " + std::string(e.what())};
+    } catch (...) {
+        return {StatusCode::kInternal, "camera driver '" + name + "' threw an unknown exception"};
+    }
+}
+
+std::vector<CameraDriverInfo> Registry::listCameraDrivers() const {
+    std::vector<CameraDriverInfo> out;
+    out.reserve(camera_drivers_.size());
+    for (const auto& kv : camera_drivers_) out.push_back(kv.second.info);
     return out;
 }
 

@@ -17,6 +17,7 @@ enum class StatusCode {
     kPermissionDenied,  // 例如插件的许可证不被允许
     kUnavailable,       // 例如运行时缺少 GPU 或推理后端
     kInternal,
+    kDeadlineExceeded,  // 超时，例如在 timeout_ms 内没等到相机的帧
 };
 
 class Status {

@@ -7,12 +7,13 @@
 #include <string>
 #include <vector>
 
+#include "oi/camera.h"
 #include "oi/inference.h"
 #include "oi/operator.h"
 
 namespace oi {
 
-// 保存本进程已知的全部算子类型和推理后端。插件在入口函数里向它注册。
+// 保存本进程已知的全部算子类型、推理后端和相机驱动。插件在入口函数里向它注册。
 class Registry {
 public:
     // ---- 算子 ----
@@ -36,6 +37,18 @@ public:
     // 已注册的后端，顺序与 "auto" 的尝试顺序相同。
     std::vector<BackendInfo> listBackends() const;
 
+    // ---- 相机驱动 ----
+
+    // 拒绝重名的驱动、名字不以 "acquire." 开头的驱动，以及许可证不符合许可证策略的驱动。
+    Status addCameraDriver(CameraDriverFactory factory);
+
+    // 按名字创建一个驱动实例。没有这个名字返回 kNotFound；驱动在本机不可用（available() 为 false）
+    // 返回 kUnavailable。
+    Status createCameraDriver(const std::string& name, std::unique_ptr<ICameraDriver>* out) const;
+
+    // 已注册的驱动，按名字排序。
+    std::vector<CameraDriverInfo> listCameraDrivers() const;
+
 private:
     struct Entry {
         OperatorInfo info;
@@ -45,8 +58,13 @@ private:
         BackendInfo info;
         BackendFactory factory;
     };
+    struct CameraDriverEntry {
+        CameraDriverInfo info;
+        CameraDriverFactory factory;
+    };
     std::map<std::string, Entry> entries_;
     std::map<std::string, BackendEntry> backends_;
+    std::map<std::string, CameraDriverEntry> camera_drivers_;
 
     std::vector<const BackendEntry*> backendsByPriority() const;
 };

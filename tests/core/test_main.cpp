@@ -2,6 +2,8 @@
 // SPDX-License-Identifier: Apache-2.0
 //
 // 零依赖的测试程序。退出码 = 失败的检查数。
+#include <chrono>
+#include <cstdint>
 #include <cstring>
 #include <iostream>
 #include <memory>
@@ -74,7 +76,7 @@ void testContext() {
     CHECK(ctx.find("missing") == nullptr);
 
     // 覆盖 Line2D 与 Circle2D 集合在 Context 中的存取及 ABI 版本号递增。
-    CHECK(OI_PLUGIN_ABI_VERSION == 3);
+    CHECK(OI_PLUGIN_ABI_VERSION == 4);
     oi::Line2D line;
     line.p1_px = {10.5, 20.25};
     line.p2_px = {110.5, 20.25};
@@ -244,6 +246,238 @@ void testBackendRegistry() {
     CHECK(reg.list().empty());
 }
 
+// ---------- 相机驱动 ----------
+
+// 假的相机：一种参数 TriggerMode（"On"/"Off"），一种命令 TriggerSoftware，每帧是 4×2 的 U8 图。
+class FakeCamera : public oi::ICamera {
+public:
+    explicit FakeCamera(oi::CameraDeviceInfo device) : device_(std::move(device)) {}
+    oi::CameraDeviceInfo device() const override { return device_; }
+    oi::Status setFeature(const std::string& name, const std::string& value) override {
+        if (name != "TriggerMode") return {oi::StatusCode::kNotFound, "no feature " + name};
+        if (value != "On" && value != "Off") {
+            return {oi::StatusCode::kInvalidArgument, "bad TriggerMode " + value};
+        }
+        trigger_mode_ = value;
+        return oi::Status::Ok();
+    }
+    oi::Status getFeature(const std::string& name, std::string* value) override {
+        if (name != "TriggerMode") return {oi::StatusCode::kNotFound, "no feature " + name};
+        *value = trigger_mode_;
+        return oi::Status::Ok();
+    }
+    oi::Status executeCommand(const std::string& name) override {
+        if (name != "TriggerSoftware") return {oi::StatusCode::kNotFound, "no command " + name};
+        ++pending_triggers_;
+        return oi::Status::Ok();
+    }
+    oi::Status start() override {
+        if (started_) return {oi::StatusCode::kFailedPrecondition, "already started"};
+        started_ = true;
+        return oi::Status::Ok();
+    }
+    oi::Status stop() override {
+        started_ = false;
+        return oi::Status::Ok();
+    }
+    oi::Status grab(int /*timeout_ms*/, oi::Frame* out) override {
+        if (!started_) return {oi::StatusCode::kFailedPrecondition, "acquisition not started"};
+        if (trigger_mode_ == "On") {
+            if (pending_triggers_ == 0) {
+                return {oi::StatusCode::kDeadlineExceeded, "no frame within timeout"};
+            }
+            --pending_triggers_;
+        }
+        out->image = oi::Image::allocate(4, 2, 1, oi::PixelDepth::kU8);
+        out->image.camera_id = device_.id;
+        out->image.timestamp_ns = std::chrono::duration_cast<std::chrono::nanoseconds>(
+                                      std::chrono::steady_clock::now().time_since_epoch())
+                                      .count();
+        out->frame_id = ++frame_count_;
+        out->device_timestamp = frame_count_ * 1000;
+        return oi::Status::Ok();
+    }
+
+private:
+    oi::CameraDeviceInfo device_;
+    std::string trigger_mode_ = "Off";
+    int pending_triggers_ = 0;
+    bool started_ = false;
+    std::uint64_t frame_count_ = 0;
+};
+
+// 假的相机驱动。模板参数选 kFakeCameraDrivers 里的一组元数据。
+struct FakeCameraDriverSpec {
+    const char* name;
+    bool available;
+    const char* license;
+};
+constexpr FakeCameraDriverSpec kFakeCameraDrivers[] = {
+    {"acquire.sim", true, "Apache-2.0"},                         // 0
+    {"acquire.gige", true, "Apache-2.0 AND LGPL-2.1-or-later"},  // 1：LGPL 只能动态链接，可以注册
+    {"acquire.offline", false, "MIT"},                           // 2：本机不可用
+    {"acquire.gpl", true, "GPL-3.0-only"},                       // 3：许可证不允许
+    {"camera.bad_name", true, "MIT"},  // 4：名字不以 "acquire." 开头
+    {"acquire.", true, "MIT"},         // 5：只有前缀
+};
+
+class FakeCameraDriver : public oi::ICameraDriver {
+public:
+    explicit FakeCameraDriver(const FakeCameraDriverSpec& spec) : spec_(spec) {}
+    oi::CameraDriverInfo info() const override {
+        oi::CameraDriverInfo i;
+        i.name = spec_.name;
+        i.version = "0.0.1";
+        i.license = spec_.license;
+        i.summary = "fake camera driver for tests";
+        return i;
+    }
+    bool available() const override { return spec_.available; }
+    oi::Status enumerate(std::vector<oi::CameraDeviceInfo>* out) override {
+        out->clear();
+        out->push_back(simDevice());
+        return oi::Status::Ok();
+    }
+    oi::Status open(const oi::CameraOpenSpec& spec, std::unique_ptr<oi::ICamera>* out) override {
+        out->reset();
+        if (spec.buffer_count < 0) {
+            return {oi::StatusCode::kInvalidArgument, "buffer_count must not be negative"};
+        }
+        for (const auto& kv : spec.options) {
+            if (kv.first.rfind("sim.", 0) == 0 && kv.first != "sim.pattern") {
+                return {oi::StatusCode::kInvalidArgument, "unknown option " + kv.first};
+            }
+        }
+        if (spec.id != simDevice().id) {
+            return {oi::StatusCode::kNotFound, "no camera '" + spec.id + "'"};
+        }
+        *out = std::make_unique<FakeCamera>(simDevice());
+        return oi::Status::Ok();
+    }
+
+private:
+    static oi::CameraDeviceInfo simDevice() {
+        oi::CameraDeviceInfo d;
+        d.id = "Sim-Cam-0001";
+        d.vendor = "Sim";
+        d.model = "Cam";
+        d.serial = "0001";
+        d.transport = "sim";
+        return d;
+    }
+    FakeCameraDriverSpec spec_;
+};
+
+template <int I>
+std::unique_ptr<oi::ICameraDriver> makeFakeCameraDriver() {
+    return std::make_unique<FakeCameraDriver>(kFakeCameraDrivers[I]);
+}
+std::unique_ptr<oi::ICameraDriver> makeNullCameraDriver() { return nullptr; }
+std::unique_ptr<oi::ICameraDriver> makeThrowingCameraDriver() {
+    throw std::runtime_error("sdk crashed");
+}
+
+void testCameraDriverRegistry() {
+    using oi::StatusCode;
+    oi::Registry reg;
+    std::unique_ptr<oi::ICameraDriver> driver;
+
+    CHECK(reg.listCameraDrivers().empty());
+    oi::Status st = reg.createCameraDriver("acquire.sim", &driver);
+    CHECK(st.code() == StatusCode::kNotFound && contains(st.message(), "acquire.sim"));
+    CHECK(reg.createCameraDriver("acquire.sim", nullptr).code() == StatusCode::kInvalidArgument);
+
+    // 工厂有问题的驱动注册不上。
+    CHECK(reg.addCameraDriver(nullptr).code() == StatusCode::kInvalidArgument);
+    CHECK(reg.addCameraDriver(&makeNullCameraDriver).code() == StatusCode::kInvalidArgument);
+    st = reg.addCameraDriver(&makeThrowingCameraDriver);
+    CHECK(st.code() == StatusCode::kInternal && contains(st.message(), "sdk crashed"));
+
+    CHECK(reg.addCameraDriver(&makeFakeCameraDriver<0>).ok());
+    CHECK(reg.addCameraDriver(&makeFakeCameraDriver<1>).ok());
+    CHECK(reg.addCameraDriver(&makeFakeCameraDriver<2>).ok());
+    CHECK(reg.addCameraDriver(&makeFakeCameraDriver<0>).code() == StatusCode::kAlreadyExists);
+    st = reg.addCameraDriver(&makeFakeCameraDriver<3>);
+    CHECK(st.code() == StatusCode::kPermissionDenied && contains(st.message(), "acquire.gpl"));
+    CHECK(reg.addCameraDriver(&makeFakeCameraDriver<4>).code() == StatusCode::kInvalidArgument);
+    CHECK(reg.addCameraDriver(&makeFakeCameraDriver<5>).code() == StatusCode::kInvalidArgument);
+
+    // 按名字排序。
+    const auto infos = reg.listCameraDrivers();
+    CHECK(infos.size() == 3);
+    if (infos.size() == 3) {
+        CHECK(infos[0].name == "acquire.gige" && infos[1].name == "acquire.offline" &&
+              infos[2].name == "acquire.sim");
+        CHECK(infos[2].version == "0.0.1" && infos[2].license == "Apache-2.0" &&
+              !infos[2].summary.empty());
+    }
+
+    // 不可用的驱动返回 kUnavailable，*out 被清空；被拒绝注册的驱动找不到。
+    CHECK(reg.createCameraDriver("acquire.sim", &driver).ok() && driver != nullptr);
+    st = reg.createCameraDriver("acquire.offline", &driver);
+    CHECK(st.code() == StatusCode::kUnavailable && contains(st.message(), "acquire.offline"));
+    CHECK(driver == nullptr);
+    CHECK(reg.createCameraDriver("acquire.gpl", &driver).code() == StatusCode::kNotFound);
+    CHECK(reg.createCameraDriver("", &driver).code() == StatusCode::kNotFound);
+
+    // 注册相机驱动不影响算子和推理后端。
+    CHECK(reg.list().empty() && reg.listBackends().empty());
+}
+
+// 按 camera.h 写的典型用法走一遍：枚举、打开、配置、软件触发、取图。
+void testCameraUsage() {
+    using oi::StatusCode;
+    oi::Registry reg;
+    CHECK(reg.addCameraDriver(&makeFakeCameraDriver<0>).ok());
+    std::unique_ptr<oi::ICameraDriver> driver;
+    CHECK(reg.createCameraDriver("acquire.sim", &driver).ok());
+    if (!driver) return;
+
+    std::vector<oi::CameraDeviceInfo> devices(3);
+    CHECK(driver->enumerate(&devices).ok());
+    CHECK(devices.size() == 1 && devices[0].transport == "sim");
+    if (devices.empty()) return;
+
+    oi::CameraOpenSpec spec;
+    spec.id = "Sim-Cam-9999";
+    std::unique_ptr<oi::ICamera> camera;
+    CHECK(driver->open(spec, &camera).code() == StatusCode::kNotFound && camera == nullptr);
+    spec.id = devices[0].id;
+    spec.buffer_count = -1;
+    CHECK(driver->open(spec, &camera).code() == StatusCode::kInvalidArgument);
+    spec.buffer_count = 4;
+    spec.options["sim.nope"] = "1";
+    CHECK(driver->open(spec, &camera).code() == StatusCode::kInvalidArgument);
+    spec.options.clear();
+    spec.options["sim.pattern"] = "ramp";
+    spec.options["aravis.packet_resend"] = "false";  // 别的驱动的选项忽略
+    CHECK(driver->open(spec, &camera).ok() && camera != nullptr);
+    if (!camera) return;
+    driver.reset();  // 相机可以比驱动对象活得久
+
+    CHECK(camera->device().id == "Sim-Cam-0001");
+    CHECK(camera->setFeature("Gain", "2").code() == StatusCode::kNotFound);
+    CHECK(camera->setFeature("TriggerMode", "Maybe").code() == StatusCode::kInvalidArgument);
+    CHECK(camera->setFeature("TriggerMode", "On").ok());
+    std::string value;
+    CHECK(camera->getFeature("TriggerMode", &value).ok() && value == "On");
+
+    oi::Frame frame;
+    CHECK(camera->grab(10, &frame).code() == StatusCode::kFailedPrecondition);
+    CHECK(camera->start().ok());
+    CHECK(camera->start().code() == StatusCode::kFailedPrecondition);
+    // 触发模式下没有触发：超时是正常情况。
+    CHECK(camera->grab(0, &frame).code() == StatusCode::kDeadlineExceeded);
+    CHECK(camera->executeCommand("TriggerSoftware").ok());
+    CHECK(camera->grab(1000, &frame).ok());
+    CHECK(frame.frame_id == 1 && frame.image.width == 4 && frame.image.height == 2);
+    CHECK(frame.image.camera_id == "Sim-Cam-0001" && frame.image.timestamp_ns > 0);
+    const oi::Image kept = frame.image;
+    CHECK(camera->stop().ok() && camera->stop().ok());
+    camera.reset();
+    CHECK(!kept.empty());  // 相机析构以后，交出的图仍然有效
+}
+
 void testPluginDirectoryScan() {
 #ifdef OI_TEST_PLUGIN_DIR
     // 用来发现构建（oi_add_plugin）和加载器之间的文件名不一致。
@@ -288,6 +522,8 @@ int main() {
     testContext();
     testRegistryLicenseGate();
     testBackendRegistry();
+    testCameraDriverRegistry();
+    testCameraUsage();
     testPluginLoad();
     testPluginDirectoryScan();
     std::cout << (g_failures == 0 ? "all tests passed" : "FAILED") << " (" << g_failures
