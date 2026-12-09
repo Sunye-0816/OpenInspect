@@ -5,9 +5,11 @@
   `agy/017-oi-cli-camera`（第 5 部分：`oi_cli` 的 `cameras`、`grab`）。同一时间只开一个 PR。
 - 依赖（**都合并之后**再开始，排在任务 016 之后）：
   - 契约 PR #52：相机接口 `oi/camera.h`，ABI 4；
-  - Aravis 编译集成的契约 PR（Claude 随后开）：vcpkg 的 `camera` 特性（Aravis 0.8.36，只开 GigE Vision），
+  - 契约 PR #55：Aravis 编译集成，vcpkg 的 `camera` 特性（Aravis 0.8.36，只开 GigE Vision），
     CMake 选项 `OI_WITH_ARAVIS` 和目标 `oi::aravis`，预设 `dev-camera`、`windows-msvc-camera`，CI 的相机作业，
-    以及 `dependencies.json` 里 Aravis、GLib 等的登记和插件要声明的许可证表达式。
+    以及 `dependencies.json` 里 Aravis、GLib 等的登记和插件要声明的许可证表达式；
+  - Claude 另开的小 PR：Windows 上 `PluginLoader` 在插件自己的目录里找它依赖的 DLL（Aravis、GLib 的 DLL
+    和插件放在一起）。
 
 ## 目标
 
@@ -22,7 +24,8 @@ Max 可以在工控机上用真相机验证。
 - 目录 `plugins/acquire_aravis/`，在 `plugins/CMakeLists.txt` 里放进 `if(OI_WITH_ARAVIS AND OI_WITH_OPENCV)`；
   `oi_add_plugin(acquire_aravis SOURCES ... LIBS oi::aravis oi::cv_bridge opencv_imgproc)`。OpenCV 只用来做 Bayer 去马赛克。
 - `oi_register_plugin` 里只调用 `r->addCameraDriver(&createDriver)`。
-- `CameraDriverInfo`：`name` 为 `acquire.aravis`，`version` 为 `0.1.0`，`license` 用编译集成 PR 给的表达式，
+- `CameraDriverInfo`：`name` 为 `acquire.aravis`，`version` 为 `0.1.0`，`license` 用 #55 在 AGENTS.md 第 8 节给的表达式
+  `Apache-2.0 AND LGPL-2.0-or-later AND LGPL-2.1-or-later AND LGPL-2.1-only AND MIT AND BSD-3-Clause AND Zlib`（OpenCV 是 Apache-2.0，已经包含在内），
   `summary` 写明这一版只支持 GigE Vision、`device_timestamp` 是纳秒。
 - 工厂只构造对象。`available()` 返回 true（插件能加载，说明 Aravis 的动态库找到了）。
 - 像素格式转换写成不依赖 Aravis 的纯函数，放在单独的文件里，方便测试。
