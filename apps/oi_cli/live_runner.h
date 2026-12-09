@@ -135,8 +135,8 @@ public:
     // 取出并清零各工位“上次取到现在”的区间统计（线程安全，按工位顺序返回）。
     std::vector<StationStatsSnapshot> takeIntervalStats();
 
-    // 读取各工位从 start()
-    // 至今（已结束的工位至各自退出时刻）的全程统计（线程安全，按工位顺序返回）。
+    // 读取各工位从 start() 至今的全程统计（线程安全，按工位顺序返回）。
+    // 已经结束的工位只算到它自己退出的时刻。
     std::vector<StationStatsSnapshot> totalStats() const;
 
     std::size_t stationCount() const noexcept;
