@@ -16,6 +16,7 @@ namespace oi {
 enum class PixelDepth : std::uint8_t { kU8, kU16, kF32 };
 
 // 图像缓冲区。核心不依赖 OpenCV，插件内部用零拷贝的 cv::Mat 视图转换。
+// 通道顺序与 OpenCV 相同：1 通道是灰度，3 通道按 B、G、R，4 通道按 B、G、R、A。
 struct Image {
     std::shared_ptr<std::uint8_t[]> data;
     int width = 0;

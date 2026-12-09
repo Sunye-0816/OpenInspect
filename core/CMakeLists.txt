@@ -5,6 +5,7 @@ add_library(oi_core SHARED
   src/image.cpp
   src/json.cpp
   src/license_policy.cpp
+  src/model_meta.cpp
   src/net.cpp
   src/platform.cpp
   src/registry.cpp
