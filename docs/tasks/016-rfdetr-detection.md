@@ -18,7 +18,7 @@
 - 来源：rfdetr 1.13 从 `https://repo.roboflow.com/rfdetr/` 下载，例如 Medium 是
   `medium_coco/checkpoint_best_regular.pth`，Large 是 `rf-detr-large-2026.pth`；声明的许可证是 Apache-2.0。
 - `dependencies.json` 里这些权重是 **pending**：RF-DETR 论文用 Objects365 预训练，和已排除的 D-FINE O365 权重是同一个
-  问题，等 Max 决定。在那之前只用于开发和测试，不随产品发布，也不用来初始化要发布的模型。
+  问题。Max 2026-12-09 决定：只用于开发、测试和对比，不随产品发布，也不用来初始化要发布的模型。
 - 权重、导出的模型、测试照片都放在仓库外（例如 `~/oi-models/`），不提交。
 - 只支持 Apache-2.0 的 nano、small、medium、large。atto、femto、pico、xlarge、2xlarge 是 PML 付费许可，不能用。
 
@@ -165,4 +165,4 @@ python3 -m oi_tools.export_rfdetr --variant small --checkpoint best.pth --licens
 
 ## 待确认
 
-- RF-DETR 官方权重能不能随产品发布（`dependencies.json` 里是 pending），由 Max 决定，不影响这个任务的开发和测试。
+- 无。RF-DETR 官方权重的用法 Max 2026-12-09 已定（见“权重”一节）。
