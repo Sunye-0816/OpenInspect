@@ -1,8 +1,8 @@
 # 018 连续运行 oi_cli live
 
-- 负责人：（由 Max 指定）
-- 分支：先 `<作者>/018-live-runner`（第 1~3、6 部分：运行逻辑和单元测试），合并后再从最新的 `main` 拉
-  `<作者>/018-oi-cli-live`（第 4、5、7 部分：命令、存图、CTest 和文档）。同一时间只开一个 PR。
+- 负责人：antigravity（Max 2026-12-10 在卡片上选“批准，交给 Antigravity”），Claude 审查
+- 分支：先 `agy/018-live-runner`（第 1~3、6 部分：运行逻辑和单元测试），合并后再从最新的 `main` 拉
+  `agy/018-oi-cli-live`（第 4、5、7 部分：命令、存图、CTest 和文档）。同一时间只开一个 PR。
 - 依赖：契约 PR #61（工位文件 `oi/station.h`，格式和运行时约定见 `docs/ARCHITECTURE.md`“工位文件”一节）合并之后再开始。
 
 ## 目标
@@ -112,4 +112,4 @@ oi_cli live <工位文件> [--plugins <目录>] [--cycles <N>] [--duration <秒>
 
 ## 待确认
 
-- 负责人。
+- 无
