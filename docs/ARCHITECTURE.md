@@ -11,6 +11,7 @@
 | `oi/camera.h` | `ICameraDriver`、`ICamera`：相机驱动插件（`acquire.aravis` 等）实现它，枚举、打开相机，读写参数，取图，见下文“相机” |
 | `oi/registry.h` | 算子、推理后端和相机驱动的注册表；`add()`、`addBackend()`、`addCameraDriver()` 时检查许可证 |
 | `oi/flow.h` | 流程：从 JSON 加载算子图，校验后按拓扑序执行，记录每个节点的耗时 |
+| `oi/station.h` | 工位文件：每个工位用哪台相机、跑哪条流程、怎么存图，供连续运行读取，见下文“工位文件” |
 | `oi/calibration.h` | 相机标定：读写标定文件，像素坐标和测量平面毫米坐标互相换算 |
 | `oi/model_meta.h` | 读取模型元数据 `model.json`（输入尺寸、预处理方式、类别名），见下文“模型元数据 model.json” |
 | `oi/net.h` | 最小的阻塞式 TCP 封装（连接、监听，收发都带超时），给需要联网的插件用 |
@@ -413,6 +414,106 @@ while (running) {
   - 一台相机接一个网口，并在网卡上开启巨型帧（Jumbo Frames）；
   - Windows 防火墙可能挡住相机发来的 UDP 图像包（GVSP），需要给程序放行；
   - 相机和对应网卡的 IP 要在同一网段。
+
+## 工位文件（格式版本 1）
+
+连续运行时，一台检测机上有几个工位、每个工位用哪台相机、跑哪条流程、存不存图，写在工位文件里（UTF-8 编码的 JSON），
+由 `oi::loadStationFile()`（`oi/station.h`）读取。流程文件只管“怎么检测”，工位文件把流程和相机绑在一起，
+同一个流程文件可以给几个工位用。
+
+```json
+{
+  "format": "openinspect.station",
+  "version": 1,
+  "name": "一号线",
+  "stations": [
+    {
+      "id": "top",
+      "flow": "flows/top.json",
+      "cameras": [
+        {
+          "input": "image",
+          "driver": "acquire.aravis",
+          "id": "192.168.1.20",
+          "features": [
+            {"name": "ExposureTime", "value": "5000"},
+            {"name": "TriggerSelector", "value": "FrameStart"},
+            {"name": "TriggerMode", "value": "On"},
+            {"name": "TriggerSource", "value": "Line0"}
+          ]
+        }
+      ],
+      "save_images": {"when": "ng", "dir": "images/top", "max_files": 2000}
+    }
+  ]
+}
+```
+
+顶层的键：
+
+| 键 | 必填 | 说明 |
+|---|---|---|
+| `format` | 是 | 固定为 `"openinspect.station"` |
+| `version` | 是 | 格式版本，目前只有 `1` |
+| `name` | 否 | 名称，例如产线名 |
+| `stations` | 是 | 工位数组，至少一个 |
+| `description`、`ui` | 否 | 同流程 JSON，程序不读 |
+
+工位的键：
+
+| 键 | 必填 | 默认值 | 说明 |
+|---|---|---|---|
+| `id` | 是 | | 工位 ID：字母、数字、下划线，不以数字开头，文件内唯一 |
+| `flow` | 是 | | 流程文件路径，相对路径按工位文件所在的目录解析 |
+| `cameras` | 是 | | 相机数组。版本 1 每个工位正好一台；几台相机拍同一个工件、配对后一起检测以后再加 |
+| `grab_timeout_ms` | 否 | 1000 | 每次 `grab()` 最多等多少毫秒（10~60000）。等不到帧不算出错，这个值只决定停止运行时多快退出 |
+| `reconnect_interval_ms` | 否 | 2000 | 相机打不开（启动时还没上电，或者运行中断开）时，每隔多少毫秒再试一次（100~600000） |
+| `save_images` | 否 | 不存 | 存图，见下表 |
+| `description`、`ui` | 否 | | 程序不读 |
+
+相机的键：
+
+| 键 | 必填 | 默认值 | 说明 |
+|---|---|---|---|
+| `input` | 否 | `"image"` | 取到的图放进流程的哪个输入（`input.<名称>`），流程里这个输入的类型必须是 `Image` |
+| `driver` | 是 | | 相机驱动名，例如 `"acquire.aravis"` |
+| `id` | 是 | | 相机 ID 或 IP，原样交给驱动的 `open()` |
+| `buffer_count` | 否 | 0 | 驱动的帧缓冲区个数（0~1024），0 表示用驱动的默认值 |
+| `options` | 否 | | 驱动专用的选项，值都是字符串，规则同 `CameraOpenSpec::options` |
+| `features` | 否 | | 打开相机后、开始采集前按顺序设置的参数，每项 `{"name": 特性名, "value": 字符串}` |
+| `software_trigger_interval_ms` | 否 | 0 | 大于 0 时，每隔这么多毫秒对相机执行一次 `TriggerSoftware`（0~3600000），用于测试和演示，相机要先在 `features` 里设成软件触发；0 表示不发 |
+| `description` | 否 | | 程序不读 |
+
+`save_images` 的键：
+
+| 键 | 必填 | 默认值 | 说明 |
+|---|---|---|---|
+| `when` | 是 | | `"never"` 不存；`"ng"` 总判定为 FAIL 或者流程出错时存；`"all"` 每张都存 |
+| `dir` | `when` 不是 `"never"` 时必填 | | 存图目录，相对路径按工位文件所在的目录解析 |
+| `max_files` | 否 | 1000 | 目录里最多保留多少张（0~100000000），超出时删掉最旧的；0 表示不限 |
+
+规则：
+
+- 参数值一律写成字符串（GenICam 的值都按字符串读写），例如 `"5000"`、`"On"`。有先后依赖的参数要按顺序写，
+  例如先 `TriggerSelector` 再 `TriggerMode`，先 `PixelFormat` 再 `Width`。
+- 同一台相机（驱动名和 `id` 都相同）不能写在两个工位里。同一台相机一个写 IP、一个写 ID 时读文件发现不了，
+  运行开始时第二次打开会失败。
+- 读文件时检查：JSON 语法（报行号和列号）、未知的键、缺少的键、类型和取值范围、重复的工位 ID、重复的相机。
+  相机在不在、流程文件能不能加载、流程的输入和相机对不对得上，在运行开始时检查。
+- 以后加功能（几台相机配对等）时提高 `version`，读文件时拒绝不认识的版本。
+
+运行时的约定（连续运行的程序都照这个做，第一个是 `oi_cli live`，见任务单 018）：
+
+- 启动时在一个线程里为每个工位加载一份流程、创建相机驱动、打开相机并按顺序设置参数。流程的每个输入都要接
+  一台相机，类型都要是 `Image`。加载流程、创建驱动、设置参数失败是配置写错了，报错退出，错误信息带工位 ID；
+  打开相机失败（相机还没上电、网线没插）不退出，由工位线程每隔 `reconnect_interval_ms` 再试。
+- 然后每个工位一个线程：反复 `grab()`，等不到帧就接着等；取到一帧就用新的（或清空的）`Context`，把图放进
+  `input.<名称>`，运行流程。结果由流程里的输出节点（例如 `io.modbus_tcp`）写给 PLC，工位本身不写。
+- `grab()` 返回 `kUnavailable` 或其它错误时，关掉相机，每隔 `reconnect_interval_ms` 重新打开、重新设置参数、
+  开始采集，直到成功或者停止运行。重连时设置参数失败只记一次错误，关掉相机等下一次。
+- 流程出错只记一次错误，工位接着运行。这一件的结果写不进 PLC，PLC 按看门狗超时处理（见 [io-modbus-tcp.md](io-modbus-tcp.md)）。
+- 总判定和 `oi_cli run` 相同：流程输出的测量里有一项 FAIL 就是 FAIL，否则有 PASS 就是 PASS，都没有时为无判定。
+- 存图放在单独的线程里，不拖慢检测；来不及存时丢掉这一张并计数。
 
 ## 命令行工具 oi_cli
 

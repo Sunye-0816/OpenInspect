@@ -9,6 +9,7 @@ add_library(oi_core SHARED
   src/net.cpp
   src/platform.cpp
   src/registry.cpp
+  src/station.cpp
   src/plugin_loader.cpp)
 add_library(oi::core ALIAS oi_core)
 target_include_directories(oi_core PUBLIC
