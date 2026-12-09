@@ -14,6 +14,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
+#include <exception>
 #include <memory>
 #include <mutex>
 #include <string>
@@ -52,8 +53,11 @@ std::string safeStr(const char* s) { return s != nullptr ? std::string(s) : std:
 
 std::string takeGErrorMessage(GError** error, const std::string& fallback) {
     if (error == nullptr || *error == nullptr) return fallback;
+    struct GErrorGuard {
+        GError** err;
+        ~GErrorGuard() { g_clear_error(err); }
+    } guard{error};
     std::string msg = safeStr((*error)->message);
-    g_clear_error(error);
     return msg.empty() ? fallback : msg;
 }
 
@@ -192,6 +196,20 @@ void destroyControlLostData(gpointer user_data, GClosure* /*closure*/) {
     delete static_cast<std::shared_ptr<std::atomic<bool>>*>(user_data);
 }
 
+// GObject（ArvCamera、ArvStream 等）的 RAII 删除器，防止异常路径泄漏。
+struct GObjectDeleter {
+    void operator()(gpointer obj) const noexcept {
+        if (obj != nullptr) g_object_unref(obj);
+    }
+};
+using ArvCameraPtr = std::unique_ptr<ArvCamera, GObjectDeleter>;
+using ArvStreamPtr = std::unique_ptr<ArvStream, GObjectDeleter>;
+
+struct GFreeDeleter {
+    void operator()(char* ptr) const noexcept { g_free(ptr); }
+};
+using GCharPtr = std::unique_ptr<char, GFreeDeleter>;
+
 // 保证从 stream 取出的 ArvBuffer 在任何路径下都会立刻还回 stream。
 struct BufferReturnGuard {
     ArvStream* stream = nullptr;
@@ -209,9 +227,9 @@ struct BufferReturnGuard {
 
 class AravisCamera final : public ICamera {
 public:
-    AravisCamera(ArvCamera* camera, CameraDeviceInfo device_info, int buffer_count,
+    AravisCamera(ArvCameraPtr camera, CameraDeviceInfo device_info, int buffer_count,
                  std::shared_ptr<std::atomic<bool>> control_lost, gulong control_lost_handler_id)
-        : camera_(camera),
+        : camera_(std::move(camera)),
           device_info_(std::move(device_info)),
           buffer_count_(buffer_count),
           control_lost_(std::move(control_lost)),
@@ -219,387 +237,434 @@ public:
 
     ~AravisCamera() override {
         stop();
-        if (camera_ != nullptr) {
-            ArvDevice* dev = arv_camera_get_device(camera_);
+        if (camera_) {
+            ArvDevice* dev = arv_camera_get_device(camera_.get());
             if (dev != nullptr && control_lost_handler_id_ != 0) {
                 g_signal_handler_disconnect(dev, control_lost_handler_id_);
                 control_lost_handler_id_ = 0;
             }
-            g_object_unref(camera_);
-            camera_ = nullptr;
+            camera_.reset();
         }
     }
 
     CameraDeviceInfo device() const override { return device_info_; }
 
     Status setFeature(const std::string& name, const std::string& value) override {
-        if (name.empty()) return {StatusCode::kNotFound, "feature name is empty"};
-        ArvDevice* dev = arv_camera_get_device(camera_);
-        ArvGcNode* node = arv_device_get_feature(dev, name.c_str());
-        if (node == nullptr || !ARV_IS_GC_FEATURE_NODE(node)) {
-            return {StatusCode::kNotFound, "feature '" + name + "' not found"};
-        }
-
-        // 命令节点只能通过 executeCommand 调用，不接受 setFeature。
-        if (ARV_IS_GC_COMMAND(node)) {
-            return {StatusCode::kInvalidArgument,
-                    "feature '" + name + "' is a command node; use executeCommand()"};
-        }
-
-        ArvGcFeatureNode* feature_node = ARV_GC_FEATURE_NODE(node);
-        Status st = checkFeatureWritable(feature_node, name);
-        if (!st.ok()) return st;
-
-        GError* error = nullptr;
-        // 注意：ArvGcEnumeration 同时实现 ArvGcInteger，必须先判断枚举再判断整数。
-        if (ARV_IS_GC_ENUMERATION(node)) {
-            arv_gc_enumeration_set_string_value(ARV_GC_ENUMERATION(node), value.c_str(), &error);
-            if (error != nullptr) {
-                return mapAravisError(&error, "setFeature('" + name + "')",
-                                      StatusCode::kInvalidArgument);
+        try {
+            if (name.empty()) return {StatusCode::kNotFound, "feature name is empty"};
+            ArvDevice* dev = arv_camera_get_device(camera_.get());
+            ArvGcNode* node = arv_device_get_feature(dev, name.c_str());
+            if (node == nullptr || !ARV_IS_GC_FEATURE_NODE(node)) {
+                return {StatusCode::kNotFound, "feature '" + name + "' not found"};
             }
-            return Status::Ok();
-        }
-        if (ARV_IS_GC_INTEGER(node)) {
-            std::int64_t parsed = 0;
-            if (!parseDecimalInt64(value, &parsed)) {
+
+            // 命令节点只能通过 executeCommand 调用，不接受 setFeature。
+            if (ARV_IS_GC_COMMAND(node)) {
                 return {StatusCode::kInvalidArgument,
+                        "feature '" + name + "' is a command node; use executeCommand()"};
+            }
+
+            ArvGcFeatureNode* feature_node = ARV_GC_FEATURE_NODE(node);
+            Status st = checkFeatureWritable(feature_node, name);
+            if (!st.ok()) return st;
+
+            GError* error = nullptr;
+            // 注意：ArvGcEnumeration 同时实现 ArvGcInteger，必须先判断枚举再判断整数。
+            if (ARV_IS_GC_ENUMERATION(node)) {
+                arv_gc_enumeration_set_string_value(ARV_GC_ENUMERATION(node), value.c_str(),
+                                                    &error);
+                if (error != nullptr) {
+                    return mapAravisError(&error, "setFeature('" + name + "')",
+                                          StatusCode::kInvalidArgument);
+                }
+                return Status::Ok();
+            }
+            if (ARV_IS_GC_INTEGER(node)) {
+                std::int64_t parsed = 0;
+                if (!parseDecimalInt64(value, &parsed)) {
+                    return {
+                        StatusCode::kInvalidArgument,
                         "feature '" + name + "' expects a decimal integer, got '" + value + "'"};
+                }
+                arv_gc_integer_set_value(ARV_GC_INTEGER(node), static_cast<gint64>(parsed), &error);
+                if (error != nullptr) {
+                    return mapAravisError(&error, "setFeature('" + name + "')",
+                                          StatusCode::kInvalidArgument);
+                }
+                return Status::Ok();
             }
-            arv_gc_integer_set_value(ARV_GC_INTEGER(node), static_cast<gint64>(parsed), &error);
-            if (error != nullptr) {
-                return mapAravisError(&error, "setFeature('" + name + "')",
-                                      StatusCode::kInvalidArgument);
+            if (ARV_IS_GC_FLOAT(node)) {
+                double parsed = 0.0;
+                if (!parseDecimalDouble(value, &parsed)) {
+                    return {StatusCode::kInvalidArgument,
+                            "feature '" + name + "' expects a decimal number, got '" + value + "'"};
+                }
+                arv_gc_float_set_value(ARV_GC_FLOAT(node), parsed, &error);
+                if (error != nullptr) {
+                    return mapAravisError(&error, "setFeature('" + name + "')",
+                                          StatusCode::kInvalidArgument);
+                }
+                return Status::Ok();
             }
-            return Status::Ok();
-        }
-        if (ARV_IS_GC_FLOAT(node)) {
-            double parsed = 0.0;
-            if (!parseDecimalDouble(value, &parsed)) {
-                return {StatusCode::kInvalidArgument,
-                        "feature '" + name + "' expects a decimal number, got '" + value + "'"};
+            if (ARV_IS_GC_BOOLEAN(node)) {
+                gboolean parsed = FALSE;
+                if (value == "true") {
+                    parsed = TRUE;
+                } else if (value == "false") {
+                    parsed = FALSE;
+                } else {
+                    return {StatusCode::kInvalidArgument,
+                            "feature '" + name + "' expects \"true\" or \"false\", got '" + value +
+                                "'"};
+                }
+                arv_gc_boolean_set_value(ARV_GC_BOOLEAN(node), parsed, &error);
+                if (error != nullptr) {
+                    return mapAravisError(&error, "setFeature('" + name + "')",
+                                          StatusCode::kInvalidArgument);
+                }
+                return Status::Ok();
             }
-            arv_gc_float_set_value(ARV_GC_FLOAT(node), parsed, &error);
-            if (error != nullptr) {
-                return mapAravisError(&error, "setFeature('" + name + "')",
-                                      StatusCode::kInvalidArgument);
+            if (ARV_IS_GC_STRING(node)) {
+                arv_gc_string_set_value(ARV_GC_STRING(node), value.c_str(), &error);
+                if (error != nullptr) {
+                    return mapAravisError(&error, "setFeature('" + name + "')",
+                                          StatusCode::kInvalidArgument);
+                }
+                return Status::Ok();
             }
-            return Status::Ok();
-        }
-        if (ARV_IS_GC_BOOLEAN(node)) {
-            gboolean parsed = FALSE;
-            if (value == "true") {
-                parsed = TRUE;
-            } else if (value == "false") {
-                parsed = FALSE;
-            } else {
-                return {
-                    StatusCode::kInvalidArgument,
-                    "feature '" + name + "' expects \"true\" or \"false\", got '" + value + "'"};
-            }
-            arv_gc_boolean_set_value(ARV_GC_BOOLEAN(node), parsed, &error);
-            if (error != nullptr) {
-                return mapAravisError(&error, "setFeature('" + name + "')",
-                                      StatusCode::kInvalidArgument);
-            }
-            return Status::Ok();
-        }
-        if (ARV_IS_GC_STRING(node)) {
-            arv_gc_string_set_value(ARV_GC_STRING(node), value.c_str(), &error);
-            if (error != nullptr) {
-                return mapAravisError(&error, "setFeature('" + name + "')",
-                                      StatusCode::kInvalidArgument);
-            }
-            return Status::Ok();
-        }
 
-        return {StatusCode::kInvalidArgument,
-                "feature '" + name + "' has an unsupported GenICam node type"};
+            return {StatusCode::kInvalidArgument,
+                    "feature '" + name + "' has an unsupported GenICam node type"};
+        } catch (const std::exception& e) {
+            return {StatusCode::kInternal, e.what()};
+        } catch (...) {
+            return {StatusCode::kInternal, "unknown exception in setFeature()"};
+        }
     }
 
     Status getFeature(const std::string& name, std::string* value) override {
-        if (value == nullptr) {
-            return {StatusCode::kInvalidArgument, "output value pointer is null"};
-        }
-        value->clear();
-        if (name.empty()) return {StatusCode::kNotFound, "feature name is empty"};
+        try {
+            if (value == nullptr) {
+                return {StatusCode::kInvalidArgument, "output value pointer is null"};
+            }
+            value->clear();
+            if (name.empty()) return {StatusCode::kNotFound, "feature name is empty"};
 
-        ArvDevice* dev = arv_camera_get_device(camera_);
-        ArvGcNode* node = arv_device_get_feature(dev, name.c_str());
-        if (node == nullptr || !ARV_IS_GC_FEATURE_NODE(node)) {
-            return {StatusCode::kNotFound, "feature '" + name + "' not found"};
-        }
-        if (ARV_IS_GC_COMMAND(node)) {
+            ArvDevice* dev = arv_camera_get_device(camera_.get());
+            ArvGcNode* node = arv_device_get_feature(dev, name.c_str());
+            if (node == nullptr || !ARV_IS_GC_FEATURE_NODE(node)) {
+                return {StatusCode::kNotFound, "feature '" + name + "' not found"};
+            }
+            if (ARV_IS_GC_COMMAND(node)) {
+                return {StatusCode::kInvalidArgument,
+                        "feature '" + name + "' is a command node and cannot be read"};
+            }
+
+            ArvGcFeatureNode* feature_node = ARV_GC_FEATURE_NODE(node);
+            Status st = checkFeatureReadable(feature_node, name);
+            if (!st.ok()) return st;
+
+            GError* error = nullptr;
+            if (ARV_IS_GC_ENUMERATION(node)) {
+                const char* str =
+                    arv_gc_enumeration_get_string_value(ARV_GC_ENUMERATION(node), &error);
+                if (error != nullptr) {
+                    return mapAravisError(&error, "getFeature('" + name + "')",
+                                          StatusCode::kInvalidArgument);
+                }
+                *value = safeStr(str);
+                return Status::Ok();
+            }
+            if (ARV_IS_GC_INTEGER(node)) {
+                const gint64 v = arv_gc_integer_get_value(ARV_GC_INTEGER(node), &error);
+                if (error != nullptr) {
+                    return mapAravisError(&error, "getFeature('" + name + "')",
+                                          StatusCode::kInvalidArgument);
+                }
+                *value = std::to_string(static_cast<std::int64_t>(v));
+                return Status::Ok();
+            }
+            if (ARV_IS_GC_FLOAT(node)) {
+                const double v = arv_gc_float_get_value(ARV_GC_FLOAT(node), &error);
+                if (error != nullptr) {
+                    return mapAravisError(&error, "getFeature('" + name + "')",
+                                          StatusCode::kInvalidArgument);
+                }
+                *value = formatRoundTripDouble(v);
+                return Status::Ok();
+            }
+            if (ARV_IS_GC_BOOLEAN(node)) {
+                const gboolean v = arv_gc_boolean_get_value(ARV_GC_BOOLEAN(node), &error);
+                if (error != nullptr) {
+                    return mapAravisError(&error, "getFeature('" + name + "')",
+                                          StatusCode::kInvalidArgument);
+                }
+                *value = v ? "true" : "false";
+                return Status::Ok();
+            }
+            if (ARV_IS_GC_STRING(node)) {
+                const char* str = arv_gc_string_get_value(ARV_GC_STRING(node), &error);
+                if (error != nullptr) {
+                    return mapAravisError(&error, "getFeature('" + name + "')",
+                                          StatusCode::kInvalidArgument);
+                }
+                *value = safeStr(str);
+                return Status::Ok();
+            }
+
             return {StatusCode::kInvalidArgument,
-                    "feature '" + name + "' is a command node and cannot be read"};
+                    "feature '" + name + "' has an unsupported GenICam node type"};
+        } catch (const std::exception& e) {
+            return {StatusCode::kInternal, e.what()};
+        } catch (...) {
+            return {StatusCode::kInternal, "unknown exception in getFeature()"};
         }
-
-        ArvGcFeatureNode* feature_node = ARV_GC_FEATURE_NODE(node);
-        Status st = checkFeatureReadable(feature_node, name);
-        if (!st.ok()) return st;
-
-        GError* error = nullptr;
-        if (ARV_IS_GC_ENUMERATION(node)) {
-            const char* str = arv_gc_enumeration_get_string_value(ARV_GC_ENUMERATION(node), &error);
-            if (error != nullptr) {
-                return mapAravisError(&error, "getFeature('" + name + "')",
-                                      StatusCode::kInvalidArgument);
-            }
-            *value = safeStr(str);
-            return Status::Ok();
-        }
-        if (ARV_IS_GC_INTEGER(node)) {
-            const gint64 v = arv_gc_integer_get_value(ARV_GC_INTEGER(node), &error);
-            if (error != nullptr) {
-                return mapAravisError(&error, "getFeature('" + name + "')",
-                                      StatusCode::kInvalidArgument);
-            }
-            *value = std::to_string(static_cast<std::int64_t>(v));
-            return Status::Ok();
-        }
-        if (ARV_IS_GC_FLOAT(node)) {
-            const double v = arv_gc_float_get_value(ARV_GC_FLOAT(node), &error);
-            if (error != nullptr) {
-                return mapAravisError(&error, "getFeature('" + name + "')",
-                                      StatusCode::kInvalidArgument);
-            }
-            *value = formatRoundTripDouble(v);
-            return Status::Ok();
-        }
-        if (ARV_IS_GC_BOOLEAN(node)) {
-            const gboolean v = arv_gc_boolean_get_value(ARV_GC_BOOLEAN(node), &error);
-            if (error != nullptr) {
-                return mapAravisError(&error, "getFeature('" + name + "')",
-                                      StatusCode::kInvalidArgument);
-            }
-            *value = v ? "true" : "false";
-            return Status::Ok();
-        }
-        if (ARV_IS_GC_STRING(node)) {
-            const char* str = arv_gc_string_get_value(ARV_GC_STRING(node), &error);
-            if (error != nullptr) {
-                return mapAravisError(&error, "getFeature('" + name + "')",
-                                      StatusCode::kInvalidArgument);
-            }
-            *value = safeStr(str);
-            return Status::Ok();
-        }
-
-        return {StatusCode::kInvalidArgument,
-                "feature '" + name + "' has an unsupported GenICam node type"};
     }
 
     Status executeCommand(const std::string& name) override {
-        if (name.empty()) return {StatusCode::kNotFound, "command name is empty"};
-        ArvDevice* dev = arv_camera_get_device(camera_);
-        ArvGcNode* node = arv_device_get_feature(dev, name.c_str());
-        if (node == nullptr || !ARV_IS_GC_FEATURE_NODE(node)) {
-            return {StatusCode::kNotFound, "command '" + name + "' not found"};
-        }
-        if (!ARV_IS_GC_COMMAND(node)) {
-            return {StatusCode::kInvalidArgument, "feature '" + name + "' is not a command node"};
-        }
+        try {
+            if (name.empty()) return {StatusCode::kNotFound, "command name is empty"};
+            ArvDevice* dev = arv_camera_get_device(camera_.get());
+            ArvGcNode* node = arv_device_get_feature(dev, name.c_str());
+            if (node == nullptr || !ARV_IS_GC_FEATURE_NODE(node)) {
+                return {StatusCode::kNotFound, "command '" + name + "' not found"};
+            }
+            if (!ARV_IS_GC_COMMAND(node)) {
+                return {StatusCode::kInvalidArgument,
+                        "feature '" + name + "' is not a command node"};
+            }
 
-        ArvGcFeatureNode* feature_node = ARV_GC_FEATURE_NODE(node);
-        Status st = checkFeatureExecutable(feature_node, name);
-        if (!st.ok()) return st;
+            ArvGcFeatureNode* feature_node = ARV_GC_FEATURE_NODE(node);
+            Status st = checkFeatureExecutable(feature_node, name);
+            if (!st.ok()) return st;
 
-        GError* error = nullptr;
-        arv_gc_command_execute(ARV_GC_COMMAND(node), &error);
-        if (error != nullptr) {
-            return mapAravisError(&error, "executeCommand('" + name + "')",
-                                  StatusCode::kInvalidArgument);
+            GError* error = nullptr;
+            arv_gc_command_execute(ARV_GC_COMMAND(node), &error);
+            if (error != nullptr) {
+                return mapAravisError(&error, "executeCommand('" + name + "')",
+                                      StatusCode::kInvalidArgument);
+            }
+            return Status::Ok();
+        } catch (const std::exception& e) {
+            return {StatusCode::kInternal, e.what()};
+        } catch (...) {
+            return {StatusCode::kInternal, "unknown exception in executeCommand()"};
         }
-        return Status::Ok();
     }
 
     Status start() override {
-        if (started_) {
-            return {StatusCode::kFailedPrecondition, "camera acquisition is already started"};
-        }
-        if (control_lost_->load(std::memory_order_acquire)) {
-            return {StatusCode::kUnavailable, "camera control lost"};
-        }
-
-        GError* error = nullptr;
-        const char* format_cstr = arv_camera_get_pixel_format_as_string(camera_, &error);
-        if (error != nullptr) {
-            return mapAravisError(&error, "read PixelFormat", StatusCode::kUnavailable);
-        }
-        const std::string format_name = safeStr(format_cstr);
-        PixelFormat parsed_format = PixelFormat::kMono8;
-        if (!parsePixelFormat(format_name, &parsed_format)) {
-            return {StatusCode::kInvalidArgument, "unsupported PixelFormat '" + format_name + "'"};
-        }
-
-        gint width = 0;
-        gint height = 0;
-        arv_camera_get_region(camera_, nullptr, nullptr, &width, &height, &error);
-        if (error != nullptr) {
-            return mapAravisError(&error, "read image region", StatusCode::kUnavailable);
-        }
-
-        std::size_t row_bytes = 0;
-        Status dim_st = validateDimensions(parsed_format, static_cast<int>(width),
-                                           static_cast<int>(height), &row_bytes);
-        if (!dim_st.ok()) return dim_st;
-
-        const guint payload = arv_camera_get_payload(camera_, &error);
-        if (error != nullptr) {
-            return mapAravisError(&error, "read PayloadSize", StatusCode::kUnavailable);
-        }
-        if (payload == 0) {
-            return {StatusCode::kInvalidArgument, "camera reported zero payload size"};
-        }
-
-        setTlParamsLocked(true);
-
-        ArvStream* stream = arv_camera_create_stream(camera_, nullptr, nullptr, &error);
-        if (error != nullptr || stream == nullptr) {
-            setTlParamsLocked(false);
-            return mapAravisError(&error, "create Aravis stream", StatusCode::kUnavailable);
-        }
-
-        for (int i = 0; i < buffer_count_; ++i) {
-            arv_stream_push_buffer(stream, arv_buffer_new(payload, nullptr));
-        }
-
-        arv_camera_start_acquisition(camera_, &error);
-        if (error != nullptr) {
-            g_object_unref(stream);
-            setTlParamsLocked(false);
-            return mapAravisError(&error, "start acquisition", StatusCode::kUnavailable);
-        }
-
-        stream_ = stream;
-        pixel_format_ = parsed_format;
-        width_ = static_cast<int>(width);
-        height_ = static_cast<int>(height);
-        expected_row_bytes_ = row_bytes;
-        started_ = true;
-        return Status::Ok();
-    }
-
-    Status stop() override {
-        if (!started_) return Status::Ok();
-
-        GError* error = nullptr;
-        arv_camera_stop_acquisition(camera_, &error);
-        g_clear_error(&error);
-
-        if (stream_ != nullptr) {
-            g_object_unref(stream_);  // 同时停止收流线程并释放流中全部缓冲区
-            stream_ = nullptr;
-        }
-        started_ = false;
-        setTlParamsLocked(false);
-        return Status::Ok();
-    }
-
-    Status grab(int timeout_ms, Frame* out) override {
-        if (out == nullptr) return {StatusCode::kInvalidArgument, "output frame pointer is null"};
-        if (timeout_ms < 0) {
-            return {StatusCode::kInvalidArgument, "timeout_ms must be non-negative"};
-        }
-        if (!started_) {
-            return {StatusCode::kFailedPrecondition, "camera acquisition has not been started"};
-        }
-        if (control_lost_->load(std::memory_order_acquire)) {
-            return {StatusCode::kUnavailable, "camera control lost"};
-        }
-
-        using Clock = std::chrono::steady_clock;
-        const auto deadline = Clock::now() + std::chrono::milliseconds(timeout_ms);
-
-        for (;;) {
+        try {
+            if (started_) {
+                return {StatusCode::kFailedPrecondition, "camera acquisition is already started"};
+            }
             if (control_lost_->load(std::memory_order_acquire)) {
                 return {StatusCode::kUnavailable, "camera control lost"};
             }
 
-            ArvBuffer* buffer = nullptr;
-            if (timeout_ms == 0) {
-                buffer = arv_stream_try_pop_buffer(stream_);
-            } else {
-                const auto now = Clock::now();
-                if (now >= deadline) {
-                    return {StatusCode::kDeadlineExceeded, "timed out waiting for camera frame"};
-                }
-                const auto remaining_us =
-                    std::chrono::duration_cast<std::chrono::microseconds>(deadline - now).count();
-                const guint64 wait_us = remaining_us > 0 ? static_cast<guint64>(remaining_us) : 1;
-                buffer = arv_stream_timeout_pop_buffer(stream_, wait_us);
+            GError* error = nullptr;
+            const char* format_cstr = arv_camera_get_pixel_format_as_string(camera_.get(), &error);
+            if (error != nullptr) {
+                return mapAravisError(&error, "read PixelFormat", StatusCode::kUnavailable);
+            }
+            const std::string format_name = safeStr(format_cstr);
+            PixelFormat parsed_format = PixelFormat::kMono8;
+            if (!parsePixelFormat(format_name, &parsed_format)) {
+                return {StatusCode::kInvalidArgument,
+                        "unsupported PixelFormat '" + format_name + "'"};
             }
 
-            if (buffer == nullptr) {
+            gint width = 0;
+            gint height = 0;
+            arv_camera_get_region(camera_.get(), nullptr, nullptr, &width, &height, &error);
+            if (error != nullptr) {
+                return mapAravisError(&error, "read image region", StatusCode::kUnavailable);
+            }
+
+            std::size_t row_bytes = 0;
+            Status dim_st = validateDimensions(parsed_format, static_cast<int>(width),
+                                               static_cast<int>(height), &row_bytes);
+            if (!dim_st.ok()) return dim_st;
+
+            const guint payload = arv_camera_get_payload(camera_.get(), &error);
+            if (error != nullptr) {
+                return mapAravisError(&error, "read PayloadSize", StatusCode::kUnavailable);
+            }
+            if (payload == 0) {
+                return {StatusCode::kInvalidArgument, "camera reported zero payload size"};
+            }
+
+            setTlParamsLocked(true);
+            struct TlUnlockGuard {
+                AravisCamera* self = nullptr;
+                ~TlUnlockGuard() {
+                    if (self != nullptr) self->setTlParamsLocked(false);
+                }
+            } tl_guard{this};
+
+            ArvStreamPtr stream(arv_camera_create_stream(camera_.get(), nullptr, nullptr, &error));
+            if (error != nullptr || !stream) {
+                return mapAravisError(&error, "create Aravis stream", StatusCode::kUnavailable);
+            }
+
+            for (int i = 0; i < buffer_count_; ++i) {
+                arv_stream_push_buffer(stream.get(), arv_buffer_new(payload, nullptr));
+            }
+
+            arv_camera_start_acquisition(camera_.get(), &error);
+            if (error != nullptr) {
+                return mapAravisError(&error, "start acquisition", StatusCode::kUnavailable);
+            }
+
+            tl_guard.self = nullptr;
+            stream_ = std::move(stream);
+            pixel_format_ = parsed_format;
+            width_ = static_cast<int>(width);
+            height_ = static_cast<int>(height);
+            expected_row_bytes_ = row_bytes;
+            started_ = true;
+            return Status::Ok();
+        } catch (const std::exception& e) {
+            return {StatusCode::kInternal, e.what()};
+        } catch (...) {
+            return {StatusCode::kInternal, "unknown exception in start()"};
+        }
+    }
+
+    Status stop() override {
+        try {
+            if (!started_) return Status::Ok();
+
+            GError* error = nullptr;
+            arv_camera_stop_acquisition(camera_.get(), &error);
+            g_clear_error(&error);
+
+            stream_.reset();  // 同时停止收流线程并释放流中全部缓冲区
+            started_ = false;
+            setTlParamsLocked(false);
+            return Status::Ok();
+        } catch (const std::exception& e) {
+            return {StatusCode::kInternal, e.what()};
+        } catch (...) {
+            return {StatusCode::kInternal, "unknown exception in stop()"};
+        }
+    }
+
+    Status grab(int timeout_ms, Frame* out) override {
+        try {
+            if (out == nullptr) {
+                return {StatusCode::kInvalidArgument, "output frame pointer is null"};
+            }
+            if (timeout_ms < 0) {
+                return {StatusCode::kInvalidArgument, "timeout_ms must be non-negative"};
+            }
+            if (!started_) {
+                return {StatusCode::kFailedPrecondition, "camera acquisition has not been started"};
+            }
+            if (control_lost_->load(std::memory_order_acquire)) {
+                return {StatusCode::kUnavailable, "camera control lost"};
+            }
+
+            using Clock = std::chrono::steady_clock;
+            const auto deadline = Clock::now() + std::chrono::milliseconds(timeout_ms);
+
+            for (;;) {
                 if (control_lost_->load(std::memory_order_acquire)) {
                     return {StatusCode::kUnavailable, "camera control lost"};
                 }
-                if (timeout_ms == 0 || Clock::now() >= deadline) {
-                    return {StatusCode::kDeadlineExceeded, "timed out waiting for camera frame"};
+
+                ArvBuffer* buffer = nullptr;
+                if (timeout_ms == 0) {
+                    buffer = arv_stream_try_pop_buffer(stream_.get());
+                } else {
+                    const auto now = Clock::now();
+                    if (now >= deadline) {
+                        return {StatusCode::kDeadlineExceeded,
+                                "timed out waiting for camera frame"};
+                    }
+                    const auto remaining_us =
+                        std::chrono::duration_cast<std::chrono::microseconds>(deadline - now)
+                            .count();
+                    const guint64 wait_us =
+                        remaining_us > 0 ? static_cast<guint64>(remaining_us) : 1;
+                    buffer = arv_stream_timeout_pop_buffer(stream_.get(), wait_us);
                 }
-                continue;
+
+                if (buffer == nullptr) {
+                    if (control_lost_->load(std::memory_order_acquire)) {
+                        return {StatusCode::kUnavailable, "camera control lost"};
+                    }
+                    if (timeout_ms == 0 || Clock::now() >= deadline) {
+                        return {StatusCode::kDeadlineExceeded,
+                                "timed out waiting for camera frame"};
+                    }
+                    continue;
+                }
+
+                // 无论该帧成功、残缺或出错，都立即把 ArvBuffer 还回流，不让调用方占住驱动缓冲区。
+                BufferReturnGuard guard{stream_.get(), buffer};
+
+                if (arv_buffer_get_status(buffer) != ARV_BUFFER_STATUS_SUCCESS) {
+                    continue;
+                }
+                const ArvBufferPayloadType payload_type = arv_buffer_get_payload_type(buffer);
+                if (payload_type != ARV_BUFFER_PAYLOAD_TYPE_IMAGE &&
+                    payload_type != ARV_BUFFER_PAYLOAD_TYPE_EXTENDED_CHUNK_DATA &&
+                    payload_type != ARV_BUFFER_PAYLOAD_TYPE_MULTIPART) {
+                    continue;
+                }
+
+                std::size_t data_size = 0;
+                const void* raw_data = arv_buffer_get_image_data(buffer, &data_size);
+                const int buf_w = static_cast<int>(arv_buffer_get_image_width(buffer));
+                const int buf_h = static_cast<int>(arv_buffer_get_image_height(buffer));
+                gint x_padding = 0;
+                gint y_padding = 0;
+                arv_buffer_get_image_padding(buffer, &x_padding, &y_padding);
+
+                if (raw_data == nullptr || buf_w != width_ || buf_h != height_ || x_padding < 0) {
+                    continue;
+                }
+                const std::size_t src_stride =
+                    expected_row_bytes_ + static_cast<std::size_t>(x_padding);
+                const std::size_t min_bytes =
+                    height_ > 1
+                        ? static_cast<std::size_t>(height_ - 1) * src_stride + expected_row_bytes_
+                        : expected_row_bytes_;
+                if (data_size < min_bytes) {
+                    continue;
+                }
+
+                const OutputFormat out_fmt = outputFormatOf(pixel_format_);
+                Image dst = acquirePooledImage(width_, height_, out_fmt.channels, out_fmt.depth);
+                Status conv =
+                    convertPixelBuffer(pixel_format_, static_cast<const std::uint8_t*>(raw_data),
+                                       data_size, width_, height_, src_stride, &dst);
+
+                const std::uint64_t frame_id =
+                    static_cast<std::uint64_t>(arv_buffer_get_frame_id(buffer));
+                const std::uint64_t device_ts =
+                    static_cast<std::uint64_t>(arv_buffer_get_timestamp(buffer));
+
+                // 转换完成后立刻归还缓冲区，再去填充返回结构。
+                guard.releaseNow();
+
+                if (!conv.ok()) return conv;
+
+                dst.camera_id = device_info_.id;
+                dst.calibration_id.clear();
+                dst.timestamp_ns = std::chrono::duration_cast<std::chrono::nanoseconds>(
+                                       Clock::now().time_since_epoch())
+                                       .count();
+
+                out->image = std::move(dst);
+                out->frame_id = frame_id;
+                out->device_timestamp = device_ts;
+                return Status::Ok();
             }
-
-            // 无论该帧成功、残缺或出错，都立即把 ArvBuffer 还回流，不让调用方占住驱动缓冲区。
-            BufferReturnGuard guard{stream_, buffer};
-
-            if (arv_buffer_get_status(buffer) != ARV_BUFFER_STATUS_SUCCESS) {
-                continue;
-            }
-            const ArvBufferPayloadType payload_type = arv_buffer_get_payload_type(buffer);
-            if (payload_type != ARV_BUFFER_PAYLOAD_TYPE_IMAGE &&
-                payload_type != ARV_BUFFER_PAYLOAD_TYPE_EXTENDED_CHUNK_DATA &&
-                payload_type != ARV_BUFFER_PAYLOAD_TYPE_MULTIPART) {
-                continue;
-            }
-
-            std::size_t data_size = 0;
-            const void* raw_data = arv_buffer_get_image_data(buffer, &data_size);
-            const int buf_w = static_cast<int>(arv_buffer_get_image_width(buffer));
-            const int buf_h = static_cast<int>(arv_buffer_get_image_height(buffer));
-            gint x_padding = 0;
-            gint y_padding = 0;
-            arv_buffer_get_image_padding(buffer, &x_padding, &y_padding);
-
-            if (raw_data == nullptr || buf_w != width_ || buf_h != height_ || x_padding < 0) {
-                continue;
-            }
-            const std::size_t src_stride =
-                expected_row_bytes_ + static_cast<std::size_t>(x_padding);
-            const std::size_t min_bytes =
-                height_ > 1
-                    ? static_cast<std::size_t>(height_ - 1) * src_stride + expected_row_bytes_
-                    : expected_row_bytes_;
-            if (data_size < min_bytes) {
-                continue;
-            }
-
-            const OutputFormat out_fmt = outputFormatOf(pixel_format_);
-            Image dst = acquirePooledImage(width_, height_, out_fmt.channels, out_fmt.depth);
-            Status conv =
-                convertPixelBuffer(pixel_format_, static_cast<const std::uint8_t*>(raw_data),
-                                   data_size, width_, height_, src_stride, &dst);
-
-            const std::uint64_t frame_id =
-                static_cast<std::uint64_t>(arv_buffer_get_frame_id(buffer));
-            const std::uint64_t device_ts =
-                static_cast<std::uint64_t>(arv_buffer_get_timestamp(buffer));
-
-            // 转换完成后立刻归还缓冲区，再去填充返回结构。
-            guard.releaseNow();
-
-            if (!conv.ok()) return conv;
-
-            dst.camera_id = device_info_.id;
-            dst.calibration_id.clear();
-            dst.timestamp_ns = std::chrono::duration_cast<std::chrono::nanoseconds>(
-                                   Clock::now().time_since_epoch())
-                                   .count();
-
-            out->image = std::move(dst);
-            out->frame_id = frame_id;
-            out->device_timestamp = device_ts;
-            return Status::Ok();
+        } catch (const std::exception& e) {
+            return {StatusCode::kInternal, e.what()};
+        } catch (...) {
+            return {StatusCode::kInternal, "unknown exception in grab()"};
         }
     }
 
@@ -696,7 +761,7 @@ private:
     }
 
     void setTlParamsLocked(bool locked) {
-        ArvDevice* dev = arv_camera_get_device(camera_);
+        ArvDevice* dev = arv_camera_get_device(camera_.get());
         if (dev == nullptr) return;
         ArvGcNode* node = arv_device_get_feature(dev, "TLParamsLocked");
         if (node == nullptr || !ARV_IS_GC_INTEGER(node)) return;
@@ -728,8 +793,8 @@ private:
         return fresh;
     }
 
-    ArvCamera* camera_ = nullptr;
-    ArvStream* stream_ = nullptr;
+    ArvCameraPtr camera_;
+    ArvStreamPtr stream_;
     CameraDeviceInfo device_info_;
     int buffer_count_ = kDefaultBufferCount;
     bool started_ = false;
@@ -756,108 +821,122 @@ public:
     bool available() const override { return true; }
 
     Status enumerate(std::vector<CameraDeviceInfo>* out) override {
-        if (out == nullptr) {
-            return {StatusCode::kInvalidArgument, "output device list pointer is null"};
+        try {
+            if (out == nullptr) {
+                return {StatusCode::kInvalidArgument, "output device list pointer is null"};
+            }
+            out->clear();
+
+            std::lock_guard<std::mutex> lock(aravisGlobalMutex());
+            arv_update_device_list();
+            const unsigned int count = arv_get_n_devices();
+            out->reserve(count);
+
+            for (unsigned int i = 0; i < count; ++i) {
+                const char* protocol = arv_get_device_protocol(i);
+                // 模拟相机只用于测试和演示，enumerate() 不列出。
+                if (protocol != nullptr && std::strcmp(protocol, "Fake") == 0) continue;
+
+                CameraDeviceInfo dev;
+                dev.id = safeStr(arv_get_device_id(i));
+                dev.vendor = safeStr(arv_get_device_vendor(i));
+                dev.model = safeStr(arv_get_device_model(i));
+                dev.serial = safeStr(arv_get_device_serial_nbr(i));
+                dev.transport = mapProtocolToTransport(protocol);
+                dev.address = safeStr(arv_get_device_address(i));
+                out->push_back(std::move(dev));
+            }
+            return Status::Ok();
+        } catch (const std::exception& e) {
+            return {StatusCode::kInternal, e.what()};
+        } catch (...) {
+            return {StatusCode::kInternal, "unknown exception in enumerate()"};
         }
-        out->clear();
-
-        std::lock_guard<std::mutex> lock(aravisGlobalMutex());
-        arv_update_device_list();
-        const unsigned int count = arv_get_n_devices();
-        out->reserve(count);
-
-        for (unsigned int i = 0; i < count; ++i) {
-            const char* protocol = arv_get_device_protocol(i);
-            // 模拟相机只用于测试和演示，enumerate() 不列出。
-            if (protocol != nullptr && std::strcmp(protocol, "Fake") == 0) continue;
-
-            CameraDeviceInfo dev;
-            dev.id = safeStr(arv_get_device_id(i));
-            dev.vendor = safeStr(arv_get_device_vendor(i));
-            dev.model = safeStr(arv_get_device_model(i));
-            dev.serial = safeStr(arv_get_device_serial_nbr(i));
-            dev.transport = mapProtocolToTransport(protocol);
-            dev.address = safeStr(arv_get_device_address(i));
-            out->push_back(std::move(dev));
-        }
-        return Status::Ok();
     }
 
     Status open(const CameraOpenSpec& spec, std::unique_ptr<ICamera>* out) override {
-        if (out == nullptr) {
-            return {StatusCode::kInvalidArgument, "output camera pointer is null"};
-        }
-        out->reset();
-
-        if (spec.id.empty()) {
-            return {StatusCode::kInvalidArgument, "camera id must not be empty"};
-        }
-        if (spec.buffer_count < 0) {
-            return {StatusCode::kInvalidArgument, "buffer_count must be non-negative"};
-        }
-        for (const auto& kv : spec.options) {
-            if (kv.first.rfind(kOptionPrefix, 0) == 0) {
-                return {StatusCode::kInvalidArgument,
-                        "unknown acquire.aravis option '" + kv.first + "'"};
+        try {
+            if (out == nullptr) {
+                return {StatusCode::kInvalidArgument, "output camera pointer is null"};
             }
-        }
+            out->reset();
 
-        const int buffer_count = spec.buffer_count == 0 ? kDefaultBufferCount : spec.buffer_count;
-        const bool is_fake = spec.id.rfind(kFakePrefix, 0) == 0;
-
-        ArvCamera* camera = nullptr;
-        CameraDeviceInfo device_info;
-
-        {
-            std::lock_guard<std::mutex> lock(aravisGlobalMutex());
-            if (is_fake) {
-                arv_enable_interface("Fake");
+            if (spec.id.empty()) {
+                return {StatusCode::kInvalidArgument, "camera id must not be empty"};
             }
-            GError* error = nullptr;
-            camera = arv_camera_new(spec.id.c_str(), &error);
-            if (camera == nullptr || error != nullptr) {
-                if (camera != nullptr) g_object_unref(camera);
-                return mapOpenError(&error, spec.id);
+            if (spec.buffer_count < 0) {
+                return {StatusCode::kInvalidArgument, "buffer_count must be non-negative"};
+            }
+            for (const auto& kv : spec.options) {
+                if (kv.first.rfind(kOptionPrefix, 0) == 0) {
+                    return {StatusCode::kInvalidArgument,
+                            "unknown acquire.aravis option '" + kv.first + "'"};
+                }
             }
 
-            device_info = queryDeviceInfoLocked(camera, spec.id, is_fake);
+            const int buffer_count =
+                spec.buffer_count == 0 ? kDefaultBufferCount : spec.buffer_count;
+            const bool is_fake = spec.id.rfind(kFakePrefix, 0) == 0;
+
+            ArvCameraPtr camera;
+            CameraDeviceInfo device_info;
+
+            {
+                std::lock_guard<std::mutex> lock(aravisGlobalMutex());
+                if (is_fake) {
+                    arv_enable_interface("Fake");
+                }
+                GError* error = nullptr;
+                camera.reset(arv_camera_new(spec.id.c_str(), &error));
+                if (!camera || error != nullptr) {
+                    return mapOpenError(&error, spec.id);
+                }
+
+                device_info = queryDeviceInfoLocked(camera.get(), spec.id, is_fake);
+            }
+
+            ArvDevice* dev = arv_camera_get_device(camera.get());
+            if (dev == nullptr) {
+                return {StatusCode::kInternal, "Aravis camera has no underlying device"};
+            }
+
+            // GigE Vision 相机在控制权被其他客户端占着时，arv_camera_new
+            // 可能静默退化成只读监控连接， 这里显式检查控制权，确保同一台 GigE
+            // 相机同时只能由一个控制端打开。
+            if (arv_camera_is_gv_device(camera.get()) &&
+                !arv_gv_device_is_controller(ARV_GV_DEVICE(dev))) {
+                return {StatusCode::kUnavailable,
+                        "camera '" + spec.id +
+                            "' is already controlled by another client (failed to acquire GigE "
+                            "Vision control access)"};
+            }
+
+            // 开启 GenICam 范围检查和访问权限检查，确保越界值与只读寄存器被及时拦截。
+            arv_device_set_range_check_policy(dev, ARV_RANGE_CHECK_POLICY_ENABLE);
+            arv_device_set_access_check_policy(dev, ARV_ACCESS_CHECK_POLICY_ENABLE);
+
+            if (arv_camera_is_gv_device(camera.get())) {
+                GError* pkt_error = nullptr;
+                arv_camera_gv_auto_packet_size(camera.get(), &pkt_error);
+                g_clear_error(&pkt_error);  // 包大小协商失败不算错误
+            }
+
+            auto control_lost = std::make_shared<std::atomic<bool>>(false);
+            auto* cb_data = new std::shared_ptr<std::atomic<bool>>(control_lost);
+            const gulong handler_id =
+                g_signal_connect_data(dev, "control-lost", G_CALLBACK(&onControlLost), cb_data,
+                                      &destroyControlLostData, static_cast<GConnectFlags>(0));
+            if (handler_id == 0) delete cb_data;
+
+            *out =
+                std::make_unique<AravisCamera>(std::move(camera), std::move(device_info),
+                                               buffer_count, std::move(control_lost), handler_id);
+            return Status::Ok();
+        } catch (const std::exception& e) {
+            return {StatusCode::kInternal, e.what()};
+        } catch (...) {
+            return {StatusCode::kInternal, "unknown exception in open()"};
         }
-
-        ArvDevice* dev = arv_camera_get_device(camera);
-        if (dev == nullptr) {
-            g_object_unref(camera);
-            return {StatusCode::kInternal, "Aravis camera has no underlying device"};
-        }
-
-        // GigE Vision 相机在控制权被其他客户端占着时，arv_camera_new 可能静默退化成只读监控连接，
-        // 这里显式检查控制权，确保同一台 GigE 相机同时只能由一个控制端打开。
-        if (arv_camera_is_gv_device(camera) && !arv_gv_device_is_controller(ARV_GV_DEVICE(dev))) {
-            g_object_unref(camera);
-            return {StatusCode::kUnavailable,
-                    "camera '" + spec.id +
-                        "' is already controlled by another client (failed to acquire GigE "
-                        "Vision control access)"};
-        }
-
-        // 开启 GenICam 范围检查和访问权限检查，确保越界值与只读寄存器被及时拦截。
-        arv_device_set_range_check_policy(dev, ARV_RANGE_CHECK_POLICY_ENABLE);
-        arv_device_set_access_check_policy(dev, ARV_ACCESS_CHECK_POLICY_ENABLE);
-
-        if (arv_camera_is_gv_device(camera)) {
-            GError* pkt_error = nullptr;
-            arv_camera_gv_auto_packet_size(camera, &pkt_error);
-            g_clear_error(&pkt_error);  // 包大小协商失败不算错误
-        }
-
-        auto control_lost = std::make_shared<std::atomic<bool>>(false);
-        auto* cb_data = new std::shared_ptr<std::atomic<bool>>(control_lost);
-        const gulong handler_id =
-            g_signal_connect_data(dev, "control-lost", G_CALLBACK(&onControlLost), cb_data,
-                                  &destroyControlLostData, static_cast<GConnectFlags>(0));
-
-        *out = std::make_unique<AravisCamera>(camera, std::move(device_info), buffer_count,
-                                              std::move(control_lost), handler_id);
-        return Status::Ok();
     }
 
 private:
@@ -880,9 +959,8 @@ private:
                 GInetAddress* inet_addr =
                     g_inet_socket_address_get_address(G_INET_SOCKET_ADDRESS(sock_addr));
                 if (inet_addr != nullptr) {
-                    char* ip = g_inet_address_to_string(inet_addr);
-                    info.address = safeStr(ip);
-                    g_free(ip);
+                    GCharPtr ip(g_inet_address_to_string(inet_addr));
+                    info.address = safeStr(ip.get());
                 }
             }
         } else if (is_fake) {
