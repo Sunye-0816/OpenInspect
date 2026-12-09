@@ -93,7 +93,7 @@ std::string formatLiveImageFileName(std::chrono::system_clock::time_point tp,
         ms += 1000;
     }
     const std::tm lt = toLocalTm(std::chrono::system_clock::to_time_t(sec_tp));
-    char prefix[32];
+    char prefix[96];
     std::snprintf(prefix, sizeof(prefix), "%04d%02d%02d_%02d%02d%02d_%03d", lt.tm_year + 1900,
                   lt.tm_mon + 1, lt.tm_mday, lt.tm_hour, lt.tm_min, lt.tm_sec,
                   static_cast<int>(ms));
