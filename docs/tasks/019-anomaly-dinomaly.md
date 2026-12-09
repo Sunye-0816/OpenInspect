@@ -1,6 +1,7 @@
 # 019 缺陷检测：Dinomaly 训练导出工具和缺陷算子 anomaly.dinomaly
 
-- 负责人：待 Max 指定（Max 2026-12-10 在卡片上选“缺陷检测 Dinomaly”作为 018 之后的任务）
+- 负责人：antigravity，Claude 审查（Max 2026-12-10 先在卡片上选“缺陷检测 Dinomaly”作为 018 之后的任务，
+  再在本任务单的卡片上选“批准，交给 Antigravity”）
 - 分支：分三个 PR，按顺序做，同一时间只开一个：
   1. `agy/019-dinomaly-train`：Python 训练和导出工具；
   2. `agy/019-model-input`：把模型输入的预处理从 `detect.rf_detr` 抽到 `plugins/common`；
@@ -17,8 +18,9 @@
 
 - 编码器是带寄存器的 DINOv2（ViT-S/B/L，patch 14）。anomalib 通过 timm 从 Hugging Face 下载，例如
   `timm/vit_small_patch14_reg4_dinov2.lvd142m`（S 约 88 MB），许可证 Apache-2.0，登记表里是 approved。第一次训练时
-  timm 自动下载到 Hugging Face 缓存。AGENTS.md 第 10 节要求 AI 不自己下载权重：Max 批准本任务单时一并决定是否
-  允许 Antigravity 在 Mac 上让 timm 下载。权重、训练出的模型都放在仓库外（例如 `~/oi-models/`），不提交。
+  timm 自动下载到 Hugging Face 缓存。AGENTS.md 第 10 节要求 AI 不自己下载权重：Max 2026-12-10 批准本任务单时
+  同意 Antigravity 在 Mac 上让 timm 下载 S、B 两个（L 不下载）。权重、训练出的模型都放在仓库外（例如
+  `~/oi-models/`），不提交。
 - 训练出的模型包含 DINOv2 的权重，`model.json` 的 `license` 写 `Apache-2.0`，`source` 写明编码器和训练数据。
 - 训练图片只能用有权使用的：客户的产品图、自己拍的、自己合成的。MVTec AD 等公开数据集（登记表里是 excluded，
   CC-BY-NC-SA-4.0）只能用来评估，不能用来训练随产品发布的模型，不提交，要用时由 Max 自己下载。
@@ -187,8 +189,8 @@
 
 ### 4. 本地对比和文档（和第 3 部分同一个 PR）
 
-- 用第 1 部分在 Mac 上训练并导出 small（有时间再导出 base），图片用 Max 提供的（例如 MVTec AD 的一两个类别，只做评估），
-  没有时用自己合成的纹理图和缺陷图（合成脚本和图片都不提交）。
+- 用第 1 部分在 Mac 上训练并导出 small（有时间再导出 base）。图片用自己合成的纹理图和缺陷图（Max 2026-12-10 定
+  先用合成图；合成脚本和图片都不提交）；Max 以后提供真实产品图时再补一轮。
 - 一致性：打开 `OI_WITH_ONNXRUNTIME`，用 `oi_cli run` 跑至少 10 张图（良品和缺陷都有），和 Python 里同一个模型
   在 CPU 上的结果比较。Python 这边要用第 1 部分的预处理纯函数（浮点，不经过 8 位取整）直接调用模型的 `forward`。
   要求：分数相差不超过 2e-3，热力图逐像素相差的最大值不超过 1e-2。
@@ -216,6 +218,6 @@
 
 ## 待确认
 
-- 负责人：待 Max 指定。
-- 是否允许 Antigravity 在 Mac 上让 timm 下载 DINOv2 的 S、B 权重（Apache-2.0，已批准，不提交）。
-- 本地对比用什么图片：Max 自己下载 MVTec AD 的一两个类别（只评估），还是只用合成图。
+- 负责人：Max 2026-12-10 在卡片上选“批准，交给 Antigravity”，Claude 审查。
+- DINOv2 权重：同一张卡片上同意 Antigravity 在 Mac 上让 timm 下载 S、B 两个（Apache-2.0，已批准，不提交）。
+- 本地对比的图片：先用合成图，见第 4 部分。
