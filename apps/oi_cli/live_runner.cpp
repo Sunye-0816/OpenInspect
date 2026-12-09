@@ -354,7 +354,7 @@ Status LiveRunner::start() {
         return {StatusCode::kFailedPrecondition, "LiveRunner is already started"};
     }
 
-    stop_requested_.store(false, std::memory_order_release);
+    // 不重置 stop_requested_：保留 init() 与 start() 之间收到的停止请求，让工位线程立刻退出。
     finished_time_ns_.store(0, std::memory_order_release);
     start_time_ns_ = steadyNowNs();
     active_stations_.store(stations_.size(), std::memory_order_release);

@@ -27,6 +27,7 @@
 #include <map>
 #include <memory>
 #include <mutex>
+#include <random>
 #include <string>
 #include <thread>
 #include <utility>
@@ -529,9 +530,14 @@ void testNormalCyclesVerdictsAndStats(const oi::Registry& registry) {
         cam_none->script.push_back({GrabAction::Kind::kFrame, f, makeBrightU8(6), true});
     }
 
-    // 临时写一个无判定流程 JSON。
+    // 临时写一个无判定流程 JSON（文件名带随机数，避免并发运行多个测试进程互相踩踏）。
+    std::random_device rd;
+    const std::uint64_t nonce = (static_cast<std::uint64_t>(rd()) << 32) ^
+                                static_cast<std::uint64_t>(rd()) ^
+                                static_cast<std::uint64_t>(steadyNowNs());
     const std::filesystem::path tmp_flow =
-        std::filesystem::temp_directory_path() / "oi_live_runner_test_no_verdict.json";
+        std::filesystem::temp_directory_path() /
+        ("oi_live_runner_test_no_verdict_" + std::to_string(nonce) + ".json");
     {
         std::ofstream ofs(tmp_flow);
         ofs << R"({
@@ -567,9 +573,13 @@ void testNormalCyclesVerdictsAndStats(const oi::Registry& registry) {
     };
 
     oi::cli::LiveRunner runner;
-    CHECK(runner.init(sf, registry, std::move(cbs), {4}).ok());
+    const bool init_ok = runner.init(sf, registry, std::move(cbs), {4}).ok();
+    CHECK(init_ok);
+    if (!init_ok) return;
     CHECK(FakeCameraBroker::instance().driverInstances() == 3);
-    CHECK(runner.start().ok());
+    const bool start_ok = runner.start().ok();
+    CHECK(start_ok);
+    if (!start_ok) return;
     CHECK(waitUntil([&]() { return runner.allFinished(); }, 5000));
     runner.wait();
 
@@ -577,6 +587,7 @@ void testNormalCyclesVerdictsAndStats(const oi::Registry& registry) {
     const auto total = runner.totalStats();
     CHECK(total.size() == 3);
     CHECK(interval.size() == 3);
+    if (total.size() != 3 || interval.size() != 3) return;
 
     CHECK(total[0].station_id == "pass_st" && total[0].cycles == 4 && total[0].pass_count == 4 &&
           total[0].fail_count == 0 && total[0].none_count == 0 && total[0].error_count == 0 &&
@@ -588,8 +599,13 @@ void testNormalCyclesVerdictsAndStats(const oi::Registry& registry) {
 
     // 再次 takeIntervalStats() 区间应已清零，而 totalStats() 保持不变。
     const auto interval2 = runner.takeIntervalStats();
-    CHECK(interval2[0].cycles == 0);
-    CHECK(runner.totalStats()[0].cycles == 4);
+    const auto total2 = runner.totalStats();
+    CHECK(interval2.size() == 3);
+    CHECK(total2.size() == 3);
+    if (interval2.size() == 3 && total2.size() == 3) {
+        CHECK(interval2[0].cycles == 0);
+        CHECK(total2[0].cycles == 4);
+    }
 
     CHECK(total[1].station_id == "fail_st" && total[1].cycles == 4 && total[1].fail_count == 4 &&
           total[1].pass_count == 0);
@@ -630,13 +646,20 @@ void testTimeoutAndDroppedFrames(const oi::Registry& registry) {
                                       /*grab_timeout_ms=*/30, /*reconnect_interval_ms=*/100));
 
     oi::cli::LiveRunner runner;
-    CHECK(runner.init(sf, registry, {}, {4}).ok());
-    CHECK(runner.start().ok());
+    if (!runner.init(sf, registry, {}, {4}).ok()) {
+        CHECK(false);
+        return;
+    }
+    if (!runner.start().ok()) {
+        CHECK(false);
+        return;
+    }
     CHECK(waitUntil([&]() { return runner.allFinished(); }, 5000));
     runner.wait();
 
     const auto total = runner.totalStats();
     CHECK(total.size() == 1);
+    if (total.size() != 1) return;
     CHECK(total[0].cycles == 4);
     CHECK(total[0].pass_count == 4);
     CHECK(total[0].error_count == 0);
@@ -673,18 +696,24 @@ void testDisconnectReconnectAndFeatureReapply(const oi::Registry& registry) {
     };
 
     oi::cli::LiveRunner runner;
-    CHECK(runner.init(sf, registry, std::move(cbs), {3}).ok());
-    CHECK(runner.start().ok());
+    const bool init_ok = runner.init(sf, registry, std::move(cbs), {3}).ok();
+    CHECK(init_ok);
+    if (!init_ok) return;
+    const bool start_ok = runner.start().ok();
+    CHECK(start_ok);
+    if (!start_ok) return;
     CHECK(waitUntil([&]() { return runner.allFinished(); }, 5000));
     runner.wait();
 
     const auto total = runner.totalStats();
     CHECK(total.size() == 1);
-    CHECK(total[0].cycles == 3);
-    CHECK(total[0].pass_count == 3);
-    CHECK(total[0].dropped_frames == 0);
-    CHECK(total[0].reconnect_count == 1);
-    CHECK(total[0].camera_error_count == 1);
+    if (total.size() == 1) {
+        CHECK(total[0].cycles == 3);
+        CHECK(total[0].pass_count == 3);
+        CHECK(total[0].dropped_frames == 0);
+        CHECK(total[0].reconnect_count == 1);
+        CHECK(total[0].camera_error_count == 1);
+    }
 
     {
         std::lock_guard<std::mutex> lock(cam->mutex);
@@ -694,15 +723,19 @@ void testDisconnectReconnectAndFeatureReapply(const oi::Registry& registry) {
         CHECK(cam->feature_calls_per_open.size() == 3);
         const std::vector<std::pair<std::string, std::string>> want_feats = {
             {"ExposureTime", "5000"}, {"Gain", "2"}};
-        CHECK(cam->feature_calls_per_open[0] == want_feats);
-        CHECK(cam->feature_calls_per_open[1] == want_feats);
-        CHECK(cam->feature_calls_per_open[2] == want_feats);
+        if (cam->feature_calls_per_open.size() == 3) {
+            CHECK(cam->feature_calls_per_open[0] == want_feats);
+            CHECK(cam->feature_calls_per_open[1] == want_feats);
+            CHECK(cam->feature_calls_per_open[2] == want_feats);
+        }
         // 两次重连间隔均应接近 reconnect_interval_ms（120 ms），留足 CI 余量查 >= 80 ms。
         CHECK(cam->open_times.size() == 3);
-        const auto gap_1_2_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
-                                    cam->open_times[2] - cam->open_times[1])
-                                    .count();
-        CHECK(gap_1_2_ms >= 80);
+        if (cam->open_times.size() == 3) {
+            const auto gap_1_2_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+                                        cam->open_times[2] - cam->open_times[1])
+                                        .count();
+            CHECK(gap_1_2_ms >= 80);
+        }
     }
 
     {
@@ -741,29 +774,37 @@ void testStartupOpenFailThenConnect(const oi::Registry& registry) {
 
     oi::cli::LiveRunner runner;
     // 启动时 open() 失败不应报错退出。
-    CHECK(runner.init(sf, registry, std::move(cbs), {2}).ok());
+    const bool init_ok = runner.init(sf, registry, std::move(cbs), {2}).ok();
+    CHECK(init_ok);
+    if (!init_ok) return;
     {
         std::lock_guard<std::mutex> lock(ev_mu);
         CHECK(events.size() == 1 && events[0].kind == oi::cli::CameraEventKind::kWaiting);
     }
 
-    CHECK(runner.start().ok());
+    const bool start_ok = runner.start().ok();
+    CHECK(start_ok);
+    if (!start_ok) return;
     CHECK(waitUntil([&]() { return runner.allFinished(); }, 5000));
     runner.wait();
 
     const auto total = runner.totalStats();
     CHECK(total.size() == 1);
-    CHECK(total[0].cycles == 2);
-    CHECK(total[0].pass_count == 2);
-    // 启动时第一次连上不算重连。
-    CHECK(total[0].reconnect_count == 0);
+    if (total.size() == 1) {
+        CHECK(total[0].cycles == 2);
+        CHECK(total[0].pass_count == 2);
+        // 启动时第一次连上不算重连。
+        CHECK(total[0].reconnect_count == 0);
+    }
     {
         std::lock_guard<std::mutex> lock(cam->mutex);
         CHECK(cam->open_attempts == 3);
         CHECK(cam->successful_opens == 1);
         CHECK(cam->feature_calls_per_open.size() == 1);
-        CHECK(cam->feature_calls_per_open[0].size() == 1 &&
-              cam->feature_calls_per_open[0][0].first == "PixelFormat");
+        if (cam->feature_calls_per_open.size() == 1) {
+            CHECK(cam->feature_calls_per_open[0].size() == 1 &&
+                  cam->feature_calls_per_open[0][0].first == "PixelFormat");
+        }
     }
     {
         std::lock_guard<std::mutex> lock(ev_mu);
@@ -790,12 +831,20 @@ void testSoftwareTriggerIntervalAndNoCatchup(const oi::Registry& registry) {
         sf.stations.push_back(std::move(cfg));
 
         oi::cli::LiveRunner runner;
-        CHECK(runner.init(sf, registry, {}, {3}).ok());
-        CHECK(runner.start().ok());
-        CHECK(waitUntil([&]() { return runner.allFinished(); }, 5000));
-        runner.wait();
+        const bool init_ok = runner.init(sf, registry, {}, {3}).ok();
+        CHECK(init_ok);
+        if (init_ok) {
+            const bool start_ok = runner.start().ok();
+            CHECK(start_ok);
+            if (start_ok) {
+                CHECK(waitUntil([&]() { return runner.allFinished(); }, 5000));
+                runner.wait();
 
-        CHECK(runner.totalStats()[0].cycles == 3);
+                const auto total = runner.totalStats();
+                CHECK(total.size() == 1);
+                if (total.size() == 1) CHECK(total[0].cycles == 3);
+            }
+        }
         std::lock_guard<std::mutex> lock(cam->mutex);
         CHECK(cam->trigger_times.size() == 3);
         if (cam->trigger_times.size() == 3) {
@@ -833,12 +882,20 @@ void testSoftwareTriggerIntervalAndNoCatchup(const oi::Registry& registry) {
         };
 
         oi::cli::LiveRunner runner;
-        CHECK(runner.init(sf, registry, std::move(cbs), {3}).ok());
-        CHECK(runner.start().ok());
-        CHECK(waitUntil([&]() { return runner.allFinished(); }, 5000));
-        runner.wait();
+        const bool init_ok = runner.init(sf, registry, std::move(cbs), {3}).ok();
+        CHECK(init_ok);
+        if (init_ok) {
+            const bool start_ok = runner.start().ok();
+            CHECK(start_ok);
+            if (start_ok) {
+                CHECK(waitUntil([&]() { return runner.allFinished(); }, 5000));
+                runner.wait();
 
-        CHECK(runner.totalStats()[0].cycles == 3);
+                const auto total = runner.totalStats();
+                CHECK(total.size() == 1);
+                if (total.size() == 1) CHECK(total[0].cycles == 3);
+            }
+        }
         std::lock_guard<std::mutex> lock(cam->mutex);
         CHECK(cam->trigger_times.size() == 3);
         if (cam->trigger_times.size() == 3) {
@@ -910,6 +967,36 @@ void testStopResponsiveness(const oi::Registry& registry) {
             std::chrono::duration_cast<std::chrono::milliseconds>(SteadyClock::now() - t0).count();
         CHECK(stop_ms < 500);
     }
+
+    // 3. init() 和 start() 之间收到停止请求：start() 不能吞掉它，工位线程应立刻退出且不启动采集。
+    {
+        FakeCameraBroker::instance().reset();
+        auto cam = FakeCameraBroker::instance().addCamera("CamPreStop");
+        cam->repeat_last_frame_forever = true;
+
+        oi::StationFile sf;
+        sf.stations.push_back(makeStation("prestop_st", cliDataPath("count_bright.json"),
+                                          "CamPreStop", /*grab_timeout_ms=*/200,
+                                          /*reconnect_interval_ms=*/200));
+
+        oi::cli::LiveRunner runner;
+        const bool init_ok = runner.init(sf, registry).ok();
+        CHECK(init_ok);
+        if (!init_ok) return;
+        runner.requestStop();
+        const bool start_ok = runner.start().ok();
+        CHECK(start_ok);
+        if (!start_ok) return;
+        runner.wait();
+
+        CHECK(runner.allFinished());
+        const auto total = runner.totalStats();
+        CHECK(total.size() == 1);
+        if (total.size() == 1) CHECK(total[0].cycles == 0);
+        std::lock_guard<std::mutex> lock(cam->mutex);
+        CHECK(cam->start_calls == 0);
+        CHECK(cam->currently_open == 0);
+    }
 }
 
 void testFlowErrorContinuesRunning(const oi::Registry& registry) {
@@ -932,17 +1019,23 @@ void testFlowErrorContinuesRunning(const oi::Registry& registry) {
     };
 
     oi::cli::LiveRunner runner;
-    CHECK(runner.init(sf, registry, std::move(cbs), {3}).ok());
-    CHECK(runner.start().ok());
+    const bool init_ok = runner.init(sf, registry, std::move(cbs), {3}).ok();
+    CHECK(init_ok);
+    if (!init_ok) return;
+    const bool start_ok = runner.start().ok();
+    CHECK(start_ok);
+    if (!start_ok) return;
     CHECK(waitUntil([&]() { return runner.allFinished(); }, 5000));
     runner.wait();
 
     const auto total = runner.totalStats();
     CHECK(total.size() == 1);
-    CHECK(total[0].cycles == 3);
-    CHECK(total[0].pass_count == 2);
-    CHECK(total[0].error_count == 1);
-    CHECK(total[0].timing_count == 2);
+    if (total.size() == 1) {
+        CHECK(total[0].cycles == 3);
+        CHECK(total[0].pass_count == 2);
+        CHECK(total[0].error_count == 1);
+        CHECK(total[0].timing_count == 2);
+    }
 
     std::lock_guard<std::mutex> lock(mu);
     CHECK(results.size() == 3);
@@ -980,33 +1073,45 @@ void testTwoStationsConcurrent(const oi::Registry& registry) {
 
     constexpr std::uint64_t kCycles = 40;
     oi::cli::LiveRunner runner;
-    CHECK(runner.init(sf, registry, std::move(cbs), {kCycles}).ok());
+    const bool init_ok = runner.init(sf, registry, std::move(cbs), {kCycles}).ok();
+    CHECK(init_ok);
+    if (!init_ok) return;
     // 确认每个工位建了各自独立的相机驱动实例。
     CHECK(FakeCameraBroker::instance().driverInstances() == 2);
-    CHECK(runner.start().ok());
+    const bool start_ok = runner.start().ok();
+    CHECK(start_ok);
+    if (!start_ok) return;
 
     // 主线程并发轮询区间与全程统计（TSan 下验证读写同步无竞争）。
     std::uint64_t sum_interval_top = 0;
     std::uint64_t sum_interval_side = 0;
     while (!runner.allFinished()) {
         const auto iv = runner.takeIntervalStats();
-        sum_interval_top += iv[0].cycles;
-        sum_interval_side += iv[1].cycles;
+        CHECK(iv.size() == 2);
+        if (iv.size() == 2) {
+            sum_interval_top += iv[0].cycles;
+            sum_interval_side += iv[1].cycles;
+        }
         (void)runner.totalStats();
         std::this_thread::sleep_for(std::chrono::milliseconds(2));
     }
     runner.wait();
 
     const auto tail_iv = runner.takeIntervalStats();
-    sum_interval_top += tail_iv[0].cycles;
-    sum_interval_side += tail_iv[1].cycles;
+    CHECK(tail_iv.size() == 2);
+    if (tail_iv.size() == 2) {
+        sum_interval_top += tail_iv[0].cycles;
+        sum_interval_side += tail_iv[1].cycles;
+    }
 
     const auto total = runner.totalStats();
     CHECK(total.size() == 2);
-    CHECK(total[0].station_id == "top" && total[0].cycles == kCycles &&
-          total[0].pass_count == kCycles);
-    CHECK(total[1].station_id == "side" && total[1].cycles == kCycles &&
-          total[1].fail_count == kCycles);
+    if (total.size() == 2) {
+        CHECK(total[0].station_id == "top" && total[0].cycles == kCycles &&
+              total[0].pass_count == kCycles);
+        CHECK(total[1].station_id == "side" && total[1].cycles == kCycles &&
+              total[1].fail_count == kCycles);
+    }
     CHECK(sum_interval_top == kCycles);
     CHECK(sum_interval_side == kCycles);
     CHECK(cb_top.load(std::memory_order_relaxed) == kCycles);

@@ -45,7 +45,8 @@ struct CycleResult {
     CycleOutcome outcome = CycleOutcome::kNone;
     std::string error_message;  // outcome == kError 时的错误原因
     double flow_ms = 0.0;       // FlowRunReport::total_ms（毫秒）
-    double latency_ms = 0.0;    // 流程完成时 steady_clock - frame.image.timestamp_ns（毫秒）
+    double latency_ms = 0.0;    // 流程完成时 steady_clock - frame.image.timestamp_ns（毫秒）；
+                                // 相机未提供时间戳（timestamp_ns <= 0）时等于 flow_ms
     Image image;                // 共享底层缓冲区，不拷贝像素数据
 };
 
@@ -84,9 +85,10 @@ struct StationStatsSnapshot {
 
 struct LiveCallbacks {
     // 每件检测完成时在工位线程内调用；多工位时会并发调用，调用方需保证自身线程安全。
+    // 回调不得抛异常（工位线程未捕获回调异常）。
     std::function<void(const CycleResult&)> on_cycle;
     // 相机等待、连接、断开或重连设参失败时调用（kWaiting 可能在 init()
-    // 主线程调用，其余在工位线程调用）。
+    // 主线程调用，其余在工位线程调用）。回调不得抛异常。
     std::function<void(const CameraEvent&)> on_camera_event;
 };
 
@@ -106,6 +108,8 @@ public:
     LiveRunner& operator=(const LiveRunner&) = delete;
 
     // 启动准备（在主线程调用）：
+    // - 调用方必须保证 registry 的生命周期长于 LiveRunner（流程内算子可能通过 HostServices 持有
+    //   registry 指针）；
     // - 为每个工位独立加载流程，校验流程输入与相机一对一匹配且类型为 Image；
     // - 为每个工位独立创建相机驱动实例；
     // - 打开相机并按顺序 setFeature()：open() 失败不退出（发 kWaiting，交工位线程按间隔重试）；
