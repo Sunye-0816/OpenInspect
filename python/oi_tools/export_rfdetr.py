@@ -30,6 +30,7 @@ VARIANTS: dict[str, tuple[str, int]] = {
 PML_VARIANTS: frozenset[str] = frozenset({"atto", "femto", "pico", "xlarge", "2xlarge"})
 
 EXPECTED_OPSET = 17
+OFFICIAL_SOURCE_NOTICE = "development and testing only, do not ship"
 
 
 @dataclass(frozen=True)
@@ -150,11 +151,14 @@ def build_source_description(
     extra_source: str = "",
 ) -> str:
     """生成写入 model.json 的 source 字段，注明 rfdetr 版本、权重来源和附加说明。"""
-    if checkpoint is None:
-        base = f"rfdetr {rfdetr_version} official {variant} COCO weights"
-    else:
-        base = f"rfdetr {rfdetr_version} checkpoint {Path(checkpoint).name}"
     extra = extra_source.strip()
+    if checkpoint is None:
+        parts = [f"rfdetr {rfdetr_version} official {variant} COCO weights"]
+        if extra:
+            parts.append(extra)
+        parts.append(OFFICIAL_SOURCE_NOTICE)
+        return "; ".join(parts)
+    base = f"rfdetr {rfdetr_version} checkpoint {Path(checkpoint).name}"
     return f"{base}; {extra}" if extra else base
 
 
@@ -174,7 +178,9 @@ def build_model_meta(
     """根据导出结果构造并校验 ModelMeta。"""
     _, resolution = validate_variant(variant)
     if checkpoint is None:
-        resolved_license = license_expr if license_expr else "Apache-2.0"
+        if license_expr is not None:
+            raise ValueError("--license is only for --checkpoint")
+        resolved_license = "Apache-2.0"
         resolved_name = name if name else f"rf-detr-{variant}-coco"
     else:
         if not license_expr:
@@ -319,6 +325,8 @@ def export_rfdetr(
 ) -> ModelMeta:
     """执行 RF-DETR ONNX 导出并写出 model.onnx 与 model.json。"""
     class_name, resolution = validate_variant(variant)
+    if checkpoint is None and license_expr is not None:
+        raise ValueError("--license is only for --checkpoint")
     if checkpoint is not None and not license_expr:
         raise ValueError("--license is required when --checkpoint is specified")
     if checkpoint is not None and not checkpoint.is_file():
@@ -368,13 +376,30 @@ def export_rfdetr(
             extra_source=extra_source,
         )
 
-        out_dir.mkdir(parents=True, exist_ok=True)
+        staged_json = tmp_dir / "model.json"
+        meta.save(staged_json)
+        reloaded = ModelMeta.load(staged_json)
+
+        existed_before = out_dir.exists()
         check_output_dir(out_dir)
+        out_dir.mkdir(parents=True, exist_ok=True)
         target_onnx = out_dir / "model.onnx"
         target_json = out_dir / "model.json"
-        shutil.move(str(exported_onnx), str(target_onnx))
-        meta.save(target_json)
-        reloaded = ModelMeta.load(target_json)
+        try:
+            shutil.move(str(exported_onnx), str(target_onnx))
+            shutil.move(str(staged_json), str(target_json))
+        except BaseException:
+            for target in (target_onnx, target_json):
+                try:
+                    target.unlink(missing_ok=True)
+                except OSError:
+                    pass
+            if not existed_before:
+                try:
+                    out_dir.rmdir()
+                except OSError:
+                    pass
+            raise
 
     non_empty_classes = sum(1 for c in reloaded.classes if c)
     print(
@@ -412,7 +437,7 @@ def build_arg_parser() -> argparse.ArgumentParser:
         "--license",
         dest="license_expr",
         default=None,
-        help="权重 SPDX 许可证表达式（指定 --checkpoint 时必填，官方权重默认 Apache-2.0）",
+        help="权重 SPDX 许可证表达式（仅用于 --checkpoint 且必填；官方权重固定为 Apache-2.0）",
     )
     parser.add_argument(
         "--name",
@@ -430,6 +455,8 @@ def build_arg_parser() -> argparse.ArgumentParser:
 def main(argv: Sequence[str] | None = None) -> int:
     parser = build_arg_parser()
     args = parser.parse_args(argv)
+    if args.checkpoint is None and args.license_expr is not None:
+        parser.error("--license is only for --checkpoint")
     if args.checkpoint is not None and not args.license_expr:
         parser.error("--license is required when --checkpoint is specified")
     try:

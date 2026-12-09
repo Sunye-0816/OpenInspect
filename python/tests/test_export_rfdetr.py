@@ -3,8 +3,10 @@
 """oi_tools.export_rfdetr 的纯函数与命令行检查测试（不依赖 rfdetr / torch / onnx）。"""
 from __future__ import annotations
 
+import shutil
 import subprocess
 import sys
+import types
 from dataclasses import asdict
 from pathlib import Path
 
@@ -191,9 +193,10 @@ def test_build_model_meta_matches_sample_except_name_and_source() -> None:
         "rfdetr 1.13.1" in meta.source
         and "medium" in meta.source
         and "local test" in meta.source
+        and meta.source.endswith("development and testing only, do not ship")
     )
 
-    # 官方权重默认名和许可证。
+    # 官方权重默认名、固定许可证与 source 末尾的开发测试声明。
     official = build_model_meta(
         variant="medium",
         classes=sample.classes,
@@ -204,8 +207,20 @@ def test_build_model_meta_matches_sample_except_name_and_source() -> None:
     )
     assert official.name == "rf-detr-medium-coco"
     assert official.license == "Apache-2.0"
+    assert official.source.endswith("development and testing only, do not ship")
 
-    # 自定义检查点默认取文件名作 name，必须提供 license。
+    # 官方权重不许传 --license / license_expr 覆盖。
+    with pytest.raises(ValueError, match="--license is only for --checkpoint"):
+        build_model_meta(
+            variant="medium",
+            classes=sample.classes,
+            mean=[0.485, 0.456, 0.406],
+            std=[0.229, 0.224, 0.225],
+            max_detections=300,
+            license_expr="MIT",
+        )
+
+    # 自定义检查点默认取文件名作 name，必须提供 license，不附加官方权重声明。
     ckpt_meta = build_model_meta(
         variant="small",
         classes=["scratch", "dent", ""],
@@ -221,6 +236,7 @@ def test_build_model_meta_matches_sample_except_name_and_source() -> None:
     assert ckpt_meta.architecture == "rf-detr-small"
     assert (ckpt_meta.input_width, ckpt_meta.input_height) == (512, 512)
     assert "parts_best.pth" in ckpt_meta.source and "自训 1200 张" in ckpt_meta.source
+    assert "development and testing only" not in ckpt_meta.source
 
     with pytest.raises(ValueError, match="license is required"):
         build_model_meta(
@@ -280,3 +296,115 @@ def test_cli_refuses_to_overwrite_existing_output(
     assert rc == 1
     captured = capsys.readouterr()
     assert "model.onnx" in captured.err
+
+
+def test_official_weights_reject_license_override(tmp_path: Path) -> None:
+    out_dir = tmp_path / "out"
+    with pytest.raises(ValueError, match="--license is only for --checkpoint"):
+        exp.export_rfdetr(variant="medium", out_dir=out_dir, license_expr="MIT")
+
+    proc = subprocess.run(
+        [
+            sys.executable,
+            "-m",
+            "oi_tools.export_rfdetr",
+            "--variant",
+            "medium",
+            "--license",
+            "MIT",
+            "--out",
+            str(out_dir),
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert proc.returncode == 2
+    assert "--license is only for --checkpoint" in proc.stderr
+
+
+def _install_fake_rfdetr(monkeypatch: pytest.MonkeyPatch) -> None:
+    """注入不依赖真实 rfdetr / torch / onnx 的最小假模块，用于测试导出原子性。"""
+
+    class FakeModel:
+        means = [0.485, 0.456, 0.406]
+        stds = [0.229, 0.224, 0.225]
+
+        def __init__(self, pretrain_weights: str | None = None) -> None:
+            self.pretrain_weights = pretrain_weights
+            self.model = types.SimpleNamespace(args=types.SimpleNamespace(num_select=300))
+
+        def export(
+            self,
+            *,
+            output_dir: str,
+            output_name: str,
+            **_kwargs: object,
+        ) -> None:
+            (Path(output_dir) / f"{output_name}.onnx").write_bytes(b"fake-onnx-bytes")
+
+    fake_rfdetr = types.ModuleType("rfdetr")
+    fake_rfdetr.RFDETRMedium = FakeModel  # type: ignore[attr-defined]
+    fake_utilities = types.ModuleType("rfdetr.utilities")
+    fake_class_names = types.ModuleType("rfdetr.utilities.class_names")
+    fake_class_names.prediction_labels = lambda _model: types.SimpleNamespace(  # type: ignore[attr-defined]
+        class_id_to_name={1: "person"}
+    )
+
+    monkeypatch.setitem(sys.modules, "rfdetr", fake_rfdetr)
+    monkeypatch.setitem(sys.modules, "rfdetr.utilities", fake_utilities)
+    monkeypatch.setitem(sys.modules, "rfdetr.utilities.class_names", fake_class_names)
+    inputs, outputs = _valid_io(576, 300, 91)
+    monkeypatch.setattr(exp, "_inspect_exported_onnx", lambda _p: (inputs, outputs, 17))
+    monkeypatch.setattr(exp, "_rfdetr_version", lambda: "1.13.1")
+
+
+def test_export_failure_leaves_no_partial_files(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _install_fake_rfdetr(monkeypatch)
+
+    # 1. ModelMeta.save 失败时，输出目录不留下 model.onnx 或 model.json。
+    out_save_fail = tmp_path / "save_fail"
+    out_save_fail.mkdir()
+
+    def _fail_save(self: ModelMeta, path: Path) -> None:
+        raise OSError("simulated save failure")
+
+    monkeypatch.setattr(ModelMeta, "save", _fail_save)
+    with pytest.raises(OSError, match="simulated save failure"):
+        exp.export_rfdetr(variant="medium", out_dir=out_save_fail)
+    assert list(out_save_fail.iterdir()) == []
+
+
+def test_export_move_failure_rolls_back_moved_file(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _install_fake_rfdetr(monkeypatch)
+
+    # 2. 第一个文件移过去后、第二个文件移动失败时，删掉已移过去的文件，不留半成品。
+    out_move_fail = tmp_path / "move_fail"
+    real_move = shutil.move
+    move_calls = 0
+
+    def _fail_second_move(src: str, dst: str) -> str:
+        nonlocal move_calls
+        move_calls += 1
+        if move_calls == 2:
+            raise OSError("simulated move failure")
+        return real_move(src, dst)
+
+    monkeypatch.setattr(exp.shutil, "move", _fail_second_move)
+    with pytest.raises(OSError, match="simulated move failure"):
+        exp.export_rfdetr(variant="medium", out_dir=out_move_fail)
+    assert not (out_move_fail / "model.onnx").exists()
+    assert not (out_move_fail / "model.json").exists()
+    assert not out_move_fail.exists()
+
+    # 3. 恢复正常移动后，同一输出目录可以正常导出成功。
+    monkeypatch.setattr(exp.shutil, "move", real_move)
+    reloaded = exp.export_rfdetr(variant="medium", out_dir=out_move_fail)
+    assert (out_move_fail / "model.onnx").is_file()
+    assert (out_move_fail / "model.json").is_file()
+    assert reloaded.license == "Apache-2.0"
+    assert reloaded.source.endswith("development and testing only, do not ship")
