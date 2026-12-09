@@ -404,6 +404,16 @@ while (running) {
 }
 ```
 
+**`acquire.aravis`**（`plugins/acquire_aravis/`，在 `OI_WITH_ARAVIS=ON` 且 `OI_WITH_OPENCV=ON` 时编译，动态链接 LGPL 的 Aravis 和 GLib）：
+
+- 这一版只支持 GigE Vision（测试与演示时，打开以 `Fake_` 开头的 ID 例如 `Fake_1` 会启用 Aravis 内置模拟相机，`enumerate()` 不列出它）。
+- 支持的像素格式：`Mono8`、`Mono10`/`12`/`14`/`16`、`Mono10p`/`Mono12p`、`Mono10Packed`/`Mono12Packed`（打包格式要求每行“宽 × 每像素位数”为 8 的倍数）、`BayerRG8`/`BayerGR8`/`BayerGB8`/`BayerBG8`（由 OpenCV 去马赛克为 BGR）、`RGB8`/`RGB8Packed`、`BGR8`/`BGR8Packed`。
+- `CameraOpenSpec::buffer_count` 为 0 时默认分配 8 个帧缓冲区；打开 GigE 相机后会自动调用 `arv_camera_gv_auto_packet_size` 协商包大小（协商失败不算错误）。
+- 现场注意：
+  - 一台相机接一个网口，并在网卡上开启巨型帧（Jumbo Frames）；
+  - Windows 防火墙可能挡住相机发来的 UDP 图像包（GVSP），需要给程序放行；
+  - 相机和对应网卡的 IP 要在同一网段。
+
 ## 命令行工具 oi_cli
 
 - `oi_cli [插件目录]`：列出插件提供的算子和推理后端（名字、版本、优先级与本机是否可用）。插件目录默认是当前工作目录下的 `plugins`。
