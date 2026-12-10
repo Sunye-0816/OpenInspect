@@ -85,9 +85,9 @@ void testStartAndStop() {
     CHECK(run.listFrames("side", &frames) && frames.empty());
 
     bool stopped_here = false;
-    CHECK(run.stop(&stopped_here).ok() && stopped_here);
+    CHECK(run.stop("zhang", &stopped_here).ok() && stopped_here);
     CHECK(run.state() == RunState::kStopped);
-    CHECK(run.stop(&stopped_here).ok() && !stopped_here);
+    CHECK(run.stop("zhang", &stopped_here).ok() && !stopped_here);
 
     // 停止以后保留统计和留着的帧。
     j = run.toJson();
@@ -120,7 +120,7 @@ void testStartAndStop() {
     CHECK(j["last_error"].is_null() && j["started_by"].is_null() && j["stations"].size() == 1);
     CHECK(!run.listFrames("side", &frames));
     CHECK(waitUntil([&] { return cyclesOf(run.toJson(), 0) >= 3; }));
-    CHECK(run.stop(&stopped_here).ok() && stopped_here);
+    CHECK(run.stop("zhang", &stopped_here).ok() && stopped_here);
     j = run.toJson();
     CHECK(j["stations"][0]["total"]["fail_count"] == cyclesOf(j, 0));
     g_bright_pixels = 0;
@@ -170,7 +170,7 @@ void testStartErrors() {
     CHECK(run.start("zhang", &conflict).ok());
     CHECK(run.stationIds() == std::vector<std::string>{"top"});
     bool stopped_here = false;
-    CHECK(run.stop(&stopped_here).ok() && stopped_here);
+    CHECK(run.stop("zhang", &stopped_here).ok() && stopped_here);
 }
 
 void testSaveImages() {
@@ -195,7 +195,7 @@ void testSaveImages() {
     CHECK(run.start("zhang", &conflict).ok());
     CHECK(waitUntil([&] { return cyclesOf(run.toJson(), 0) >= 3; }));
     bool stopped_here = false;
-    CHECK(run.stop(&stopped_here).ok());
+    CHECK(run.stop("zhang", &stopped_here).ok());
     const Json j = run.toJson();
     // 停止时写完存图队列：存下的张数就是写文件的次数。
     CHECK(j["stations"][0]["total"]["saved_images"].get<int>() == written->load());

@@ -1,0 +1,752 @@
+// Copyright 2026 The OpenInspect Authors
+// SPDX-License-Identifier: Apache-2.0
+#include "event_hub.h"
+
+#include <algorithm>
+#include <cmath>
+#include <utility>
+
+#include "image_message.h"
+#include "output_json.h"
+#include "time_text.h"
+#include "users_file.h"
+
+namespace oi {
+namespace station {
+namespace {
+
+using SteadyClock = std::chrono::steady_clock;
+
+constexpr int kApiVersion = 1;
+constexpr int kMinPreviewSide = 16;
+constexpr int kMaxPreviewSide = 4096;
+constexpr double kMinPreviewFps = 0.1;
+constexpr double kMaxPreviewFps = 30.0;
+// 还没发 welcome 时，连接线程每次等它多久。
+constexpr std::chrono::milliseconds kWelcomeWait{10};
+
+// JSON 没有 NaN 和无穷大。
+Json number(double v) { return std::isfinite(v) ? Json(v) : Json(nullptr); }
+
+std::shared_ptr<const std::string> textOf(const Json& j) {
+    return std::make_shared<const std::string>(dumpJson(j));
+}
+
+OutgoingMessage otherMessage(std::shared_ptr<const std::string> data) {
+    OutgoingMessage m;
+    m.data = std::move(data);
+    return m;
+}
+
+// 消息的 type；没有或者不是字符串时为空。
+std::string messageType(const Json& j) {
+    const auto it = j.find("type");
+    return it != j.end() && it->is_string() ? it->get<std::string>() : std::string();
+}
+
+// 读一个可以不写的布尔字段：没写或者为 null 时不变。
+bool readBool(const Json& j, const char* name, bool* out, std::string* error) {
+    const auto it = j.find(name);
+    if (it == j.end() || it->is_null()) return true;
+    if (!it->is_boolean()) {
+        *error = std::string(name) + " must be true or false";
+        return false;
+    }
+    *out = it->get<bool>();
+    return true;
+}
+
+bool sendError(EventSocket& socket, const std::string& message) {
+    Json j;
+    j["type"] = "error";
+    j["code"] = "InvalidArgument";
+    j["message"] = message;
+    return socket.sendText(dumpJson(j));
+}
+
+}  // namespace
+
+bool Subscription::wantsStation(const std::string& station) const {
+    return all_stations || std::find(stations.begin(), stations.end(), station) != stations.end();
+}
+
+bool parseSubscription(const Json& j, Subscription* out, std::string* error) {
+    if (!j.is_object()) {
+        *error = "subscribe must be a JSON object";
+        return false;
+    }
+    Subscription s;
+    const auto stations = j.find("stations");
+    if (stations != j.end() && !stations->is_null()) {
+        if (!stations->is_array()) {
+            *error = "stations must be an array of station IDs";
+            return false;
+        }
+        s.all_stations = false;
+        for (const auto& id : *stations) {
+            if (!id.is_string()) {
+                *error = "stations must be an array of station IDs";
+                return false;
+            }
+            s.stations.push_back(id.get<std::string>());
+        }
+    }
+    if (!readBool(j, "results", &s.results, error) || !readBool(j, "stats", &s.stats, error)) {
+        return false;
+    }
+    const auto preview = j.find("preview");
+    if (preview != j.end() && !preview->is_null()) {
+        if (!preview->is_object()) {
+            *error = "preview must be a JSON object";
+            return false;
+        }
+        const auto side = preview->find("max_side");
+        if (side != preview->end() && !side->is_null()) {
+            // 很大的无符号数换成 int64 会变成负数，也在范围外。
+            const std::int64_t v = side->is_number_integer() ? side->get<std::int64_t>() : -1;
+            if (v != 0 && (v < kMinPreviewSide || v > kMaxPreviewSide)) {
+                *error = "preview.max_side must be 0 or an integer from 16 to 4096";
+                return false;
+            }
+            s.preview_max_side = static_cast<int>(v);
+        }
+        const auto fps = preview->find("max_fps");
+        if (fps != preview->end() && !fps->is_null()) {
+            const double f = fps->is_number() ? fps->get<double>() : 0.0;
+            if (!(f >= kMinPreviewFps && f <= kMaxPreviewFps)) {
+                *error = "preview.max_fps must be a number from 0.1 to 30";
+                return false;
+            }
+            s.preview_max_fps = f;
+        }
+    }
+    *out = std::move(s);
+    return true;
+}
+
+// ---- OutgoingQueue ----
+
+OutgoingQueue::OutgoingQueue(std::size_t max_messages, std::size_t max_bytes)
+    : max_messages_(std::max<std::size_t>(max_messages, 1)), max_bytes_(max_bytes) {}
+
+void OutgoingQueue::push(OutgoingMessage message) {
+    std::vector<OutgoingMessage> dropped;  // 在锁外放掉
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (overflowed_) return;
+        if (message.kind == OutgoingMessage::Kind::kPreview) {
+            for (auto it = items_.begin(); it != items_.end(); ++it) {
+                if (it->kind == OutgoingMessage::Kind::kPreview && it->station == message.station) {
+                    bytes_ -= it->data->size();
+                    dropped.push_back(std::move(*it));
+                    items_.erase(it);
+                    ++dropped_previews_;
+                    break;
+                }
+            }
+        }
+        bytes_ += message.data->size();
+        items_.push_back(std::move(message));
+        while (items_.size() > 1 && (items_.size() > max_messages_ || bytes_ > max_bytes_)) {
+            if (dropOldestLocked(OutgoingMessage::Kind::kPreview)) {
+                ++dropped_previews_;
+            } else if (dropOldestLocked(OutgoingMessage::Kind::kCycle)) {
+                ++dropped_cycles_;
+            } else {
+                overflowed_ = true;
+                break;
+            }
+        }
+    }
+    not_empty_.notify_all();
+}
+
+bool OutgoingQueue::dropOldestLocked(OutgoingMessage::Kind kind) {
+    for (auto it = items_.begin(); it != items_.end(); ++it) {
+        if (it->kind == kind) {
+            bytes_ -= it->data->size();
+            items_.erase(it);
+            return true;
+        }
+    }
+    return false;
+}
+
+bool OutgoingQueue::pop(OutgoingMessage* out) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (items_.empty()) return false;
+    *out = std::move(items_.front());
+    items_.pop_front();
+    bytes_ -= out->data->size();
+    return true;
+}
+
+bool OutgoingQueue::waitNonEmpty(std::chrono::milliseconds timeout) {
+    std::unique_lock<std::mutex> lock(mutex_);
+    return not_empty_.wait_for(lock, timeout, [this] { return !items_.empty(); });
+}
+
+bool OutgoingQueue::overflowed() const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return overflowed_;
+}
+
+std::size_t OutgoingQueue::size() const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return items_.size();
+}
+
+std::size_t OutgoingQueue::bytes() const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return bytes_;
+}
+
+void OutgoingQueue::addDroppedCycles(std::uint64_t count) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    dropped_cycles_ += count;
+}
+
+void OutgoingQueue::takeDropped(std::uint64_t* previews, std::uint64_t* cycles) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    *previews = dropped_previews_;
+    *cycles = dropped_cycles_;
+    dropped_previews_ = 0;
+    dropped_cycles_ = 0;
+}
+
+// ---- EventHub ----
+
+struct EventHub::Connection {
+    Connection(std::size_t max_messages, std::size_t max_bytes) : queue(max_messages, max_bytes) {}
+
+    OutgoingQueue queue;
+    std::atomic<bool> closed{false};  // 连接线程退出了：分发线程把它去掉
+    std::mutex mutex;                 // 保护 subscription
+    Subscription subscription;
+    bool wants_preview = false;  // 计在 preview_connections_ 里；只由连接线程改
+    // 每个工位下一张预览图最早什么时候发；只由分发线程用。
+    std::map<std::string, SteadyClock::time_point> next_preview;
+};
+
+struct EventHub::Event {
+    enum class Kind { kRegister, kRunState, kCamera, kCycle };
+    Kind kind = Kind::kRunState;
+    std::chrono::system_clock::time_point time;
+    // kRegister：新连接和它的 welcome（连接线程写好 type、api_version、user、role，分发线程补上
+    // server_time、run、locks）。
+    std::shared_ptr<Connection> connection;
+    Json welcome;
+    // kRunState
+    RunState state = RunState::kStopped;
+    std::string by;
+    bool failed = false;
+    std::string error_code;
+    std::string error_message;
+    // kCamera
+    cli::CameraEvent camera;
+    std::string station_state;
+    // kCycle：没有连接要预览图时不带图像。
+    cli::CycleResult cycle;
+};
+
+EventHub::EventHub(EventHubOptions options) : options_(std::move(options)) {}
+
+EventHub::~EventHub() { stop(); }
+
+std::chrono::system_clock::time_point EventHub::now() const {
+    return options_.clock ? options_.clock() : std::chrono::system_clock::now();
+}
+
+void EventHub::start() {
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (started_ || stopping_) return;
+    started_ = true;
+    dispatcher_ = std::thread([this] { dispatchLoop(); });
+}
+
+void EventHub::stop() {
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        stopping_ = true;
+    }
+    wake_.notify_all();
+    if (dispatcher_.joinable()) dispatcher_.join();
+    std::vector<Event> events;  // 在锁外放掉
+    std::lock_guard<std::mutex> lock(mutex_);
+    events.swap(events_);
+    pending_cycles_ = 0;
+}
+
+std::size_t EventHub::connectionCount() const { return connection_count_.load(); }
+
+bool EventHub::full() const { return connection_count_.load() >= options_.max_connections; }
+
+bool EventHub::reserveConnection() {
+    std::size_t n = connection_count_.load();
+    while (n < options_.max_connections) {
+        if (connection_count_.compare_exchange_weak(n, n + 1)) return true;
+    }
+    return false;
+}
+
+bool EventHub::push(Event event) {
+    Event dropped;  // 在锁外放掉（可能带着图像）
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (!started_ || stopping_) return false;
+        if (event.kind == Event::Kind::kCycle) {
+            if (pending_cycles_ >= options_.max_pending_cycles) {
+                const auto oldest =
+                    std::find_if(events_.begin(), events_.end(),
+                                 [](const Event& e) { return e.kind == Event::Kind::kCycle; });
+                if (oldest != events_.end()) {
+                    ++dropped_cycles_[oldest->cycle.station_id];
+                    dropped = std::move(*oldest);
+                    events_.erase(oldest);
+                    --pending_cycles_;
+                }
+            }
+            ++pending_cycles_;
+        }
+        events_.push_back(std::move(event));
+    }
+    wake_.notify_one();
+    return true;
+}
+
+void EventHub::onRunState(RunState state, const std::string& by, const Status* error,
+                          std::chrono::system_clock::time_point time) {
+    if (connection_count_.load() == 0) return;
+    Event e;
+    e.kind = Event::Kind::kRunState;
+    e.time = time;
+    e.state = state;
+    e.by = by;
+    if (error != nullptr) {
+        e.failed = true;
+        e.error_code = statusCodeName(error->code());
+        e.error_message = error->message();
+    }
+    push(std::move(e));
+}
+
+void EventHub::onCycle(const cli::CycleResult& result, std::chrono::system_clock::time_point time) {
+    if (connection_count_.load() == 0) return;
+    Event e;
+    e.kind = Event::Kind::kCycle;
+    e.time = time;
+    e.cycle = result;
+    if (preview_connections_.load() == 0) e.cycle.image = Image();
+    push(std::move(e));
+}
+
+void EventHub::onCamera(const cli::CameraEvent& event, const std::string& station_state,
+                        std::chrono::system_clock::time_point time) {
+    if (connection_count_.load() == 0) return;
+    Event e;
+    e.kind = Event::Kind::kCamera;
+    e.time = time;
+    e.camera = event;
+    e.station_state = station_state;
+    push(std::move(e));
+}
+
+void EventHub::dispatchLoop() {
+    std::vector<std::shared_ptr<Connection>> connections;
+    std::vector<Event> events;
+    std::map<std::string, std::uint64_t> dropped;
+    auto next_stats = SteadyClock::now() + options_.stats_interval;
+    for (;;) {
+        events.clear();
+        dropped.clear();
+        {
+            std::unique_lock<std::mutex> lock(mutex_);
+            wake_.wait_until(lock, next_stats,
+                             [this] { return stopping_.load() || !events_.empty(); });
+            if (stopping_) break;
+            events.swap(events_);
+            pending_cycles_ = 0;
+            dropped.swap(dropped_cycles_);
+        }
+        connections.erase(
+            std::remove_if(connections.begin(), connections.end(),
+                           [](const std::shared_ptr<Connection>& c) { return c->closed.load(); }),
+            connections.end());
+        // 在分发线程的队列里就丢掉的结果，算订阅了这个工位结果的连接丢的。
+        for (const auto& entry : dropped) {
+            for (const auto& c : connections) {
+                std::lock_guard<std::mutex> lock(c->mutex);
+                if (c->subscription.results && c->subscription.wantsStation(entry.first)) {
+                    c->queue.addDroppedCycles(entry.second);
+                }
+            }
+        }
+        for (auto& event : events) dispatch(event, connections);
+        const auto steady_now = SteadyClock::now();
+        if (steady_now >= next_stats) {
+            sendStats(connections);
+            next_stats += options_.stats_interval;
+            if (next_stats <= steady_now) next_stats = steady_now + options_.stats_interval;
+        }
+    }
+}
+
+void EventHub::dispatch(Event& event, std::vector<std::shared_ptr<Connection>>& connections) {
+    switch (event.kind) {
+        case Event::Kind::kRegister: {
+            Json& w = event.welcome;
+            w["server_time"] = formatLocalTime(now());
+            w["run"] = options_.run_status ? options_.run_status() : Json(nullptr);
+            w["locks"] = Json::array();  // 锁（3.7）还没做，先给空数组
+            event.connection->queue.push(otherMessage(textOf(w)));
+            connections.push_back(std::move(event.connection));
+            return;
+        }
+        case Event::Kind::kRunState: {
+            Json j;
+            j["type"] = "run_state";
+            j["time"] = formatLocalTime(event.time);
+            j["state"] = runStateName(event.state);
+            j["by"] = event.by.empty() ? Json(nullptr) : Json(event.by);
+            if (event.failed) {
+                Json e;
+                e["code"] = event.error_code;
+                e["message"] = event.error_message;
+                j["error"] = std::move(e);
+            } else {
+                j["error"] = nullptr;
+            }
+            const auto data = textOf(j);
+            for (const auto& c : connections) c->queue.push(otherMessage(data));
+            return;
+        }
+        case Event::Kind::kCamera: {
+            Json j;
+            j["type"] = "camera";
+            j["time"] = formatLocalTime(event.time);
+            j["station"] = event.camera.station_id;
+            j["event"] = cameraEventName(event.camera.kind);
+            j["is_reconnect"] = event.camera.is_reconnect;
+            j["message"] = event.camera.message;
+            j["station_state"] = event.station_state;
+            const auto data = textOf(j);
+            for (const auto& c : connections) {
+                bool wanted = false;
+                {
+                    std::lock_guard<std::mutex> lock(c->mutex);
+                    wanted = c->subscription.wantsStation(event.camera.station_id);
+                }
+                if (wanted) c->queue.push(otherMessage(data));
+            }
+            return;
+        }
+        case Event::Kind::kCycle:
+            dispatchCycle(event, connections);
+            return;
+    }
+}
+
+void EventHub::dispatchCycle(const Event& event,
+                             const std::vector<std::shared_ptr<Connection>>& connections) {
+    const cli::CycleResult& r = event.cycle;
+    std::shared_ptr<const std::string> cycle_text;  // 第一个要的连接来了再转
+    std::map<int, std::shared_ptr<const std::string>> previews;  // 按长边，几个连接共用
+    const auto steady_now = SteadyClock::now();
+    for (const auto& c : connections) {
+        bool results = false;
+        int max_side = 0;
+        double max_fps = 0.0;
+        {
+            std::lock_guard<std::mutex> lock(c->mutex);
+            if (!c->subscription.wantsStation(r.station_id)) continue;
+            results = c->subscription.results;
+            max_side = c->subscription.preview_max_side;
+            max_fps = c->subscription.preview_max_fps;
+        }
+        if (results) {
+            if (!cycle_text) {
+                Json j;
+                j["type"] = "cycle";
+                j["time"] = formatLocalTime(event.time);
+                j["station"] = r.station_id;
+                j["seq"] = r.seq;
+                j["frame_id"] = r.frame_id;
+                j["outcome"] = cycleOutcomeName(r.outcome);
+                // 和 run_state 的 error 一样写成 {"code", "message"}。
+                if (r.outcome == cli::CycleOutcome::kError) {
+                    j["error"] = {{"code", statusCodeName(r.error_code)},
+                                  {"message", r.error_message}};
+                } else {
+                    j["error"] = nullptr;
+                }
+                j["flow_ms"] = number(r.flow_ms);
+                j["latency_ms"] = number(r.latency_ms);
+                j["outputs"] = outputsToJson(r.outputs);
+                cycle_text = textOf(j);
+            }
+            OutgoingMessage m;
+            m.kind = OutgoingMessage::Kind::kCycle;
+            m.station = r.station_id;
+            m.data = cycle_text;
+            c->queue.push(std::move(m));
+        }
+        if (max_side <= 0 || r.image.empty()) continue;
+
+        // 每秒最多 max_fps 张：按时间表发，跟得上时间隔均匀，落后了从现在重新算。
+        const auto interval = std::chrono::duration_cast<SteadyClock::duration>(
+            std::chrono::duration<double>(1.0 / max_fps));
+        SteadyClock::time_point& next = c->next_preview[r.station_id];
+        if (next - steady_now > interval) next = steady_now;  // 刚把 max_fps 调大
+        if (steady_now < next) continue;
+        const auto scheduled = next + interval;
+        next = scheduled > steady_now ? scheduled : steady_now + interval;
+
+        std::shared_ptr<const std::string>& data = previews[max_side];
+        if (!data) {
+            const Image small_image = downscaleTo8Bit(r.image, max_side);
+            data = small_image.empty()
+                       ? std::make_shared<const std::string>()
+                       : std::make_shared<const std::string>(encodeImageMessage(
+                             imageMessageHeader("preview", r.station_id, r.seq, r.frame_id, 0, 0,
+                                                small_image, r.image),
+                             small_image));
+        }
+        if (data->empty()) continue;  // 这种图换不成预览图
+        OutgoingMessage m;
+        m.kind = OutgoingMessage::Kind::kPreview;
+        m.binary = true;
+        m.station = r.station_id;
+        m.data = data;
+        c->queue.push(std::move(m));
+    }
+}
+
+void EventHub::sendStats(const std::vector<std::shared_ptr<Connection>>& connections) {
+    if (!options_.take_stats) return;
+    std::vector<Connection*> wanted;
+    for (const auto& c : connections) {
+        std::lock_guard<std::mutex> lock(c->mutex);
+        if (c->subscription.stats) wanted.push_back(c.get());
+    }
+    if (wanted.empty()) {
+        options_.take_stats(nullptr);  // 只清零区间统计，有人订阅时第一条也是一秒的
+        return;
+    }
+    Json stations;
+    if (!options_.take_stats(&stations)) return;
+    Json j;
+    j["type"] = "stats";
+    j["time"] = formatLocalTime(now());
+    j["stations"] = std::move(stations);
+    const auto data = textOf(j);
+    for (Connection* c : wanted) c->queue.push(otherMessage(data));
+}
+
+void EventHub::setSubscription(Connection& connection, Subscription subscription) {
+    const bool wants_preview = subscription.preview_max_side > 0;
+    {
+        std::lock_guard<std::mutex> lock(connection.mutex);
+        connection.subscription = std::move(subscription);
+    }
+    if (wants_preview != connection.wants_preview) {
+        connection.wants_preview = wants_preview;
+        if (wants_preview) {
+            preview_connections_.fetch_add(1);
+        } else {
+            preview_connections_.fetch_sub(1);
+        }
+    }
+}
+
+bool EventHub::handleClientMessage(EventSocket& socket, Connection& connection,
+                                   const std::string& text) {
+    const Json j = Json::parse(text, nullptr, false);
+    std::string error;
+    if (!j.is_object()) {
+        error = "messages must be JSON objects";
+    } else {
+        const std::string type = messageType(j);
+        if (type == "subscribe") {
+            Subscription subscription;
+            if (parseSubscription(j, &subscription, &error)) {
+                setSubscription(connection, std::move(subscription));
+                return true;
+            }
+        } else if (type == "hello") {
+            error = "hello was already received";
+        } else {
+            error = "unknown message type; the service accepts only subscribe";
+        }
+    }
+    return sendError(socket, error);
+}
+
+void EventHub::serve(EventSocket& socket, const EventClient& client) {
+    if (!reserveConnection()) {
+        socket.close(kCloseTryAgainLater, "too many connections");
+        return;
+    }
+    struct Release {
+        std::atomic<std::size_t>& count;
+        ~Release() { count.fetch_sub(1); }
+    } release{connection_count_};
+
+    // 4.1：先等 hello。
+    const auto deadline = SteadyClock::now() + options_.hello_timeout;
+    std::string text;
+    for (;;) {
+        if (stopping_) {
+            socket.close(kCloseGoingAway, "the service is exiting");
+            return;
+        }
+        const EventSocket::ReadResult read = socket.read(&text);
+        if (read == EventSocket::ReadResult::kClosed) return;
+        if (read == EventSocket::ReadResult::kText) break;
+        if (read == EventSocket::ReadResult::kBinary) {
+            socket.close(kCloseBadHello, "the first message must be a hello");
+            return;
+        }
+        if (SteadyClock::now() >= deadline) {
+            socket.close(kCloseBadHello, "no hello in time");
+            return;
+        }
+    }
+    const Json hello = Json::parse(text, nullptr, false);
+    if (!hello.is_object() || messageType(hello) != "hello") {
+        socket.close(kCloseBadHello, "the first message must be a hello");
+        return;
+    }
+    std::string token;
+    bool has_token = false;
+    const auto token_field = hello.find("token");
+    if (token_field != hello.end() && !token_field->is_null()) {
+        if (!token_field->is_string()) {
+            socket.close(kCloseBadHello, "token must be a string or null");
+            return;
+        }
+        token = token_field->get<std::string>();
+        has_token = true;
+    }
+    Subscription subscription;
+    const auto subscribe = hello.find("subscribe");
+    if (subscribe != hello.end() && !subscribe->is_null()) {
+        std::string error;
+        if (!parseSubscription(*subscribe, &subscription, &error)) {
+            socket.close(kCloseBadHello, "subscribe: " + error);
+            return;
+        }
+    }
+
+    // 第 2 节：带了令牌就按令牌（不对时本机来的也断开，界面才知道要重新登录）；没带令牌的，本机来的
+    // 按 viewer，别的电脑来的要先登录。
+    TokenIdentity identity;
+    if (has_token) {
+        const TokenCheck check =
+            options_.check_token ? options_.check_token(token, &identity) : TokenCheck::kInvalid;
+        if (check != TokenCheck::kValid) {
+            socket.close(kCloseUnauthenticated, check == TokenCheck::kExpired
+                                                    ? "the token has expired, log in again"
+                                                    : "unknown token, log in again");
+            return;
+        }
+    } else if (!client.local) {
+        socket.close(kCloseUnauthenticated, "connections from other computers must log in first");
+        return;
+    }
+
+    // 经分发线程登记：welcome 排在这个连接的第一条，之后的事件一条不漏。
+    auto connection =
+        std::make_shared<Connection>(options_.queue_max_messages, options_.queue_max_bytes);
+    setSubscription(*connection, std::move(subscription));
+    struct Unregister {
+        EventHub& hub;
+        Connection& connection;
+        ~Unregister() {
+            connection.closed = true;
+            if (connection.wants_preview) hub.preview_connections_.fetch_sub(1);
+        }
+    } unregister{*this, *connection};
+    Event registration;
+    registration.kind = Event::Kind::kRegister;
+    registration.connection = connection;
+    registration.welcome["type"] = "welcome";
+    registration.welcome["api_version"] = kApiVersion;
+    registration.welcome["user"] = has_token ? Json(identity.user) : Json(nullptr);
+    registration.welcome["role"] = roleName(has_token ? identity.role : Role::kViewer);
+    if (!push(std::move(registration))) {
+        socket.close(kCloseGoingAway, "the service is exiting");
+        return;
+    }
+
+    auto next_token_check = SteadyClock::now() + options_.token_check_interval;
+    auto next_dropped = SteadyClock::now();
+    bool welcomed = false;
+    OutgoingMessage message;
+    for (;;) {
+        if (stopping_) {
+            socket.close(kCloseGoingAway, "the service is exiting");
+            return;
+        }
+        for (;;) {
+            // 发的时候也可能溢出：溢出了就不再发剩下的。
+            if (connection->queue.overflowed()) {
+                socket.close(kCloseTooSlow, "the client reads too slowly");
+                return;
+            }
+            if (!connection->queue.pop(&message)) break;
+            const bool sent =
+                message.binary ? socket.sendBinary(*message.data) : socket.sendText(*message.data);
+            message = OutgoingMessage();
+            if (!sent) return;
+            welcomed = true;  // 第一条一定是 welcome
+        }
+        const auto steady_now = SteadyClock::now();
+        if (has_token && steady_now >= next_token_check) {
+            next_token_check = steady_now + options_.token_check_interval;
+            TokenIdentity now_identity;
+            const TokenCheck check = options_.check_token
+                                         ? options_.check_token(token, &now_identity)
+                                         : TokenCheck::kInvalid;
+            if (check != TokenCheck::kValid) {
+                socket.close(kCloseUnauthenticated, check == TokenCheck::kExpired
+                                                        ? "the token has expired, log in again"
+                                                        : "the token is no longer valid");
+                return;
+            }
+        }
+        if (!welcomed) {
+            // welcome 发出去以前不读客户端的消息：回的 error 不能跑到 welcome 前面。
+            connection->queue.waitNonEmpty(kWelcomeWait);
+            continue;
+        }
+        if (steady_now >= next_dropped) {
+            std::uint64_t previews = 0;
+            std::uint64_t cycles = 0;
+            connection->queue.takeDropped(&previews, &cycles);
+            if (previews != 0 || cycles != 0) {
+                Json j;
+                j["type"] = "dropped";
+                j["time"] = formatLocalTime(now());
+                j["previews"] = previews;
+                j["cycles"] = cycles;
+                if (!socket.sendText(dumpJson(j))) return;
+                next_dropped = steady_now + options_.dropped_interval;
+            }
+        }
+        switch (socket.read(&text)) {
+            case EventSocket::ReadResult::kClosed:
+                return;
+            case EventSocket::ReadResult::kTimeout:
+                break;
+            case EventSocket::ReadResult::kBinary:
+                if (!sendError(socket, "the service accepts only JSON text messages")) return;
+                break;
+            case EventSocket::ReadResult::kText:
+                if (!handleClientMessage(socket, *connection, text)) return;
+                break;
+        }
+    }
+}
+
+}  // namespace station
+}  // namespace oi

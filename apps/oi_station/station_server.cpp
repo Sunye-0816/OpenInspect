@@ -19,6 +19,7 @@
 #include "api_json.h"
 #include "audit_log.h"
 #include "auth.h"
+#include "event_hub.h"
 #include "http_rules.h"
 #include "image_message.h"
 #include "oi/plugin_api.h"
@@ -54,6 +55,13 @@ constexpr int kDefaultMaxSide = 1024;
 constexpr int kMinMaxSide = 16;
 constexpr int kMaxMaxSide = 4096;
 constexpr std::int64_t kMaxRegionPixels = 1024 * 1024;
+// 第 4 节：WebSocket 的路径；服务每 30 秒发一次 ping，连续 2 次没回就断开；客户端消息最多 64 KiB。
+constexpr char kEventsPath[] = "/api/v1/events";
+constexpr time_t kPingIntervalSec = 30;
+constexpr int kMaxMissedPongs = 2;
+constexpr std::size_t kMaxClientMessageBytes = 64 * 1024;
+// 连接线程读客户端消息时最多等多久，然后去发送队列里的消息。
+constexpr std::chrono::milliseconds kEventReadTimeout{10};
 
 // 角色从低到高。kPublic 表示不用登录（第 3 节的表）。
 enum class Access { kPublic = 0, kViewer = 1, kEngineer = 2, kAdmin = 3 };
@@ -199,24 +207,41 @@ std::string joinComma(const std::vector<std::string>& items) {
     return out;
 }
 
-// 第 5 节的头：type、station、seq、frame_id、x、y、width、height、channels、depth、source_*。
+// 第 5 节的头。
 Json imageHeader(const char* type, const std::string& station, const KeptFrame& frame, int x, int y,
                  const Image& pixels) {
-    Json j;
-    j["type"] = type;
-    j["station"] = station;
-    j["seq"] = frame.seq;
-    j["frame_id"] = frame.frame_id;
-    j["x"] = x;
-    j["y"] = y;
-    j["width"] = pixels.width;
-    j["height"] = pixels.height;
-    j["channels"] = pixels.channels;
-    j["depth"] = depthName(pixels.depth);
-    j["source_width"] = frame.image.width;
-    j["source_height"] = frame.image.height;
-    return j;
+    return imageMessageHeader(type, station, frame.seq, frame.frame_id, x, y, pixels, frame.image);
 }
+
+// 推送中心用的 WebSocket 连接（cpp-httplib）。
+class HttplibEventSocket : public EventSocket {
+public:
+    explicit HttplibEventSocket(httplib::ws::WebSocket& ws) : ws_(ws) {
+        ws_.set_read_timeout(kEventReadTimeout);
+    }
+
+    ReadResult read(std::string* message) override {
+        switch (ws_.read(*message)) {
+            case httplib::ws::Text:
+                return ReadResult::kText;
+            case httplib::ws::Binary:
+                return ReadResult::kBinary;
+            case httplib::ws::Timeout:
+                return ReadResult::kTimeout;
+            case httplib::ws::Fail:
+                break;
+        }
+        return ReadResult::kClosed;
+    }
+    bool sendText(const std::string& text) override { return ws_.send(text); }
+    bool sendBinary(const std::string& data) override { return ws_.send(data.data(), data.size()); }
+    void close(int code, const std::string& reason) override {
+        ws_.close(static_cast<httplib::ws::CloseStatus>(code), reason);
+    }
+
+private:
+    httplib::ws::WebSocket& ws_;
+};
 
 }  // namespace
 
@@ -234,7 +259,8 @@ struct StationServer::Impl {
         : registry(r),
           options(std::move(o)),
           auth(authOptionsFor(options)),
-          run(registry, runOptionsFor(options)) {
+          hub(hubOptions()),
+          run(registry, runOptionsFor(options, &hub)) {
         if (!options.data_dir.empty()) {
             audit = std::make_unique<AuditLog>(options.data_dir, AuditLog::kDefaultMaxBytes,
                                                options.clock);
@@ -249,18 +275,34 @@ struct StationServer::Impl {
         return a;
     }
 
-    static RunManagerOptions runOptionsFor(const StationServerOptions& o) {
+    static RunManagerOptions runOptionsFor(const StationServerOptions& o, RunListener* listener) {
         RunManagerOptions r;
         r.station_file = o.station_file;
         r.keep_frames = o.keep_frames;
         r.write_image = o.write_image;
+        r.listener = listener;
         r.clock = o.clock;
         return r;
+    }
+
+    // 推送中心要的运行状态、统计和查令牌都在这里接上；hub 在 run 之前构造，这些函数等服务启动以后
+    // 才会被调用。
+    EventHubOptions hubOptions() {
+        EventHubOptions h;
+        h.run_status = [this] { return run.toJson(); };
+        h.take_stats = [this](Json* stations) { return run.takeStats(stations); };
+        h.check_token = [this](const std::string& token, TokenIdentity* identity) {
+            return auth.check(token, identity);
+        };
+        h.clock = options.clock;
+        return h;
     }
 
     const Registry& registry;
     const StationServerOptions options;
     Authenticator auth;
+    // hub 要比 run 活得久：run 停止运行时还会通知它。
+    EventHub hub;
     RunManager run;
     std::unique_ptr<AuditLog> audit;  // 没有数据目录时为空
     httplib::Server http;
@@ -305,6 +347,10 @@ struct StationServer::Impl {
     void getFrames(const Request& req, Response& res, const Identity& who);
     void getFrameImage(const Request& req, Response& res, const Identity& who);
     void getFrameRegion(const Request& req, Response& res, const Identity& who);
+    void getEvents(const Request& req, Response& res, const Identity& who);
+    // WebSocket 的握手前检查（3.10、第 4 节）：Origin、连接数。通过时返回 true。
+    bool checkEventsHandshake(const Request& req, Response& res);
+    void serveEvents(const Request& req, httplib::ws::WebSocket& ws);
 
     // 开始运行并写审计日志 run.start。auto_start：服务启动后自动开始的。conflict：不是 stopped
     // （HTTP 的 409 running），这时不算一次开始，不写审计日志。
@@ -331,6 +377,15 @@ void StationServer::Impl::setup() {
              &Impl::getFrameImage);
     addRoute("GET", "/api/v1/stations/:id/frames/:seq/region", Access::kViewer,
              &Impl::getFrameRegion);
+    // WebSocket 在 hello 里查令牌（浏览器的 WebSocket 不能带 Authorization 头），握手本身不用登录。
+    // 不升级的 GET 返回 400。
+    addRoute("GET", kEventsPath, Access::kPublic, &Impl::getEvents);
+    http.WebSocket(kEventsPath, [this](const Request& req, httplib::ws::WebSocket& ws) {
+        serveEvents(req, ws);
+    });
+    http.set_websocket_ping_interval(kPingIntervalSec);
+    http.set_websocket_max_missed_pongs(kMaxMissedPongs);
+    http.set_websocket_max_message_length(kMaxClientMessageBytes);
 
     http.set_payload_max_length(kMaxBodyBytes);
 
@@ -360,6 +415,9 @@ void StationServer::Impl::setup() {
     http.set_pre_request_handler([this](const Request& req, Response& res) {
         const Route* route = findRoute(req);
         if (route == nullptr) return HandlerResponse::Unhandled;
+        if (route->pattern == kEventsPath && !checkEventsHandshake(req, res)) {
+            return HandlerResponse::Handled;
+        }
         Identity who;
         if (!authorize(*route, req, res, &who)) return HandlerResponse::Handled;
         res.user_data.set(kIdentityKey, std::move(who));
@@ -709,7 +767,7 @@ Status StationServer::Impl::startRun(const Identity& who, bool auto_start, bool*
 
 Status StationServer::Impl::stopRun(const Identity& who, bool service_exit) {
     bool stopped_here = false;
-    const Status st = run.stop(&stopped_here);
+    const Status st = run.stop(who.authenticated ? who.user : "", &stopped_here);
     if (stopped_here) {
         AuditRecord record = auditRecord(who, "run.stop", "");
         if (service_exit) record.detail["reason"] = "service_exit";
@@ -862,6 +920,38 @@ void StationServer::Impl::getFrameRegion(const Request& req, Response& res, cons
         "application/octet-stream");
 }
 
+void StationServer::Impl::getEvents(const Request&, Response& res, const Identity&) {
+    sendError(res, {400, "InvalidArgument", "",
+                    std::string(kEventsPath) + " is a WebSocket; connect with a WebSocket client"});
+}
+
+bool StationServer::Impl::checkEventsHandshake(const Request& req, Response& res) {
+    // 3.10：带了 Origin 头（浏览器总会带）时要同源，挡别的网站的页面借浏览器连本机的服务。
+    if (req.has_header("Origin") &&
+        !isAllowedOrigin(req.get_header_value("Origin"), req.get_header_value("Host"),
+                         options.allowed_origins)) {
+        sendError(res, {403, "PermissionDenied", "origin_not_allowed",
+                        "the page's origin differs from the service (allow it at startup with "
+                        "--allow-origin)"});
+        return false;
+    }
+    if (hub.full()) {
+        sendError(res, {503, "Unavailable", "too_many_connections",
+                        "too many WebSocket connections, close one and try again"});
+        return false;
+    }
+    return true;
+}
+
+void StationServer::Impl::serveEvents(const Request& req, httplib::ws::WebSocket& ws) {
+    HttplibEventSocket socket(ws);
+    EventClient client;
+    client.address = req.remote_addr;
+    client.local =
+        options.is_local ? options.is_local(client.address) : isLoopbackAddress(client.address);
+    hub.serve(socket, client);
+}
+
 StationServer::StationServer(const Registry& registry, StationServerOptions options)
     : impl_(std::make_unique<Impl>(registry, std::move(options))) {
     impl_->setup();
@@ -913,6 +1003,7 @@ Status StationServer::start(const std::string& address, int port) {
         }
     }
     impl_->started = true;
+    impl_->hub.start();
     Impl* impl = impl_.get();
     impl_->thread = std::thread([impl] { impl->http.listen_after_bind(); });
     impl_->http.wait_until_ready();
@@ -930,6 +1021,7 @@ Status StationServer::startRun() {
 }
 
 void StationServer::stop() {
+    // HTTP 库停下时，WebSocket 连接都用 1001 断开；等处理请求的线程都退出了才返回。
     impl_->http.stop();
     if (impl_->thread.joinable()) impl_->thread.join();
     if (impl_->started && !impl_->stopped) {
@@ -941,6 +1033,7 @@ void StationServer::stop() {
         record.target = impl_->options.station_file;
         impl_->writeAudit(record);
     }
+    impl_->hub.stop();
 }
 
 }  // namespace station

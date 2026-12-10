@@ -2,8 +2,8 @@
 // SPDX-License-Identifier: Apache-2.0
 //
 // 检测服务 oi_station 的 HTTP 接口（docs/api/service-api.md）。现在提供服务信息、注册表、相机列表、
-// 登录、审计日志、运行（开始、停止、状态）和工位留着的帧。本机来的请求不带令牌时按 viewer 处理，
-// 别的电脑来的要先登录（第 2 节）。
+// 登录、审计日志、运行（开始、停止、状态）、工位留着的帧和 WebSocket 推送（第 4 节）。本机来的请求
+// 不带令牌时按 viewer 处理，别的电脑来的要先登录（第 2 节）。
 #pragma once
 
 #include <chrono>
@@ -25,6 +25,9 @@ struct StationServerOptions {
     std::string station_file;
     // Host 头另外允许的主机名，比如工控机的计算机名（3.10）。
     std::vector<std::string> allowed_hosts;
+    // WebSocket 握手的 Origin 头另外允许的来源，比如开发时跑在别的端口上的界面
+    // "http://localhost:5173"（3.10）。
+    std::vector<std::string> allowed_origins;
     // 账号文件（UTF-8 路径）。空表示没有账号：登录返回 409，只能监听本机地址。
     std::string users_file;
     // 数据目录（UTF-8 路径），审计日志 audit.jsonl 写在这里。空表示不写审计日志（只用于测试）。
@@ -63,8 +66,8 @@ public:
     // user 为 null）。start() 成功以后调用，开始做完才返回。
     Status startRun();
 
-    // 不再接受新连接，等后台线程退出（正在处理的请求做完），停止运行（写审计日志 run.stop），
-    // 再写审计日志 service.stop。可以重复调用。
+    // 不再接受新连接，断开 WebSocket 连接（1001），等后台线程退出（正在处理的请求做完），停止运行
+    // （写审计日志 run.stop），再写审计日志 service.stop。可以重复调用。
     void stop();
 
 private:

@@ -239,6 +239,31 @@ void testHttpRules() {
     CHECK(!isAllowedHost("[::1", none));
     CHECK(!isAllowedHost("[::1]x", none));
 
+    // 3.10：WebSocket 握手的 Origin 要和 Host 同源（主机不分大小写，端口按协议补上默认值），
+    // 或者是启动参数另外允许的来源。
+    using oi::station::isAllowedOrigin;
+    const std::vector<std::string> dev = {"http://localhost:5173/"};
+    CHECK(isAllowedOrigin("http://127.0.0.1:8640", "127.0.0.1:8640", none));
+    CHECK(isAllowedOrigin("http://LocalHost:8640", "localhost:8640", none));
+    CHECK(isAllowedOrigin("http://192.168.1.10", "192.168.1.10:80", none));
+    CHECK(isAllowedOrigin("http://192.168.1.10:80", "192.168.1.10", none));
+    CHECK(isAllowedOrigin("http://[::1]:8640", "[::1]:8640", none));
+    CHECK(isAllowedOrigin("HTTP://line1-pc:8640", "LINE1-PC:8640", none));
+    CHECK(isAllowedOrigin("http://localhost:5173", "127.0.0.1:8640", dev));
+    CHECK(isAllowedOrigin("HTTP://LOCALHOST:5173", "127.0.0.1:8640", dev));
+    CHECK(!isAllowedOrigin("http://localhost:5174", "127.0.0.1:8640", dev));
+    CHECK(!isAllowedOrigin("http://127.0.0.1:8641", "127.0.0.1:8640", none));
+    CHECK(!isAllowedOrigin("http://localhost:8640", "127.0.0.1:8640", none));
+    CHECK(!isAllowedOrigin("http://evil.example", "127.0.0.1", none));
+    CHECK(!isAllowedOrigin("https://192.168.1.10", "192.168.1.10", none));
+    CHECK(!isAllowedOrigin("null", "127.0.0.1:8640", none));
+    CHECK(!isAllowedOrigin("", "127.0.0.1:8640", none));
+    CHECK(!isAllowedOrigin("http://", "127.0.0.1:8640", none));
+    CHECK(!isAllowedOrigin("http://127.0.0.1:8640/x", "127.0.0.1:8640", none));
+    CHECK(!isAllowedOrigin("http://user@127.0.0.1:8640", "127.0.0.1:8640", none));
+    CHECK(!isAllowedOrigin("http://127.0.0.1:86400", "127.0.0.1:86400", none));
+    CHECK(!isAllowedOrigin("ws://127.0.0.1:8640", "127.0.0.1:8640", none));
+
     using oi::station::isLoopbackAddress;
     CHECK(isLoopbackAddress("127.0.0.1"));
     CHECK(isLoopbackAddress("127.1.2.3"));

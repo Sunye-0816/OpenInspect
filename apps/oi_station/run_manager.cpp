@@ -67,6 +67,34 @@ const char* runStateName(RunState state) {
     return "stopped";
 }
 
+const char* cameraEventName(cli::CameraEventKind kind) {
+    switch (kind) {
+        case cli::CameraEventKind::kWaiting:
+            return "waiting";
+        case cli::CameraEventKind::kConnected:
+            return "connected";
+        case cli::CameraEventKind::kDisconnected:
+            return "disconnected";
+        case cli::CameraEventKind::kReconnectError:
+            return "reconnect_error";
+    }
+    return "disconnected";
+}
+
+const char* cycleOutcomeName(cli::CycleOutcome outcome) {
+    switch (outcome) {
+        case cli::CycleOutcome::kPass:
+            return "pass";
+        case cli::CycleOutcome::kFail:
+            return "fail";
+        case cli::CycleOutcome::kNone:
+            return "none";
+        case cli::CycleOutcome::kError:
+            return "error";
+    }
+    return "error";
+}
+
 Json stationStatsJson(const cli::StationStatsSnapshot& stats, const cli::SaveCounts& saves) {
     Json j;
     j["elapsed_sec"] = number(stats.elapsed_sec);
@@ -133,7 +161,7 @@ RunManager::~RunManager() {
         state_changed_.wait(lock, [this] { return state_ != RunState::kStarting; });
     }
     bool stopped_here = false;
-    stop(&stopped_here);
+    stop("", &stopped_here);
 }
 
 std::chrono::system_clock::time_point RunManager::now() const {
@@ -150,6 +178,7 @@ Status RunManager::start(const std::string& by, bool* conflict) {
                           std::string("the run is ") + runStateName(state_) + ", stop it first");
         }
         state_ = RunState::kStarting;
+        notifyState(RunState::kStarting, by, nullptr);
     }
     state_changed_.notify_all();
 
@@ -168,9 +197,15 @@ Status RunManager::start(const std::string& by, bool* conflict) {
                 LastError{statusCodeName(st.code()), st.message(), formatLocalTime(now())};
             state_ = RunState::kStopped;
         }
+        notifyState(state_, by, st.ok() ? nullptr : &st);
     }
     state_changed_.notify_all();
     return st;
+}
+
+// 拿着 mutex_ 调用：几个线程同时开始、停止时，收到的状态和状态变化的顺序一致。
+void RunManager::notifyState(RunState state, const std::string& by, const Status* error) const {
+    if (options_.listener != nullptr) options_.listener->onRunState(state, by, error, now());
 }
 
 Status RunManager::startSession(Session* session, const std::string& by) {
@@ -210,16 +245,23 @@ Status RunManager::startSession(Session* session, const std::string& by) {
     callbacks.on_cycle = [this, session, saver_ptr](const cli::CycleResult& result) {
         onCycle(session, saver_ptr, result);
     };
-    callbacks.on_camera_event = [session](const cli::CameraEvent& event) {
-        std::lock_guard<std::mutex> lock(session->mutex);
-        Session::Station* station = session->find(event.station_id);
-        if (station == nullptr) return;
-        station->has_camera_event = true;
-        station->state = stationStateFor(event.kind);
-        station->camera_message = event.message;
+    callbacks.on_camera_event = [this, session](const cli::CameraEvent& event) {
+        std::string station_state;
+        {
+            std::lock_guard<std::mutex> lock(session->mutex);
+            Session::Station* station = session->find(event.station_id);
+            if (station == nullptr) return;
+            station->has_camera_event = true;
+            station->state = stationStateFor(event.kind);
+            station->camera_message = event.message;
+            station_state = station->state;
+        }
+        if (options_.listener != nullptr) options_.listener->onCamera(event, station_state, now());
     };
+    cli::LiveRunOptions run_options;
+    run_options.collect_outputs = options_.listener != nullptr;
     auto runner = std::make_shared<cli::LiveRunner>();
-    st = runner->init(station_file, registry_, std::move(callbacks));
+    st = runner->init(station_file, registry_, std::move(callbacks), run_options);
     if (st.ok()) st = runner->start();
     if (!st.ok()) {
         runner.reset();  // 关掉已经打开的相机
@@ -244,9 +286,8 @@ void RunManager::onCycle(Session* session, cli::LiveImageSaver* saver,
     if (it == session->index.end()) return;
     const auto time = now();
     saver->enqueue(it->second, result, time);
-    if (options_.keep_frames == 0 || result.image.empty()) return;
-    KeptFrame dropped;  // 在锁外放掉最旧的一帧
-    {
+    if (options_.keep_frames != 0 && !result.image.empty()) {
+        KeptFrame dropped;  // 在锁外放掉最旧的一帧
         std::lock_guard<std::mutex> lock(session->mutex);
         auto& frames = session->stations[it->second].frames;
         frames.push_back({result.seq, result.frame_id, time, result.image});
@@ -255,9 +296,11 @@ void RunManager::onCycle(Session* session, cli::LiveImageSaver* saver,
             frames.pop_front();
         }
     }
+    // 先留帧再推：界面收到 cycle 消息以后马上来取这一帧时，它已经在了。
+    if (options_.listener != nullptr) options_.listener->onCycle(result, time);
 }
 
-Status RunManager::stop(bool* stopped_here) {
+Status RunManager::stop(const std::string& by, bool* stopped_here) {
     *stopped_here = false;
     std::shared_ptr<Session> session;
     {
@@ -276,6 +319,7 @@ Status RunManager::stop(bool* stopped_here) {
         }
         state_ = RunState::kStopping;
         session = session_;
+        notifyState(RunState::kStopping, by, nullptr);
     }
     state_changed_.notify_all();
 
@@ -305,10 +349,52 @@ Status RunManager::stop(bool* stopped_here) {
     {
         std::lock_guard<std::mutex> lock(mutex_);
         state_ = RunState::kStopped;
+        notifyState(RunState::kStopped, by, nullptr);
     }
     state_changed_.notify_all();
     *stopped_here = true;
     return Status::Ok();
+}
+
+bool RunManager::takeStats(Json* stations) {
+    std::shared_ptr<Session> session;
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (state_ != RunState::kRunning && state_ != RunState::kStopping) return false;
+        session = session_;
+    }
+    std::vector<std::pair<std::string, std::string>> rows;  // 工位 ID、状态
+    std::shared_ptr<cli::LiveRunner> runner;
+    std::shared_ptr<cli::LiveImageSaver> saver;
+    {
+        std::lock_guard<std::mutex> lock(session->mutex);
+        runner = session->runner;
+        saver = session->saver;
+        for (const auto& station : session->stations) rows.emplace_back(station.id, station.state);
+    }
+    if (!runner || !saver) return false;  // 已经停下来了
+    const std::vector<cli::StationStatsSnapshot> interval = runner->takeIntervalStats();
+    const std::vector<cli::SaveCounts> interval_saves = saver->takeIntervalCounts();
+    if (stations == nullptr) return true;
+    const std::vector<cli::StationStatsSnapshot> total = runner->totalStats();
+    const std::vector<cli::SaveCounts> total_saves = saver->totalCounts();
+    const auto statsAt = [](const std::vector<cli::StationStatsSnapshot>& v, std::size_t i) {
+        return i < v.size() ? v[i] : cli::StationStatsSnapshot{};
+    };
+    const auto savesAt = [](const std::vector<cli::SaveCounts>& v, std::size_t i) {
+        return i < v.size() ? v[i] : cli::SaveCounts{};
+    };
+    Json list = Json::array();
+    for (std::size_t i = 0; i < rows.size(); ++i) {
+        Json j;
+        j["id"] = rows[i].first;
+        j["state"] = rows[i].second;
+        j["interval"] = stationStatsJson(statsAt(interval, i), savesAt(interval_saves, i));
+        j["total"] = stationStatsJson(statsAt(total, i), savesAt(total_saves, i));
+        list.push_back(std::move(j));
+    }
+    *stations = std::move(list);
+    return true;
 }
 
 RunState RunManager::state() const {

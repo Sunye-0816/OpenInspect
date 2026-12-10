@@ -31,6 +31,7 @@ add_library(oi_station_server STATIC
   auth.cpp
   base64.cpp
   console_input.cpp
+  event_hub.cpp
   http_rules.cpp
   image_file.cpp
   image_message.cpp

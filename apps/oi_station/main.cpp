@@ -5,15 +5,16 @@
 //
 //   oi_station <工位文件> --plugins <插件目录> [--listen <地址>] [--port <端口>]
 //              [--users <账号文件>] [--data-dir <数据目录>] [--allow-host <主机名>]...
-//              [--keep-frames <帧数>] [--auto-start]
+//              [--allow-origin <来源>]... [--keep-frames <帧数>] [--auto-start]
 //   oi_station --users <账号文件> --add-user <名字> --role <角色>     （另有 --set-password、
 //              --set-role、--remove-user、--list-users，见 account_cli.h）
 //
-// 第一种是服务：现在提供服务信息、注册表、相机列表、登录、审计日志、运行和工位留着的帧。默认只监听
-// 127.0.0.1，端口 8640；监听别的地址（让别的电脑连）时必须给有账号的账号文件。--allow-host 另外
-// 允许的 Host 头主机名（比如工控机的计算机名），可以写多次。--keep-frames 每个工位留着最近几帧
-// 给界面放大看原图（默认 4）。--auto-start 服务启动以后马上开始运行，开始失败时服务照常运行，
-// 可以改好以后再开始。Ctrl+C 或 SIGTERM 停止（先停止运行）。
+// 第一种是服务：现在提供服务信息、注册表、相机列表、登录、审计日志、运行、工位留着的帧和 WebSocket
+// 推送。默认只监听 127.0.0.1，端口 8640；监听别的地址（让别的电脑连）时必须给有账号的账号文件。
+// --allow-host 另外允许的 Host 头主机名（比如工控机的计算机名），--allow-origin 另外允许连
+// WebSocket 的页面来源（比如开发时跑在别的端口上的界面），都可以写多次。--keep-frames 每个工位
+// 留着最近几帧给界面放大看原图（默认 4）。--auto-start 服务启动以后马上开始运行，开始失败时
+// 服务照常运行，可以改好以后再开始。Ctrl+C 或 SIGTERM 停止（先停止运行）。
 // 第二种是管账号：改完账号文件就退出，密码从标准输入读。
 // 两种都往数据目录里的审计日志 audit.jsonl 写：数据目录默认是工位文件（管账号时是账号文件）旁边的
 // oi_station_data。
@@ -55,7 +56,7 @@ void printUsage() {
         << "usage:\n"
            "  oi_station <station.json> --plugins <dir> [--listen <address>] [--port <port>]\n"
            "             [--users <file>] [--data-dir <dir>] [--allow-host <name>]...\n"
-           "             [--keep-frames <n>] [--auto-start]\n"
+           "             [--allow-origin <origin>]... [--keep-frames <n>] [--auto-start]\n"
            "  oi_station --users <file> --add-user <name> --role <role>\n"
            "  oi_station --users <file> --set-password <name>\n"
            "  oi_station --users <file> --set-role <name> --role <role>\n"
@@ -73,6 +74,8 @@ void printUsage() {
            "                accounts)\n"
            "  --allow-host  extra host name accepted in the Host header, e.g. the computer "
            "name\n"
+           "  --allow-origin extra page origin allowed to open the WebSocket, e.g.\n"
+           "                http://localhost:5173 for a user interface under development\n"
            "  --keep-frames recent frames kept per station for zooming in, default 4 (0..64).\n"
            "                Kept frames stay in memory; with drivers that hand out their own\n"
            "                buffers the camera's buffer_count must be larger\n"
@@ -87,6 +90,7 @@ struct Options {
     std::string listen = "127.0.0.1";
     int port = kDefaultPort;
     std::vector<std::string> allowed_hosts;
+    std::vector<std::string> allowed_origins;
     std::string users_file;
     std::string data_dir;  // 空表示用默认的
     int keep_frames = kDefaultKeepFrames;
@@ -181,6 +185,14 @@ bool parseArgs(const std::vector<std::string>& args, Options* opts, std::string*
                 return false;
             }
             opts->allowed_hosts.push_back(name);
+            if (service_flag.empty()) service_flag = a;
+        } else if (a == "--allow-origin" && has_value) {
+            const std::string origin = args[++i];
+            if (origin.compare(0, 7, "http://") != 0 && origin.compare(0, 8, "https://") != 0) {
+                *error = "--allow-origin needs a full origin, e.g. http://localhost:5173";
+                return false;
+            }
+            opts->allowed_origins.push_back(origin);
             if (service_flag.empty()) service_flag = a;
         } else if (a == "--keep-frames" && has_value) {
             if (service_flag.empty()) service_flag = a;
@@ -318,6 +330,7 @@ int main(int argc, char** argv) {
     oi::station::StationServerOptions server_options;
     server_options.station_file = station_path.u8string();
     server_options.allowed_hosts = opts.allowed_hosts;
+    server_options.allowed_origins = opts.allowed_origins;
     if (!opts.users_file.empty())
         server_options.users_file = absolutePath(opts.users_file).u8string();
     server_options.data_dir = dataDirFor(opts, station_path);

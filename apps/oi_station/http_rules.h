@@ -15,6 +15,12 @@ namespace station {
 // 里的主机名。主机名不分大小写，端口不管。用来挡 DNS 重绑定。
 bool isAllowedHost(const std::string& host_header, const std::vector<std::string>& extra_names);
 
+// WebSocket 握手的 Origin 头是否允许（3.10）：主机和端口和 Host 头相同（同源；Origin 没写端口时
+// http 按 80、https 按 443，Host 头没写端口时按 80），或者和 extra_origins 里的某一项相同（完整写法
+// "http://主机:端口"，不分大小写，结尾的 '/' 不算）。用来挡别的网站的页面连本机的服务。
+bool isAllowedOrigin(const std::string& origin, const std::string& host_header,
+                     const std::vector<std::string>& extra_origins);
+
 // 客户端地址是不是本机：127.0.0.0/8、::1，以及映射到 IPv6 的 ::ffff:127.x.x.x。
 bool isLoopbackAddress(const std::string& address);
 
