@@ -49,6 +49,8 @@ struct FakeConfig {
     std::vector<oi::TensorDesc> inputs;
     std::vector<oi::TensorDesc> outputs;
     std::vector<oi::Tensor> next_outputs;
+    oi::ModelSpec last_spec;
+    oi::Status next_load_status = oi::Status::Ok();
     oi::Tensor last_input;
     const float* last_input_ptr = nullptr;
     int infer_calls = 0;
@@ -71,6 +73,8 @@ public:
 
     oi::Status load(const oi::ModelSpec& spec) override {
         if (loaded_) return {oi::StatusCode::kFailedPrecondition, "already loaded"};
+        g_fake.last_spec = spec;
+        if (!g_fake.next_load_status.ok()) return g_fake.next_load_status;
         if (spec.onnx_path.empty()) return {oi::StatusCode::kInvalidArgument, "empty onnx_path"};
         loaded_ = true;
         return oi::Status::Ok();
@@ -222,7 +226,7 @@ void testInfo(const oi::Registry& reg) {
     if (!op) return;
     const oi::OperatorInfo info = op->info();
     CHECK(info.name == "anomaly.dinomaly");
-    CHECK(info.version == "0.1.0");
+    CHECK(info.version == "0.2.0");
     CHECK(info.license == "Apache-2.0 AND Zlib");
     CHECK(contains(info.summary, "0.5"));
     CHECK(contains(info.summary, "heatmap"));
@@ -232,7 +236,75 @@ void testInfo(const oi::Registry& reg) {
           info.outputs[0].type == "AnomalyResult" && info.outputs[1].name == "score" &&
           info.outputs[1].type == "double" && info.outputs[2].name == "measurements" &&
           info.outputs[2].type == "std::vector<Measurement>");
-    CHECK(info.params.size() == 3);
+    CHECK(info.params.size() == 5);
+    bool has_device = false;
+    bool has_precision = false;
+    for (const auto& p : info.params) {
+        if (p.name == "device") {
+            const auto* def = std::get_if<std::string>(&p.default_value);
+            has_device = (def != nullptr && *def == "auto");
+        } else if (p.name == "precision") {
+            const auto* def = std::get_if<std::string>(&p.default_value);
+            has_precision = (def != nullptr && *def == "fp32");
+        }
+    }
+    CHECK(has_device && has_precision);
+}
+
+void testDeviceAndPrecisionForwarding(const oi::Registry& reg, const fs::path& root) {
+    const std::string onnx = writeModelDir(root / fs::u8path("设备与精度参数"), makeMetaJson(4, 4));
+
+    // 默认不写 device / precision 时，原样传入 "auto" 与 "fp32"。
+    {
+        setFakeDinomaly(1, 3, 4, 4, 4, 4, 0.2f, std::vector<float>(16, 0.1f));
+        oi::Status st;
+        auto op = createAndInit(reg, {{"model_path", onnx}}, &st);
+        CHECK(st.ok());
+        CHECK(g_fake.last_spec.device == "auto");
+        CHECK(g_fake.last_spec.precision == "fp32");
+    }
+
+    // 显式指定 device / precision 时，原样填入 ModelSpec。
+    {
+        setFakeDinomaly(1, 3, 4, 4, 4, 4, 0.2f, std::vector<float>(16, 0.1f));
+        oi::Status st;
+        auto op = createAndInit(reg,
+                                {{"model_path", onnx},
+                                 {"device", std::string("gpu:1")},
+                                 {"precision", std::string("fp16")}},
+                                &st);
+        CHECK(st.ok());
+        CHECK(g_fake.last_spec.device == "gpu:1");
+        CHECK(g_fake.last_spec.precision == "fp16");
+    }
+
+    // 非字符串类型报错。
+    {
+        setFakeDinomaly(1, 3, 4, 4, 4, 4, 0.2f, std::vector<float>(16, 0.1f));
+        oi::Status st;
+        createAndInit(reg, {{"model_path", onnx}, {"device", std::int64_t{0}}}, &st);
+        CHECK(st.code() == oi::StatusCode::kInvalidArgument);
+        createAndInit(reg, {{"model_path", onnx}, {"precision", std::int64_t{16}}}, &st);
+        CHECK(st.code() == oi::StatusCode::kInvalidArgument);
+    }
+
+    // 后端不支持指定的 device 或 precision 时，init() 透传后端返回的错误。
+    {
+        setFakeDinomaly(1, 3, 4, 4, 4, 4, 0.2f, std::vector<float>(16, 0.1f));
+        g_fake.next_load_status = {oi::StatusCode::kUnavailable, "GPU device unavailable"};
+        oi::Status st;
+        createAndInit(reg, {{"model_path", onnx}, {"device", std::string("gpu")}}, &st);
+        CHECK(st.code() == oi::StatusCode::kUnavailable && contains(st.message(), "GPU"));
+        CHECK(g_fake.last_spec.device == "gpu");
+    }
+    {
+        setFakeDinomaly(1, 3, 4, 4, 4, 4, 0.2f, std::vector<float>(16, 0.1f));
+        g_fake.next_load_status = {oi::StatusCode::kInvalidArgument, "unsupported precision int8"};
+        oi::Status st;
+        createAndInit(reg, {{"model_path", onnx}, {"precision", std::string("int8")}}, &st);
+        CHECK(st.code() == oi::StatusCode::kInvalidArgument && contains(st.message(), "int8"));
+        CHECK(g_fake.last_spec.precision == "int8");
+    }
 }
 
 void testPreprocessNoResizeAndResize(const oi::Registry& reg, const fs::path& root) {
@@ -613,6 +685,7 @@ int main() {
     fs::create_directories(root);
 
     testInfo(reg);
+    testDeviceAndPrecisionForwarding(reg, root);
     testPreprocessNoResizeAndResize(reg, root);
     testOutputsVerdictOrderAndHeatmapImmutability(reg, root);
     testInitAndRunErrors(reg, root);

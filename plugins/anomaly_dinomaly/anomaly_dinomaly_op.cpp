@@ -28,7 +28,7 @@ namespace fs = std::filesystem;
 namespace {
 
 constexpr char kOpName[] = "anomaly.dinomaly";
-constexpr char kOpVersion[] = "0.1.0";
+constexpr char kOpVersion[] = "0.2.0";
 // OpenCV 在 macOS 和 Linux 上静态链接并携带 zlib，与 detect.rf_detr 保持一致。
 constexpr char kOpLicense[] = "Apache-2.0 AND Zlib";
 constexpr char kArchPrefix[] = "dinomaly-";
@@ -139,6 +139,14 @@ public:
              std::string(), 0, 0},
             {"backend", "Inference backend name passed to Registry::createBackend",
              std::string("auto"), 0, 0},
+            {"device",
+             "Target device passed verbatim to ModelSpec::device (e.g. \"auto\", \"cpu\", "
+             "\"gpu\", \"gpu:0\")",
+             std::string("auto"), 0, 0},
+            {"precision",
+             "Inference precision passed verbatim to ModelSpec::precision (\"fp32\", \"fp16\", "
+             "...)",
+             std::string("fp32"), 0, 0},
             {"threshold",
              "Normalized anomaly score threshold in (0, 1]; scores strictly greater than "
              "threshold are FAIL (0 is disallowed)",
@@ -159,6 +167,8 @@ public:
 
             std::string model_path;
             std::string backend_name;
+            std::string device;
+            std::string precision;
             double threshold = 0.5;
 
             oi::Status st = readStringParam(params, "model_path", true, "", &model_path);
@@ -168,6 +178,10 @@ public:
             if (backend_name.empty()) {
                 return {oi::StatusCode::kInvalidArgument, "parameter 'backend' must not be empty"};
             }
+            st = readStringParam(params, "device", false, "auto", &device);
+            if (!st.ok()) return st;
+            st = readStringParam(params, "precision", false, "fp32", &precision);
+            if (!st.ok()) return st;
             st = readThresholdParam(params, "threshold", 0.5, &threshold);
             if (!st.ok()) return st;
 
@@ -211,6 +225,8 @@ public:
             oi::ModelSpec spec;
             spec.onnx_path = model_path;
             spec.meta_path = meta_path.u8string();
+            spec.device = device;
+            spec.precision = precision;
             st = backend->load(spec);
             if (!st.ok()) return st;
 

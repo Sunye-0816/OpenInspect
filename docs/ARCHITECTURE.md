@@ -261,6 +261,15 @@ Windows 的 Winsock 和 macOS、Linux 的 socket 写法不同，按 AGENTS.md �
   - **精度与编译属性**：`"fp32"` 编译时显式设置 `INFERENCE_PRECISION_HINT=f32`（避免在支持 BF16 等低精度的硬件上默认降精度导致输出偏差）；`"fp16"` 先查询设备的 `OPTIMIZATION_CAPABILITIES`，仅在列出 `FP16` 时设为 `f16`，否则返回 `kInvalidArgument`；`"int8"` 及其他值返回 `kInvalidArgument`。编译时固定设置 `PERFORMANCE_HINT=LATENCY`。
   - **专用选项**：`openvino.num_threads`（非负整数，对应 `INFERENCE_NUM_THREADS`，0 表示使用 OpenVINO 默认值）和 `openvino.cache_dir`（模型编译缓存目录，对应 `CACHE_DIR`，空字符串表示不缓存，适合 GPU 加速重复启动）。
   - **元素类型与加载方式**：支持的元素类型与 `infer.onnxruntime` 相同（`float`、`double`、`int8`、`uint8`、`int16`、`uint16`、`int32`、`int64`、`bool`，`float` 输入零拷贝，输出统一转成 `float`）。插件不链接 OpenVINO，仅通过 C 接口（`openvino/c/openvino.h`）按完整路径加载插件旁 `openvino/` 目录里的 C 运行库；每个进程只加载一次、创建一个共享 `ov_core_t`（进程退出时不释放也不调用 `ov_shutdown`）。
+- **Mac M2 CPU 双后端实测对比**（Release 构建，ONNX Runtime 1.32.0 vs OpenVINO 2026.5.0，`device="auto"`、`precision="fp32"`，`oi_cli bench --warmup 5 --repeat 100`，仅代表 Mac M2 ARM CPU；x86 CPU 与 Intel 核显速度待 Windows 工控机实测）：
+
+  | 模型（输入尺寸） | `infer.onnxruntime` 均值 / p95 | `infer.openvino` 均值 / p95 | 同一批图输出最大偏差（OpenVINO vs ORT） |
+  |---|---:|---:|---|
+  | `dinomaly-small`（`392 × 392`） | `232.4 ms` / `237.3 ms` | `5856.0 ms` / `5932.3 ms` | 18 张验证图：分数 `3.58e-7`、热力图 `3.03e-6` |
+  | `rf-detr-nano`（`384 × 384`） | `110.7 ms` / `113.0 ms` | `119.9 ms` / `124.7 ms` | 10 张图 93 框一一对应：坐标 `0.0066 px`、分数 `1.52e-4` |
+  | `rf-detr-medium`（`576 × 576`） | `274.4 ms` / `278.9 ms` | `267.8 ms` / `274.2 ms` | 10 张图 105 框一一对应：坐标 `0.1057 px`、分数 `3.27e-3`（其余 104 框 `≤ 1.77e-4`） |
+
+  - 注：`dinomaly-small` 在 OpenVINO ARM CPU 上偏慢来自模型内部计算图像分数的单个 `TopK` 节点（`node_sort__1`，对 `392 × 392` 全图排序）落到 `ref_f32` 参考实现（占总耗时约 96%，其余 605 个节点合计约 `265 ms`）；在 ARM CPU 上运行 Dinomaly 时可通过 `backend: "infer.onnxruntime"` 规避。
 
 ## 模型元数据 model.json（格式版本 2）
 
@@ -332,6 +341,8 @@ rfdetr 的 COCO 预训练模型有 91 个槽位，槽位号就是 COCO 的类别
 - **参数**：
   - `model_path`（必填字符串）：`model.onnx` 路径（以 `_path` 结尾，在流程文件中按流程文件所在目录解析相对路径）；
   - `backend`（字符串，默认 `"auto"`）：传给 `Registry::createBackend` 的后端名；
+  - `device`（字符串，默认 `"auto"`）：原样填入 `ModelSpec::device`（如 `"auto"`、`"cpu"`、`"gpu"`、`"gpu:0"`）；后端不支持时 `init()` 返回后端错误；
+  - `precision`（字符串，默认 `"fp32"`）：原样填入 `ModelSpec::precision`（如 `"fp32"`、`"fp16"`）；换成 `gpu` 或 `fp16` 之前，务必先用金样本对比输出偏差；
   - `score_threshold`（浮点，默认 `0.5`，范围 `[0, 1]`）：只保留 sigmoid 得分**严格大于**该阈值的检测；
   - `max_detections`（整数，默认 `0`）：先取前 K 个（查询，类别）组合再按阈值过滤；`0` 表示沿用 `model.json` 的值（两者均为 `0` 时不限制）。
 - **输入与输出**：输入 `image`（`Image`，支持 U8 / U16 / F32，1 / 3 / 4 通道）；输出 `detections`（`std::vector<Detection>`，按得分降序、同分按展平下标 `q * C + c` 升序排列，已丢弃空类别槽位）和 `count`（`std::int64_t`）。输入张量、输出张量与缩放中间图像均在 `init()` 中预分配并在 `run()` 中复用。
@@ -357,6 +368,8 @@ rfdetr 的 COCO 预训练模型有 91 个槽位，槽位号就是 COCO 的类别
 - **参数**：
   - `model_path`（必填字符串）：`model.onnx` 路径（按流程文件所在目录解析相对路径）；
   - `backend`（字符串，默认 `"auto"`）：传给 `Registry::createBackend` 的后端名；
+  - `device`（字符串，默认 `"auto"`）：原样填入 `ModelSpec::device`（如 `"auto"`、`"cpu"`、`"gpu"`、`"gpu:0"`）；后端不支持时 `init()` 返回后端错误；
+  - `precision`（字符串，默认 `"fp32"`）：原样填入 `ModelSpec::precision`（如 `"fp32"`、`"fp16"`）；换成 `gpu` 或 `fp16` 之前，务必先用金样本对比输出偏差；
   - `threshold`（浮点，默认 `0.5`，范围 `(0, 1]`，不允许 `0`）：归一化分数**严格大于**它判 `FAIL`，`<=` 判 `PASS`；不允许 `0` 是因 `Measurement` 约定上下限均为 `0` 时不做判定。
 - **输入与输出**：
   - 输入：`image`（`Image`，支持 U8 / U16 / F32，1 / 3 / 4 通道）；
