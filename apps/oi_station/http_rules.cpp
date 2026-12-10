@@ -4,7 +4,10 @@
 
 #include <cstddef>
 #include <string>
+#include <utility>
 #include <vector>
+
+#include "utf8_text.h"
 
 namespace oi {
 namespace station {
@@ -120,6 +123,23 @@ std::vector<std::string> splitPath(const std::string& path) {
     return segments;
 }
 
+// Windows 的设备名：第一个 '.' 以前的部分（去掉结尾的空格）是 CON、PRN、AUX、NUL、CONIN$、
+// CONOUT$、COM0~COM9、LPT0~LPT9 或者 COM、LPT 加上标的 ¹²³，不分大小写。打开这样的路径打开的是
+// 设备（例如工控机上接着设备的串口 COM1），不是界面目录里的文件。
+bool isWindowsDeviceName(const std::string& segment) {
+    std::string base = segment.substr(0, segment.find('.'));
+    while (!base.empty() && base.back() == ' ') base.pop_back();
+    base = toLowerAscii(base);
+    if (base == "con" || base == "prn" || base == "aux" || base == "nul" || base == "conin$" ||
+        base == "conout$") {
+        return true;
+    }
+    if (base.compare(0, 3, "com") != 0 && base.compare(0, 3, "lpt") != 0) return false;
+    const std::string number = base.substr(3);
+    return (number.size() == 1 && isDigit(number[0])) || number == "\xC2\xB9" ||
+           number == "\xC2\xB2" || number == "\xC2\xB3";
+}
+
 }  // namespace
 
 bool isAllowedHost(const std::string& host_header, const std::vector<std::string>& extra_names) {
@@ -228,6 +248,71 @@ bool matchPathPattern(const std::string& pattern, const std::string& path) {
         }
     }
     return true;
+}
+
+bool isApiPath(const std::string& path) {
+    return path == "/api" || path.compare(0, 5, "/api/") == 0;
+}
+
+bool parseUiPath(const std::string& path, UiPath* out) {
+    if (path.empty() || path[0] != '/' || !isValidUtf8(path)) return false;
+    const std::vector<std::string> parts = splitPath(path.substr(1));
+    UiPath parsed;
+    for (std::size_t i = 0; i < parts.size(); ++i) {
+        const std::string& part = parts[i];
+        if (part.empty()) {
+            if (i + 1 != parts.size()) return false;  // 只有结尾的 '/' 后面可以是空的
+            continue;
+        }
+        if (part[0] == '.' || part.back() == '.' || part.back() == ' ') return false;
+        for (char c : part) {
+            const auto byte = static_cast<unsigned char>(c);
+            if (byte < 0x20 || byte == 0x7F || c == '\\' || c == ':') return false;
+        }
+        if (isWindowsDeviceName(part)) return false;
+        parsed.segments.push_back(part);
+    }
+    parsed.has_extension = !parts.back().empty() && parts.back().find('.') != std::string::npos;
+    *out = std::move(parsed);
+    return true;
+}
+
+std::string uiContentType(const std::string& file_name) {
+    struct Type {
+        const char* extension;
+        const char* content_type;
+    };
+    static const Type kTypes[] = {
+        {"html", "text/html; charset=utf-8"},
+        {"htm", "text/html; charset=utf-8"},
+        {"js", "text/javascript; charset=utf-8"},
+        {"mjs", "text/javascript; charset=utf-8"},
+        {"css", "text/css; charset=utf-8"},
+        {"txt", "text/plain; charset=utf-8"},
+        {"json", "application/json"},
+        {"map", "application/json"},
+        {"webmanifest", "application/manifest+json"},
+        {"wasm", "application/wasm"},
+        {"svg", "image/svg+xml"},
+        {"png", "image/png"},
+        {"jpg", "image/jpeg"},
+        {"jpeg", "image/jpeg"},
+        {"gif", "image/gif"},
+        {"webp", "image/webp"},
+        {"ico", "image/x-icon"},
+        {"woff", "font/woff"},
+        {"woff2", "font/woff2"},
+        {"ttf", "font/ttf"},
+        {"otf", "font/otf"},
+    };
+    const std::size_t dot = file_name.rfind('.');
+    if (dot != std::string::npos) {
+        const std::string extension = toLowerAscii(file_name.substr(dot + 1));
+        for (const auto& type : kTypes) {
+            if (extension == type.extension) return type.content_type;
+        }
+    }
+    return "application/octet-stream";
 }
 
 }  // namespace station

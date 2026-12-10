@@ -15,6 +15,7 @@
 #include <mutex>
 #include <optional>
 #include <string>
+#include <system_error>
 #include <thread>
 #include <utility>
 #include <vector>
@@ -45,6 +46,7 @@ namespace oi {
 namespace station {
 namespace {
 
+namespace fs = std::filesystem;
 using httplib::Request;
 using httplib::Response;
 using HandlerResponse = httplib::Server::HandlerResponse;
@@ -423,6 +425,8 @@ struct StationServer::Impl {
     void deleteFlowLock(const Request& req, Response& res, const Identity& who);
     void putStationFile(const Request& req, Response& res, const Identity& who);
     void putFlow(const Request& req, Response& res, const Identity& who);
+    // 3.9：界面目录里的文件（GET、HEAD，不用登录）。
+    void serveUiFile(const Request& req, Response& res);
     // WebSocket 的握手前检查（3.10、第 4 节）：Origin、连接数。通过时返回 true。
     bool checkEventsHandshake(const Request& req, Response& res);
     void serveEvents(const Request& req, httplib::ws::WebSocket& ws);
@@ -505,14 +509,21 @@ void StationServer::Impl::setup() {
 #endif
     });
 
-    // 3.10：每个请求（包括静态文件和找不到的路径）先查 Host 头，挡 DNS 重绑定。
+    // 3.10：每个请求（包括静态文件和找不到的路径）先查 Host 头，挡 DNS 重绑定。然后是 3.9：有界面
+    // 目录时，不在 /api/ 下的 GET 直接给界面的文件，不用登录。
     http.set_pre_routing_handler([this](const Request& req, Response& res) {
-        if (isAllowedHost(req.get_header_value("Host"), options.allowed_hosts)) {
-            return HandlerResponse::Unhandled;
+        if (!isAllowedHost(req.get_header_value("Host"), options.allowed_hosts)) {
+            sendError(res,
+                      {403, "PermissionDenied", "host_not_allowed",
+                       "Host must be an IP address, localhost or a host name allowed at startup"});
+            return HandlerResponse::Handled;
         }
-        sendError(res, {403, "PermissionDenied", "host_not_allowed",
-                        "Host must be an IP address, localhost or a host name allowed at startup"});
-        return HandlerResponse::Handled;
+        if (!options.ui_dir.empty() && (req.method == "GET" || req.method == "HEAD") &&
+            !isApiPath(req.path)) {
+            serveUiFile(req, res);
+            return HandlerResponse::Handled;
+        }
+        return HandlerResponse::Unhandled;
     });
 
     // 找到资源以后、读正文以前检查身份和 Content-Type，被拒的请求不用先收下正文。查好的身份交给
@@ -591,6 +602,8 @@ const StationServer::Impl::Route* StationServer::Impl::findRoute(const Request& 
 }
 
 std::vector<std::string> StationServer::Impl::methodsForPath(const std::string& path) const {
+    // 界面的静态文件只能 GET、HEAD（3.9）。
+    if (!options.ui_dir.empty() && !isApiPath(path)) return {"GET", "HEAD"};
     std::vector<std::string> methods;
     for (const auto& route : routes) {
         if (!matchPathPattern(route.pattern, path)) continue;
@@ -1405,6 +1418,26 @@ void StationServer::Impl::getEvents(const Request&, Response& res, const Identit
                     std::string(kEventsPath) + " is a WebSocket; connect with a WebSocket client"});
 }
 
+void StationServer::Impl::serveUiFile(const Request& req, Response& res) {
+    // 文件不在、而且最后一段没有扩展名时给 index.html，让单页应用自己处理路由；有扩展名的、
+    // 可能指到界面目录以外的路径返回 404。
+    UiPath ui_path;
+    if (parseUiPath(req.path, &ui_path)) {
+        const fs::path root = fs::u8path(options.ui_dir);
+        fs::path file = root;
+        for (const auto& segment : ui_path.segments) file /= fs::u8path(segment);
+        std::error_code ec;
+        if (!fs::is_regular_file(file, ec) && !ui_path.has_extension) file = root / "index.html";
+        if (fs::is_regular_file(file, ec)) {
+            // 不让浏览器按内容猜类型：不认识的扩展名给的是 application/octet-stream。
+            res.set_header("X-Content-Type-Options", "nosniff");
+            res.set_file_content(file.u8string(), uiContentType(file.filename().u8string()));
+            return;
+        }
+    }
+    sendError(res, {404, "NotFound", "", "no such file: " + req.path});
+}
+
 bool StationServer::Impl::checkEventsHandshake(const Request& req, Response& res) {
     // 3.10：带了 Origin 头（浏览器总会带）时要同源，挡别的网站的页面借浏览器连本机的服务。
     if (req.has_header("Origin") &&
@@ -1443,6 +1476,11 @@ Status StationServer::start(const std::string& address, int port) {
     if (impl_->started) return Status(StatusCode::kFailedPrecondition, "server already started");
     if (port < 0 || port > 65535) {
         return Status(StatusCode::kInvalidArgument, "port must be 0..65535");
+    }
+    const std::string& ui_dir = impl_->options.ui_dir;
+    std::error_code ec;
+    if (!ui_dir.empty() && !fs::is_directory(fs::u8path(ui_dir), ec)) {
+        return Status(StatusCode::kNotFound, "user interface directory not found: " + ui_dir);
     }
     Status st = impl_->auth.loadUsers();
     if (!st.ok()) return st;

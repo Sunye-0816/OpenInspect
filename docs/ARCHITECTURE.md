@@ -699,6 +699,64 @@ while (running) {
   工程师（改工位文件和流程、开始和停止运行）和管理员，每个改动都写审计日志，同一个文件一次只让一个人改。
 - 服务用到的 cpp-httplib、nlohmann/json 和 Monocypher 只链接进 `apps/oi_station`，核心和插件仍然不依赖第三方库。
 
+## 检测服务 oi_station
+
+`oi_station`（`apps/oi_station`，任务 022）按工位文件连续检测，同时按 [docs/api/service-api.md](api/service-api.md)
+提供 HTTP 和 WebSocket 接口。工位文件的写法和 `oi_cli live` 一样（见“工位文件（格式版本 1）”），两个程序用同一个
+`LiveRunner`。
+
+```sh
+./build/dev/bin/oi_station station.json --plugins build/dev/bin/plugins
+# 浏览器打开 http://127.0.0.1:8640/api/v1/info 能看到服务信息和版本
+```
+
+| 启动参数 | 说明 |
+|---|---|
+| `<工位文件>`、`--plugins <目录>` | 必填。工位文件格式不对时打印警告，照样启动，可以从接口换成改好的（接口文档 3.4） |
+| `--listen <地址>` | 监听的地址，默认 `127.0.0.1`，只有本机能连。别的地址（例如 `0.0.0.0`）让别的电脑连，这时必须给 `--users`，而且账号文件里至少有一个账号 |
+| `--port <端口>` | 默认 8640；`0` 由系统挑一个空闲端口，启动时打印出来 |
+| `--users <账号文件>` | 登录用的账号文件，见下文 |
+| `--data-dir <目录>` | 数据目录，默认是工位文件旁边的 `oi_station_data`，见下文 |
+| `--ui-dir <目录>` | 界面目录（`index.html` 和它用到的文件）。不在 `/api/` 下的路径从这里给文件，不用登录；文件不在、路径最后一段没有扩展名时给 `index.html`（接口文档 3.9）。不给时这些路径都返回 404 |
+| `--allow-host <主机名>` | 另外允许的 `Host` 头主机名，例如用工控机的计算机名打开页面时（默认只认 IP 地址和 `localhost`，挡 DNS 重绑定），可以写多次 |
+| `--allow-origin <来源>` | 另外允许连 WebSocket 的页面来源，例如开发时跑在别的端口上的界面 `http://localhost:5173`，可以写多次 |
+| `--keep-frames <帧数>` | 每个工位留着最近几帧给界面放大看原图（接口文档 3.8），默认 4，0~64。留着的帧占内存；相机驱动直接交出自己的缓冲区（不是拷贝出来）时，相机的 `buffer_count` 要比它大 |
+| `--auto-start` | 服务启动以后马上开始运行；开始失败时服务照常运行，改好以后可以从接口再开始 |
+| `--check` | 启动以后自己按 HTTP 请求一次服务信息，打印出来就停止，不开始运行。给测试（`oi_station_check`）和装好以后的检查用 |
+
+- `Ctrl+C` 或 `SIGTERM` 停止：先停止运行（等工位停下、存图队列写完），再退出；再按一次 `Ctrl+C` 强制退出。
+- 退出码：0 正常停止（`--check` 时是检查通过），1 参数错误、启动失败或者检查没通过。启动失败的情况：工位文件、界面
+  目录不在，账号文件读不了，监听别的地址却没有账号，端口被占用（同一个端口只能有一个 `oi_station`），写不了审计日志。
+- Windows 上命令行参数按 UTF-8 传入（`apps/oi_station/oi_station.manifest`），和 `oi_cli` 一样。
+- 版本 1 在局域网上是明文 HTTP（接口文档第 7 节），工控机连产线设备的网口最好和办公网分开。
+
+让别的电脑连（例如产线上另一台电脑用浏览器打开 `http://LINE1-PC:8640/`）：
+
+```sh
+oi_station --users D:/line1/openinspect.users --add-user zhang --role engineer
+oi_station D:/line1/station.json --plugins plugins --ui-dir ui --listen 0.0.0.0 \
+    --users D:/line1/openinspect.users --allow-host LINE1-PC
+```
+
+**账号文件**（接口文档第 2 节）用命令行管，服务只读：
+
+- `oi_station --users <账号文件> --add-user <名字> --role <角色>` 加账号，文件不在时新建；`--set-password <名字>` 改密码，
+  `--set-role <名字> --role <角色>` 改角色，`--remove-user <名字>` 删账号，`--list-users` 列出名字和角色。
+- 密码从标准输入读，至少 8 个字符；在终端里输入时不回显，要输两遍。文件里只存 Argon2id 哈希。
+- 角色：`viewer`（操作工，只看）、`engineer`（工程师，另外能开始和停止运行、改工位文件和流程、看审计日志）、`admin`
+  （管理员，另外能解开别人的锁）。本机来的请求不登录时按 `viewer`，要改东西也得先登录。
+- 服务每次有人登录时检查账号文件改过没有，改过就重新读，所以用命令行改账号不用重启服务；删掉的账号、改了角色或密码
+  的账号，已经发出的令牌立即作废。
+
+**数据目录**（`--data-dir`，默认工位文件旁边的 `oi_station_data`；用命令行管账号时默认在账号文件旁边）：
+
+- `audit.jsonl`：审计日志，一行一条 JSON。记服务启动和退出、登录（成功的和名字或密码不对的）、退出登录、开始和停止
+  运行、替换工位文件和流程、管理员解开别人的锁、用命令行改账号；不写密码、令牌和文件内容。超过 10 MiB 时改名为
+  `audit-<年月日>_<时分秒>.jsonl`，另起一个新文件，旧的不自动删。工程师可以用 `GET /api/v1/audit` 从新到旧查。
+- `backups/`：每次替换工位文件、流程之前的旧文件，名字是 `<年月日>_<时分秒>_<毫秒>_station.json` 和
+  `<年月日>_<时分秒>_<毫秒>_flow_<工位 ID>.json`（同一毫秒重名时再加 `_2`、`_3`），不自动删。
+- 写不了审计日志时服务不启动：之后的登录和改动都记不下来。
+
 ## 待定（后续任务单）
 
 - Python 插件宿主（pybind11 嵌入式解释器）

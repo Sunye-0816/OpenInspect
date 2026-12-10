@@ -731,6 +731,24 @@ if(TARGET oi_station_server)
       OI_CLI_TEST_DATA_DIR="${CMAKE_CURRENT_SOURCE_DIR}/data/cli")
     add_test(NAME oi_station_replace_tests COMMAND oi_station_replace_tests)
     set_tests_properties(oi_station_replace_tests PROPERTIES TIMEOUT 300)
+
+    # 界面的静态文件和 --check 的自检请求：路径检查的纯函数，再起服务用客户端请求。
+    add_executable(oi_station_ui_tests oi_station/test_ui_files.cpp)
+    target_link_libraries(oi_station_ui_tests PRIVATE oi_station_server)
+    add_dependencies(oi_station_ui_tests oi_plugin_example_threshold)
+    target_compile_definitions(oi_station_ui_tests PRIVATE
+      OI_TEST_PLUGIN_PATH="$<TARGET_FILE:oi_plugin_example_threshold>"
+      OI_CLI_TEST_DATA_DIR="${CMAKE_CURRENT_SOURCE_DIR}/data/cli")
+    add_test(NAME oi_station_ui_tests COMMAND oi_station_ui_tests)
+    set_tests_properties(oi_station_ui_tests PROPERTIES TIMEOUT 300)
+
+    # 起真的 oi_station 程序：用测试插件启动，--check 请求一次服务信息就退出，检查退出码和输出。
+    add_test(NAME oi_station_check COMMAND ${CMAKE_COMMAND}
+      "-DOI_STATION=$<TARGET_FILE:oi_station>"
+      "-DPLUGINS=$<TARGET_FILE_DIR:oi_plugin_example_threshold>"
+      "-DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/oi_station_启动检查"
+      -P ${CMAKE_CURRENT_SOURCE_DIR}/oi_station/check_service_cli.cmake)
+    set_tests_properties(oi_station_check PROPERTIES TIMEOUT 300)
   endif()
 endif()
 

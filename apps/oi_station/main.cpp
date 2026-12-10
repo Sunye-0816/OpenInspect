@@ -4,21 +4,24 @@
 // oi_station：检测服务（任务 022），接口见 docs/api/service-api.md。
 //
 //   oi_station <工位文件> --plugins <插件目录> [--listen <地址>] [--port <端口>]
-//              [--users <账号文件>] [--data-dir <数据目录>] [--allow-host <主机名>]...
-//              [--allow-origin <来源>]... [--keep-frames <帧数>] [--auto-start]
+//              [--users <账号文件>] [--data-dir <数据目录>] [--ui-dir <界面目录>]
+//              [--allow-host <主机名>]... [--allow-origin <来源>]... [--keep-frames <帧数>]
+//              [--auto-start] [--check]
 //   oi_station --users <账号文件> --add-user <名字> --role <角色>     （另有 --set-password、
 //              --set-role、--remove-user、--list-users，见 account_cli.h）
 //
-// 第一种是服务：现在提供服务信息、注册表、相机列表、登录、审计日志、运行、工位留着的帧和 WebSocket
-// 推送。默认只监听 127.0.0.1，端口 8640；监听别的地址（让别的电脑连）时必须给有账号的账号文件。
-// --allow-host 另外允许的 Host 头主机名（比如工控机的计算机名），--allow-origin 另外允许连
-// WebSocket 的页面来源（比如开发时跑在别的端口上的界面），都可以写多次。--keep-frames 每个工位
-// 留着最近几帧给界面放大看原图（默认 4）。--auto-start 服务启动以后马上开始运行，开始失败时
-// 服务照常运行，可以改好以后再开始。Ctrl+C 或 SIGTERM 停止（先停止运行）。
+// 第一种是服务（接口见 docs/api/service-api.md，用法见 ARCHITECTURE.md 的“检测服务 oi_station”）。
+// 默认只监听 127.0.0.1，端口 8640；监听别的地址（让别的电脑连）时必须给有账号的账号文件。
+// --ui-dir 界面的文件，不在 /api/ 下的路径从这里给。--allow-host 另外允许的 Host 头主机名（比如
+// 工控机的计算机名），--allow-origin 另外允许连 WebSocket 的页面来源（比如开发时跑在别的端口上的
+// 界面），都可以写多次。--keep-frames 每个工位留着最近几帧给界面放大看原图（默认 4）。
+// --auto-start 服务启动以后马上开始运行，开始失败时服务照常运行，可以改好以后再开始。--check 启动
+// 以后自己请求一次服务信息，打印出来就停止（给测试和装好以后的检查用）。Ctrl+C 或 SIGTERM 停止
+// （先停止运行）。
 // 第二种是管账号：改完账号文件就退出，密码从标准输入读。
 // 两种都往数据目录里的审计日志 audit.jsonl 写：数据目录默认是工位文件（管账号时是账号文件）旁边的
 // oi_station_data。
-// 退出码：0 正常，1 出错。
+// 退出码：0 正常（--check 时是检查通过），1 出错。
 #include <atomic>
 #include <charconv>
 #include <chrono>
@@ -38,6 +41,7 @@
 #include "oi/plugin_loader.h"
 #include "oi/registry.h"
 #include "oi/station.h"
+#include "self_check.h"
 #include "station_server.h"
 
 namespace {
@@ -55,8 +59,9 @@ void printUsage() {
     std::cerr
         << "usage:\n"
            "  oi_station <station.json> --plugins <dir> [--listen <address>] [--port <port>]\n"
-           "             [--users <file>] [--data-dir <dir>] [--allow-host <name>]...\n"
-           "             [--allow-origin <origin>]... [--keep-frames <n>] [--auto-start]\n"
+           "             [--users <file>] [--data-dir <dir>] [--ui-dir <dir>]\n"
+           "             [--allow-host <name>]... [--allow-origin <origin>]...\n"
+           "             [--keep-frames <n>] [--auto-start] [--check]\n"
            "  oi_station --users <file> --add-user <name> --role <role>\n"
            "  oi_station --users <file> --set-password <name>\n"
            "  oi_station --users <file> --set-role <name> --role <role>\n"
@@ -72,6 +77,8 @@ void printUsage() {
            "  --data-dir    directory of the audit log audit.jsonl, default oi_station_data\n"
            "                next to the station file (next to the users file when changing\n"
            "                accounts)\n"
+           "  --ui-dir      directory of the user interface (index.html and its files). Paths\n"
+           "                outside /api/ are served from it without login\n"
            "  --allow-host  extra host name accepted in the Host header, e.g. the computer "
            "name\n"
            "  --allow-origin extra page origin allowed to open the WebSocket, e.g.\n"
@@ -80,6 +87,8 @@ void printUsage() {
            "                Kept frames stay in memory; with drivers that hand out their own\n"
            "                buffers the camera's buffer_count must be larger\n"
            "  --auto-start  start the run right after the service starts\n"
+           "  --check       start, request the service information once, print it and stop\n"
+           "                (for tests and for checking an installation)\n"
            "  --role        viewer, engineer or admin\n";
 }
 
@@ -93,8 +102,10 @@ struct Options {
     std::vector<std::string> allowed_origins;
     std::string users_file;
     std::string data_dir;  // 空表示用默认的
+    std::string ui_dir;    // 空表示没有界面
     int keep_frames = kDefaultKeepFrames;
     bool auto_start = false;
+    bool check = false;
     // 管账号的命令（有 --add-user 等时）。
     bool account_mode = false;
     oi::station::AccountCommand account;
@@ -203,6 +214,12 @@ bool parseArgs(const std::vector<std::string>& args, Options* opts, std::string*
         } else if (a == "--auto-start") {
             opts->auto_start = true;
             if (service_flag.empty()) service_flag = a;
+        } else if (a == "--ui-dir" && has_value) {
+            opts->ui_dir = args[++i];
+            if (service_flag.empty()) service_flag = a;
+        } else if (a == "--check") {
+            opts->check = true;
+            if (service_flag.empty()) service_flag = a;
         } else if (!a.empty() && a[0] == '-') {
             *error = "unknown option or missing value: " + a;
             return false;
@@ -246,6 +263,10 @@ bool parseArgs(const std::vector<std::string>& args, Options* opts, std::string*
         *error = "--plugins <dir> is required";
         return false;
     }
+    if (opts->check && opts->auto_start) {
+        *error = "--check cannot be combined with --auto-start";
+        return false;
+    }
     opts->station_file = positional[0];
     return true;
 }
@@ -271,6 +292,20 @@ std::string dataDirFor(const Options& opts, const fs::path& beside) {
     const fs::path dir = opts.data_dir.empty() ? beside.parent_path() / kDefaultDataDirName
                                                : absolutePath(opts.data_dir);
     return dir.u8string();
+}
+
+// --check：像别的客户端一样请求一次服务信息，打印出来，停止服务。
+int runCheck(oi::station::StationServer& server, const std::string& host) {
+    std::string info;
+    const oi::Status st =
+        oi::station::requestServiceInfo(oi::station::selfCheckAddress(host), server.port(), &info);
+    server.stop();
+    if (!st.ok()) {
+        std::cerr << "error: check failed: " << st.message() << "\n";
+        return kExitError;
+    }
+    std::cout << info << "\ncheck passed" << std::endl;
+    return kExitOk;
 }
 
 int runAccountMode(const Options& opts) {
@@ -334,6 +369,7 @@ int main(int argc, char** argv) {
     if (!opts.users_file.empty())
         server_options.users_file = absolutePath(opts.users_file).u8string();
     server_options.data_dir = dataDirFor(opts, station_path);
+    if (!opts.ui_dir.empty()) server_options.ui_dir = absolutePath(opts.ui_dir).u8string();
     server_options.keep_frames = static_cast<std::size_t>(opts.keep_frames);
     if (oi::station::canSaveImages()) server_options.write_image = &oi::station::saveImageFile;
     oi::station::StationServer server(registry, server_options);
@@ -344,10 +380,16 @@ int main(int argc, char** argv) {
     }
 
     const std::string url_host = host.find(':') != std::string::npos ? "[" + host + "]" : host;
-    std::cout << "oi_station " << OI_STATION_VERSION << " listening on http://" << url_host << ":"
-              << server.port() << "/api/v1/info (Ctrl+C to stop)\n"
-              << "audit log: " << (fs::u8path(server_options.data_dir) / "audit.jsonl").u8string()
+    const std::string base_url = "http://" + url_host + ":" + std::to_string(server.port());
+    std::cout << "oi_station " << OI_STATION_VERSION << " listening on " << base_url
+              << "/api/v1/info" << (opts.check ? "" : " (Ctrl+C to stop)") << "\n";
+    if (!server_options.ui_dir.empty()) {
+        std::cout << "user interface: " << base_url << "/ (files in " << server_options.ui_dir
+                  << ")\n";
+    }
+    std::cout << "audit log: " << (fs::u8path(server_options.data_dir) / "audit.jsonl").u8string()
               << std::endl;
+    if (opts.check) return runCheck(server, host);
 
     g_stop_signal.store(false);
     std::signal(SIGINT, &handleStopSignal);

@@ -1,9 +1,10 @@
 // Copyright 2026 The OpenInspect Authors
 // SPDX-License-Identifier: Apache-2.0
 //
-// 检测服务 oi_station 的 HTTP 接口（docs/api/service-api.md）。现在提供服务信息、注册表、相机列表、
-// 登录、审计日志、读工位文件和流程、锁、运行（开始、停止、状态）、工位留着的帧和 WebSocket 推送
-// （第 4 节）。本机来的请求不带令牌时按 viewer 处理，别的电脑来的要先登录（第 2 节）。
+// 检测服务 oi_station 的 HTTP 接口（docs/api/service-api.md）：服务信息、注册表、相机列表、登录、
+// 审计日志、读和替换工位文件和流程、锁、运行（开始、停止、状态）、工位留着的帧、WebSocket 推送
+// （第 4 节）和界面的静态文件（3.9）。本机来的请求不带令牌时按 viewer 处理，别的电脑来的要先登录
+// （第 2 节）。
 #pragma once
 
 #include <chrono>
@@ -32,6 +33,9 @@ struct StationServerOptions {
     std::string users_file;
     // 数据目录（UTF-8 路径），审计日志 audit.jsonl 写在这里。空表示不写审计日志（只用于测试）。
     std::string data_dir;
+    // 界面目录（UTF-8 路径）：不在 /api/ 下的 GET 从这里给文件（3.9）。空表示没有界面，这些路径
+    // 都返回 404。
+    std::string ui_dir;
     // 每个工位留着最近几帧（3.8），0 表示不留。
     std::size_t keep_frames = 4;
     // 存图（工位文件的 save_images）写文件的函数，见 image_file.h。空表示这个版本不能存图：
@@ -56,9 +60,10 @@ public:
     StationServer& operator=(const StationServer&) = delete;
 
     // 读账号文件，在 address:port 上监听（port 为 0 时由系统分配），写审计日志 service.start。
-    // 成功返回时已经能接受连接，请求在后台线程里处理。只能成功调用一次。出错的情况：账号文件
-    // 读不了或格式不对（kNotFound、kInvalidArgument）；监听本机以外的地址却没有账号
-    // （kFailedPrecondition）；端口被占用、地址不对（kUnavailable）；写不了审计日志（kInternal）。
+    // 成功返回时已经能接受连接，请求在后台线程里处理。只能成功调用一次。出错的情况：界面目录不在
+    // （kNotFound）；账号文件读不了或格式不对（kNotFound、kInvalidArgument）；监听本机以外的地址
+    // 却没有账号（kFailedPrecondition）；端口被占用、地址不对（kUnavailable）；写不了审计日志
+    // （kInternal）。
     Status start(const std::string& address, int port);
 
     // 实际监听的端口，start() 成功以后才有意义。
