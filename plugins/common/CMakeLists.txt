@@ -35,6 +35,17 @@ if(OI_WITH_OPENCV)
     CXX_VISIBILITY_PRESET hidden
     VISIBILITY_INLINES_HIDDEN ON)
 
+  # oi::model_input：按 model.json 约定把 oi::Image 预处理成 NCHW FP32 模型输入张量（oi/model_input.h），依赖 OpenCV。
+  # 静态库，位置无关、符号默认隐藏，链接进插件后不会从插件导出。
+  add_library(oi_model_input STATIC src/model_input.cpp)
+  add_library(oi::model_input ALIAS oi_model_input)
+  target_include_directories(oi_model_input PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)
+  target_link_libraries(oi_model_input PUBLIC oi::cv_bridge opencv_imgproc)
+  set_target_properties(oi_model_input PROPERTIES
+    POSITION_INDEPENDENT_CODE ON
+    CXX_VISIBILITY_PRESET hidden
+    VISIBILITY_INLINES_HIDDEN ON)
+
   # oi::eigen：Eigen（MPL-2.0，只有头文件）。统一定义 EIGEN_MPL2_ONLY，保证不会用到 Eigen 里非 MPL-2.0 的代码。
   # 插件和第三方代码需要 Eigen 时都链接这个目标，不要直接链接 Eigen3::Eigen。
   add_library(oi_eigen INTERFACE)
