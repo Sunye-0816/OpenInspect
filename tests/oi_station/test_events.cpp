@@ -847,9 +847,17 @@ void testTooManyConnections() {
     CHECK(server.start("127.0.0.1", 0).ok());
     const int port = server.port();
     std::vector<std::unique_ptr<WsClient>> clients;
+    std::string msg;
     for (int i = 0; i < 8; ++i) {
         clients.push_back(connectEvents(port));
         CHECK(clients.back()->connect());
+        // 服务在握手以后才数上这个连接（EventHub::serve），收到 welcome 时一定数上了；不等的话，
+        // 机器慢时第 9 个会在握手前的检查里漏过去，握手以后才用 1013 断开。
+        CHECK(clients.back()->send(R"({"type": "hello"})"));
+        CHECK(readUntil(*clients.back(), &msg,
+                        std::chrono::steady_clock::now() + std::chrono::seconds(10)) ==
+              httplib::ws::Text);
+        CHECK(parseText(msg)["type"] == "welcome");
     }
     auto ninth = connectEvents(port);
     const auto r = ninth->connect();
