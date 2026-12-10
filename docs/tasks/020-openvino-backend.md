@@ -1,12 +1,11 @@
 # 020 OpenVINO 推理后端插件 infer.openvino
 
-- 负责人：antigravity，Claude 审查（Max 2026-12-10 在卡片上选了“OpenVINO 加速 + 界面调研”，卡片上写的是
-  OpenVINO 交给 Antigravity；以本任务单 PR 上 Max 的批准为准）
+- 负责人：antigravity，Claude 审查（Max 2026-12-10 在本任务单 PR 的卡片上批准）
 - 分支：分两个 PR，按顺序做，同一时间只开一个：
   1. `agy/020-infer-openvino`：插件、测试、`oi_cli` 列表和文档；
   2. `agy/020-device-precision`：检测和缺陷算子加 `device`、`precision` 参数，以及 Mac 上和 ONNX Runtime 的对比。
-- 依赖：契约 PR #74（OpenVINO 2026.5.0 的下载、`oi::openvino_headers`、`oi_copy_openvino_runtime`）。
-  **它合并之后**再从最新的 `main` 拉分支。
+- 依赖：契约 PR #74（OpenVINO 2026.5.0 的下载、`oi::openvino_headers`、`oi_copy_openvino_runtime`），
+  已合并。从最新的 `main` 拉分支。
 
 ## 目标
 
@@ -151,5 +150,4 @@
 
 ## 待确认
 
-- 负责人：待 Max 在本任务单 PR 的卡片上确认交给 Antigravity、Claude 审查。
 - Antigravity 在 Mac 上只能测 ARM 的 CPU 插件；x86 CPU 和 Intel 核显的速度要等 Max 在 Windows 工控机上测。
