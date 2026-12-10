@@ -229,7 +229,7 @@ struct EventHub::Connection {
 };
 
 struct EventHub::Event {
-    enum class Kind { kRegister, kRunState, kCamera, kCycle };
+    enum class Kind { kRegister, kRunState, kCamera, kCycle, kLock };
     Kind kind = Kind::kRunState;
     std::chrono::system_clock::time_point time;
     // kRegister：新连接和它的 welcome（连接线程写好 type、api_version、user、role，分发线程补上
@@ -247,6 +247,9 @@ struct EventHub::Event {
     std::string station_state;
     // kCycle：没有连接要预览图时不带图像。
     cli::CycleResult cycle;
+    // kLock：哪个文件（lock 的 target、path、stations），解开时 has_lock 为 false。
+    LockInfo lock;
+    bool has_lock = false;
 };
 
 EventHub::EventHub(EventHubOptions options) : options_(std::move(options)) {}
@@ -330,6 +333,24 @@ void EventHub::onRunState(RunState state, const std::string& by, const Status* e
     push(std::move(e));
 }
 
+void EventHub::onLock(LockTarget target, const std::string& path,
+                      const std::vector<std::string>& stations, const LockInfo* lock,
+                      std::chrono::system_clock::time_point time) {
+    if (connection_count_.load() == 0) return;
+    Event e;
+    e.kind = Event::Kind::kLock;
+    e.time = time;
+    if (lock != nullptr) {
+        e.lock = *lock;
+        e.has_lock = true;
+    } else {
+        e.lock.target = target;
+        e.lock.path = path;
+        e.lock.stations = stations;
+    }
+    push(std::move(e));
+}
+
 void EventHub::onCycle(const cli::CycleResult& result, std::chrono::system_clock::time_point time) {
     if (connection_count_.load() == 0) return;
     Event e;
@@ -397,7 +418,7 @@ void EventHub::dispatch(Event& event, std::vector<std::shared_ptr<Connection>>& 
             Json& w = event.welcome;
             w["server_time"] = formatLocalTime(now());
             w["run"] = options_.run_status ? options_.run_status() : Json(nullptr);
-            w["locks"] = Json::array();  // 锁（3.7）还没做，先给空数组
+            w["locks"] = options_.locks_status ? options_.locks_status() : Json::array();
             event.connection->queue.push(otherMessage(textOf(w)));
             connections.push_back(std::move(event.connection));
             return;
@@ -443,6 +464,19 @@ void EventHub::dispatch(Event& event, std::vector<std::shared_ptr<Connection>>& 
         case Event::Kind::kCycle:
             dispatchCycle(event, connections);
             return;
+        case Event::Kind::kLock: {
+            Json j;
+            j["type"] = "lock";
+            j["time"] = formatLocalTime(event.time);
+            j["target"] = lockTargetName(event.lock.target);
+            j["path"] = event.lock.path;
+            j["stations"] = Json::array();
+            for (const auto& s : event.lock.stations) j["stations"].push_back(s);
+            j["lock"] = event.has_lock ? lockToJson(event.lock) : Json(nullptr);
+            const auto data = textOf(j);
+            for (const auto& c : connections) c->queue.push(otherMessage(data));
+            return;
+        }
     }
 }
 

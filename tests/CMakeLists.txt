@@ -711,6 +711,16 @@ if(TARGET oi_station_server)
       OI_CLI_TEST_DATA_DIR="${CMAKE_CURRENT_SOURCE_DIR}/data/cli")
     add_test(NAME oi_station_events_tests COMMAND oi_station_events_tests)
     set_tests_properties(oi_station_events_tests PROPERTIES TIMEOUT 300)
+
+    # 锁、读工位文件和流程：LockManager（假时钟），再起服务调接口、用 WebSocket 收锁的变化。
+    add_executable(oi_station_locks_tests oi_station/test_locks.cpp)
+    target_link_libraries(oi_station_locks_tests PRIVATE oi_station_server)
+    add_dependencies(oi_station_locks_tests oi_plugin_example_threshold)
+    target_compile_definitions(oi_station_locks_tests PRIVATE
+      OI_TEST_PLUGIN_PATH="$<TARGET_FILE:oi_plugin_example_threshold>"
+      OI_CLI_TEST_DATA_DIR="${CMAKE_CURRENT_SOURCE_DIR}/data/cli")
+    add_test(NAME oi_station_locks_tests COMMAND oi_station_locks_tests)
+    set_tests_properties(oi_station_locks_tests PROPERTIES TIMEOUT 300)
   endif()
 endif()
 

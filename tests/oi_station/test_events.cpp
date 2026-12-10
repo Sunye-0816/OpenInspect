@@ -48,13 +48,6 @@ using oi::station::RunState;
 using oi::station::Subscription;
 using oi::station::TokenCheck;
 using oi::station::TokenIdentity;
-using WsClient = httplib::ws::WebSocketClient;
-
-Json parseText(const std::string& text) {
-    Json j = Json::parse(text, nullptr, false);
-    return j.is_discarded() ? Json() : j;
-}
-
 // ---------------------------------------------------------------------------
 // 1. 订阅和发送队列
 // ---------------------------------------------------------------------------
@@ -671,23 +664,6 @@ void testConnectionLimitAndStop() {
 // ---------------------------------------------------------------------------
 // 3. 真的服务
 // ---------------------------------------------------------------------------
-
-// 读一条消息，最多等到 deadline；超时或者连接断了返回 Fail。
-httplib::ws::ReadResult readUntil(WsClient& ws, std::string* msg,
-                                  std::chrono::steady_clock::time_point deadline) {
-    while (std::chrono::steady_clock::now() < deadline) {
-        const httplib::ws::ReadResult r = ws.read(*msg);
-        if (r != httplib::ws::Timeout) return r;
-    }
-    return httplib::ws::Fail;
-}
-
-std::unique_ptr<WsClient> connectEvents(int port, const httplib::Headers& headers = {}) {
-    auto ws = std::make_unique<WsClient>(
-        "ws://127.0.0.1:" + std::to_string(port) + "/api/v1/events", headers);
-    ws->set_read_timeout(std::chrono::milliseconds(100));
-    return ws;
-}
 
 void testEventsOverHttp() {
     TempDir dir;
