@@ -47,6 +47,29 @@ enum class FrameLookup {
     kGone,       // 这一帧已经不在了
 };
 
+// 运行中发生的事，交给 WebSocket 推送（第 4 节）。回调里不能等，也不能回头调 RunManager
+// （onRunState 是拿着 RunManager 的锁调用的，好让收到的顺序和状态变化的顺序一致），只能放进队列。
+class RunListener {
+public:
+    virtual ~RunListener() = default;
+    // 运行状态变了。by 是开始或停止运行的人，空表示服务自己；error 只在开始失败（回到 stopped）时
+    // 不为空。
+    virtual void onRunState(RunState state, const std::string& by, const Status* error,
+                            std::chrono::system_clock::time_point time) = 0;
+    // 一件检测完了，在工位线程里调用。result 的图像和输出和工位共享缓冲区。
+    virtual void onCycle(const cli::CycleResult& result,
+                         std::chrono::system_clock::time_point time) = 0;
+    // 相机事件，在工位线程或开始运行的线程里调用。station_state 是事件以后工位的状态（3.6）。
+    virtual void onCamera(const cli::CameraEvent& event, const std::string& station_state,
+                          std::chrono::system_clock::time_point time) = 0;
+};
+
+// "waiting"、"connected"、"disconnected"、"reconnect_error"（4.3 的 camera 消息）。
+const char* cameraEventName(cli::CameraEventKind kind);
+
+// "pass"、"fail"、"none"、"error"（4.3 的 cycle 消息）。
+const char* cycleOutcomeName(cli::CycleOutcome outcome);
+
 struct RunManagerOptions {
     // 工位文件（UTF-8 路径）。每次开始都重新读。
     std::string station_file;
@@ -56,6 +79,8 @@ struct RunManagerOptions {
     // 存图（工位文件的 save_images）写文件的函数，在存图线程里调用。空表示这个版本不能存图：
     // 工位文件里有要存图的工位时，开始运行失败。
     cli::LiveImageSaver::WriteFn write_image;
+    // 收运行中发生的事，可以为空。要比 RunManager 活得久。有它时每件都带上流程输出。
+    RunListener* listener = nullptr;
     std::function<std::chrono::system_clock::time_point()> clock;  // 空时用系统时钟
 };
 
@@ -77,15 +102,21 @@ public:
     //   统计和留着的帧不变。
     Status start(const std::string& by, bool* conflict);
 
-    // 停止运行（3.6）：请求所有工位停止，等它们停下、存图队列写完再返回。
+    // 停止运行（3.6）：请求所有工位停止，等它们停下、存图队列写完再返回。by 是停止运行的人，
+    // 空表示服务自己。
     // - 已经停了返回 Ok；正在停止时等它停完再返回 Ok；这两种 *stopped_here 为 false。
     // - 正在开始时返回 kFailedPrecondition（HTTP 的 409 starting）。
-    Status stop(bool* stopped_here);
+    Status stop(const std::string& by, bool* stopped_here);
 
     RunState state() const;
 
     // GET /api/v1/run 的正文（3.6）。
     Json toJson() const;
+
+    // WebSocket stats 消息的 stations（4.3）：[{"id", "state", "interval", "total"}]。
+    // interval 是上次调用到现在的统计，取了就清零，所以只给一个调用方用（每秒一次）。
+    // stations 为 nullptr 时只清零 interval，不算全程统计。不在运行时返回 false。
+    bool takeStats(Json* stations);
 
     // 正在运行（或上次运行）的工位 ID，按工位文件里的顺序；还没运行过时为空。
     std::vector<std::string> stationIds() const;
@@ -107,6 +138,7 @@ private:
     std::chrono::system_clock::time_point now() const;
     Status startSession(Session* session, const std::string& by);
     void onCycle(Session* session, cli::LiveImageSaver* saver, const cli::CycleResult& result);
+    void notifyState(RunState state, const std::string& by, const Status* error) const;
     std::shared_ptr<const Session> currentSession() const;
     Json idleStationsJson() const;
 

@@ -1096,8 +1096,10 @@ void testFlowErrorContinuesRunning(const oi::Registry& registry) {
     std::lock_guard<std::mutex> lock(mu);
     CHECK(results.size() == 3);
     if (results.size() == 3) {
-        CHECK(results[0].outcome == oi::cli::CycleOutcome::kPass);
+        CHECK(results[0].outcome == oi::cli::CycleOutcome::kPass &&
+              results[0].error_code == oi::StatusCode::kOk);
         CHECK(results[1].outcome == oi::cli::CycleOutcome::kError &&
+              results[1].error_code == oi::StatusCode::kInvalidArgument &&
               !results[1].error_message.empty());
         CHECK(results[2].outcome == oi::cli::CycleOutcome::kPass);
     }

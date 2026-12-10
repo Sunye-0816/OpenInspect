@@ -623,6 +623,7 @@ void LiveRunner::runStation(StationRuntime& rt) {
         }
 
         CycleOutcome outcome = CycleOutcome::kError;
+        StatusCode error_code = StatusCode::kOk;
         std::string error_msg;
         if (flow_st.ok()) {
             const Verdict v = overallVerdict(ctx, rt.flow->outputs());
@@ -635,6 +636,7 @@ void LiveRunner::runStation(StationRuntime& rt) {
             }
         } else {
             outcome = CycleOutcome::kError;
+            error_code = flow_st.code();
             error_msg = flow_st.message();
         }
         // 要的话先把流程输出取出来（图像只多一份引用，不拷贝像素）。
@@ -663,6 +665,7 @@ void LiveRunner::runStation(StationRuntime& rt) {
             result.seq = seq;
             result.frame_id = frame.frame_id;
             result.outcome = outcome;
+            result.error_code = error_code;
             result.error_message = std::move(error_msg);
             result.flow_ms = report.total_ms;
             result.latency_ms = latency_ms;

@@ -44,6 +44,8 @@ struct CycleResult {
     std::uint64_t seq = 0;       // 该工位从 1 开始的检测序号
     std::uint64_t frame_id = 0;  // 相机帧号（0 表示相机不提供）
     CycleOutcome outcome = CycleOutcome::kNone;
+    // outcome == kError 时流程返回的错误码。
+    StatusCode error_code = StatusCode::kOk;
     std::string error_message;  // outcome == kError 时的错误原因
     double flow_ms = 0.0;       // FlowRunReport::total_ms（毫秒）
     double latency_ms = 0.0;    // 流程完成时 steady_clock - frame.image.timestamp_ns（毫秒）；

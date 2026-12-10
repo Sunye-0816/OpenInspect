@@ -67,6 +67,47 @@ bool isIpv6Literal(const std::string& s) {
     return has_colon;
 }
 
+std::string toLowerAscii(std::string s) {
+    for (char& c : s) c = toLowerAscii(c);
+    return s;
+}
+
+// "主机[:端口]"（IPv6 地址带方括号）拆成小写的主机和端口；没写端口时用 default_port。
+bool splitAuthority(const std::string& authority, int default_port, std::string* host, int* port) {
+    std::string h;
+    std::string p;
+    if (!authority.empty() && authority[0] == '[') {
+        const std::size_t close = authority.find(']');
+        if (close == std::string::npos) return false;
+        h = authority.substr(0, close + 1);
+        const std::string rest = authority.substr(close + 1);
+        if (!rest.empty()) {
+            if (rest[0] != ':') return false;
+            p = rest.substr(1);
+        }
+    } else {
+        const std::size_t colon = authority.find(':');
+        h = authority.substr(0, colon);
+        if (colon != std::string::npos) p = authority.substr(colon + 1);
+    }
+    if (h.empty() || h.find_first_of("/?#@ ") != std::string::npos) return false;
+    int value = default_port;
+    if (!p.empty()) {
+        if (!isPort(p)) return false;
+        value = 0;
+        for (char c : p) value = value * 10 + (c - '0');
+        if (value > 65535) return false;
+    }
+    *host = toLowerAscii(h);
+    *port = value;
+    return true;
+}
+
+std::string trimTrailingSlash(std::string s) {
+    while (!s.empty() && s.back() == '/') s.pop_back();
+    return s;
+}
+
 std::vector<std::string> splitPath(const std::string& path) {
     std::vector<std::string> segments;
     std::size_t start = 0;
@@ -99,6 +140,34 @@ bool isAllowedHost(const std::string& host_header, const std::vector<std::string
         if (equalsIgnoreCase(host, name)) return true;
     }
     return false;
+}
+
+bool isAllowedOrigin(const std::string& origin, const std::string& host_header,
+                     const std::vector<std::string>& extra_origins) {
+    const std::string wanted = trimTrailingSlash(origin);
+    for (const auto& extra : extra_origins) {
+        if (!wanted.empty() && equalsIgnoreCase(wanted, trimTrailingSlash(extra))) return true;
+    }
+    const std::string lower = toLowerAscii(origin);
+    int default_port = 0;
+    std::size_t authority_begin = 0;
+    if (lower.compare(0, 7, "http://") == 0) {
+        default_port = 80;
+        authority_begin = 7;
+    } else if (lower.compare(0, 8, "https://") == 0) {
+        default_port = 443;
+        authority_begin = 8;
+    } else {
+        return false;  // 包括 "null"（本地文件、沙箱里的页面）
+    }
+    std::string origin_host;
+    int origin_port = 0;
+    std::string host;
+    int port = 0;
+    return splitAuthority(origin.substr(authority_begin), default_port, &origin_host,
+                          &origin_port) &&
+           splitAuthority(host_header, 80, &host, &port) && origin_host == host &&
+           origin_port == port;
 }
 
 bool isLoopbackAddress(const std::string& address) {

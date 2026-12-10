@@ -10,6 +10,8 @@
 #include <string>
 #include <vector>
 
+#include "output_json.h"
+
 namespace oi {
 namespace station {
 namespace {
@@ -84,6 +86,25 @@ std::string encodeImageMessage(const Json& header, const Image& pixels) {
         msg.append(reinterpret_cast<const char*>(pixels.data.get() + y * pixels.stride), row_bytes);
     }
     return msg;
+}
+
+Json imageMessageHeader(const std::string& type, const std::string& station, std::uint64_t seq,
+                        std::uint64_t frame_id, int x, int y, const Image& pixels,
+                        const Image& source) {
+    Json j;
+    j["type"] = type;
+    j["station"] = station;
+    j["seq"] = seq;
+    j["frame_id"] = frame_id;
+    j["x"] = x;
+    j["y"] = y;
+    j["width"] = pixels.width;
+    j["height"] = pixels.height;
+    j["channels"] = pixels.channels;
+    j["depth"] = depthName(pixels.depth);
+    j["source_width"] = source.width;
+    j["source_height"] = source.height;
+    return j;
 }
 
 Image downscaleTo8Bit(const Image& source, int max_side) {

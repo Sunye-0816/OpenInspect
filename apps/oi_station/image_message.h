@@ -5,6 +5,7 @@
 // 原图局部共用。也在这里做预览图的缩小和换 8 位、原图局部的裁剪。
 #pragma once
 
+#include <cstdint>
 #include <string>
 
 #include "api_json.h"
@@ -18,6 +19,12 @@ namespace station {
 // 行和行之间没有填充）。头 JSON 的字段由调用方给全。像素按本机字节序写，
 // 支持的平台（x86-64、ARM64）都是小端。
 std::string encodeImageMessage(const Json& header, const Image& pixels);
+
+// 头 JSON：type（"preview"、"image"、"region"）、station、seq、frame_id、x、y，pixels 的 width、
+// height、channels、depth，原图 source 的 source_width、source_height。
+Json imageMessageHeader(const std::string& type, const std::string& station, std::uint64_t seq,
+                        std::uint64_t frame_id, int x, int y, const Image& pixels,
+                        const Image& source);
 
 // 预览图和整张缩小图：取最小的整数 k，使 max(宽, 高) / k 向上取整后不超过 max_side；
 // 每 k × k 个像素取平均（右边、下边不满 k 的按实际个数平均），再换成 8 位：U8 四舍五入；
