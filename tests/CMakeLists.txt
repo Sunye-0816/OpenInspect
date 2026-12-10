@@ -104,6 +104,18 @@ if(TARGET oi::onnxruntime_headers)
   set_tests_properties(oi_onnxruntime_runtime_tests PROPERTIES TIMEOUT 120)
 endif()
 
+# OpenVINO（PyPI 上的官方 wheel）：按推理后端插件的做法只用 C 接口、按完整路径加载，
+# 检查版本和 CPU 设备，并读一个中文路径下的小 ONNX 模型在 CPU 上推理一次。
+if(TARGET oi::openvino_headers)
+  add_executable(oi_openvino_runtime_tests openvino/test_openvino_runtime.cpp)
+  target_link_libraries(oi_openvino_runtime_tests PRIVATE oi::core oi::openvino_headers)
+  oi_copy_openvino_runtime(oi_openvino_runtime_tests)
+  target_compile_definitions(oi_openvino_runtime_tests PRIVATE
+    OI_TEST_OPENVINO_DIR="$<TARGET_FILE_DIR:oi_openvino_runtime_tests>/openvino")
+  add_test(NAME oi_openvino_runtime_tests COMMAND oi_openvino_runtime_tests)
+  set_tests_properties(oi_openvino_runtime_tests PROPERTIES TIMEOUT 120)
+endif()
+
 # Aravis（vcpkg 的 camera 特性）：检查版本、动态链接，并用 Aravis 自带的模拟相机取几帧。
 if(TARGET oi::aravis)
   add_executable(oi_aravis_runtime_tests camera/test_aravis_runtime.cpp)

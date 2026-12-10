@@ -15,6 +15,8 @@ option(OI_WITH_ONNXRUNTIME
   "Build the ONNX Runtime inference backend (downloads the official package, see AGENTS.md)" OFF)
 option(OI_WITH_ARAVIS
   "Build the Aravis GigE Vision camera driver and tests (Aravis from vcpkg, see AGENTS.md)" OFF)
+option(OI_WITH_OPENVINO
+  "Build the OpenVINO inference backend (downloads the official PyPI wheel, see AGENTS.md)" OFF)
 
 set(CMAKE_RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/bin)
 set(CMAKE_LIBRARY_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/bin)
@@ -55,6 +57,12 @@ endif()
 # ONNX Runtime 用官方预编译包：配置时下载并校验 SHA256，插件运行时按完整路径加载（cmake/OiOnnxRuntime.cmake）。
 if(OI_WITH_ONNXRUNTIME)
   include(OiOnnxRuntime)
+endif()
+
+# OpenVINO 用 Intel 发布在 PyPI 上的 wheel：配置时下载并校验 SHA256，插件只用 C 接口，运行时按完整路径加载
+# （cmake/OiOpenVINO.cmake）。
+if(OI_WITH_OPENVINO)
+  include(OiOpenVINO)
 endif()
 
 # Aravis 和 GLib 来自 vcpkg.json 的 camera 特性，LGPL，只能动态链接（cmake/OiAravis.cmake）。

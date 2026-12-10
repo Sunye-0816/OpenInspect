@@ -75,7 +75,7 @@ OpenInspect 是一套开源的机器视觉标准检测软件：C++17 核心框�
 | `core/src/license_policy.cpp` + `third_party/license_policy.json` | 许可证白名单（两处必须一致） |
 | `third_party/dependencies.json` | 第三方组件登记表 |
 | `python/oi_tools/model_meta.py` + `core/include/oi/model_meta.h` | `model.json` 格式，C++ 和 Python 共用（两处必须一致） |
-| `AGENTS.md`、`CLAUDE.md`、`.github/`、根 `CMakeLists.txt`、`vcpkg.json`、`cmake/OiOnnxRuntime.cmake`、`cmake/OiAravis.cmake`、`cmake/vcpkg-triplets/` | 协作规则、CI、构建、ONNX Runtime 的版本和 SHA256、LGPL 库的链接方式 |
+| `AGENTS.md`、`CLAUDE.md`、`.github/`、根 `CMakeLists.txt`、`vcpkg.json`、`cmake/OiOnnxRuntime.cmake`、`cmake/OiOpenVINO.cmake`、`cmake/OiAravis.cmake`、`cmake/vcpkg-triplets/` | 协作规则、CI、构建、ONNX Runtime 和 OpenVINO 的版本和 SHA256、LGPL 库的链接方式 |
 
 - 契约改动**不要**混在功能 PR 里。功能做到一半发现契约不够用，先停下，单独开一个"契约变更"PR，
   标题以 `[契约]` 开头。
@@ -203,6 +203,21 @@ Windows 上把 `VCPKG_ROOT` 设成 vcpkg 目录，用 `windows-msvc-opencv` 预�
   Windows 的 System32 里有同名的旧版本。
 - 离线编译：把解压好的官方包目录传给 `-DOI_ONNXRUNTIME_ROOT=<目录>`。升级版本：改 `cmake/OiOnnxRuntime.cmake`
   的版本号和 SHA256，同时更新 `third_party/dependencies.json`，单独提契约 PR。
+
+**需要 OpenVINO 的部分**：推理后端插件和相关测试只在 `OI_WITH_OPENVINO=ON` 时编译
+（`cmake --preset dev -DOI_WITH_OPENVINO=ON`，可以和 `OI_WITH_ONNXRUNTIME` 同时打开）。配置时 `cmake/OiOpenVINO.cmake`
+从 PyPI 下载 Intel 发布的 openvino wheel（目前 2026.5.0；Windows x64、macOS arm64、Linux x86_64 和 aarch64），
+校验 SHA256 后只解压 C 接口头文件、要用的运行库和许可证，不用其中的 Python 部分。
+
+- 插件链接 `oi::openvino_headers`（只有 C 接口头文件），**不链接** OpenVINO 的库，也**不用** C++ 接口
+  （C++ 接口跨不同编译器、Debug 和 Release 运行库时不能混用）；用 `oi_copy_openvino_runtime(<插件目标>)`
+  把运行库和许可证复制到插件旁边的 `openvino/`，运行时用 `oi::loadLibrary` 按完整路径加载其中的
+  C 运行库（文件名是宏 `OI_OPENVINO_C_LIBRARY_NAME`），再用 `oi::findSymbol` 取函数。
+- Windows 上读模型这类带路径的调用用宽字符版本（如 `ov_core_read_model_unicode`），中文路径才稳妥；
+  `oi_openvino_runtime_tests` 就是这样读中文目录里的模型的。
+- 离线编译：把解压好的 wheel 目录（里面有 `openvino/` 和 `openvino-<版本>.dist-info/`）传给
+  `-DOI_OPENVINO_ROOT=<目录>`。升级版本：改 `cmake/OiOpenVINO.cmake` 的版本号、下载地址和 SHA256，
+  同时更新 `third_party/dependencies.json`，单独提契约 PR。
 
 **需要相机（Aravis）的部分**：相机驱动插件和相关测试只在 `OI_WITH_ARAVIS=ON` 时编译。用带 `-camera` 的预设，
 它同时打开 OpenCV：
