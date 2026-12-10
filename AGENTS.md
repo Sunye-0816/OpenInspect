@@ -76,6 +76,7 @@ OpenInspect 是一套开源的机器视觉标准检测软件：C++17 核心框�
 | `third_party/dependencies.json` | 第三方组件登记表 |
 | `python/oi_tools/model_meta.py` + `core/include/oi/model_meta.h` | `model.json` 格式，C++ 和 Python 共用（两处必须一致） |
 | `AGENTS.md`、`CLAUDE.md`、`.github/`、根 `CMakeLists.txt`、`vcpkg.json`、`cmake/OiOnnxRuntime.cmake`、`cmake/OiOpenVINO.cmake`、`cmake/OiAravis.cmake`、`cmake/vcpkg-triplets/` | 协作规则、CI、构建、ONNX Runtime 和 OpenVINO 的版本和 SHA256、LGPL 库的链接方式 |
+| `docs/api/service-api.md` | 检测服务 `oi_station` 的 HTTP 和 WebSocket 接口，服务和界面共用 |
 
 - 契约改动**不要**混在功能 PR 里。功能做到一半发现契约不够用，先停下，单独开一个"契约变更"PR，
   标题以 `[契约]` 开头。
@@ -94,7 +95,7 @@ OpenInspect 是一套开源的机器视觉标准检测软件：C++17 核心框�
 | `tests/` | C++ 测试（零依赖的迷你框架，退出码 = 失败数） |
 | `third_party/` | 许可证策略、依赖登记表、需要直接带源码的第三方代码 |
 | `tools/` | 脚本：`check_licenses.py` 等 |
-| `docs/` | `ARCHITECTURE.md`、决策记录 `adr/`、任务单 `tasks/` |
+| `docs/` | `ARCHITECTURE.md`、决策记录 `adr/`、任务单 `tasks/`、检测服务接口 `api/` |
 | `models/` | 只放说明。模型文件不提交 |
 
 插件命名：`<层>.<算法>`，如 `acquire.aravis`、`locate.shape_match`、`detect.rf_detr`、`anomaly.dinomaly2`、

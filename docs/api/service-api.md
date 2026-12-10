@@ -1,0 +1,694 @@
+# 检测服务接口（版本 1）
+
+检测服务 `oi_station`（任务 022）和界面之间的接口：HTTP 加 WebSocket。界面（任务 023 起）、别的电脑上的浏览器、
+以后的 MES 都按本文件连服务。本文件是契约文件（AGENTS.md 第 3 节），改动要单独提 PR，由 Max 批准。
+
+为什么这样分工见 ARCHITECTURE.md 的“检测服务和界面”。
+
+## 1. 基本约定
+
+- 地址 `http://<主机>:<端口>/api/v1/`。默认只监听 `127.0.0.1`，默认端口 **8640**，用启动参数改（任务 022）。
+- 不在 `/api/` 下的路径给界面的静态文件（3.9）。
+- 正文是 UTF-8 JSON（`Content-Type: application/json`），图像是二进制（第 5 节）。带正文的请求必须声明
+  `Content-Type: application/json`，否则返回 415；请求正文最大 8 MiB，超过返回 413。
+- 时间写成带时区的 RFC 3339 本地时间，精确到毫秒，例如 `"2026-12-10T13:05:00.123+08:00"`。
+  耗时是数字，单位看字段名的后缀（`_ms` 毫秒，`_sec` 秒）。
+- 返回都带 `Cache-Control: no-store`。不发 CORS 头，所以浏览器里只有服务自己给的页面（同源）能调接口。
+- 路径里的 `{id}` 是工位 ID，按磁盘上现在的工位文件找；找不到返回 404，`reason` 为 `station_not_found`。
+
+### 出错时的返回
+
+```json
+{"error": {"code": "FailedPrecondition", "reason": "running", "message": "运行中不能替换流程，先停止运行"}}
+```
+
+- `code`：`oi::StatusCode` 去掉前缀 `k` 的名字，另有两个接口专用的 `Unauthenticated` 和 `TooManyRequests`。
+- `reason`：给程序判断用的细分原因，取值写在各资源里；没有细分时不写这个字段。
+- `message`：给人看的说明，内容不固定，程序不要解析它。
+
+| `code` | 来自 | HTTP 状态码 |
+|---|---|---|
+| `InvalidArgument` | `kInvalidArgument` | 400；方法不对 405（`reason` 为 `method_not_allowed`），正文太大 413，`Content-Type` 不对 415 |
+| `NotFound` | `kNotFound` | 404 |
+| `AlreadyExists` | `kAlreadyExists` | 409 |
+| `FailedPrecondition` | `kFailedPrecondition` | 409；`If-Match` 和现在的版本不同 412，没带 `If-Match` 428 |
+| `PermissionDenied` | `kPermissionDenied` | 403 |
+| `Unavailable` | `kUnavailable` | 503 |
+| `Internal` | `kInternal` | 500 |
+| `DeadlineExceeded` | `kDeadlineExceeded` | 504 |
+| `Unauthenticated` | 接口专用：没登录，或者令牌不对、过期 | 401 |
+| `TooManyRequests` | 接口专用：登录失败次数太多 | 429，带 `Retry-After` 头（秒） |
+
+### 兼容规则
+
+- 只加资源、字段、WebSocket 消息类型或 `reason` 的取值时，版本号不变。
+- 删除字段，或者改变已有字段的含义、类型时，路径升到 `/api/v2/`。
+- 客户端忽略不认识的字段和消息类型；服务忽略请求外层不认识的字段（工位文件、流程的 `content` 照它们自己的格式严格检查）。
+
+## 2. 登录和权限
+
+### 角色
+
+| 角色 | 谁 | 能做什么 |
+|---|---|---|
+| `viewer` | 操作工 | 只看：服务信息、注册表、相机、工位文件、流程、运行状态、结果、预览图、原图局部、锁 |
+| `engineer` | 工程师 | `viewer` 能做的，加上开始和停止运行、锁定和替换工位文件和流程、看审计日志 |
+| `admin` | 管理员 | `engineer` 能做的，加上解开别人的锁。版本 1 的账号用命令行管（任务 022），管账号的接口以后加 |
+
+角色不够返回 403 `PermissionDenied`。
+
+### 令牌
+
+- `POST /api/v1/auth/login` 用名字和密码换令牌，之后的请求带 `Authorization: Bearer <令牌>`。
+- 令牌是操作系统的密码学随机数生成器给出的 32 字节，写成 base64url（43 个字符，不补 `=`）。令牌只存在服务的
+  内存里，服务重启后要重新登录。
+- 有效期 12 小时，从登录时算，不续期。过期返回 401，`reason` 为 `token_expired`；令牌不认识（写错、已退出登录、
+  服务重启过）返回 401，`reason` 为 `token_invalid`。
+- 不带令牌的请求：从本机（`127.0.0.1`、`::1`）来的按 `viewer` 处理；从别的地址来的，除了 `GET /api/v1/info`、
+  `POST /api/v1/auth/login`、`POST /api/v1/auth/logout` 和静态文件，一律返回 401，`reason` 为 `login_required`。
+- 带了令牌但令牌不对或过期时，本机来的也返回 401，不悄悄当成 `viewer`，界面才知道该重新登录。
+- 监听本机以外的地址时必须给账号文件，而且里面至少有一个账号，否则服务拒绝启动。
+
+### 账号文件
+
+```json
+{
+  "format": "openinspect.users",
+  "version": 1,
+  "users": [
+    {"name": "zhang", "role": "engineer", "password": "$argon2id$v=19$m=65536,t=3,p=4$<盐>$<哈希>"}
+  ]
+}
+```
+
+- `name`：1~32 个字符，不能有空白和控制字符，可以用中文，区分大小写，文件内唯一。
+- `role`：`viewer`、`engineer` 或 `admin`。
+- `password`：只存 Argon2id 哈希，不存明文。写成通用的 PHC 字符串
+  `$argon2id$v=19$m=<内存 KiB>,t=<遍数>,p=<通道数>$<盐>$<哈希>`，盐和哈希用标准 base64 字母表、不补 `=`。
+  新算的哈希用 [RFC 9106 第 4 节](https://www.rfc-editor.org/rfc/rfc9106#section-4)的第二推荐参数：m=65536
+  （64 MiB）、t=3、p=4，盐 16 字节（系统随机数），哈希 32 字节。参数跟着哈希存，以后调高参数不影响已有账号。
+- 密码至少 8 个字符，最多 128 字节。
+- 账号文件由命令行写（任务 022），服务只读。服务在每次登录时检查文件改过没有（修改时间和大小），改过就重新读；
+  被删掉的账号、改了角色的账号，已经发出的令牌立即作废。
+
+### 登录和退出
+
+`POST /api/v1/auth/login`，谁都能调：
+
+```json
+{"user": "zhang", "password": "********"}
+```
+
+返回 200：
+
+```json
+{"token": "q3ZlUvUj6cB0yJm1oTZp8bW4ka9xG2nPcHq7RrLsYtE", "user": "zhang", "role": "engineer", "expires_at": "2026-12-11T01:05:00.000+08:00"}
+```
+
+- 名字不存在和密码不对都返回 401，`reason` 为 `bad_credentials`，不说是哪个不对。
+- 同一个客户端地址对同一个名字连续失败 5 次后，5 分钟内再用这个名字登录都返回 429 `TooManyRequests`，
+  `Retry-After` 给剩下的秒数。登录成功时清零。
+- 一次只算一个登录的哈希，别的登录排队，不和检测线程抢多个核。
+
+`POST /api/v1/auth/logout`：令牌立即作废，它持有的锁一起解开（3.7），返回 204。没带令牌也返回 204。
+
+`GET /api/v1/auth/me`（`viewer`）：
+
+```json
+{"user": "zhang", "role": "engineer", "expires_at": "2026-12-11T01:05:00.000+08:00", "client": "192.168.1.50"}
+```
+
+本机没登录时为 `{"user": null, "role": "viewer", "expires_at": null, "client": "127.0.0.1"}`。
+
+### 审计日志
+
+服务把每个改动和每次登录写进数据目录（启动参数，任务 022）里的 `audit.jsonl`：一行一条 JSON，只追加。
+文件超过 10 MiB 时改名为 `audit-<年月日>_<时分秒>.jsonl`，另起一个新文件，旧文件不自动删。
+
+```json
+{"time": "2026-12-10T13:05:00.123+08:00", "user": "zhang", "role": "engineer", "client": "192.168.1.50", "action": "flow.replace", "target": "top", "result": "ok", "detail": {"path": "D:/line1/flows/top.json", "old_revision": "9f2c41d07a1e3b58", "new_revision": "0b7e5a2c9d4f1e63", "backup": "backups/20261210_130500_123_flow_top.json"}}
+```
+
+| `action` | 什么时候写 | `target` |
+|---|---|---|
+| `service.start`、`service.stop` | 服务启动、退出 | 工位文件路径 |
+| `auth.login` | 登录，成功和失败都写 | 登录用的名字 |
+| `auth.logout` | 退出登录 | 名字 |
+| `run.start`、`run.stop` | 开始、停止运行 | 空字符串 |
+| `station_file.replace` | 替换工位文件 | 工位文件路径 |
+| `flow.replace` | 替换流程 | 工位 ID |
+| `lock.break` | 管理员解开别人的锁 | 锁住的文件路径 |
+| `user.add`、`user.remove`、`user.set_password`、`user.set_role` | 用命令行改账号 | 名字 |
+
+- `user`、`role`：谁做的；本机没登录、服务自己（启动、退出）、命令行时为 `null`。
+- `result`：成功为 `"ok"`，失败为错误的 `code`。`detail` 按 `action` 不同，可以没有。
+- 不写密码、令牌和文件内容。
+
+`GET /api/v1/audit?limit=100&before=<时间>`（`engineer`）：从新到旧给出最多 `limit` 条（1~1000，默认 100）；
+给了 `before` 就只给这个时间以前的。只查当前的 `audit.jsonl`，改过名的旧文件直接打开看。
+
+```json
+{"entries": [{"time": "2026-12-10T13:05:00.123+08:00", "user": "zhang", "action": "flow.replace", "...": "同上"}], "more": true}
+```
+
+## 3. HTTP 资源
+
+| 方法和路径 | 角色 | 说明 |
+|---|---|---|
+| `GET /api/v1/info` | 不用登录 | 服务信息（3.1） |
+| `POST /api/v1/auth/login`、`POST /api/v1/auth/logout` | 不用登录 | 登录、退出（第 2 节） |
+| `GET /api/v1/auth/me` | `viewer` | 当前身份 |
+| `GET /api/v1/registry` | `viewer` | 算子、推理后端、相机驱动（3.2） |
+| `GET /api/v1/cameras` | `viewer` | 能找到的相机（3.3） |
+| `GET`、`PUT /api/v1/station-file` | `viewer`、`engineer` | 读、替换工位文件（3.4） |
+| `GET`、`PUT /api/v1/stations/{id}/flow` | `viewer`、`engineer` | 读、替换工位的流程（3.5） |
+| `GET /api/v1/run` | `viewer` | 运行状态和统计（3.6） |
+| `POST /api/v1/run/start`、`POST /api/v1/run/stop` | `engineer` | 开始、停止运行 |
+| `GET /api/v1/locks` | `viewer` | 现在的锁（3.7） |
+| `POST`、`DELETE /api/v1/station-file/lock` | `engineer` | 锁定（续期）、解锁工位文件 |
+| `POST`、`DELETE /api/v1/stations/{id}/flow/lock` | `engineer` | 锁定（续期）、解锁工位的流程 |
+| `GET /api/v1/stations/{id}/frames` | `viewer` | 工位留着的最近几帧（3.8） |
+| `GET /api/v1/stations/{id}/frames/{seq}/image` | `viewer` | 一帧缩小后的 8 位图 |
+| `GET /api/v1/stations/{id}/frames/{seq}/region` | `viewer` | 一帧原图的一块 |
+| `GET /api/v1/audit` | `engineer` | 审计日志（第 2 节） |
+| `GET /api/v1/events` | `viewer` | WebSocket（第 4 节） |
+
+### 3.1 服务信息 `GET /api/v1/info`
+
+```json
+{
+  "service": "oi_station",
+  "service_version": "0.1.0",
+  "api_version": 1,
+  "plugin_abi_version": 4,
+  "started_at": "2026-12-10T08:00:00.000+08:00",
+  "station_file_name": "一号线",
+  "login_required": false
+}
+```
+
+- `service_version`：OpenInspect 的版本（根 `CMakeLists.txt` 的 `project(... VERSION ...)`）。
+- `plugin_abi_version`：`OI_PLUGIN_ABI_VERSION`。
+- `station_file_name`：工位文件的 `name`，没写时为空字符串。
+- `login_required`：这个连接要先登录才能看别的资源时为 `true`（别的电脑来的、没带有效令牌）。
+- 没登录也能看，所以不放路径之类的信息。
+
+### 3.2 注册表 `GET /api/v1/registry`
+
+```json
+{
+  "operators": [
+    {
+      "name": "example.threshold_count",
+      "version": "0.1.0",
+      "license": "Apache-2.0",
+      "summary": "Count pixels brighter than a threshold (reference plugin)",
+      "inputs": [{"name": "image", "type": "Image"}],
+      "outputs": [{"name": "measurements", "type": "std::vector<Measurement>"}],
+      "params": [
+        {"name": "threshold", "description": "Gray level, 0-255", "type": "std::int64_t", "default": 128, "min": 0, "max": 255},
+        {"name": "max_count", "description": "Upper limit for PASS", "type": "std::int64_t", "default": 1099511627776}
+      ]
+    }
+  ],
+  "backends": [
+    {"name": "infer.onnxruntime", "version": "1.32.0", "license": "MIT AND Apache-2.0", "summary": "ONNX Runtime CPU", "priority": 100, "available": true}
+  ],
+  "camera_drivers": [
+    {"name": "acquire.aravis", "version": "0.8.35", "license": "Apache-2.0 AND LGPL-2.0-or-later", "summary": "GigE Vision cameras via Aravis", "available": true}
+  ]
+}
+```
+
+- 字段对应 `OperatorInfo`、`BackendInfo`、`CameraDriverInfo`，每个数组按 `name` 排序。上面的版本号和许可证只是示例。
+- 参数的 `type` 是默认值的类型，写法同端口：`bool`、`std::int64_t`、`double`、`std::string`。
+- 数值参数声明了范围（`ParamDef` 的 `min < max`）才有 `min`、`max` 两个字段。
+- `available`：推理后端、相机驱动在本机能不能用，和 `oi_cli` 列出来的一样。
+
+### 3.3 相机 `GET /api/v1/cameras`
+
+```json
+{
+  "drivers": [
+    {
+      "name": "acquire.aravis",
+      "available": true,
+      "error": null,
+      "cameras": [
+        {"id": "Basler-acA2440-20gm-24012345", "vendor": "Basler", "model": "acA2440-20gm", "serial": "24012345", "transport": "gige", "address": "192.168.1.20"}
+      ]
+    }
+  ]
+}
+```
+
+- 字段对应 `CameraDeviceInfo`。每次调用都用一个新的驱动实例重新查找（`enumerate()`），可能要几秒；运行中也可以调。
+- 驱动不可用时 `available` 为 `false`、`cameras` 为空；查找出错时 `error` 为 `{"code": ..., "message": ...}`。
+
+### 3.4 工位文件
+
+`GET /api/v1/station-file`（`viewer`），返回头带 `ETag: "9f2c41d07a1e3b58"`：
+
+```json
+{
+  "path": "D:/OpenInspect/line1/station.json",
+  "revision": "9f2c41d07a1e3b58",
+  "content": {"format": "openinspect.station", "version": 1, "name": "一号线", "stations": [{"id": "top", "flow": "flows/top.json", "cameras": [{"driver": "acquire.aravis", "id": "192.168.1.20"}]}]},
+  "text": null,
+  "problem": null
+}
+```
+
+- `content`：文件内容，键的顺序和文件里一样，格式见 ARCHITECTURE.md 的“工位文件（格式版本 1）”。
+- 文件不是合法的 JSON 时 `content` 为 `null`，`text` 是文件的原文，界面可以给人看、让人改。
+- `problem`：`parseStationFile` 检查不通过时为 `{"code": ..., "message": ...}`。工位文件有错时服务照样启动，
+  只是开始不了运行，这样才能在界面上把它改好。
+- `revision`：文件内容的版本号，内容变了它就变。客户端只拿来比较和回传，不要解析它。
+
+`PUT /api/v1/station-file`（`engineer`，要先锁定工位文件，见 3.7），请求头带 `If-Match: "9f2c41d07a1e3b58"`：
+
+```json
+{"content": {"format": "openinspect.station", "version": 1, "name": "一号线", "stations": ["..."]}}
+```
+
+返回 200，返回头带新的 `ETag`：
+
+```json
+{"revision": "0b7e5a2c9d4f1e63", "backup": "backups/20261210_130500_123_station.json"}
+```
+
+服务按顺序检查和执行：
+
+1. 正在运行（包括正在开始、正在停止）：409，`reason` 为 `running`。版本 1 要先停止运行。
+2. 没有锁定：409，`reason` 为 `lock_required`；锁在别人手里：409，`reason` 为 `locked`。
+3. 没带 `If-Match`：428，`reason` 为 `revision_required`；和文件现在的 `revision` 不同（别人改过）：412，
+   `reason` 为 `revision_mismatch`，要重新读一遍再改。
+4. 用 `parseStationFile` 检查，不通过返回 400 `InvalidArgument`。错误信息里的行号和列号按服务把 `content`
+   写成文件以后的文本算（UTF-8、LF、两个空格缩进、键的顺序和请求里一样）。
+5. 把旧文件复制到数据目录的 `backups/<年月日>_<时分秒>_<毫秒>_station.json`（`backup` 是相对数据目录的路径），
+   再写新文件：先写同目录的临时文件再改名替换，写到一半断电不会只剩半个文件。
+6. 写审计日志，WebSocket 推 `config_changed`。新的工位文件下次开始运行时生效。
+
+### 3.5 工位的流程
+
+`GET /api/v1/stations/top/flow`（`viewer`），返回头带 `ETag`：
+
+```json
+{
+  "station": "top",
+  "path": "D:/OpenInspect/line1/flows/top.json",
+  "shared_with": ["side"],
+  "revision": "5d1e0c7b2a9f4e83",
+  "content": {"format": "openinspect.flow", "version": 1, "inputs": [{"name": "image", "type": "Image"}], "nodes": ["..."], "outputs": ["locate.pose"]},
+  "text": null
+}
+```
+
+- 流程文件的路径按工位文件解析。`shared_with`：还有哪些工位用同一个流程文件（按解析后的绝对路径比较）。
+  替换这个流程会同时改掉它们的。
+- `content`、`text`、`revision` 同工位文件。读的时候不加载流程，所以没有 `problem`。
+
+`PUT /api/v1/stations/top/flow`（`engineer`，要先锁定这个流程，见 3.7），请求头带 `If-Match`，
+正文 `{"content": {...}}`。返回 200：
+
+```json
+{"revision": "1c9a7f3e5b2d4068", "backup": "backups/20261210_131000_456_flow_top.json", "shared_with": ["side"]}
+```
+
+检查和执行的顺序同工位文件，只是第 4 步换成：
+
+- 用 `Flow::fromJson` 加载一遍（相对路径参数按流程文件所在的目录解析），不通过时返回它的错误码（多为 400
+  `InvalidArgument`），`message` 带节点 ID。加载会创建算子实例并调用 `init()`，带模型的流程要加载模型，可能要几秒。
+- 再检查流程的输入和这个工位（以及 `shared_with` 里的工位）的相机一对一对得上、类型都是 `Image`，
+  对不上返回 400，`reason` 为 `inputs_mismatch`。
+
+### 3.6 运行
+
+`GET /api/v1/run`（`viewer`）：
+
+```json
+{
+  "state": "running",
+  "started_at": "2026-12-10T08:00:05.120+08:00",
+  "started_by": "zhang",
+  "last_error": null,
+  "stations": [
+    {
+      "id": "top",
+      "state": "running",
+      "camera_message": "",
+      "total": {
+        "elapsed_sec": 3600.0,
+        "cycles": 36012, "pass_count": 35890, "fail_count": 110, "none_count": 0, "error_count": 12,
+        "dropped_frames": 3, "reconnect_count": 1, "camera_error_count": 0, "timing_count": 36000,
+        "flow_ms": {"mean": 35.1, "p50": 34.0, "p95": 41.2, "max": 80.3},
+        "latency_ms": {"mean": 48.0, "p50": 46.5, "p95": 55.9, "max": 120.4},
+        "rate_per_sec": 10.0,
+        "saved_images": 122, "save_dropped": 0
+      }
+    }
+  ]
+}
+```
+
+- `state`：`stopped`、`starting`（正在加载流程、打开相机）、`running`、`stopping`。
+- `stations` 按正在运行（或上次运行）的工位列出；还没运行过时按磁盘上的工位文件列出，统计全为 0。
+- `last_error`：最近一次开始失败的原因 `{"code": ..., "message": ..., "time": ...}`，开始成功后变回 `null`。
+- 工位的 `state` 由相机事件得出：`waiting_camera`（启动时相机打不开，在等它上线，`kWaiting`）、`running`
+  （`kConnected`）、`reconnecting`（运行中断开或重连设参失败，`kDisconnected`、`kReconnectError`）；
+  没在运行时为 `stopped`。`camera_message` 是最近一次相机事件的原因，没有时为空字符串。
+- `total` 是 `StationStatsSnapshot` 的全程统计，字段名和 `apps/oi_cli/live_runner.h` 里的一样；`saved_images`、
+  `save_dropped` 是存图线程存下和丢掉的张数（存图按工位文件的 `save_images`，同 `oi_cli live`）。
+  停止以后保留上次运行的统计，直到下次开始。
+
+`POST /api/v1/run/start`（`engineer`），正文可以不带：
+
+- 每次开始都重新读磁盘上的工位文件，为每个工位加载流程、创建驱动、打开相机、设参数，规则同 `oi_cli live`。
+  请求一直等到这些做完才返回，带模型的流程可能要几秒到几十秒；期间 `state` 为 `starting`，WebSocket 推 `run_state`。
+- 成功返回 200，正文同 `GET /api/v1/run`。相机打不开不算失败，那个工位进入 `waiting_camera`。
+- 不是 `stopped` 时返回 409，`reason` 为 `running`。
+- 工位文件、流程或设参数出错时返回那个错误码（多为 400 `InvalidArgument`），`message` 带工位 ID，同时记进
+  `last_error`，状态回到 `stopped`。
+
+`POST /api/v1/run/stop`（`engineer`）：
+
+- 请求所有工位停止，等它们停下、存图队列写完再返回 200，正文同 `GET /api/v1/run`。
+- 已经是 `stopped` 时直接返回 200；正在停止时等它停完再返回；正在开始时返回 409，`reason` 为 `starting`。
+- 服务退出时也先这样停止运行。
+
+### 3.7 锁
+
+同一个文件同一时间只让一个人改。改工位文件或流程之前先锁定，保存要持有锁，改完解锁。
+
+- 锁属于一次登录（一个令牌）：同一个人在两台电脑上登录，也算两个人。
+- 锁 120 秒后自动失效，持有的客户端每 30 秒 `POST` 一次续期。退出登录、令牌过期或作废时它的锁一起解开。
+- 锁的是文件：几个工位共用一个流程文件时，锁住其中一个工位的流程就锁住了这个文件，别的工位来锁就是 `locked`。
+- 运行中也可以锁定、续期，界面可以先改着，保存要等停止运行（3.4 第 1 步）。
+
+`POST /api/v1/stations/top/flow/lock`，返回 200（锁定和续期一样）：
+
+```json
+{"lock": {"target": "flow", "path": "D:/OpenInspect/line1/flows/top.json", "stations": ["top", "side"], "user": "zhang", "client": "192.168.1.50", "acquired_at": "2026-12-10T13:00:00.000+08:00", "expires_at": "2026-12-10T13:02:00.000+08:00"}}
+```
+
+锁在别人手里时返回 409，`reason` 为 `locked`，正文在 `error` 之外再带一个 `lock` 字段，写着谁锁的：
+
+```json
+{"error": {"code": "FailedPrecondition", "reason": "locked", "message": "zhang 正在改这个流程"}, "lock": {"target": "flow", "user": "zhang", "...": "同上"}}
+```
+
+`DELETE /api/v1/stations/top/flow/lock`：解开自己的锁，返回 204；本来就没锁也返回 204。别人的锁返回 403，
+管理员可以解开别人的锁（写审计日志 `lock.break`）。
+
+工位文件的锁是 `POST`、`DELETE /api/v1/station-file/lock`，规则一样，`target` 为 `station_file`，`stations`
+为空数组。工位文件的锁和流程的锁互不影响。
+
+`GET /api/v1/locks`（`viewer`）：`{"locks": [ ...同上的 lock 对象... ]}`。锁的变化通过 WebSocket 的 `lock` 消息推送。
+
+### 3.8 帧
+
+每个工位在内存里留着最近几帧（个数是启动参数，默认 4，任务 022），给界面放大看原图用，按检测序号 `seq` 取。
+停止运行以后留着的帧还能取，直到下次开始。这几个资源里的工位 ID 按正在运行（或上次运行）的工位找。
+
+`GET /api/v1/stations/top/frames`（`viewer`），从新到旧：
+
+```json
+{"frames": [{"seq": 36012, "frame_id": 88213, "time": "2026-12-10T09:00:05.320+08:00", "width": 2448, "height": 2048, "channels": 1, "depth": "u16"}]}
+```
+
+`GET /api/v1/stations/top/frames/36012/image?max_side=1024`（`viewer`）：
+
+- 返回二进制（`Content-Type: application/octet-stream`），格式见第 5 节，`type` 为 `image`：整张图缩小到长边
+  不超过 `max_side`（16~4096，默认 1024），换成 8 位，规则同预览图。
+- 这一帧已经不在了：404，`reason` 为 `frame_gone`。
+
+`GET /api/v1/stations/top/frames/36012/region?x=1200&y=980&w=64&h=64`（`viewer`）：
+
+- 返回二进制，`type` 为 `region`：原图从 (x, y) 起宽 w、高 h 的一块，**不缩小、不换位深**，16 位图就给 16 位。
+- 超出原图的部分裁掉，头里的 `x`、`y`、`width`、`height` 是裁剪以后的；完全在图外返回 400，`reason` 为 `out_of_image`。
+- `w`、`h` 至少 1，`w × h` 最多 1048576（1024 × 1024），否则返回 400。
+
+### 3.9 界面的静态文件
+
+- 不在 `/api/` 下的 `GET` 请求，按路径返回界面目录（启动参数，任务 022）里的文件，不用登录。
+- 文件不存在、而且路径最后一段没有扩展名时返回 `index.html`，给单页应用自己的路由用；有扩展名的返回 404。
+- 路径不能用 `..` 跳出界面目录。没指定界面目录时这些路径都返回 404。
+
+### 3.10 每个请求都做的检查
+
+- `Host` 头只接受 IP 地址（IPv4，或者方括号里的 IPv6）、`localhost`，以及启动参数另外允许的主机名（比如工控机
+  的计算机名），端口不管。别的名字返回 403，`reason` 为 `host_not_allowed`。这是为了挡住 DNS 重绑定：恶意网页
+  把自己的域名解析到 127.0.0.1，借浏览器读本机的服务。
+- WebSocket 握手带了 `Origin` 头时，它的主机和端口要和 `Host` 头相同（同源），否则在握手前返回 403，
+  `reason` 为 `origin_not_allowed`。开发时界面跑在别的端口上，可以用启动参数另外允许（任务 022）。
+- 写操作都要 `Authorization` 头里的令牌，别的网站没法让浏览器带上它，跨站请求伪造就挡住了。
+
+## 4. WebSocket `GET /api/v1/events`
+
+- 地址 `ws://<主机>:<端口>/api/v1/events`。同时最多 8 个连接，再多的在握手前返回 503，`reason` 为 `too_many_connections`。
+- 服务发的文本消息是 JSON 对象，都有 `type` 字段；二进制消息是图像（第 5 节）。
+- 客户端只发文本 JSON，每条最多 64 KiB。
+- 服务每 30 秒发一次 ping（浏览器会自动回 pong），连续 2 次没回就断开。
+
+关闭码：
+
+| 关闭码 | 什么时候 |
+|---|---|
+| 1001 | 服务退出 |
+| 4400 | 连上 5 秒内没发 `hello`，或者第一条不是合法的 `hello` |
+| 4401 | 别的电脑来的没带令牌；令牌不对或过期；连接期间令牌过期、退出登录或作废 |
+| 4429 | 客户端收得太慢，发送队列里全是不能丢的消息（4.4） |
+
+### 4.1 hello 和 welcome
+
+连上后客户端先发 `hello`：
+
+```json
+{"type": "hello", "token": "q3ZlUvUj6cB0yJm1oTZp8bW4ka9xG2nPcHq7RrLsYtE", "subscribe": {"stations": ["top"], "preview": {"max_side": 1024, "max_fps": 10}}}
+```
+
+- `token`：登录拿到的令牌；本机不登录时写 `null` 或者不写。
+- `subscribe`：可选，内容同 4.2 的 `subscribe` 消息；不写时订阅全部工位的结果和统计、不要预览图。
+
+服务回 `welcome`，带上当前的运行状态和锁，之后的变化都靠推送：
+
+```json
+{"type": "welcome", "api_version": 1, "user": "zhang", "role": "engineer", "server_time": "2026-12-10T13:00:00.000+08:00", "run": {"state": "running", "...": "同 GET /api/v1/run"}, "locks": []}
+```
+
+### 4.2 客户端发的消息
+
+`subscribe`：整个替换现在的订阅，没写的字段用默认值。
+
+```json
+{"type": "subscribe", "stations": ["top", "side"], "results": true, "stats": true, "preview": {"max_side": 1024, "max_fps": 10}}
+```
+
+| 字段 | 默认值 | 说明 |
+|---|---|---|
+| `stations` | 全部工位 | 订阅哪些工位的 `cycle`、`camera` 消息和预览图；工位文件里没有的 ID 忽略 |
+| `results` | `true` | 要不要 `cycle` 消息 |
+| `stats` | `true` | 要不要 `stats` 消息 |
+| `preview.max_side` | 0 | 预览图的长边最多多少像素（16~4096）；0 表示不要预览图 |
+| `preview.max_fps` | 10 | 每个工位每秒最多几张预览图（0.1~30） |
+
+`run_state`、`config_changed`、`lock`、`dropped` 不用订阅，总会发。看不懂的消息服务回一条
+`{"type": "error", "code": "InvalidArgument", "message": "..."}`，连接不断。
+
+### 4.3 服务推的消息
+
+`run_state`：运行状态变了（开始、开始完成、开始失败、停止）。开始失败时 `state` 回到 `stopped`，`error` 为
+`{"code": ..., "message": ...}`，平时为 `null`。
+
+```json
+{"type": "run_state", "time": "2026-12-10T08:00:05.120+08:00", "state": "running", "by": "zhang", "error": null}
+```
+
+`camera`：相机事件。`event` 取 `waiting`、`connected`、`disconnected`、`reconnect_error`，对应
+`CameraEventKind`；`is_reconnect` 只对 `connected` 有意义，`true` 表示断线后重新连上。
+
+```json
+{"type": "camera", "time": "2026-12-10T09:12:00.500+08:00", "station": "top", "event": "disconnected", "is_reconnect": false, "message": "grab: camera not responding", "station_state": "reconnecting"}
+```
+
+`cycle`：每件的结果。
+
+```json
+{
+  "type": "cycle",
+  "time": "2026-12-10T09:00:05.320+08:00",
+  "station": "top",
+  "seq": 36012,
+  "frame_id": 88213,
+  "outcome": "fail",
+  "error": null,
+  "flow_ms": 35.2,
+  "latency_ms": 48.1,
+  "outputs": {
+    "locate.pose": {"type": "Pose2D", "value": {"x_px": 1224.312, "y_px": 1018.774, "angle_deg": -0.452, "scale": 1.0, "score": 0.973, "has_physical": false, "x_mm": null, "y_mm": null}},
+    "gauge.measurements": {"type": "std::vector<Measurement>", "value": [{"name": "width", "value": 12.071, "unit": "mm", "lower": 11.95, "upper": 12.05, "verdict": "fail"}]}
+  }
+}
+```
+
+- `time` 是流程跑完的时间。`seq` 是这个工位从 1 开始连续的检测序号，客户端看到跳号说明中间的结果被丢了（4.4）。
+  `frame_id` 是相机帧号，0 表示相机不提供。
+- `outcome`：`pass`、`fail`、`none`（没有 PASS、FAIL 的测量）、`error`（流程出错，原因在 `error`，这时
+  `outputs` 可能不全或者为空）。总判定的规则同 `oi_cli live`。
+- `flow_ms`、`latency_ms` 同 `CycleResult`。
+- `outputs`：流程的输出（流程 JSON 的 `outputs`，没写时为全部节点的全部输出端口），键是 `<节点ID>.<端口名>`，
+  写法见第 6 节。
+
+`stats`：运行中每秒一次，`interval` 是上一秒的统计，`total` 是全程统计，字段同 3.6 的 `total`。
+
+```json
+{"type": "stats", "time": "2026-12-10T09:00:06.000+08:00", "stations": [{"id": "top", "state": "running", "interval": {"elapsed_sec": 1.0, "cycles": 10, "...": "同 total"}, "total": {"elapsed_sec": 3601.0, "...": "..."}}]}
+```
+
+`config_changed`：工位文件或者流程被替换了。`what` 为 `station_file` 时 `stations` 为空数组。
+
+```json
+{"type": "config_changed", "time": "2026-12-10T13:10:00.456+08:00", "what": "flow", "stations": ["top", "side"], "revision": "1c9a7f3e5b2d4068", "by": "zhang"}
+```
+
+`lock`：锁的变化（锁定、解锁、过期、被管理员解开），`lock` 为 `null` 表示解开了；续期不推。
+
+```json
+{"type": "lock", "time": "2026-12-10T13:00:00.000+08:00", "target": "flow", "path": "D:/OpenInspect/line1/flows/top.json", "stations": ["top", "side"], "lock": {"user": "zhang", "...": "同 3.7"}}
+```
+
+`dropped`：这个连接有消息被丢掉了，最多每秒一条，数字是上一条 `dropped` 以后丢掉的条数。
+
+```json
+{"type": "dropped", "time": "2026-12-10T09:00:07.000+08:00", "previews": 12, "cycles": 0}
+```
+
+### 4.4 慢客户端
+
+- 工位线程只把结果放进服务内部有上限的队列，转 JSON、缩图、发送都在别的线程，工位线程从不等客户端。
+- 每个连接一个发送队列，最多 64 条或者 32 MiB，先到哪个算哪个。
+- 预览图每个工位最多排一张：新的来了，还没发出去的旧的直接换掉（计入 `dropped.previews`），所以客户端收得慢时
+  预览图自动降帧。
+- 队列满了先丢预览图，再丢最旧的 `cycle` 消息（计入 `dropped.cycles`）。其它消息不丢；队列里全是不能丢的消息
+  还是满的，服务用关闭码 4429 断开这个连接，不影响别的连接。
+- 一件的预览图在同一 `seq` 的 `cycle` 消息之后发，界面可以按 `seq` 把结果画在图上。
+
+## 5. 图像的二进制格式
+
+WebSocket 的预览图和 HTTP 的 `.../image`、`.../region` 用同一种格式，多字节的数一律是小端。
+
+| 字节 | 内容 |
+|---|---|
+| 0~3 | 魔数，ASCII `OIIM`（`0x4F 0x49 0x49 0x4D`） |
+| 4~7 | uint32：头 JSON 的字节数 N，含末尾补齐的空格 |
+| 8 ~ 8+N−1 | 头 JSON（UTF-8），末尾用空格（`0x20`）补齐，使 8+N 是 8 的倍数 |
+| 8+N 起 | 像素数据，到消息末尾 |
+
+头 JSON：
+
+```json
+{"type": "preview", "station": "top", "seq": 36012, "frame_id": 88213, "x": 0, "y": 0, "width": 612, "height": 512, "channels": 1, "depth": "u8", "source_width": 2448, "source_height": 2048}
+```
+
+| 字段 | 说明 |
+|---|---|
+| `type` | `preview`：WebSocket 推的预览图；`image`：HTTP 取的整张缩小图；`region`：HTTP 取的原图局部 |
+| `station`、`seq`、`frame_id` | 哪个工位的哪一件，同 `cycle` 消息 |
+| `x`、`y` | 这块的左上角在原图里的位置（原图像素）；`preview`、`image` 为 0 |
+| `width`、`height` | 这块像素的宽和高 |
+| `channels` | 1 为灰度；3 为彩色，每个像素按 B、G、R 排（同 `oi::Image`） |
+| `depth` | `u8`、`u16` 或 `f32`；`preview` 和 `image` 总是 `u8` |
+| `source_width`、`source_height` | 原图的宽和高，缩小的比例是 `width / source_width` |
+
+像素从上到下逐行排，每行从左到右，一个像素的各通道挨着放，行和行之间没有填充：每行
+`width × channels × 样本字节数`（u8 为 1，u16 为 2，f32 为 4）字节，一共 `height` 行，消息总长正好是
+8 + N + 像素字节数。像素从 8 的倍数的位置开始，JavaScript 可以直接在 `ArrayBuffer` 上建 `Uint16Array`、`Float32Array`。
+头 JSON 末尾补的空格是合法的 JSON 空白，N 个字节可以整个交给 JSON 解析器。
+
+`preview` 和 `image` 的缩小和换 8 位：
+
+- 取最小的整数 k，使 `max(宽, 高) / k` 向上取整后不超过 `max_side`；每 k × k 个像素取平均成一个像素
+  （右边、下边不满 k 的按实际个数平均），结果的宽高是原图宽高除以 k 向上取整。原图本来就不超过 `max_side` 时 k 为 1。
+- 先平均，再换成 8 位：U16 取高 8 位（右移 8 位；相机的 16 位图已经左移到高位，见 ARCHITECTURE.md 的“相机”）；
+  F32 把 0~1 映射到 0~255，超出的截断，NaN 当 0。
+- 4 通道（B、G、R、A）的图丢掉 A，变成 3 通道。
+
+## 6. 流程输出的 JSON 写法
+
+每个输出写成 `{"type": <端口类型>, "value": <值>}`，`type` 的写法同 `PortDef::type`。
+
+| 类型 | `value` 的例子和说明 |
+|---|---|
+| `bool` | `true` |
+| `std::int64_t` | `42`。JavaScript 只能精确表示绝对值不超过 2^53 的整数 |
+| `double` | `0.125`。NaN 和无穷大写成 `null` |
+| `std::string` | `"OK"`。不合法的 UTF-8 字节换成 U+FFFD |
+| `Image` | `{"width": 2448, "height": 2048, "channels": 1, "depth": "u16"}`，只给尺寸，像素走第 5 节 |
+| `Region` | 见下 |
+| `Pose2D`、`std::vector<Pose2D>` | 见下；数组就是对象的数组，下同 |
+| `std::vector<Detection>` | 见下 |
+| `std::vector<Measurement>` | 见下 |
+| `AnomalyResult` | 见下 |
+| `std::vector<Line2D>`、`std::vector<Circle2D>` | 见下 |
+
+通用规则：点写成 `{"x": ..., "y": ...}`；角度都是度，在图像上看逆时针为正（同 `Pose2D::angle_deg`）；
+`has_physical` 为 `false` 时毫米字段为 `null`；`float` 字段（`confidence`、`AnomalyResult::score`）转成 double 写，
+可能多出几位小数（例如 `0.9100000262260437`），显示时自己取位数。
+
+`Region`，`kind` 取 `rect`、`rotated_rect`、`polygon`、`mask`，只写这种区域用到的字段（`rect` 的 `angle_deg` 为 0）：
+
+```json
+{"kind": "rotated_rect", "cx": 640.5, "cy": 480.25, "width": 200.0, "height": 80.0, "angle_deg": 12.5}
+{"kind": "polygon", "points": [{"x": 10.0, "y": 20.0}, {"x": 110.0, "y": 20.0}, {"x": 60.0, "y": 95.5}]}
+{"kind": "mask", "mask": {"width": 2448, "height": 2048, "channels": 1, "depth": "u8"}}
+```
+
+掩膜（`Region` 的 `mask`、`Detection` 的 `mask`）版本 1 只给尺寸，不给像素。
+
+`Pose2D`：
+
+```json
+{"x_px": 1224.312, "y_px": 1018.774, "angle_deg": -0.452, "scale": 1.0, "score": 0.973, "has_physical": true, "x_mm": 61.216, "y_mm": 50.939}
+```
+
+`std::vector<Pose2D>`（找到几个就有几个，没找到是空数组）：
+
+```json
+[{"x_px": 410.5, "y_px": 300.25, "angle_deg": 90.0, "scale": 1.0, "score": 0.91, "has_physical": false, "x_mm": null, "y_mm": null}]
+```
+
+`std::vector<Detection>`，没做分割时 `mask` 为 `null`：
+
+```json
+[{"class_id": 2, "class_name": "scratch", "confidence": 0.9100000262260437, "box": {"kind": "rect", "cx": 300.0, "cy": 220.0, "width": 40.0, "height": 18.0, "angle_deg": 0.0}, "mask": null}]
+```
+
+`std::vector<Measurement>`，`verdict` 取 `pass`、`fail`、`unknown`：
+
+```json
+[{"name": "width", "value": 12.034, "unit": "mm", "lower": 11.95, "upper": 12.05, "verdict": "pass"}]
+```
+
+`AnomalyResult`，热力图版本 1 只给尺寸，没有热力图时为 `null`：
+
+```json
+{"score": 0.7310000061988831, "heatmap": {"width": 392, "height": 392, "channels": 1, "depth": "f32"}}
+```
+
+`std::vector<Line2D>`（没标定时 `rms` 是像素）和 `std::vector<Circle2D>`：
+
+```json
+[{"p1_px": {"x": 100.0, "y": 200.5}, "p2_px": {"x": 900.0, "y": 210.25}, "has_physical": true, "p1_mm": {"x": 5.0, "y": 10.025}, "p2_mm": {"x": 45.0, "y": 10.513}, "rms": 0.012, "score": 0.95}]
+[{"center_px": {"x": 640.2, "y": 480.7}, "radius_px": 120.33, "has_physical": false, "center_mm": null, "radius_mm": null, "rms": 0.21, "score": 1.0}]
+```
+
+## 7. 安全
+
+- 版本 1 在局域网上是明文 HTTP，同一网段的人能截获令牌和图像。工控机连产线设备的网口最好和办公网分开。
+  要不要加 TLS 以后单独定。
+- 账号文件只存加盐的慢哈希，令牌只在内存里，审计日志不写密码、令牌和文件内容。
+- 暴力猜密码靠登录的失败次数限制挡；DNS 重绑定和跨站请求靠 3.10 的检查挡。
+
+## 8. 以后加的（只加资源或字段，不升版本）
+
+运行记录和回放、管账号的接口、运行中改参数立即生效、掩膜和热力图的像素、TLS。
