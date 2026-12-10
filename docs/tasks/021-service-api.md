@@ -1,6 +1,6 @@
 # 021 [契约] 检测服务接口（版本 1）
 
-- 负责人：claude（待 Max 在本任务单 PR 上确认）
+- 负责人：claude（Max 2026-12-10 在本任务单 PR 的卡片上批准）
 - 分支：`claude/021-service-api`
 - 依赖：无。界面方案见 [OpenInspect 图形界面选型方案](https://claude.ai/artifact/3BnQToE5aNzGoiHn1DPaCB)
 
@@ -84,5 +84,4 @@
 
 ## 待确认
 
-- 负责人：待 Max 在本任务单 PR 上确认由 Claude 做（方案文档里定的分工是服务接口和检测服务由 Claude 做）。
 - 局域网访问在版本 1 用明文 HTTP，同一网段的人能截获令牌。要不要加 TLS（OpenSSL，Apache-2.0）以后单独定。

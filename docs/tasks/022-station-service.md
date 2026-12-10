@@ -1,6 +1,6 @@
 # 022 检测服务 oi_station
 
-- 负责人：claude（待 Max 在本任务单 PR 上确认）
+- 负责人：claude（Max 2026-12-10 在本任务单 PR 的卡片上批准）
 - 分支：分三个 PR，按顺序做：`claude/022-station-skeleton`、`claude/022-station-run`、`claude/022-station-edit`
 - 依赖：任务 021（接口契约 `docs/api/service-api.md` 和第三方库登记合并以后再开工）
 
@@ -59,4 +59,4 @@
 
 ## 待确认
 
-- 负责人：待 Max 在本任务单 PR 上确认由 Claude 做（方案文档里定的分工是服务接口和检测服务由 Claude 做）。
+- 无
