@@ -44,6 +44,7 @@ struct OvApi {
     decltype(&ov_get_openvino_version) get_openvino_version = nullptr;
     decltype(&ov_version_free) version_free = nullptr;
     decltype(&ov_core_create) core_create = nullptr;
+    decltype(&ov_core_free) core_free = nullptr;
     decltype(&ov_core_get_available_devices) core_get_available_devices = nullptr;
     decltype(&ov_available_devices_free) available_devices_free = nullptr;
     decltype(&ov_core_get_property) core_get_property = nullptr;
@@ -121,6 +122,7 @@ bool resolveAllSymbols(void* h, OvApi* a, std::string* missing_name) {
     ok &= resolveSymbol(h, "ov_get_openvino_version", &a->get_openvino_version, missing_name);
     ok &= resolveSymbol(h, "ov_version_free", &a->version_free, missing_name);
     ok &= resolveSymbol(h, "ov_core_create", &a->core_create, missing_name);
+    ok &= resolveSymbol(h, "ov_core_free", &a->core_free, missing_name);
     ok &= resolveSymbol(h, "ov_core_get_available_devices", &a->core_get_available_devices,
                         missing_name);
     ok &= resolveSymbol(h, "ov_available_devices_free", &a->available_devices_free, missing_name);
@@ -265,6 +267,8 @@ RuntimeState initRuntime(const std::string& runtime_dir_override) {
     if (dev_st != OK) {
         state.error = formatOvError(
             state.api, "ov_core_get_available_devices on '" + state.library_path + "'", dev_st);
+        // 失败的状态里不留 core（state.core 为空），这里释放，不泄漏。
+        state.api.core_free(core);
         return state;
     }
     auto dev_guard = makeGuard([&] { state.api.available_devices_free(&devices); });
@@ -282,6 +286,8 @@ RuntimeState initRuntime(const std::string& runtime_dir_override) {
     return state;
 }
 
+// 运行库在进程里只初始化一次（加载动态库、创建 ov_core）：插件模式一份；指定目录的一份，按第一次
+// 传进来的目录初始化，之后传别的目录也还是用第一次的（见 openvino_backend.h）。
 const RuntimeState& getRuntime(const std::string& runtime_dir_override) {
     if (runtime_dir_override.empty()) {
         static const RuntimeState kPluginState = initRuntime("");
