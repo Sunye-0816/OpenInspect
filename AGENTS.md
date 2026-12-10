@@ -90,7 +90,7 @@ OpenInspect 是一套开源的机器视觉标准检测软件：C++17 核心框�
 | `core/` | 核心框架：数据结构、算子接口、注册表、插件加载、许可证闸门。共享库 `oi_core` |
 | `plugins/<名称>/` | 每个插件一个目录，编译成 `oi_plugin_<名称>.dll/.dylib/.so`。`example_threshold` 是模板 |
 | `plugins/common/` | 插件共用的代码（不是插件）。`oi/cv_bridge.h`：`oi::Image` 与 `cv::Mat` 零拷贝互转，CMake 目标 `oi::cv_bridge`；`oi/cv_imgio.h`：按 UTF-8 路径读写图片，目标 `oi::cv_imgio`；`oi/model_input.h`：按 `model.json` 把 `oi::Image` 预处理成模型输入张量（深度学习算子共用），目标 `oi::model_input`；Eigen 用 `oi::eigen` |
-| `apps/` | 可执行程序。目前只有 `oi_cli`：列出算子，跑流程（`run`）、测耗时（`bench`），标定（`calibrate`），相机列表和取图（`cameras`、`grab`），按工位文件连续运行（`live`） |
+| `apps/` | 可执行程序。`oi_cli`：列出算子，跑流程（`run`）、测耗时（`bench`），标定（`calibrate`），相机列表和取图（`cameras`、`grab`），按工位文件连续运行（`live`）。`oi_station`：检测服务，按工位文件连续检测，同时提供界面用的 HTTP 和 WebSocket 接口（`docs/api/service-api.md`），也用命令行管登录账号；用法见 ARCHITECTURE.md 的“检测服务 oi_station” |
 | `python/oi_tools/` | 训练、导出、`model.json`。依赖写在 `python/pyproject.toml` 的可选依赖里 |
 | `tests/` | C++ 测试（零依赖的迷你框架，退出码 = 失败数） |
 | `third_party/` | 许可证策略、依赖登记表、需要直接带源码的第三方代码 |
