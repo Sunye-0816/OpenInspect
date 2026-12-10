@@ -28,6 +28,7 @@
 #include "api_json.h"
 #include "auth.h"
 #include "live_runner.h"
+#include "lock_manager.h"
 #include "run_manager.h"
 
 namespace oi {
@@ -146,6 +147,8 @@ struct EventHubOptions {
 
     // 现在的运行状态，同 GET /api/v1/run（welcome 的 run）。
     std::function<Json()> run_status;
+    // 现在的锁，同 GET /api/v1/locks 的 locks（welcome 的 locks）。空时给空数组。
+    std::function<Json()> locks_status;
     // 每秒的统计（RunManager::takeStats）：stations 为空时只清零区间统计。不在运行时返回 false。
     std::function<bool(Json* stations)> take_stats;
     // 查令牌（Authenticator::check）。空时带令牌的连接都按令牌不对处理。
@@ -159,7 +162,7 @@ struct EventClient {
     bool local = false;  // 从本机来的：不带令牌时按 viewer
 };
 
-class EventHub : public RunListener {
+class EventHub : public RunListener, public LockListener {
 public:
     explicit EventHub(EventHubOptions options);
     ~EventHub() override;  // 会先 stop()
@@ -188,6 +191,11 @@ public:
                  std::chrono::system_clock::time_point time) override;
     void onCamera(const cli::CameraEvent& event, const std::string& station_state,
                   std::chrono::system_clock::time_point time) override;
+
+    // LockListener：锁的变化推给所有连接（lock 消息不用订阅）。
+    void onLock(LockTarget target, const std::string& path,
+                const std::vector<std::string>& stations, const LockInfo* lock,
+                std::chrono::system_clock::time_point time) override;
 
 private:
     struct Connection;

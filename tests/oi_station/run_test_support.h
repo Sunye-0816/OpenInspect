@@ -1,9 +1,9 @@
 // Copyright 2026 The OpenInspect Authors
 // SPDX-License-Identifier: Apache-2.0
 //
-// 检测服务运行测试共用的部分（test_run.cpp、test_events.cpp）：检查宏，
+// 检测服务运行测试共用的部分（test_run.cpp、test_events.cpp、test_locks.cpp）：检查宏，
 // 假相机驱动 acquire.fake_run，示例插件的亮点计数流程组成的工位文件，
-// 调 HTTP 接口、解析第 5 节图像消息的小工具。
+// 调 HTTP 接口、连 WebSocket、解析第 5 节图像消息的小工具。
 // 都写成 inline，用不到的不会引起“没用到的函数”警告。
 #pragma once
 
@@ -262,7 +262,8 @@ inline void writeUsersFile(const fs::path& path) {
     cheap.lanes = 1;
     oi::station::UsersFile file;
     for (const auto& u : {std::make_pair(std::string("zhang"), oi::station::Role::kEngineer),
-                          std::make_pair(std::string("wang"), oi::station::Role::kViewer)}) {
+                          std::make_pair(std::string("wang"), oi::station::Role::kViewer),
+                          std::make_pair(std::string("li"), oi::station::Role::kAdmin)}) {
         oi::station::UserAccount account;
         account.name = u.first;
         account.role = u.second;
@@ -321,6 +322,34 @@ inline ImageMessage parseImageMessage(const httplib::Result& res) {
 inline int pixel(const ImageMessage& m, int x, int y) {
     const int width = m.header["width"].get<int>();
     return static_cast<unsigned char>(m.pixels[static_cast<std::size_t>(y * width + x)]);
+}
+
+// ---------------------------------------------------------------------------
+// WebSocket
+// ---------------------------------------------------------------------------
+
+using WsClient = httplib::ws::WebSocketClient;
+
+inline Json parseText(const std::string& text) {
+    Json j = Json::parse(text, nullptr, false);
+    return j.is_discarded() ? Json() : j;
+}
+
+// 读一条消息，最多等到 deadline；超时或者连接断了返回 Fail。
+inline httplib::ws::ReadResult readUntil(WsClient& ws, std::string* msg,
+                                         std::chrono::steady_clock::time_point deadline) {
+    while (std::chrono::steady_clock::now() < deadline) {
+        const httplib::ws::ReadResult r = ws.read(*msg);
+        if (r != httplib::ws::Timeout) return r;
+    }
+    return httplib::ws::Fail;
+}
+
+inline std::unique_ptr<WsClient> connectEvents(int port, const httplib::Headers& headers = {}) {
+    auto ws = std::make_unique<WsClient>(
+        "ws://127.0.0.1:" + std::to_string(port) + "/api/v1/events", headers);
+    ws->set_read_timeout(std::chrono::milliseconds(100));
+    return ws;
 }
 
 }  // namespace station_test

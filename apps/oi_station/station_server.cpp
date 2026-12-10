@@ -5,9 +5,11 @@
 #include <httplib.h>
 
 #include <chrono>
+#include <condition_variable>
 #include <cstddef>
 #include <cstdint>
 #include <exception>
+#include <filesystem>
 #include <iostream>
 #include <mutex>
 #include <optional>
@@ -19,9 +21,11 @@
 #include "api_json.h"
 #include "audit_log.h"
 #include "auth.h"
+#include "config_files.h"
 #include "event_hub.h"
 #include "http_rules.h"
 #include "image_message.h"
+#include "lock_manager.h"
 #include "oi/plugin_api.h"
 #include "oi/station.h"
 #include "output_json.h"
@@ -88,6 +92,7 @@ struct Identity {
     bool local = false;                                // 从本机来的
     bool authenticated = false;                        // 带了有效的令牌
     std::string user;                                  // 登录的名字（authenticated 时）
+    std::string token;                                 // 登录的令牌（authenticated 时）
     Role user_role = Role::kViewer;                    // 登录的角色（authenticated 时）
     std::chrono::system_clock::time_point expires_at;  // 令牌的有效期（authenticated 时）
     // 能看、能改什么：登录的角色；本机来的没带令牌时为 viewer；别的电脑来的没登录、令牌不对时
@@ -111,6 +116,26 @@ void sendJson(Response& res, int http_status, const Json& body) {
 
 void sendError(Response& res, const ApiError& e) {
     sendJson(res, e.http_status, errorBody(e.code, e.reason, e.message));
+}
+
+// 按 Status 的错误码返回（第 1 节的表）。
+void sendStatus(Response& res, const Status& st, const std::string& reason = "") {
+    sendError(res, {httpStatusFor(st.code()), statusCodeName(st.code()), reason, st.message()});
+}
+
+// 锁在别人手里（3.7）：正文在 error 之外再带一个 lock，写着谁锁的。
+void sendLocked(Response& res, int http_status, const char* code, const LockInfo& lock,
+                const std::string& message) {
+    Json body = errorBody(code, "locked", message);
+    body["lock"] = lockToJson(lock);
+    sendJson(res, http_status, body);
+}
+
+Json statusJson(const Status& st) {
+    Json j;
+    j["code"] = statusCodeName(st.code());
+    j["message"] = st.message();
+    return j;
 }
 
 // 401 都带 WWW-Authenticate 头（RFC 6750）。
@@ -260,6 +285,7 @@ struct StationServer::Impl {
           options(std::move(o)),
           auth(authOptionsFor(options)),
           hub(hubOptions()),
+          locks(lockOptionsFor(options, &hub)),
           run(registry, runOptionsFor(options, &hub)) {
         if (!options.data_dir.empty()) {
             audit = std::make_unique<AuditLog>(options.data_dir, AuditLog::kDefaultMaxBytes,
@@ -273,6 +299,15 @@ struct StationServer::Impl {
         a.clock = o.clock;
         a.token_lifetime = o.token_lifetime;
         return a;
+    }
+
+    static LockManagerOptions lockOptionsFor(const StationServerOptions& o,
+                                             LockListener* listener) {
+        LockManagerOptions l;
+        l.lifetime = o.lock_lifetime;
+        l.listener = listener;
+        l.clock = o.clock;
+        return l;
     }
 
     static RunManagerOptions runOptionsFor(const StationServerOptions& o, RunListener* listener) {
@@ -290,6 +325,7 @@ struct StationServer::Impl {
     EventHubOptions hubOptions() {
         EventHubOptions h;
         h.run_status = [this] { return run.toJson(); };
+        h.locks_status = [this] { return locksJson(); };
         h.take_stats = [this](Json* stations) { return run.takeStats(stations); };
         h.check_token = [this](const std::string& token, TokenIdentity* identity) {
             return auth.check(token, identity);
@@ -301,13 +337,19 @@ struct StationServer::Impl {
     const Registry& registry;
     const StationServerOptions options;
     Authenticator auth;
-    // hub 要比 run 活得久：run 停止运行时还会通知它。
+    // hub 要比 run、locks 活得久：它们变化时会通知它。
     EventHub hub;
+    LockManager locks;
     RunManager run;
     std::unique_ptr<AuditLog> audit;  // 没有数据目录时为空
     httplib::Server http;
     std::vector<Route> routes;
     std::thread thread;
+    // 每隔 lock_sweep_interval 去掉过期的锁、令牌失效的锁（3.7）。
+    std::thread lock_sweeper;
+    std::mutex sweeper_mutex;
+    std::condition_variable sweeper_wake;
+    bool sweeper_stop = false;
     // 进到插件里的查询（创建推理后端和相机驱动、查找相机）一次只做一个，插件不用考虑并发。
     std::mutex plugin_mutex;
     std::string started_at;
@@ -348,6 +390,13 @@ struct StationServer::Impl {
     void getFrameImage(const Request& req, Response& res, const Identity& who);
     void getFrameRegion(const Request& req, Response& res, const Identity& who);
     void getEvents(const Request& req, Response& res, const Identity& who);
+    void getStationFile(const Request& req, Response& res, const Identity& who);
+    void getFlow(const Request& req, Response& res, const Identity& who);
+    void getLocks(const Request& req, Response& res, const Identity& who);
+    void postStationFileLock(const Request& req, Response& res, const Identity& who);
+    void deleteStationFileLock(const Request& req, Response& res, const Identity& who);
+    void postFlowLock(const Request& req, Response& res, const Identity& who);
+    void deleteFlowLock(const Request& req, Response& res, const Identity& who);
     // WebSocket 的握手前检查（3.10、第 4 节）：Origin、连接数。通过时返回 true。
     bool checkEventsHandshake(const Request& req, Response& res);
     void serveEvents(const Request& req, httplib::ws::WebSocket& ws);
@@ -359,6 +408,15 @@ struct StationServer::Impl {
     Status stopRun(const Identity& who, bool service_exit);
     // 找 {id}、{seq} 指的那一帧；找不到时写好错误返回，返回 false。
     bool lookupFrame(const Request& req, Response& res, std::string* station, KeptFrame* frame);
+    // 按磁盘上现在的工位文件找工位 {id} 的流程文件（第 1 节、3.5）；找不到时写好错误返回 false。
+    bool lookupFlow(const Request& req, Response& res, std::string* station, FlowRef* flow);
+    // 锁定（续期）、解锁（3.7）。what 是错误信息里锁住的东西，例如 "the station file"。
+    void acquireLock(Response& res, const Identity& who, LockTarget target, const std::string& path,
+                     std::vector<std::string> stations, const std::string& what);
+    void releaseLock(Response& res, const Identity& who, LockTarget target, const std::string& path,
+                     const std::string& what);
+    Json locksJson() const;
+    void sweepLocks();
 };
 
 void StationServer::Impl::setup() {
@@ -372,6 +430,14 @@ void StationServer::Impl::setup() {
     addRoute("GET", "/api/v1/run", Access::kViewer, &Impl::getRun);
     addRoute("POST", "/api/v1/run/start", Access::kEngineer, &Impl::postRunStart);
     addRoute("POST", "/api/v1/run/stop", Access::kEngineer, &Impl::postRunStop);
+    addRoute("GET", "/api/v1/station-file", Access::kViewer, &Impl::getStationFile);
+    addRoute("POST", "/api/v1/station-file/lock", Access::kEngineer, &Impl::postStationFileLock);
+    addRoute("DELETE", "/api/v1/station-file/lock", Access::kEngineer,
+             &Impl::deleteStationFileLock);
+    addRoute("GET", "/api/v1/stations/:id/flow", Access::kViewer, &Impl::getFlow);
+    addRoute("POST", "/api/v1/stations/:id/flow/lock", Access::kEngineer, &Impl::postFlowLock);
+    addRoute("DELETE", "/api/v1/stations/:id/flow/lock", Access::kEngineer, &Impl::deleteFlowLock);
+    addRoute("GET", "/api/v1/locks", Access::kViewer, &Impl::getLocks);
     addRoute("GET", "/api/v1/stations/:id/frames", Access::kViewer, &Impl::getFrames);
     addRoute("GET", "/api/v1/stations/:id/frames/:seq/image", Access::kViewer,
              &Impl::getFrameImage);
@@ -511,6 +577,7 @@ Identity StationServer::Impl::identify(const Request& req) {
         case TokenCheck::kValid:
             who.authenticated = true;
             who.user = id.user;
+            who.token = token;
             who.user_role = id.role;
             who.expires_at = id.expires_at;
             who.access = accessFor(id.role);
@@ -682,6 +749,7 @@ void StationServer::Impl::postLogout(const Request& req, Response& res, const Id
         record.user = id.user;
         record.role = id.role;
         writeAudit(record);
+        locks.releaseToken(token);  // 3.7：退出登录时它的锁一起解开
     }
     res.status = 204;
 }
@@ -920,6 +988,163 @@ void StationServer::Impl::getFrameRegion(const Request& req, Response& res, cons
         "application/octet-stream");
 }
 
+void StationServer::Impl::getStationFile(const Request&, Response& res, const Identity&) {
+    ConfigText file;
+    const Status st = readConfigText(options.station_file, &file);
+    if (!st.ok()) {
+        sendStatus(res, st, st.code() == StatusCode::kNotFound ? "file_not_found" : "");
+        return;
+    }
+    Json j = configFileJson(file);
+    // 检查不通过时服务照样运行，界面拿着 problem 让人改好（3.4）。相对路径的解析同
+    // loadStationFile。
+    StationFile parsed;
+    const Status problem = parseStationFile(
+        file.bytes, std::filesystem::u8path(options.station_file).parent_path().u8string(),
+        &parsed);
+    j["problem"] = problem.ok() ? Json(nullptr) : statusJson(problem);
+    res.set_header("ETag", "\"" + file.revision + "\"");
+    sendJson(res, 200, j);
+}
+
+bool StationServer::Impl::lookupFlow(const Request& req, Response& res, std::string* station,
+                                     FlowRef* flow) {
+    *station = req.path_params.at("id");
+    StationFile station_file;
+    const Status st = loadStationFile(options.station_file, &station_file);
+    if (st.code() == StatusCode::kNotFound) {
+        sendStatus(res, st, "file_not_found");
+        return false;
+    }
+    if (!st.ok()) {
+        // 工位文件坏了就找不到工位用哪个流程，先把工位文件改好。
+        sendError(res, {409, "FailedPrecondition", "station_file_invalid",
+                        "fix the station file first: " + st.message()});
+        return false;
+    }
+    if (!findStationFlow(station_file, *station, flow)) {
+        sendError(res, {404, "NotFound", "station_not_found",
+                        "no station '" + *station + "' in the station file"});
+        return false;
+    }
+    return true;
+}
+
+void StationServer::Impl::getFlow(const Request& req, Response& res, const Identity&) {
+    std::string station;
+    FlowRef flow;
+    if (!lookupFlow(req, res, &station, &flow)) return;
+    ConfigText file;
+    const Status st = readConfigText(flow.path, &file);
+    if (!st.ok()) {
+        sendStatus(res, st, st.code() == StatusCode::kNotFound ? "file_not_found" : "");
+        return;
+    }
+    Json body = configFileJson(file);
+    Json j;
+    j["station"] = station;
+    j["path"] = file.path;
+    j["shared_with"] = Json::array();
+    for (const auto& s : flow.stations) {
+        if (s != station) j["shared_with"].push_back(s);
+    }
+    j["revision"] = file.revision;
+    j["content"] = std::move(body["content"]);
+    j["text"] = std::move(body["text"]);
+    res.set_header("ETag", "\"" + file.revision + "\"");
+    sendJson(res, 200, j);
+}
+
+Json StationServer::Impl::locksJson() const {
+    Json list = Json::array();
+    for (const auto& lock : locks.list()) list.push_back(lockToJson(lock));
+    return list;
+}
+
+void StationServer::Impl::getLocks(const Request&, Response& res, const Identity&) {
+    Json j;
+    j["locks"] = locksJson();
+    sendJson(res, 200, j);
+}
+
+void StationServer::Impl::acquireLock(Response& res, const Identity& who, LockTarget target,
+                                      const std::string& path, std::vector<std::string> stations,
+                                      const std::string& what) {
+    LockInfo lock;
+    if (locks.acquire(target, path, std::move(stations), who.token, who.user, who.client, &lock) ==
+        LockManager::Result::kLockedByOther) {
+        sendLocked(res, 409, "FailedPrecondition", lock, lock.user + " is editing " + what);
+        return;
+    }
+    Json j;
+    j["lock"] = lockToJson(lock);
+    sendJson(res, 200, j);
+}
+
+void StationServer::Impl::releaseLock(Response& res, const Identity& who, LockTarget target,
+                                      const std::string& path, const std::string& what) {
+    LockInfo holder;
+    if (locks.release(target, path, who.token, &holder) == LockManager::Result::kLockedByOther) {
+        if (who.user_role != Role::kAdmin) {
+            sendLocked(res, 403, "PermissionDenied", holder,
+                       holder.user + " is editing " + what +
+                           "; only an admin can unlock someone else's lock");
+            return;
+        }
+        LockInfo broken;
+        if (locks.breakLock(target, path, &broken)) {
+            AuditRecord record = auditRecord(who, "lock.break", broken.path);
+            record.detail["target"] = lockTargetName(broken.target);
+            record.detail["stations"] = Json::array();
+            for (const auto& s : broken.stations) record.detail["stations"].push_back(s);
+            record.detail["lock_user"] = broken.user;
+            record.detail["lock_client"] = broken.client;
+            writeAudit(record);
+        }
+    }
+    res.status = 204;  // 本来就没锁也是 204
+}
+
+void StationServer::Impl::postStationFileLock(const Request&, Response& res, const Identity& who) {
+    acquireLock(res, who, LockTarget::kStationFile, displayPath(options.station_file), {},
+                "the station file");
+}
+
+void StationServer::Impl::deleteStationFileLock(const Request&, Response& res,
+                                                const Identity& who) {
+    releaseLock(res, who, LockTarget::kStationFile, displayPath(options.station_file),
+                "the station file");
+}
+
+void StationServer::Impl::postFlowLock(const Request& req, Response& res, const Identity& who) {
+    std::string station;
+    FlowRef flow;
+    if (!lookupFlow(req, res, &station, &flow)) return;
+    acquireLock(res, who, LockTarget::kFlow, flow.path, flow.stations,
+                "the flow of station '" + station + "'");
+}
+
+void StationServer::Impl::deleteFlowLock(const Request& req, Response& res, const Identity& who) {
+    std::string station;
+    FlowRef flow;
+    if (!lookupFlow(req, res, &station, &flow)) return;
+    releaseLock(res, who, LockTarget::kFlow, flow.path, "the flow of station '" + station + "'");
+}
+
+void StationServer::Impl::sweepLocks() {
+    std::unique_lock<std::mutex> lock(sweeper_mutex);
+    while (!sweeper_stop) {
+        sweeper_wake.wait_for(lock, options.lock_sweep_interval);
+        if (sweeper_stop) break;
+        lock.unlock();
+        locks.sweep([this](const std::string& token) {
+            TokenIdentity identity;
+            return auth.check(token, &identity) == TokenCheck::kValid;
+        });
+        lock.lock();
+    }
+}
+
 void StationServer::Impl::getEvents(const Request&, Response& res, const Identity&) {
     sendError(res, {400, "InvalidArgument", "",
                     std::string(kEventsPath) + " is a WebSocket; connect with a WebSocket client"});
@@ -1004,6 +1229,8 @@ Status StationServer::start(const std::string& address, int port) {
     }
     impl_->started = true;
     impl_->hub.start();
+    Impl* sweeper_impl = impl_.get();
+    impl_->lock_sweeper = std::thread([sweeper_impl] { sweeper_impl->sweepLocks(); });
     Impl* impl = impl_.get();
     impl_->thread = std::thread([impl] { impl->http.listen_after_bind(); });
     impl_->http.wait_until_ready();
@@ -1033,6 +1260,12 @@ void StationServer::stop() {
         record.target = impl_->options.station_file;
         impl_->writeAudit(record);
     }
+    {
+        std::lock_guard<std::mutex> lock(impl_->sweeper_mutex);
+        impl_->sweeper_stop = true;
+    }
+    impl_->sweeper_wake.notify_all();
+    if (impl_->lock_sweeper.joinable()) impl_->lock_sweeper.join();
     impl_->hub.stop();
 }
 

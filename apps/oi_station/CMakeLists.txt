@@ -30,11 +30,13 @@ add_library(oi_station_server STATIC
   audit_log.cpp
   auth.cpp
   base64.cpp
+  config_files.cpp
   console_input.cpp
   event_hub.cpp
   http_rules.cpp
   image_file.cpp
   image_message.cpp
+  lock_manager.cpp
   output_json.cpp
   password_hash.cpp
   run_manager.cpp
