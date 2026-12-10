@@ -403,14 +403,99 @@ def test_compute_image_metrics() -> None:
     m_perfect = td.compute_image_metrics([0, 0, 1, 1], [0.1, 0.3, 0.7, 0.9])
     assert m_perfect["image_auroc"] == 1.0
     assert m_perfect["image_f1"] == 1.0
+    assert m_perfect["false_negatives"] == 0
+    assert m_perfect["false_positives"] == 0
 
     # 分数恰好等于 0.5 不判缺陷（与 pred_label 一致），但 AUROC 仍按排序计算。
     m_tie = td.compute_image_metrics([0, 0, 1, 1], [0.2, 0.5, 0.5, 0.8])
     assert math.isclose(m_tie["image_auroc"], 0.875, abs_tol=1e-12)
     assert math.isclose(m_tie["image_f1"], 2 / 3, abs_tol=1e-12)
+    assert m_tie["false_negatives"] == 1
+    assert m_tie["false_positives"] == 0
 
     with pytest.raises(ValueError, match="both good"):
         td.compute_image_metrics([0, 0, 0], [0.1, 0.2, 0.3])
+
+
+def test_compute_suggested_threshold_and_cache_capacity() -> None:
+    # 良品与缺陷原始分可分开：中点 (0.1 + 0.5)/2 = 0.3，
+    # 换算为 (0.3 - 0.5)/(0.9 - 0.1) + 0.5 = 0.25。
+    thr = td.compute_suggested_threshold(
+        good_raw_scores=[0.1, 0.05],
+        defect_raw_scores=[0.5, 0.9],
+        image_threshold=0.5,
+        image_min=0.1,
+        image_max=0.9,
+    )
+    assert thr is not None and math.isclose(thr, 0.25, abs_tol=1e-12)
+
+    # 归一化中点落到 <= 0 时裁到正下界 (0, 1]；超过 1 时裁到 1.0。
+    thr_low = td.compute_suggested_threshold(
+        good_raw_scores=[0.1],
+        defect_raw_scores=[0.5],
+        image_threshold=0.5,
+        image_min=0.1,
+        image_max=0.5,
+    )
+    assert thr_low is not None and 0.0 < thr_low <= 1.0
+
+    thr_high = td.compute_suggested_threshold(
+        good_raw_scores=[0.8],
+        defect_raw_scores=[0.9],
+        image_threshold=0.2,
+        image_min=0.1,
+        image_max=0.9,
+    )
+    assert thr_high == 1.0
+
+    # 重叠、接触、缺少缺陷图或归一化参数无效时返回 None。
+    assert (
+        td.compute_suggested_threshold(
+            good_raw_scores=[0.5],
+            defect_raw_scores=[0.5],
+            image_threshold=0.5,
+            image_min=0.1,
+            image_max=0.9,
+        )
+        is None
+    )
+    assert (
+        td.compute_suggested_threshold(
+            good_raw_scores=[0.6],
+            defect_raw_scores=[0.4],
+            image_threshold=0.5,
+            image_min=0.1,
+            image_max=0.9,
+        )
+        is None
+    )
+    assert (
+        td.compute_suggested_threshold(
+            good_raw_scores=[0.1],
+            defect_raw_scores=[],
+            image_threshold=0.5,
+            image_min=0.1,
+            image_max=0.9,
+        )
+        is None
+    )
+    assert (
+        td.compute_suggested_threshold(
+            good_raw_scores=[0.1],
+            defect_raw_scores=[0.5],
+            image_threshold=0.5,
+            image_min=0.5,
+            image_max=0.5,
+        )
+        is None
+    )
+
+    # 缓存容量按总字节数限制：S=1008 时每张约 12 MB，2 GiB 下总容量严格 <= 2 GiB。
+    cap_1008 = td.dataset_cache_capacity(1008)
+    assert cap_1008 > 0
+    assert cap_1008 * 3 * 1008 * 1008 * 4 <= td.MAX_CACHE_BYTES
+    assert (cap_1008 + 1) * 3 * 1008 * 1008 * 4 > td.MAX_CACHE_BYTES
+    assert td.dataset_cache_capacity(392, max_cache_bytes=0) == 0
 
 
 def test_cli_validation_and_no_overwrite(
@@ -469,23 +554,27 @@ def test_failed_onnx_validation_leaves_no_output_files(
 
     class _FakeModel:
         def __init__(self, **_kwargs: object) -> None:
-            self.post_processor = types.SimpleNamespace(
-                image_threshold=_FakeScalar(0.5),
-                image_min=_FakeScalar(0.1),
-                image_max=_FakeScalar(0.9),
-                pixel_threshold=_FakeScalar(0.5),
-                pixel_min=_FakeScalar(0.1),
-                pixel_max=_FakeScalar(0.9),
-            )
+            self.pre_processor = lambda x: x
+            self.model = lambda _x: types.SimpleNamespace(pred_score=[_FakeScalar(0.35)])
+
+            class _FakePost:
+                image_threshold = _FakeScalar(0.5)
+                image_min = _FakeScalar(0.1)
+                image_max = _FakeScalar(0.9)
+                pixel_threshold = _FakeScalar(0.5)
+                pixel_min = _FakeScalar(0.1)
+                pixel_max = _FakeScalar(0.9)
+
+                def __call__(self, _raw: object) -> object:
+                    return types.SimpleNamespace(pred_score=[_FakeScalar(0.2)])
+
+            self.post_processor = _FakePost()
 
         def eval(self) -> _FakeModel:
             return self
 
         def cpu(self) -> _FakeModel:
             return self
-
-        def __call__(self, _x: object) -> object:
-            return types.SimpleNamespace(pred_score=[_FakeScalar(0.2)])
 
         def to_onnx(self, export_root: Path, model_file_name: str = "model", **_kw: object) -> Path:
             p = Path(export_root) / f"{model_file_name}.onnx"
@@ -586,3 +675,121 @@ def test_failed_onnx_validation_leaves_no_output_files(
     assert not out_dir.exists()
     assert not (out_dir / "model.json").exists()
     assert not (out_dir / "model.onnx").exists()
+
+
+def test_preprocess_image_tensor_matches_pure_python() -> None:
+    """确认训练实际走的向量化预处理与纯 Python 参考实现逐像素一致（最大差 <= 1e-6）。"""
+    np = pytest.importorskip("numpy")
+    torch = pytest.importorskip("torch")
+
+    rng = np.random.default_rng(20261210)
+    # 覆盖：放大（9x13->28）、缩小（41x29->14）、非正方形（23x37->28）、同尺寸（14x14->14）。
+    size_cases = [
+        (9, 13, 28),
+        (41, 29, 14),
+        (23, 37, 28),
+        (14, 14, 14),
+    ]
+    channel_specs = [None, 1, 3, 4]  # None 表示 2D 单通道数组 (H, W)
+    depth_specs = [
+        ("u8", np.uint8),
+        ("u16", np.uint16),
+        ("f32", np.float32),
+    ]
+
+    for h, w, target_s in size_cases:
+        for ch in channel_specs:
+            shape = (h, w) if ch is None else (h, w, ch)
+            for depth_name, np_dtype in depth_specs:
+                if depth_name == "u8":
+                    arr = rng.integers(0, 256, size=shape, dtype=np_dtype)
+                elif depth_name == "u16":
+                    arr = rng.integers(0, 65536, size=shape, dtype=np_dtype)
+                else:
+                    arr = rng.random(size=shape, dtype=np_dtype)
+
+                for color_order in ("bgr", "rgb"):
+                    got_t = td.preprocess_image_tensor(arr, target_s, color_order=color_order)
+                    assert got_t.dtype == torch.float32
+                    assert tuple(got_t.shape) == (3, target_s, target_s)
+                    want_list = td.preprocess_pixels(
+                        arr.tolist(), target_s, depth=depth_name, color_order=color_order
+                    )
+                    want_arr = np.asarray(want_list, dtype=np.float32)
+                    max_diff = float(np.max(np.abs(got_t.numpy() - want_arr)))
+                    assert max_diff <= 1e-6, (
+                        f"mismatch for shape={shape}, target={target_s}, depth={depth_name}, "
+                        f"color={color_order}: max_diff={max_diff}"
+                    )
+
+
+def test_load_and_preprocess_image_matches_pure_python_with_chinese_paths(
+    tmp_path: Path,
+) -> None:
+    """确认中文路径下的 8/16 位 PNG 及带 EXIF 方向的 JPEG 读图与预处理和纯函数/oi_cli 一致。"""
+    np = pytest.importorskip("numpy")
+    pytest.importorskip("torch")
+    cv2 = pytest.importorskip("cv2")
+
+    rng = np.random.default_rng(13579)
+    cn_dir = tmp_path / "中文测试目录_预处理"
+    cn_dir.mkdir()
+
+    # 覆盖：8 位单通道/BGR/BGRA，16 位单通道/BGR，以及非正方形缩放和同尺寸。
+    cases = [
+        ("灰度_8位.png", rng.integers(0, 256, size=(23, 37), dtype=np.uint8), "u8", 28),
+        ("彩色_8位.png", rng.integers(0, 256, size=(23, 37, 3), dtype=np.uint8), "u8", 28),
+        ("透明_8位.png", rng.integers(0, 256, size=(23, 37, 4), dtype=np.uint8), "u8", 28),
+        ("灰度_16位.png", rng.integers(0, 65536, size=(23, 37), dtype=np.uint16), "u16", 28),
+        ("彩色_16位.png", rng.integers(0, 65536, size=(28, 28, 3), dtype=np.uint16), "u16", 28),
+    ]
+
+    for filename, arr, depth_name, target_s in cases:
+        file_path = cn_dir / filename
+        ok, encoded = cv2.imencode(".png", arr)
+        assert ok
+        file_path.write_bytes(encoded.tobytes())
+
+        got = td.load_and_preprocess_image(file_path, target_s).numpy()
+        want = np.asarray(
+            td.preprocess_pixels(arr.tolist(), target_s, depth=depth_name, color_order="bgr"),
+            dtype=np.float32,
+        )
+        max_diff = float(np.max(np.abs(got - want)))
+        assert max_diff <= 1e-6, f"mismatch for {filename}: max_diff={max_diff}"
+
+
+def test_load_and_preprocess_image_applies_exif_orientation(tmp_path: Path) -> None:
+    """确认带 EXIF Orientation 的 JPEG 按方向旋转，与 oi_cli（IMREAD_ANYDEPTH|ANYCOLOR）一致。"""
+    np = pytest.importorskip("numpy")
+    pytest.importorskip("torch")
+    cv2 = pytest.importorskip("cv2")
+    pil_image = pytest.importorskip("PIL.Image")
+
+    cn_dir = tmp_path / "中文目录_exif"
+    cn_dir.mkdir()
+    # 构造宽 32、高 16 的不对称横图（左亮右暗），加 Orientation=6 后旋转成宽 16、高 32（上亮下暗）。
+    raw_rgb = np.zeros((16, 32, 3), dtype=np.uint8)
+    raw_rgb[:, :16, :] = 220
+    raw_rgb[:, 16:, :] = 30
+    exif = pil_image.Exif()
+    exif[274] = 6  # Orientation = Rotate 90 CW
+    jpg_path = cn_dir / "方向测试_exif.jpg"
+    pil_image.fromarray(raw_rgb, mode="RGB").save(jpg_path, format="JPEG", quality=98, exif=exif)
+
+    got_jpg = td.load_and_preprocess_image(jpg_path, 14).numpy()
+    # 旋转后应为上亮（y=0..6）下暗（y=7..13），而非左亮右暗。
+    assert float(got_jpg[:, :6, :].mean()) > 0.7
+    assert float(got_jpg[:, 8:, :].mean()) < 0.25
+
+    # 同时确认和 oi_cli 相同的 IMREAD_ANYDEPTH | IMREAD_ANYCOLOR 解码结果逐像素一致。
+    decoded = cv2.imdecode(
+        np.frombuffer(jpg_path.read_bytes(), dtype=np.uint8),
+        cv2.IMREAD_ANYDEPTH | cv2.IMREAD_ANYCOLOR,
+    )
+    assert decoded is not None and decoded.shape[:2] == (32, 16)
+    want_jpg = np.asarray(
+        td.preprocess_pixels(decoded.tolist(), 14, depth="u8", color_order="bgr"),
+        dtype=np.float32,
+    )
+    assert float(np.max(np.abs(got_jpg - want_jpg))) <= 1e-6

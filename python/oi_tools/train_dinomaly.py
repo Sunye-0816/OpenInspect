@@ -44,6 +44,8 @@ DEFAULT_SIZE = 392
 MIN_GOOD_IMAGES = 10
 MIN_OPSET = 17
 EXPORT_OPSET_CANDIDATES: tuple[int, ...] = (17, 18)
+MAX_CACHE_BYTES = 2 * 1024 * 1024 * 1024  # 训练+验证集缓存总字节上限（2 GiB）
+MIN_SUGGESTED_THRESHOLD = 1e-6
 
 IMAGENET_MEAN: tuple[float, float, float] = (0.485, 0.456, 0.406)
 IMAGENET_STD: tuple[float, float, float] = (0.229, 0.224, 0.225)
@@ -305,13 +307,19 @@ def preprocess_image_tensor(array: Any, size: int, *, color_order: str = "bgr") 
 
     tensor = torch.from_numpy(np.ascontiguousarray(rgb.transpose(2, 0, 1), dtype=np.float32))
     if h != size or w != size:
-        tensor = F.interpolate(
-            tensor.unsqueeze(0),
-            size=(size, size),
-            mode="bilinear",
-            align_corners=False,
-            antialias=False,
-        ).squeeze(0)
+        # 用 float64 做双线性插值再转回 float32，避免单精度坐标舍入
+        # （与 OpenCV 双精度坐标及纯函数参考实现一致）。
+        tensor = (
+            F.interpolate(
+                tensor.unsqueeze(0).to(torch.float64),
+                size=(size, size),
+                mode="bilinear",
+                align_corners=False,
+                antialias=False,
+            )
+            .squeeze(0)
+            .to(torch.float32)
+        )
     return tensor.contiguous()
 
 
@@ -323,7 +331,11 @@ def load_and_preprocess_image(path: Path, size: int) -> Any:
     raw = path.read_bytes()
     if not raw:
         raise ValueError(f"image file is empty: {path}")
-    arr = cv2.imdecode(np.frombuffer(raw, dtype=np.uint8), cv2.IMREAD_UNCHANGED)
+    # 与 apps/oi_cli/image_io.cpp 一致使用 IMREAD_ANYDEPTH | IMREAD_ANYCOLOR，
+    # 保证带 EXIF 方向标记的 JPEG 在训练与 oi_cli 检测时朝向一致，同时保留 8/16 位深度。
+    arr = cv2.imdecode(
+        np.frombuffer(raw, dtype=np.uint8), cv2.IMREAD_ANYDEPTH | cv2.IMREAD_ANYCOLOR
+    )
     if arr is None or arr.size == 0:
         raise ValueError(f"failed to decode image file: {path}")
     return preprocess_image_tensor(arr, size, color_order="bgr")
@@ -473,8 +485,8 @@ def build_model_meta(
 
 def compute_image_metrics(
     labels: Sequence[int], scores: Sequence[float], *, threshold: float = 0.5
-) -> dict[str, float]:
-    """用纯 Python 计算图像级 AUROC（含并列分处理）和给定阈值（> threshold）下的 F1。"""
+) -> dict[str, float | int]:
+    """用纯 Python 计算图像级 AUROC（含并列分处理）及严格 > threshold 下的 F1、漏检与误报数。"""
     if len(labels) != len(scores) or not labels:
         raise ValueError("labels and scores must be non-empty sequences of equal length")
     pos = [float(s) for y, s in zip(labels, scores, strict=True) if y == 1]
@@ -485,9 +497,60 @@ def compute_image_metrics(
     wins = sum(1.0 if p > n else (0.5 if p == n else 0.0) for p in pos for n in neg)
     auroc = wins / (len(pos) * len(neg))
     tp = sum(1 for p in pos if p > threshold)
+    fn = len(pos) - tp
     fp = sum(1 for n in neg if n > threshold)
-    denom = 2 * tp + fp + (len(pos) - tp)
-    return {"image_auroc": auroc, "image_f1": (2.0 * tp / denom) if denom > 0 else 0.0}
+    denom = 2 * tp + fp + fn
+    return {
+        "image_auroc": auroc,
+        "image_f1": (2.0 * tp / denom) if denom > 0 else 0.0,
+        "false_negatives": fn,
+        "false_positives": fp,
+    }
+
+
+def compute_suggested_threshold(
+    *,
+    good_raw_scores: Sequence[float],
+    defect_raw_scores: Sequence[float],
+    image_threshold: float | None,
+    image_min: float | None,
+    image_max: float | None,
+) -> float | None:
+    """在良品与缺陷原始分可分开时，取两者间隔中点换算为归一化建议阈值，裁到 (0, 1]。
+
+    anomalib 的 F1AdaptiveThreshold 常把阈值定在最低分缺陷图本身（归一化后正好 0.5），
+    严格 > 0.5 时会漏掉该样本。取良品最高原始分与缺陷最低原始分的中点可留出对称裕量；
+    若两类原始分有重叠或归一化参数无效，返回 None。
+    """
+    if not good_raw_scores or not defect_raw_scores:
+        return None
+    if image_threshold is None or image_min is None or image_max is None:
+        return None
+    if not (
+        math.isfinite(image_threshold) and math.isfinite(image_min) and math.isfinite(image_max)
+    ):
+        return None
+    span = image_max - image_min
+    if span <= 0.0:
+        return None
+
+    good_max = max(float(s) for s in good_raw_scores)
+    defect_min = min(float(s) for s in defect_raw_scores)
+    if not (math.isfinite(good_max) and math.isfinite(defect_min)) or good_max >= defect_min:
+        return None
+
+    raw_mid = 0.5 * (good_max + defect_min)
+    normalized = (raw_mid - image_threshold) / span + 0.5
+    return min(1.0, max(MIN_SUGGESTED_THRESHOLD, normalized))
+
+
+def dataset_cache_capacity(size: int, max_cache_bytes: int = MAX_CACHE_BYTES) -> int:
+    """按字节上限计算训练与验证集总计最多可常驻内存的 float32 [3, size, size] 图像张数。"""
+    validate_size(size)
+    if not _is_int(max_cache_bytes) or max_cache_bytes < 0:
+        raise ValueError(f"max_cache_bytes must be a non-negative integer, got {max_cache_bytes!r}")
+    bytes_per_image = 3 * size * size * 4
+    return max_cache_bytes // bytes_per_image
 
 
 def check_output_dir(out_dir: Path) -> None:
@@ -552,15 +615,12 @@ def _build_datamodule(
     from torchvision import tv_tensors
 
     class _DinomalyDataset(Dataset):
-        _MAX_CACHED = 256  # 小数据集常驻内存省去重复解码，大数据集按需读盘控内存
-
-        def __init__(self, samples: Sequence[tuple[Path, int]]) -> None:
+        def __init__(self, samples: Sequence[tuple[Path, int]], cache_limit: int) -> None:
             self._samples = list(samples)
-            self._tensors: list[Any] | None = (
-                [load_and_preprocess_image(p, size) for p, _ in self._samples]
-                if len(self._samples) <= self._MAX_CACHED
-                else None
-            )
+            cached = min(len(self._samples), max(0, cache_limit))
+            self._tensors: list[Any] = [
+                load_and_preprocess_image(p, size) for p, _ in self._samples[:cached]
+            ]
 
         def __len__(self) -> int:
             return len(self._samples)
@@ -569,7 +629,7 @@ def _build_datamodule(
             path, label = self._samples[idx]
             tensor = (
                 self._tensors[idx]
-                if self._tensors is not None
+                if idx < len(self._tensors)
                 else load_and_preprocess_image(path, size)
             )
             return ImageItem(
@@ -578,9 +638,14 @@ def _build_datamodule(
                 image_path=str(path),
             )
 
-    train_ds = _DinomalyDataset([(p, 0) for p in train_paths])
+    # 训练集与验证集共享总字节上限（默认 2 GiB），超出的样本按需读盘，避免大分辨率下占满内存。
+    total_cache_slots = dataset_cache_capacity(size)
+    train_cache_slots = min(len(train_paths), total_cache_slots)
+    val_cache_slots = max(0, total_cache_slots - train_cache_slots)
+
+    train_ds = _DinomalyDataset([(p, 0) for p in train_paths], cache_limit=train_cache_slots)
     val_samples = [(p, 0) for p in val_good_paths] + [(p, 1) for p in val_defect_paths]
-    val_ds = _DinomalyDataset(val_samples)
+    val_ds = _DinomalyDataset(val_samples, cache_limit=val_cache_slots)
 
     class _DinomalyDataModule(pl.LightningDataModule):
         name = "dinomaly"
@@ -763,19 +828,24 @@ def train_and_export_dinomaly(
         val_scores: list[float] = []
         with torch.no_grad():
             for sample_path, sample_label in val_samples:
-                out = model(load_and_preprocess_image(sample_path, size).unsqueeze(0))
-                score = float(out.pred_score[0].item())
-                if not math.isfinite(score):
+                tensor = load_and_preprocess_image(sample_path, size).unsqueeze(0)
+                pre = model.pre_processor(tensor) if model.pre_processor else tensor
+                raw_out = model.model(pre)
+                raw_score = float(raw_out.pred_score[0].item())
+                post_out = model.post_processor(raw_out) if model.post_processor else raw_out
+                score = float(post_out.pred_score[0].item())
+                if not math.isfinite(raw_score) or not math.isfinite(score):
                     raise RuntimeError(
-                        f"model produced non-finite anomaly score ({score}) on {sample_path}"
+                        f"model produced non-finite anomaly score "
+                        f"(raw={raw_score}, normalized={score}) on {sample_path}"
                     )
                 val_labels.append(sample_label)
                 val_scores.append(score)
                 validation_records.append(
                     {
-                        "path": str(sample_path),
                         "filename": sample_path.name,
                         "label": "defect" if sample_label == 1 else "good",
+                        "raw_score": raw_score,
                         "score": score,
                     }
                 )
@@ -796,6 +866,11 @@ def train_and_export_dinomaly(
         )
 
         pp = model.post_processor
+        img_thr = _finite_or_none(pp.image_threshold) if pp else None
+        img_min = _finite_or_none(pp.image_min) if pp else None
+        img_max = _finite_or_none(pp.image_max) if pp else None
+        good_raw = [r["raw_score"] for r in validation_records if r["label"] == "good"]
+        defect_raw = [r["raw_score"] for r in validation_records if r["label"] == "defect"]
         good_scores = [r["score"] for r in validation_records if r["label"] == "good"]
         defect_scores = [r["score"] for r in validation_records if r["label"] == "defect"]
         report: dict[str, Any] = {
@@ -816,21 +891,35 @@ def train_and_export_dinomaly(
             "val_defect_count": len(defect_images),
             "train_time_sec": round(train_elapsed_sec, 3),
             "post_processor": {
-                "image_threshold": _finite_or_none(pp.image_threshold) if pp else None,
-                "image_min": _finite_or_none(pp.image_min) if pp else None,
-                "image_max": _finite_or_none(pp.image_max) if pp else None,
+                "image_threshold": img_thr,
+                "image_min": img_min,
+                "image_max": img_max,
                 "pixel_threshold": _finite_or_none(pp.pixel_threshold) if pp else None,
                 "pixel_min": _finite_or_none(pp.pixel_min) if pp else None,
                 "pixel_max": _finite_or_none(pp.pixel_max) if pp else None,
             },
+            "val_good_raw_score_range": {"min": min(good_raw), "max": max(good_raw)},
             "val_good_score_range": {"min": min(good_scores), "max": max(good_scores)},
             "validation_samples": validation_records,
         }
+        suggested_threshold: float | None = None
         if defect_scores:
+            report["val_defect_raw_score_range"] = {
+                "min": min(defect_raw),
+                "max": max(defect_raw),
+            }
             report["val_defect_score_range"] = {
                 "min": min(defect_scores),
                 "max": max(defect_scores),
             }
+            suggested_threshold = compute_suggested_threshold(
+                good_raw_scores=good_raw,
+                defect_raw_scores=defect_raw,
+                image_threshold=img_thr,
+                image_min=img_min,
+                image_max=img_max,
+            )
+            report["suggested_threshold"] = suggested_threshold
             report["metrics"] = compute_image_metrics(val_labels, val_scores, threshold=0.5)
 
         staged_json = tmp_dir / "model.json"
@@ -866,14 +955,28 @@ def train_and_export_dinomaly(
         f"  input: [batch, 3, {size}, {size}] (float32, rgb), opset: {reloaded.onnx_opset}\n"
         f"  split: train_good={len(train_paths)}, val_good={len(val_good_paths)}, "
         f"val_defect={len(defect_images)}\n"
-        f"  val good score: [{min(good_scores):.4f}, {max(good_scores):.4f}]"
+        f"  val good score: [{min(good_scores):.4f}, {max(good_scores):.4f}] "
+        f"(raw [{min(good_raw):.4f}, {max(good_raw):.4f}])"
     )
     if defect_scores:
         m = report["metrics"]
         summary += (
-            f"\n  val defect score: [{min(defect_scores):.4f}, {max(defect_scores):.4f}]"
-            f"\n  metrics: image_auroc={m['image_auroc']:.4f}, image_f1={m['image_f1']:.4f}"
+            f"\n  val defect score: [{min(defect_scores):.4f}, {max(defect_scores):.4f}] "
+            f"(raw [{min(defect_raw):.4f}, {max(defect_raw):.4f}])"
+            f"\n  metrics (threshold 0.5): image_auroc={m['image_auroc']:.4f}, "
+            f"image_f1={m['image_f1']:.4f}, missed={m['false_negatives']}, "
+            f"false_alarm={m['false_positives']}"
         )
+        if suggested_threshold is not None:
+            summary += (
+                f"\n  suggested threshold: {suggested_threshold:.4f} "
+                "(set anomaly.dinomaly param 'threshold' to this value in your flow)"
+            )
+        else:
+            summary += (
+                "\n  suggested threshold: none (good and defect raw scores overlap; "
+                f"at 0.5: missed={m['false_negatives']}, false_alarm={m['false_positives']})"
+            )
     print(summary)
     return reloaded, report
 
