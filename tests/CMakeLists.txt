@@ -153,6 +153,23 @@ if(TARGET oi_plugin_infer_onnxruntime)
   set_tests_properties(oi_infer_onnxruntime_tests PROPERTIES TIMEOUT 120)
 endif()
 
+# infer.openvino 推理后端插件测试：加载插件核对注册、优先级、推理与错误处理，
+# 并通过 oi_infer_openvino_impl 白盒核对编译后模型的 INFERENCE_PRECISION_HINT=f32。
+if(TARGET oi_plugin_infer_openvino)
+  add_executable(oi_infer_openvino_tests plugins/test_infer_openvino.cpp)
+  target_link_libraries(oi_infer_openvino_tests PRIVATE oi::core oi_infer_openvino_impl)
+  add_dependencies(oi_infer_openvino_tests oi_plugin_infer_openvino)
+  target_compile_definitions(oi_infer_openvino_tests PRIVATE
+    OI_INFER_OPENVINO_PLUGIN_PATH="$<TARGET_FILE:oi_plugin_infer_openvino>")
+  if(TARGET oi_plugin_infer_onnxruntime)
+    add_dependencies(oi_infer_openvino_tests oi_plugin_infer_onnxruntime)
+    target_compile_definitions(oi_infer_openvino_tests PRIVATE
+      OI_INFER_ONNXRUNTIME_PLUGIN_PATH="$<TARGET_FILE:oi_plugin_infer_onnxruntime>")
+  endif()
+  add_test(NAME oi_infer_openvino_tests COMMAND oi_infer_openvino_tests)
+  set_tests_properties(oi_infer_openvino_tests PROPERTIES TIMEOUT 120)
+endif()
+
 # calib.to_world 插件：只依赖核心，不带 OpenCV 也编译。
 if(TARGET oi_plugin_calib_to_world)
   add_executable(oi_calib_to_world_tests plugins/test_calib_to_world.cpp)
@@ -407,6 +424,17 @@ if(TARGET oi_cli AND TARGET oi_plugin_example_threshold)
       "-DEXPECT_STDOUT=infer\\.onnxruntime[ ]+0\\.1\\.0[ ]+priority=100[ ]+available"
       -P ${CMAKE_CURRENT_SOURCE_DIR}/cli/check_cli.cmake)
     set_tests_properties(oi_cli_list_onnxruntime PROPERTIES TIMEOUT 120)
+  endif()
+
+  if(TARGET oi_plugin_infer_openvino)
+    add_test(NAME oi_cli_list_openvino COMMAND ${CMAKE_COMMAND}
+      "-DOI_CLI=$<TARGET_FILE:oi_cli>"
+      "-DMODE=list"
+      "-DPLUGINS=$<TARGET_FILE_DIR:oi_plugin_infer_openvino>"
+      "-DEXPECT_RC=0"
+      "-DEXPECT_STDOUT=infer\\.openvino[ ]+0\\.1\\.0[ ]+priority=200[ ]+available"
+      -P ${CMAKE_CURRENT_SOURCE_DIR}/cli/check_cli.cmake)
+    set_tests_properties(oi_cli_list_openvino PROPERTIES TIMEOUT 120)
   endif()
 
   # oi_cli cameras / grab：用模拟相机 Fake_1 检查列驱动、抓 3 帧存 PNG、U16 16 位 PNG（中文目录）与出错退出码。

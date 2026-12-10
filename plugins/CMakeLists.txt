@@ -20,6 +20,11 @@ if(OI_WITH_ONNXRUNTIME)
   add_subdirectory(infer_onnxruntime)
 endif()
 
+# 依赖 OpenVINO 的部分只在 OI_WITH_OPENVINO=ON 时编译。
+if(OI_WITH_OPENVINO)
+  add_subdirectory(infer_openvino)
+endif()
+
 # 依赖 Aravis 与 OpenCV 的相机驱动插件只在两者都打开时编译。
 if(OI_WITH_ARAVIS AND OI_WITH_OPENCV)
   add_subdirectory(acquire_aravis)
