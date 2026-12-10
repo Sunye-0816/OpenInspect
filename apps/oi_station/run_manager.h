@@ -1,0 +1,129 @@
+// Copyright 2026 The OpenInspect Authors
+// SPDX-License-Identifier: Apache-2.0
+//
+// 检测服务的运行（docs/api/service-api.md 3.6、3.8）：开始、停止、状态和统计，每个工位留着的最近几帧。
+// 工位的运行、重连、软件触发、总判定和存图都用 oi_cli live 的 LiveRunner、LiveImageSaver，
+// 规则和 oi_cli live 一样。
+#pragma once
+
+#include <chrono>
+#include <condition_variable>
+#include <cstddef>
+#include <cstdint>
+#include <functional>
+#include <memory>
+#include <mutex>
+#include <optional>
+#include <string>
+#include <vector>
+
+#include "api_json.h"
+#include "live_runner.h"
+#include "live_saver.h"
+#include "oi/registry.h"
+#include "oi/status.h"
+#include "oi/types.h"
+
+namespace oi {
+namespace station {
+
+// 整个运行的状态（3.6 的 state）。
+enum class RunState { kStopped, kStarting, kRunning, kStopping };
+
+// "stopped"、"starting"、"running"、"stopping"。
+const char* runStateName(RunState state);
+
+// 工位留着的一帧（3.8）。
+struct KeptFrame {
+    std::uint64_t seq = 0;                       // 这个工位从 1 开始的检测序号
+    std::uint64_t frame_id = 0;                  // 相机帧号，0 表示相机不提供
+    std::chrono::system_clock::time_point time;  // 流程跑完的时间
+    Image image;  // 和相机给的帧共享缓冲区，不拷贝像素
+};
+
+enum class FrameLookup {
+    kFound,
+    kNoStation,  // 正在运行（或上次运行）的工位里没有这个 ID
+    kGone,       // 这一帧已经不在了
+};
+
+struct RunManagerOptions {
+    // 工位文件（UTF-8 路径）。每次开始都重新读。
+    std::string station_file;
+    // 每个工位留着最近几帧，0 表示不留。留着的帧占着内存；驱动零拷贝交出缓冲区时也占着驱动的
+    // 缓冲区，相机的 buffer_count 要比它大。
+    std::size_t keep_frames = 4;
+    // 存图（工位文件的 save_images）写文件的函数，在存图线程里调用。空表示这个版本不能存图：
+    // 工位文件里有要存图的工位时，开始运行失败。
+    cli::LiveImageSaver::WriteFn write_image;
+    std::function<std::chrono::system_clock::time_point()> clock;  // 空时用系统时钟
+};
+
+// 开始、停止和查询可以从任意线程同时调用。
+class RunManager {
+public:
+    // registry 要比 RunManager 活得久（流程里的算子可能拿着它）。
+    RunManager(const Registry& registry, RunManagerOptions options);
+    ~RunManager();  // 等正在进行的开始做完，再停止运行
+
+    RunManager(const RunManager&) = delete;
+    RunManager& operator=(const RunManager&) = delete;
+
+    // 开始运行（3.6）：重新读工位文件，为每个工位加载流程、创建驱动、打开相机、设参数，做完才返回，
+    // 带模型的流程可能要几秒到几十秒。相机打不开不算失败，那个工位等它上线。by 是开始运行的人，
+    // 空表示服务自己（启动后自动开始）。
+    // - 不是 stopped 时返回 kFailedPrecondition，*conflict 为 true（HTTP 的 409 running）。
+    // - 工位文件、流程、设参数出错时返回那个错误，记进 last_error，状态回到 stopped，上次运行的
+    //   统计和留着的帧不变。
+    Status start(const std::string& by, bool* conflict);
+
+    // 停止运行（3.6）：请求所有工位停止，等它们停下、存图队列写完再返回。
+    // - 已经停了返回 Ok；正在停止时等它停完再返回 Ok；这两种 *stopped_here 为 false。
+    // - 正在开始时返回 kFailedPrecondition（HTTP 的 409 starting）。
+    Status stop(bool* stopped_here);
+
+    RunState state() const;
+
+    // GET /api/v1/run 的正文（3.6）。
+    Json toJson() const;
+
+    // 正在运行（或上次运行）的工位 ID，按工位文件里的顺序；还没运行过时为空。
+    std::vector<std::string> stationIds() const;
+
+    // 一个工位留着的帧，从新到旧（3.8）。工位不在正在运行（或上次运行）的工位里时返回 false。
+    bool listFrames(const std::string& station, std::vector<KeptFrame>* out) const;
+
+    // 按检测序号找一帧。
+    FrameLookup findFrame(const std::string& station, std::uint64_t seq, KeptFrame* out) const;
+
+private:
+    struct Session;
+    struct LastError {
+        std::string code;
+        std::string message;
+        std::string time;
+    };
+
+    std::chrono::system_clock::time_point now() const;
+    Status startSession(Session* session, const std::string& by);
+    void onCycle(Session* session, cli::LiveImageSaver* saver, const cli::CycleResult& result);
+    std::shared_ptr<const Session> currentSession() const;
+    Json idleStationsJson() const;
+
+    const Registry& registry_;
+    const RunManagerOptions options_;
+
+    mutable std::mutex mutex_;
+    std::condition_variable state_changed_;
+    RunState state_ = RunState::kStopped;
+    // 正在运行（或上次运行）的那一次；开始成功时换成新的，还没成功开始过时为空。
+    std::shared_ptr<Session> session_;
+    std::optional<LastError> last_error_;
+};
+
+// 一个工位的统计（3.6 的 total，也是 WebSocket stats 消息的 interval、total）：字段名同
+// StationStatsSnapshot，再加上存图线程的 saved_images、save_dropped。
+Json stationStatsJson(const cli::StationStatsSnapshot& stats, const cli::SaveCounts& saves);
+
+}  // namespace station
+}  // namespace oi

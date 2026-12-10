@@ -32,19 +32,28 @@ add_library(oi_station_server STATIC
   base64.cpp
   console_input.cpp
   http_rules.cpp
+  image_file.cpp
   image_message.cpp
   output_json.cpp
   password_hash.cpp
+  run_manager.cpp
   secure_random.cpp
   station_server.cpp
   time_text.cpp
   users_file.cpp)
 target_include_directories(oi_station_server PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
-target_link_libraries(oi_station_server PUBLIC oi::core oi_station_third_party oi_monocypher)
+# 工位的运行和存图用 oi_cli live 的 LiveRunner、LiveImageSaver（apps/oi_cli）。
+target_link_libraries(oi_station_server
+  PUBLIC oi::core oi_cli_live oi_station_third_party oi_monocypher)
 target_compile_definitions(oi_station_server PUBLIC OI_STATION_VERSION="${PROJECT_VERSION}")
 if(WIN32)
   # 系统随机数 BCryptGenRandom（secure_random.cpp）。
   target_link_libraries(oi_station_server PRIVATE bcrypt)
+endif()
+if(TARGET oi::cv_imgio)
+  # 带 OpenCV 编译时能存图（image_file.cpp），同 oi_cli live。
+  target_link_libraries(oi_station_server PRIVATE oi::cv_imgio)
+  target_compile_definitions(oi_station_server PRIVATE OI_STATION_WITH_OPENCV=1)
 endif()
 
 add_executable(oi_station main.cpp)

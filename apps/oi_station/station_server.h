@@ -2,10 +2,12 @@
 // SPDX-License-Identifier: Apache-2.0
 //
 // 检测服务 oi_station 的 HTTP 接口（docs/api/service-api.md）。现在提供服务信息、注册表、相机列表、
-// 登录和审计日志。本机来的请求不带令牌时按 viewer 处理，别的电脑来的要先登录（第 2 节）。
+// 登录、审计日志、运行（开始、停止、状态）和工位留着的帧。本机来的请求不带令牌时按 viewer 处理，
+// 别的电脑来的要先登录（第 2 节）。
 #pragma once
 
 #include <chrono>
+#include <cstddef>
 #include <functional>
 #include <memory>
 #include <string>
@@ -13,6 +15,7 @@
 
 #include "oi/registry.h"
 #include "oi/status.h"
+#include "oi/types.h"
 
 namespace oi {
 namespace station {
@@ -26,6 +29,11 @@ struct StationServerOptions {
     std::string users_file;
     // 数据目录（UTF-8 路径），审计日志 audit.jsonl 写在这里。空表示不写审计日志（只用于测试）。
     std::string data_dir;
+    // 每个工位留着最近几帧（3.8），0 表示不留。
+    std::size_t keep_frames = 4;
+    // 存图（工位文件的 save_images）写文件的函数，见 image_file.h。空表示这个版本不能存图：
+    // 工位文件里有要存图的工位时开始运行失败。
+    std::function<Status(const std::string& utf8_path, const Image& image)> write_image;
 
     // 下面几项只有测试会改。
     std::function<std::chrono::system_clock::time_point()> clock;  // 空时用系统时钟
@@ -51,7 +59,12 @@ public:
     // 实际监听的端口，start() 成功以后才有意义。
     int port() const;
 
-    // 不再接受新连接，等后台线程退出，写审计日志 service.stop。可以重复调用。
+    // 启动后自动开始运行（--auto-start）：同 POST /api/v1/run/start，算服务自己开始的（审计日志里
+    // user 为 null）。start() 成功以后调用，开始做完才返回。
+    Status startRun();
+
+    // 不再接受新连接，等后台线程退出（正在处理的请求做完），停止运行（写审计日志 run.stop），
+    // 再写审计日志 service.stop。可以重复调用。
     void stop();
 
 private:
