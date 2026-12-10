@@ -76,7 +76,7 @@ if(OI_BUILD_PLUGINS)
 endif()
 
 if(OI_BUILD_APPS)
-  add_subdirectory(apps/oi_cli)
+  add_subdirectory(apps)
 endif()
 
 if(OI_BUILD_TESTS)
