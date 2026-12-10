@@ -1,8 +1,8 @@
 // Copyright 2026 The OpenInspect Authors
 // SPDX-License-Identifier: Apache-2.0
 //
-// 检测服务对每个请求做的几项字符串检查（docs/api/service-api.md 第 1 节和 3.10），不依赖 HTTP 库，
-// 单独放在这里便于测试。
+// 检测服务对每个请求做的几项字符串检查（docs/api/service-api.md 第 1 节、3.9 和 3.10），不依赖
+// HTTP 库，单独放在这里便于测试。
 #pragma once
 
 #include <string>
@@ -34,6 +34,27 @@ bool parseBearerToken(const std::string& header, std::string* token);
 // 路径模板是否匹配路径。模板里以 ':' 开头的段匹配一段非空的路径，其余部分要完全相同，
 // 例如 "/api/v1/stations/:id/flow" 匹配 "/api/v1/stations/top/flow"。
 bool matchPathPattern(const std::string& pattern, const std::string& path);
+
+// 路径是不是接口的：/api 和 /api/ 下面的路径。别的路径是界面的静态文件（第 1 节、3.9）。
+bool isApiPath(const std::string& path);
+
+// 拆开以后的界面静态文件的请求路径（3.9）。
+struct UiPath {
+    // 界面目录下的各段，不含空段；"/" 没有段。
+    std::vector<std::string> segments;
+    // 最后一段有扩展名（以 '/' 结尾的路径没有）。
+    bool has_extension = false;
+};
+
+// 拆开界面静态文件的请求路径（已解码，以 '/' 开头）。可能指到界面目录以外、或者在 Windows 上会
+// 指到别的文件和设备的路径返回 false：不是合法的 UTF-8、空段（"//"）、以 '.' 开头的段（包括 "."
+// 和 ".."，也不给隐藏文件）、段尾的 '.' 和空格（Windows 会去掉它们）、'\\'、':'、控制字符，以及
+// CON、NUL、COM1 这类设备名（不管扩展名和大小写）。
+bool parseUiPath(const std::string& path, UiPath* out);
+
+// 界面静态文件按扩展名（不分大小写）的 Content-Type，文本类型带 charset=utf-8；不认识的扩展名
+// 给 application/octet-stream。
+std::string uiContentType(const std::string& file_name);
 
 }  // namespace station
 }  // namespace oi

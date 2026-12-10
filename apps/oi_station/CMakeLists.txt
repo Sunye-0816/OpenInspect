@@ -42,9 +42,11 @@ add_library(oi_station_server STATIC
   password_hash.cpp
   run_manager.cpp
   secure_random.cpp
+  self_check.cpp
   station_server.cpp
   time_text.cpp
-  users_file.cpp)
+  users_file.cpp
+  utf8_text.cpp)
 target_include_directories(oi_station_server PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 # 工位的运行和存图用 oi_cli live 的 LiveRunner、LiveImageSaver（apps/oi_cli）。
 target_link_libraries(oi_station_server
