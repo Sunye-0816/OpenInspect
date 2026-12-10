@@ -1,0 +1,136 @@
+// Copyright 2026 The OpenInspect Authors
+// SPDX-License-Identifier: Apache-2.0
+#include "image_message.h"
+
+#include <algorithm>
+#include <cstddef>
+#include <cstdint>
+#include <cstring>
+#include <memory>
+#include <string>
+#include <vector>
+
+namespace oi {
+namespace station {
+namespace {
+
+// 按 k × k 一块求和（每个输出行一次，按源图的行顺序读，对缓存友好），
+// 再用 finish 把每块的和换成 8 位。
+template <typename Sample, typename Sum, typename Finish>
+void downscaleRows(const Image& src, int k, Image* out, Finish finish) {
+    const std::size_t in_c = static_cast<std::size_t>(src.channels);
+    const std::size_t out_c = static_cast<std::size_t>(out->channels);
+    std::vector<Sum> sums(static_cast<std::size_t>(out->width) * out_c);
+    for (int oy = 0; oy < out->height; ++oy) {
+        std::fill(sums.begin(), sums.end(), Sum{});
+        const int y0 = oy * k;
+        const int y1 = std::min(src.height, y0 + k);
+        for (int y = y0; y < y1; ++y) {
+            const std::uint8_t* row = src.data.get() + static_cast<std::size_t>(y) * src.stride;
+            for (int x = 0; x < src.width; ++x) {
+                Sum* dst = &sums[static_cast<std::size_t>(x / k) * out_c];
+                const std::uint8_t* px = row + static_cast<std::size_t>(x) * in_c * sizeof(Sample);
+                for (std::size_t c = 0; c < out_c; ++c) {
+                    Sample v;
+                    std::memcpy(&v, px + c * sizeof(Sample), sizeof(Sample));
+                    dst[c] += static_cast<Sum>(v);
+                }
+            }
+        }
+        std::uint8_t* dst_row = out->data.get() + static_cast<std::size_t>(oy) * out->stride;
+        for (int ox = 0; ox < out->width; ++ox) {
+            const int block_w = std::min(src.width, (ox + 1) * k) - ox * k;
+            const Sum count = static_cast<Sum>(block_w) * static_cast<Sum>(y1 - y0);
+            for (std::size_t c = 0; c < out_c; ++c) {
+                const std::size_t i = static_cast<std::size_t>(ox) * out_c + c;
+                dst_row[i] = finish(sums[i], count);
+            }
+        }
+    }
+}
+
+std::uint8_t roundedMean(std::uint64_t sum, std::uint64_t count) {
+    return static_cast<std::uint8_t>((sum + count / 2) / count);
+}
+
+std::uint8_t roundedMean16(std::uint64_t sum, std::uint64_t count) {
+    return static_cast<std::uint8_t>(((sum + count / 2) / count) >> 8);
+}
+
+std::uint8_t unitToByte(double sum, double count) {
+    const double v = sum / count * 255.0;
+    if (!(v > 0.0)) return 0;  // 也挡住 NaN
+    if (v >= 255.0) return 255;
+    return static_cast<std::uint8_t>(v + 0.5);
+}
+
+}  // namespace
+
+std::string encodeImageMessage(const Json& header, const Image& pixels) {
+    std::string head = dumpJson(header);
+    head.append((8 - (8 + head.size()) % 8) % 8, ' ');
+    const std::size_t rows = pixels.empty() ? 0 : static_cast<std::size_t>(pixels.height);
+    const std::size_t row_bytes = pixels.empty() ? 0
+                                                 : static_cast<std::size_t>(pixels.width) *
+                                                       static_cast<std::size_t>(pixels.channels) *
+                                                       Image::bytesPerSample(pixels.depth);
+    std::string msg;
+    msg.reserve(8 + head.size() + rows * row_bytes);
+    msg.append("OIIM", 4);
+    const std::uint32_t n = static_cast<std::uint32_t>(head.size());
+    for (int i = 0; i < 4; ++i) msg.push_back(static_cast<char>((n >> (8 * i)) & 0xFFu));
+    msg += head;
+    for (std::size_t y = 0; y < rows; ++y) {
+        msg.append(reinterpret_cast<const char*>(pixels.data.get() + y * pixels.stride), row_bytes);
+    }
+    return msg;
+}
+
+Image downscaleTo8Bit(const Image& source, int max_side) {
+    if (source.empty() || max_side < 1) return Image{};
+    if (source.channels != 1 && source.channels != 3 && source.channels != 4) return Image{};
+    const int longest = std::max(source.width, source.height);
+    const int k = std::max(1, longest / max_side + (longest % max_side != 0 ? 1 : 0));
+    const int out_w = source.width / k + (source.width % k != 0 ? 1 : 0);
+    const int out_h = source.height / k + (source.height % k != 0 ? 1 : 0);
+    Image out =
+        Image::allocate(out_w, out_h, source.channels == 4 ? 3 : source.channels, PixelDepth::kU8);
+    switch (source.depth) {
+        case PixelDepth::kU8:
+            downscaleRows<std::uint8_t, std::uint64_t>(source, k, &out, roundedMean);
+            break;
+        case PixelDepth::kU16:
+            downscaleRows<std::uint16_t, std::uint64_t>(source, k, &out, roundedMean16);
+            break;
+        case PixelDepth::kF32:
+            downscaleRows<float, double>(source, k, &out, unitToByte);
+            break;
+    }
+    return out;
+}
+
+bool cropImage(const Image& source, int x, int y, int w, int h, Image* out, int* out_x,
+               int* out_y) {
+    if (source.empty() || w < 1 || h < 1) return false;
+    // 用 64 位算，x + w 这类加法不会溢出。
+    const std::int64_t x0 = std::max<std::int64_t>(x, 0);
+    const std::int64_t y0 = std::max<std::int64_t>(y, 0);
+    const std::int64_t x1 = std::min<std::int64_t>(static_cast<std::int64_t>(x) + w, source.width);
+    const std::int64_t y1 = std::min<std::int64_t>(static_cast<std::int64_t>(y) + h, source.height);
+    if (x0 >= x1 || y0 >= y1) return false;
+    const std::size_t offset = static_cast<std::size_t>(y0) * source.stride +
+                               static_cast<std::size_t>(x0) *
+                                   static_cast<std::size_t>(source.channels) *
+                                   Image::bytesPerSample(source.depth);
+    Image view = source;
+    view.data = std::shared_ptr<std::uint8_t[]>(source.data, source.data.get() + offset);
+    view.width = static_cast<int>(x1 - x0);
+    view.height = static_cast<int>(y1 - y0);
+    *out = std::move(view);
+    *out_x = static_cast<int>(x0);
+    *out_y = static_cast<int>(y0);
+    return true;
+}
+
+}  // namespace station
+}  // namespace oi

@@ -685,6 +685,11 @@ if(TARGET oi_station_server)
   target_link_libraries(oi_station_auth_tests PRIVATE oi_station_server)
   add_test(NAME oi_station_auth_tests COMMAND oi_station_auth_tests)
   set_tests_properties(oi_station_auth_tests PROPERTIES TIMEOUT 300)
+
+  # 推给界面的数据：流程输出的 JSON、图像的二进制消息、预览图的缩小、原图局部的裁剪。
+  add_executable(oi_station_messages_tests oi_station/test_messages.cpp)
+  target_link_libraries(oi_station_messages_tests PRIVATE oi_station_server)
+  add_test(NAME oi_station_messages_tests COMMAND oi_station_messages_tests)
 endif()
 
 # oi_station：请求检查的纯函数，以及在进程内起服务、用 cpp-httplib 的客户端调接口。

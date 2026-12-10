@@ -1,0 +1,32 @@
+// Copyright 2026 The OpenInspect Authors
+// SPDX-License-Identifier: Apache-2.0
+//
+// 流程输出的 JSON 写法（docs/api/service-api.md 第 6 节）：每个输出写成
+// {"type": <端口类型>, "value": <值>}，type 的写法同 PortDef::type。图像、掩膜、热力图只给尺寸，
+// 像素走第 5 节的二进制格式。
+#pragma once
+
+#include <string>
+#include <utility>
+#include <vector>
+
+#include "api_json.h"
+#include "oi/types.h"
+
+namespace oi {
+namespace station {
+
+// 一个输出：{"type": ..., "value": ...}。double 的 NaN 和无穷大写成 null。
+Json outputToJson(const Value& value);
+
+// 一件的全部输出：{"<节点ID>.<端口名>": {"type": ..., "value": ...}, ...}，按给的顺序。
+Json outputsToJson(const std::vector<std::pair<std::string, Value>>& outputs);
+
+// 图像的尺寸：{"width", "height", "channels", "depth"}，depth 为 "u8"、"u16"、"f32"。
+Json imageSizeJson(const Image& image);
+
+// "u8"、"u16"、"f32"。
+const char* depthName(PixelDepth depth);
+
+}  // namespace station
+}  // namespace oi

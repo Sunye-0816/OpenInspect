@@ -637,6 +637,13 @@ void LiveRunner::runStation(StationRuntime& rt) {
             outcome = CycleOutcome::kError;
             error_msg = flow_st.message();
         }
+        // 要的话先把流程输出取出来（图像只多一份引用，不拷贝像素）。
+        std::vector<std::pair<std::string, Value>> outputs;
+        if (options_.collect_outputs && callbacks_.on_cycle) {
+            for (const auto& key : rt.flow->outputs()) {
+                if (const Value* value = ctx.find(key)) outputs.emplace_back(key, *value);
+            }
+        }
         // 立刻清空 Context，释放对当前帧 Image 缓冲区的额外引用计数，避免占住驱动图像池。
         ctx.clear();
 
@@ -660,6 +667,7 @@ void LiveRunner::runStation(StationRuntime& rt) {
             result.flow_ms = report.total_ms;
             result.latency_ms = latency_ms;
             result.image = std::move(frame.image);
+            result.outputs = std::move(outputs);
             callbacks_.on_cycle(result);
         } else {
             frame.image = Image{};
