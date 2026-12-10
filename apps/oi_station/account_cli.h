@@ -14,6 +14,7 @@
 #include <ostream>
 #include <string>
 
+#include "audit_log.h"
 #include "oi/status.h"
 #include "password_hash.h"
 #include "users_file.h"
@@ -45,8 +46,11 @@ struct AccountCommandOptions {
 // 失败的情况：账号文件格式不对（kInvalidArgument）；加的名字已经有了（kAlreadyExists）；
 // 要改、要删的名字没有，或者账号文件不存在（kNotFound，只有 kAdd 会新建账号文件）；
 // 名字、密码不合规定或两遍不一样（kInvalidArgument）。失败时账号文件不变。
+// change 不为空时，账号文件改了就在 *change 里给出要写进审计日志的一条：action 为 user.add、
+// user.remove、user.set_password 或 user.set_role，target 为名字，user、role、client
+// 为空（命令行）。 没改（kList、角色本来就是这个、出错）时 change->action 为空。
 Status runAccountCommand(const AccountCommand& command, const AccountCommandOptions& options,
-                         std::ostream& out);
+                         std::ostream& out, AuditRecord* change = nullptr);
 
 }  // namespace station
 }  // namespace oi

@@ -4,7 +4,8 @@
 # 用真的 oi_station 程序管账号（tests/CMakeLists.txt 里的 oi_station_account_cli）：
 #   cmake -DOI_STATION=<oi_station> -DWORK_DIR=<目录> -P check_account_cli.cmake
 # 在中文目录里依次加账号、列账号，再试几种出错的命令行，检查退出码、输出，以及账号文件里只有
-# 默认参数的 Argon2id 哈希、没有明文密码。标准输入是文件，所以密码只读一遍。
+# 默认参数的 Argon2id 哈希、没有明文密码，改账号写了审计日志。标准输入是文件，所以密码只读一遍。
+# 最后试几种不能启动服务的情况（监听别的地址却没有账号、账号文件不存在）。
 
 if(NOT OI_STATION OR NOT WORK_DIR)
   message(FATAL_ERROR "OI_STATION and WORK_DIR are required")
@@ -19,6 +20,10 @@ set(empty "${WORK_DIR}/empty.txt")
 file(WRITE "${password}" "correct-horse-密码\n")
 file(WRITE "${short_password}" "short\n")
 file(WRITE "${empty}" "")
+set(station "${WORK_DIR}/工位.json")
+file(WRITE "${station}" "{\"format\": \"openinspect.station\", \"version\": 1, \"stations\": []}\n")
+set(plugins "${WORK_DIR}/plugins")
+file(MAKE_DIRECTORY "${plugins}")
 
 # check(<名称> <标准输入文件> <期望退出码> <标准输出正则> <标准错误正则> <参数>...)
 # 正则为空时不检查。
@@ -70,10 +75,18 @@ check(with_station "${empty}" 1 "" "does not take a station file"
   station.json --users "${users}" --list-users)
 check(with_service_option "${empty}" 1 "" "cannot be combined with --plugins"
   --users "${users}" --list-users --plugins plugins)
-check(service_with_users "${empty}" 1 "" "only used with --add-user"
-  station.json --plugins plugins --users "${users}")
+check(service_with_role "${empty}" 1 "" "--role is only used with --add-user and --set-role"
+  station.json --plugins plugins --users "${users}" --role admin)
 check(remove "${empty}" 0 "removed user 'li'" ""
   --users "${users}" --remove-user li)
+check(set_role "${empty}" 0 "from engineer to admin" ""
+  --users "${users}" --set-role 张三 --role admin --data-dir "${WORK_DIR}/审计")
+
+# 服务：监听别的地址要有账号，账号文件要能读。都在绑端口之前退出。
+check(lan_without_users "${empty}" 1 "" "needs a users file with at least one account"
+  "${station}" --plugins "${plugins}" --listen 0.0.0.0 --port 0)
+check(missing_users "${empty}" 1 "" "users file not found"
+  "${station}" --plugins "${plugins}" --users "${WORK_DIR}/没有.json" --port 0)
 
 file(READ "${users}" text)
 if(text MATCHES "correct-horse")
@@ -84,5 +97,42 @@ if(NOT text MATCHES "\"name\": \"张三\"" OR NOT text MATCHES "\\$argon2id\\$v=
 endif()
 if(text MATCHES "\"li\"")
   message(FATAL_ERROR "li was not removed:\n${text}")
+endif()
+# 审计日志：默认在账号文件旁边的 oi_station_data 里，--data-dir 另指的写在那里。命令行改的账号，
+# user、role、client 都是 null；出错的命令和列账号不写。
+# check_audit(<文件> <期望的条数> <第几条> <action> <target> <detail 的键> <detail 的值>)
+function(check_audit file expect_count index action target detail_key detail_value)
+  if(NOT EXISTS "${file}")
+    message(FATAL_ERROR "no audit log at ${file}")
+  endif()
+  file(STRINGS "${file}" lines ENCODING UTF-8)
+  list(LENGTH lines count)
+  if(NOT count EQUAL expect_count)
+    message(FATAL_ERROR "${file}: ${count} lines, expected ${expect_count}:\n${lines}")
+  endif()
+  list(GET lines ${index} line)
+  string(JSON got_action GET "${line}" action)
+  string(JSON got_target GET "${line}" target)
+  string(JSON got_result GET "${line}" result)
+  string(JSON got_detail GET "${line}" detail ${detail_key})
+  string(JSON user_type TYPE "${line}" user)
+  string(JSON role_type TYPE "${line}" role)
+  string(JSON client_type TYPE "${line}" client)
+  if(NOT got_action STREQUAL action OR NOT got_target STREQUAL target OR
+     NOT got_result STREQUAL "ok" OR NOT got_detail STREQUAL detail_value OR
+     NOT user_type STREQUAL "NULL" OR NOT role_type STREQUAL "NULL" OR
+     NOT client_type STREQUAL "NULL")
+    message(FATAL_ERROR "unexpected audit entry ${index} in ${file}:\n${line}")
+  endif()
+endfunction()
+
+set(audit "${WORK_DIR}/oi_station_data/audit.jsonl")
+check_audit("${audit}" 3 0 user.add 张三 role engineer)
+check_audit("${audit}" 3 1 user.add li role viewer)
+check_audit("${audit}" 3 2 user.remove li role viewer)
+check_audit("${WORK_DIR}/审计/audit.jsonl" 1 0 user.set_role 张三 new_role admin)
+file(READ "${audit}" audit_text)
+if(audit_text MATCHES "correct-horse")
+  message(FATAL_ERROR "the audit log contains a password:\n${audit_text}")
 endif()
 message(STATUS "oi_station account commands OK")

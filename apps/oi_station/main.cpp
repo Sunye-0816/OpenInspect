@@ -4,14 +4,16 @@
 // oi_station：检测服务（任务 022），接口见 docs/api/service-api.md。
 //
 //   oi_station <工位文件> --plugins <插件目录> [--listen <地址>] [--port <端口>]
-//              [--allow-host <主机名>]...
+//              [--users <账号文件>] [--data-dir <数据目录>] [--allow-host <主机名>]...
 //   oi_station --users <账号文件> --add-user <名字> --role <角色>     （另有 --set-password、
 //              --set-role、--remove-user、--list-users，见 account_cli.h）
 //
-// 第一种是服务：现在提供服务信息、注册表和相机列表。还没有登录，所以只能监听本机地址（默认
-// 127.0.0.1，端口默认 8640）。--allow-host 另外允许的 Host 头主机名（比如工控机的计算机名），
-// 可以写多次。Ctrl+C 或 SIGTERM 停止。
+// 第一种是服务：现在提供服务信息、注册表、相机列表、登录和审计日志。默认只监听 127.0.0.1，端口
+// 8640；监听别的地址（让别的电脑连）时必须给有账号的账号文件。--allow-host 另外允许的 Host 头
+// 主机名（比如工控机的计算机名），可以写多次。Ctrl+C 或 SIGTERM 停止。
 // 第二种是管账号：改完账号文件就退出，密码从标准输入读。
+// 两种都往数据目录里的审计日志 audit.jsonl 写：数据目录默认是工位文件（管账号时是账号文件）旁边的
+// oi_station_data。
 // 退出码：0 正常，1 出错。
 #include <atomic>
 #include <charconv>
@@ -26,8 +28,8 @@
 #include <vector>
 
 #include "account_cli.h"
+#include "audit_log.h"
 #include "console_input.h"
-#include "http_rules.h"
 #include "oi/plugin_loader.h"
 #include "oi/registry.h"
 #include "oi/station.h"
@@ -40,24 +42,30 @@ namespace fs = std::filesystem;
 constexpr int kExitOk = 0;
 constexpr int kExitError = 1;
 constexpr int kDefaultPort = 8640;
+constexpr char kDefaultDataDirName[] = "oi_station_data";
 
 void printUsage() {
     std::cerr
         << "usage:\n"
            "  oi_station <station.json> --plugins <dir> [--listen <address>] [--port <port>]\n"
-           "             [--allow-host <name>]...\n"
+           "             [--users <file>] [--data-dir <dir>] [--allow-host <name>]...\n"
            "  oi_station --users <file> --add-user <name> --role <role>\n"
            "  oi_station --users <file> --set-password <name>\n"
            "  oi_station --users <file> --set-role <name> --role <role>\n"
            "  oi_station --users <file> --remove-user <name>\n"
            "  oi_station --users <file> --list-users\n"
            "\n"
-           "  --listen      address to listen on, default 127.0.0.1 (loopback only for now)\n"
+           "  --listen      address to listen on, default 127.0.0.1. Any other address (e.g.\n"
+           "                0.0.0.0) lets other computers connect and needs --users with at\n"
+           "                least one account\n"
            "  --port        TCP port, default 8640 (0 picks a free port)\n"
+           "  --users       users file. The service reads it for login; --add-user creates it.\n"
+           "                Passwords are read from standard input, at least 8 characters\n"
+           "  --data-dir    directory of the audit log audit.jsonl, default oi_station_data\n"
+           "                next to the station file (next to the users file when changing\n"
+           "                accounts)\n"
            "  --allow-host  extra host name accepted in the Host header, e.g. the computer "
            "name\n"
-           "  --users       users file; --add-user creates it. Passwords are read from standard\n"
-           "                input, at least 8 characters\n"
            "  --role        viewer, engineer or admin\n";
 }
 
@@ -68,6 +76,8 @@ struct Options {
     std::string listen = "127.0.0.1";
     int port = kDefaultPort;
     std::vector<std::string> allowed_hosts;
+    std::string users_file;
+    std::string data_dir;  // 空表示用默认的
     // 管账号的命令（有 --add-user 等时）。
     bool account_mode = false;
     oi::station::AccountCommand account;
@@ -110,7 +120,6 @@ bool parseArgs(const std::vector<std::string>& args, Options* opts, std::string*
     bool has_plugins = false;
     std::string service_flag;  // 见到的第一个只给服务用的选项
     const AccountOption* account_option = nullptr;
-    std::string users_file;
     bool has_role = false;
     for (std::size_t i = 0; i < args.size(); ++i) {
         const std::string& a = args[i];
@@ -129,7 +138,9 @@ bool parseArgs(const std::vector<std::string>& args, Options* opts, std::string*
             account_option = found;
             if (found->takes_name) opts->account.name = args[++i];
         } else if (a == "--users" && has_value) {
-            users_file = args[++i];
+            opts->users_file = args[++i];
+        } else if (a == "--data-dir" && has_value) {
+            opts->data_dir = args[++i];
         } else if (a == "--role" && has_value) {
             if (!oi::station::parseRole(args[++i], &opts->account.role)) {
                 *error = "--role must be viewer, engineer or admin";
@@ -174,7 +185,7 @@ bool parseArgs(const std::vector<std::string>& args, Options* opts, std::string*
             *error = std::string(account_option->flag) + " cannot be combined with " + service_flag;
             return false;
         }
-        if (users_file.empty()) {
+        if (opts->users_file.empty()) {
             *error = std::string(account_option->flag) + " needs --users <file>";
             return false;
         }
@@ -185,14 +196,11 @@ bool parseArgs(const std::vector<std::string>& args, Options* opts, std::string*
         }
         opts->account_mode = true;
         opts->account.action = account_option->action;
-        opts->account.users_file = users_file;
+        opts->account.users_file = opts->users_file;
         return true;
     }
-    if (!users_file.empty() || has_role) {
-        // 登录在后面的版本里加，服务现在还不读账号文件。
-        *error =
-            "--users and --role are only used with --add-user, --set-password, --set-role, "
-            "--remove-user or --list-users for now";
+    if (has_role) {
+        *error = "--role is only used with --add-user and --set-role";
         return false;
     }
     if (positional.size() != 1) {
@@ -216,14 +224,35 @@ void handleStopSignal(int signum) {
     std::signal(signum, SIG_DFL);
 }
 
-int runAccountMode(const oi::station::AccountCommand& command) {
+// UTF-8 路径换成绝对路径；换不了（几乎不会）时照原样用。
+fs::path absolutePath(const std::string& utf8_path) {
+    std::error_code ec;
+    const fs::path path = fs::absolute(fs::u8path(utf8_path), ec);
+    return ec ? fs::u8path(utf8_path) : path;
+}
+
+// 数据目录：给了 --data-dir 就用它，否则是文件 beside 旁边的 oi_station_data。
+std::string dataDirFor(const Options& opts, const fs::path& beside) {
+    const fs::path dir = opts.data_dir.empty() ? beside.parent_path() / kDefaultDataDirName
+                                               : absolutePath(opts.data_dir);
+    return dir.u8string();
+}
+
+int runAccountMode(const Options& opts) {
     oi::station::AccountCommandOptions options;
     options.read_password = &oi::station::readPasswordLine;
     options.confirm_password = oi::station::stdinIsTerminal();
-    const oi::Status st = oi::station::runAccountCommand(command, options, std::cout);
+    oi::station::AuditRecord change;
+    const oi::Status st = oi::station::runAccountCommand(opts.account, options, std::cout, &change);
     if (!st.ok()) {
         std::cerr << "error: " << st.message() << "\n";
         return kExitError;
+    }
+    if (!change.action.empty()) {
+        // 账号文件已经改好了，审计日志写不了只提醒，不算失败。
+        oi::station::AuditLog audit(dataDirFor(opts, absolutePath(opts.account.users_file)));
+        const oi::Status audit_st = audit.append(change);
+        if (!audit_st.ok()) std::cerr << "warning: " << audit_st.message() << "\n";
     }
     return kExitOk;
 }
@@ -243,18 +272,9 @@ int main(int argc, char** argv) {
         printUsage();
         return kExitOk;
     }
-    if (opts.account_mode) return runAccountMode(opts.account);
+    if (opts.account_mode) return runAccountMode(opts);
 
-    // 还没有登录功能：别的电脑来的请求没法分权限，所以只能监听本机（docs/api/service-api.md 第 2
-    // 节）。
     const std::string host = opts.listen == "localhost" ? "127.0.0.1" : opts.listen;
-    if (!oi::station::isLoopbackAddress(host)) {
-        std::cerr << "error: --listen " << opts.listen
-                  << ": only loopback addresses (127.0.0.1, ::1) are supported until accounts and "
-                     "login are added\n";
-        return kExitError;
-    }
-
     std::error_code ec;
     const fs::path station_path = fs::absolute(fs::u8path(opts.station_file), ec);
     if (ec || !fs::is_regular_file(station_path, ec)) {
@@ -275,6 +295,9 @@ int main(int argc, char** argv) {
     oi::station::StationServerOptions server_options;
     server_options.station_file = station_path.u8string();
     server_options.allowed_hosts = opts.allowed_hosts;
+    if (!opts.users_file.empty())
+        server_options.users_file = absolutePath(opts.users_file).u8string();
+    server_options.data_dir = dataDirFor(opts, station_path);
     oi::station::StationServer server(registry, server_options);
     const oi::Status start_st = server.start(host, opts.port);
     if (!start_st.ok()) {
@@ -284,7 +307,9 @@ int main(int argc, char** argv) {
 
     const std::string url_host = host.find(':') != std::string::npos ? "[" + host + "]" : host;
     std::cout << "oi_station " << OI_STATION_VERSION << " listening on http://" << url_host << ":"
-              << server.port() << "/api/v1/info (Ctrl+C to stop)" << std::endl;
+              << server.port() << "/api/v1/info (Ctrl+C to stop)\n"
+              << "audit log: " << (fs::u8path(server_options.data_dir) / "audit.jsonl").u8string()
+              << std::endl;
 
     g_stop_signal.store(false);
     std::signal(SIGINT, &handleStopSignal);

@@ -21,6 +21,10 @@ bool isLoopbackAddress(const std::string& address);
 // Content-Type 是不是 application/json（媒体类型不分大小写，忽略 charset 这类参数）。
 bool isJsonContentType(const std::string& content_type);
 
+// 取 Authorization 头里的 Bearer 令牌（RFC 6750）："Bearer"（不分大小写）、空格、令牌。令牌只能有
+// 字母、数字和 "-._~+/"，结尾可以有 '='，最长 256 个字符。格式不对返回 false。
+bool parseBearerToken(const std::string& header, std::string* token);
+
 // 路径模板是否匹配路径。模板里以 ':' 开头的段匹配一段非空的路径，其余部分要完全相同，
 // 例如 "/api/v1/stations/:id/flow" 匹配 "/api/v1/stations/top/flow"。
 bool matchPathPattern(const std::string& pattern, const std::string& path);

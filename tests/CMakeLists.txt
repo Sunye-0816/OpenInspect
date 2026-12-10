@@ -679,6 +679,12 @@ if(TARGET oi_station_server)
     "-DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/oi_station_账号命令行"
     -P ${CMAKE_CURRENT_SOURCE_DIR}/oi_station/check_account_cli.cmake)
   set_tests_properties(oi_station_account_cli PROPERTIES TIMEOUT 300)
+
+  # 登录：时间和令牌的写法、审计日志、令牌和登录失败次数限制（假时钟）。
+  add_executable(oi_station_auth_tests oi_station/test_auth.cpp)
+  target_link_libraries(oi_station_auth_tests PRIVATE oi_station_server)
+  add_test(NAME oi_station_auth_tests COMMAND oi_station_auth_tests)
+  set_tests_properties(oi_station_auth_tests PROPERTIES TIMEOUT 300)
 endif()
 
 # oi_station：请求检查的纯函数，以及在进程内起服务、用 cpp-httplib 的客户端调接口。
