@@ -203,6 +203,12 @@ if(TARGET oi::cv_bridge)
   add_test(NAME oi_calibration_cv_tests COMMAND oi_calibration_cv_tests)
 endif()
 
+if(TARGET oi::model_input)
+  add_executable(oi_model_input_tests opencv/test_model_input.cpp)
+  target_link_libraries(oi_model_input_tests PRIVATE oi::model_input)
+  add_test(NAME oi_model_input_tests COMMAND oi_model_input_tests)
+endif()
+
 if(TARGET oi::eigen)
   add_executable(oi_eigen_tests eigen/test_eigen.cpp)
   target_link_libraries(oi_eigen_tests PRIVATE oi::eigen)

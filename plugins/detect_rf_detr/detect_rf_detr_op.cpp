@@ -10,15 +10,14 @@
 #include <exception>
 #include <filesystem>
 #include <memory>
-#include <opencv2/imgproc.hpp>
 #include <string>
 #include <utility>
 #include <variant>
 #include <vector>
 
-#include "oi/cv_bridge.h"
 #include "oi/inference.h"
 #include "oi/license_policy.h"
+#include "oi/model_input.h"
 #include "oi/model_meta.h"
 #include "oi/plugin_api.h"
 
@@ -293,13 +292,10 @@ public:
             const std::size_t num_queries = static_cast<std::size_t>(dets_desc.shape[1]);
             const std::size_t num_classes = static_cast<std::size_t>(labels_desc.shape[2]);
 
-            // 预分配输入张量、输出张量、中间缩放图像与候选缓冲区，避免 run() 反复分配内存。
+            // 预分配输入张量、预处理中间缓冲、输出张量与候选缓冲区，避免 run() 反复分配内存。
             input_tensors_.resize(1);
-            input_tensors_[0].name = in_desc.name;
-            input_tensors_[0].shape = expected_in;
-            input_tensors_[0].data.resize(static_cast<std::size_t>(meta.input_channels) *
-                                          static_cast<std::size_t>(meta.input_height) *
-                                          static_cast<std::size_t>(meta.input_width));
+            st = preprocessor_.init(meta, in_desc.name, &input_tensors_[0]);
+            if (!st.ok()) return st;
 
             output_tensors_.resize(2);
             output_tensors_[dets_idx].name = "dets";
@@ -309,18 +305,10 @@ public:
             output_tensors_[labels_idx].shape.reserve(3);
             output_tensors_[labels_idx].data.reserve(num_queries * num_classes);
 
-            resized_buf_.create(meta.input_height, meta.input_width,
-                                CV_MAKETYPE(CV_32F, meta.input_channels));
             candidates_.clear();
             candidates_.reserve(std::min<std::size_t>(num_queries * num_classes, 65536));
 
             meta_ = std::move(meta);
-            mean_f_.resize(meta_.mean.size());
-            std_f_.resize(meta_.stddev.size());
-            for (std::size_t c = 0; c < meta_.mean.size(); ++c) {
-                mean_f_[c] = static_cast<float>(meta_.mean[c]);
-                std_f_[c] = static_cast<float>(meta_.stddev[c]);
-            }
             score_threshold_ = score_threshold;
             effective_max_detections_ =
                 max_detections_param > 0
@@ -354,17 +342,9 @@ public:
             if (image == nullptr || image->empty()) {
                 return {oi::StatusCode::kInvalidArgument, "input image is missing or empty"};
             }
-            if (image->channels != 1 && image->channels != 3 && image->channels != 4) {
-                return {oi::StatusCode::kInvalidArgument,
-                        "unsupported image channel count: " + std::to_string(image->channels) +
-                            " (expected 1, 3, or 4)"};
-            }
-            if (image->depth != oi::PixelDepth::kU8 && image->depth != oi::PixelDepth::kU16 &&
-                image->depth != oi::PixelDepth::kF32) {
-                return {oi::StatusCode::kInvalidArgument, "unsupported image pixel depth"};
-            }
 
-            preprocess(*image);
+            const oi::Status pre_st = preprocessor_.preprocess(*image, &input_tensors_[0]);
+            if (!pre_st.ok()) return pre_st;
 
             const oi::Status infer_st = backend_->infer(input_tensors_, &output_tensors_);
             if (!infer_st.ok()) return infer_st;
@@ -394,117 +374,6 @@ public:
     }
 
 private:
-    // 按 docs/ARCHITECTURE.md“模型元数据 model.json”的 4 步预处理，并复用成员缓冲区。
-    void preprocess(const oi::Image& image) {
-        const cv::Mat src = oi::toMat(image);
-
-        // 第 1 步：像素值换算到 0~1 的 float32。
-        cv::Mat float_view;
-        if (image.depth == oi::PixelDepth::kU8) {
-            float_buf_.create(src.rows, src.cols, CV_MAKETYPE(CV_32F, src.channels()));
-            src.convertTo(float_buf_, CV_32F, 1.0 / 255.0);
-            float_view = float_buf_;
-        } else if (image.depth == oi::PixelDepth::kU16) {
-            // U16 先整除 257 变为 8 位，再除以 255（与 rfdetr 读 16 位图的做法一致）。
-            float_buf_.create(src.rows, src.cols, CV_MAKETYPE(CV_32F, src.channels()));
-            const int n = src.cols * src.channels();
-            for (int y = 0; y < src.rows; ++y) {
-                const auto* src_row = src.ptr<std::uint16_t>(y);
-                float* dst_row = float_buf_.ptr<float>(y);
-                for (int x = 0; x < n; ++x) {
-                    dst_row[x] = static_cast<float>(src_row[x] / 257u) / 255.0f;
-                }
-            }
-            float_view = float_buf_;
-        } else {
-            float_view = src;
-        }
-
-        // 第 2 步：通道顺序与通道数转换（oi::Image 3/4 通道为 BGR/BGRA）。
-        cv::Mat channel_view;
-        const int src_ch = image.channels;
-        if (meta_.color == "rgb") {
-            if (src_ch == 1) {
-                cv::cvtColor(float_view, channel_buf_, cv::COLOR_GRAY2RGB);
-                channel_view = channel_buf_;
-            } else if (src_ch == 3) {
-                cv::cvtColor(float_view, channel_buf_, cv::COLOR_BGR2RGB);
-                channel_view = channel_buf_;
-            } else {
-                cv::cvtColor(float_view, channel_buf_, cv::COLOR_BGRA2RGB);
-                channel_view = channel_buf_;
-            }
-        } else if (meta_.color == "bgr") {
-            if (src_ch == 1) {
-                cv::cvtColor(float_view, channel_buf_, cv::COLOR_GRAY2BGR);
-                channel_view = channel_buf_;
-            } else if (src_ch == 3) {
-                channel_view = float_view;
-            } else {
-                cv::cvtColor(float_view, channel_buf_, cv::COLOR_BGRA2BGR);
-                channel_view = channel_buf_;
-            }
-        } else {
-            // gray（1 通道）
-            if (src_ch == 1) {
-                channel_view = float_view;
-            } else if (src_ch == 3) {
-                cv::cvtColor(float_view, channel_buf_, cv::COLOR_BGR2GRAY);
-                channel_view = channel_buf_;
-            } else {
-                cv::cvtColor(float_view, channel_buf_, cv::COLOR_BGRA2GRAY);
-                channel_view = channel_buf_;
-            }
-        }
-
-        // 第 3 步：stretch 双线性缩放（像素中心对齐、不做抗锯齿）。
-        cv::Mat resized_view;
-        if (channel_view.cols == meta_.input_width && channel_view.rows == meta_.input_height) {
-            resized_view = channel_view;
-        } else {
-            cv::resize(channel_view, resized_buf_, cv::Size(meta_.input_width, meta_.input_height),
-                       0.0, 0.0, cv::INTER_LINEAR);
-            resized_view = resized_buf_;
-        }
-
-        // 第 4 步：按通道算 (x - mean[c]) / std[c]，排成 NCHW 的 float32。
-        const int H = meta_.input_height;
-        const int W = meta_.input_width;
-        const std::size_t hw = static_cast<std::size_t>(H) * static_cast<std::size_t>(W);
-        float* dst = input_tensors_[0].data.data();
-
-        if (meta_.input_channels == 1) {
-            const float m0 = mean_f_[0];
-            const float s0 = std_f_[0];
-            for (int y = 0; y < H; ++y) {
-                const float* row = resized_view.ptr<float>(y);
-                float* out_row = dst + static_cast<std::size_t>(y) * static_cast<std::size_t>(W);
-                for (int x = 0; x < W; ++x) out_row[x] = (row[x] - m0) / s0;
-            }
-        } else {
-            float* dst0 = dst;
-            float* dst1 = dst0 + hw;
-            float* dst2 = dst1 + hw;
-            const float m0 = mean_f_[0];
-            const float m1 = mean_f_[1];
-            const float m2 = mean_f_[2];
-            const float s0 = std_f_[0];
-            const float s1 = std_f_[1];
-            const float s2 = std_f_[2];
-            for (int y = 0; y < H; ++y) {
-                const float* row = resized_view.ptr<float>(y);
-                const std::size_t row_off =
-                    static_cast<std::size_t>(y) * static_cast<std::size_t>(W);
-                for (int x = 0; x < W; ++x) {
-                    const int idx = x * 3;
-                    dst0[row_off + static_cast<std::size_t>(x)] = (row[idx + 0] - m0) / s0;
-                    dst1[row_off + static_cast<std::size_t>(x)] = (row[idx + 1] - m1) / s1;
-                    dst2[row_off + static_cast<std::size_t>(x)] = (row[idx + 2] - m2) / s2;
-                }
-            }
-        }
-    }
-
     // 与 rfdetr PostProcess 一致的解码：先筛严格大于阈值，按 (得分降序, 展平下标升序) 取前 K，
     // 最后丢弃空类别槽位，并换算为 OpenInspect 像素中心坐标的 kRect。
     void decode(const std::vector<float>& dets_data, const std::vector<float>& labels_data,
@@ -573,8 +442,6 @@ private:
     const oi::Registry* host_registry_ = nullptr;
     bool initialized_ = false;
     oi::ModelMeta meta_;
-    std::vector<float> mean_f_;
-    std::vector<float> std_f_;
     double score_threshold_ = 0.5;
     std::size_t effective_max_detections_ = 0;
     std::size_t dets_index_ = 0;
@@ -583,12 +450,10 @@ private:
     std::size_t num_classes_ = 0;
     std::unique_ptr<oi::IInferenceBackend> backend_;
 
-    // 预分配缓冲区，热路径复用。
+    // 预分配缓冲区与预处理器，热路径复用。
+    oi::ModelInputPreprocessor preprocessor_;
     std::vector<oi::Tensor> input_tensors_;
     std::vector<oi::Tensor> output_tensors_;
-    cv::Mat float_buf_;
-    cv::Mat channel_buf_;
-    cv::Mat resized_buf_;
     std::vector<Candidate> candidates_;
 };
 
