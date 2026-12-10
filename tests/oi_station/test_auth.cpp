@@ -372,6 +372,18 @@ oi::station::Argon2Params cheapParams() {
     return p;
 }
 
+// 账号文件改完以后把修改时间往后拨：服务看修改时间和大小判断文件改过没有，而有的文件系统修改时间
+// 只精确到秒，Windows 上也只有十几毫秒，连着改两次、大小又不变（比如改密码）时就看不出来。所有改
+// 文件的地方共用一个计数，每次都比上一次多拨 10 秒。
+void bumpWriteTime(const fs::path& path) {
+    static int bump = 0;
+    std::error_code ec;
+    const fs::file_time_type t = fs::last_write_time(path, ec);
+    CHECK(!ec);
+    fs::last_write_time(path, t + seconds(10 * ++bump), ec);
+    CHECK(!ec);
+}
+
 void writeUsers(const fs::path& path, const std::vector<TestUser>& users) {
     oi::station::UsersFile file;
     for (const auto& u : users) {
@@ -382,10 +394,7 @@ void writeUsers(const fs::path& path, const std::vector<TestUser>& users) {
         file.users.push_back(account);
     }
     CHECK(oi::station::saveUsersFile(path.u8string(), file).ok());
-    // 有的文件系统的修改时间只精确到秒：往后拨，保证服务看得出文件改过。
-    std::error_code ec;
-    static int bump = 0;
-    fs::last_write_time(path, fs::last_write_time(path, ec) + seconds(10 + ++bump), ec);
+    bumpWriteTime(path);
 }
 
 const std::vector<TestUser> kUsers = {
@@ -526,15 +535,14 @@ void testLockout() {
 }
 
 // 读出账号文件，改一下再存回去（没改的账号哈希原样保留），把修改时间往后拨。
+// 计数不能放在这里：每个 lambda 是一个新的实例，各有各的计数，每次都只拨一样多。
 template <typename Fn>
 void editUsers(const fs::path& path, Fn fn) {
     oi::station::UsersFile file;
     CHECK(oi::station::loadUsersFile(path.u8string(), &file).ok());
     fn(&file);
     CHECK(oi::station::saveUsersFile(path.u8string(), file).ok());
-    std::error_code ec;
-    static int bump = 0;
-    fs::last_write_time(path, fs::last_write_time(path, ec) + seconds(100 + ++bump), ec);
+    bumpWriteTime(path);
 }
 
 void testUsersFileChanges() {
@@ -594,13 +602,13 @@ void testUsersFileChanges() {
     const std::string good = readFile(users);
     std::error_code ec;
     writeFile(users, "{ broken");
-    fs::last_write_time(users, fs::last_write_time(users, ec) + seconds(1000), ec);
+    bumpWriteTime(users);
     CHECK(login(auth, "c", "wang", "wang-password") == LoginOutcome::kUsersFileInvalid);
     CHECK(auth.userCount() == 0);
     clock.advance(seconds(2));
     CHECK(check(auth, wang) == TokenCheck::kValid);
     writeFile(users, good);
-    fs::last_write_time(users, fs::last_write_time(users, ec) + seconds(2000), ec);
+    bumpWriteTime(users);
     CHECK(login(auth, "c", "wang", "wang-password") == LoginOutcome::kOk);
     CHECK(check(auth, wang) == TokenCheck::kValid);
 
