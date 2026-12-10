@@ -1,0 +1,40 @@
+// Copyright 2026 The OpenInspect Authors
+// SPDX-License-Identifier: Apache-2.0
+//
+// 检测服务接口里的 JSON：错误的写法和错误码（docs/api/service-api.md 第 1 节），
+// 注册表（3.2）和相机列表（3.3）。
+#pragma once
+
+#include <nlohmann/json.hpp>
+#include <string>
+
+#include "oi/registry.h"
+#include "oi/status.h"
+
+namespace oi {
+namespace station {
+
+// 按插入顺序输出字段，和接口文档里的示例一致，人读起来方便。
+using Json = nlohmann::ordered_json;
+
+// oi::StatusCode 去掉前缀 k 的名字，例如 "InvalidArgument"。
+const char* statusCodeName(StatusCode code);
+
+// 错误码对应的 HTTP 状态码（第 1 节的表）。405、413、415、412、428 这些细分情况由调用方另外给。
+int httpStatusFor(StatusCode code);
+
+// {"error": {"code": ..., "reason": ..., "message": ...}}；reason 为空时不写这个字段。
+Json errorBody(const std::string& code, const std::string& reason, const std::string& message);
+
+// 3.2：算子、推理后端和相机驱动，每个数组按 name 排序。推理后端和相机驱动各创建一个实例，
+// 看在本机能不能用（和 oi_cli 列出来的一样）。
+Json registryToJson(const Registry& registry);
+
+// 3.3：每个相机驱动新建一个实例，调用 enumerate() 查找相机，可能要几秒。
+Json camerasToJson(const Registry& registry);
+
+// 转成紧凑的 JSON 文本。字符串里不合法的 UTF-8 换成 U+FFFD，不抛异常。
+std::string dumpJson(const Json& value);
+
+}  // namespace station
+}  // namespace oi

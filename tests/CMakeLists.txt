@@ -666,3 +666,14 @@ if(TARGET oi_cli AND TARGET oi_plugin_example_threshold)
       "-DEXPECT_CSV_ROW_REGEX=^1,.*(/|\\\\)step64\\.pgm,caliper\\.edges,0,x_px,px,(30\\.5|30\\.4999[0-9]*|30\\.5000[0-9]*)$")
   endif()
 endif()
+
+# oi_station：请求检查的纯函数，以及在进程内起服务、用 cpp-httplib 的客户端调接口。
+if(TARGET oi_station_server AND TARGET oi_plugin_example_threshold)
+  add_executable(oi_station_server_tests oi_station/test_station_server.cpp)
+  target_link_libraries(oi_station_server_tests PRIVATE oi_station_server)
+  add_dependencies(oi_station_server_tests oi_plugin_example_threshold)
+  target_compile_definitions(oi_station_server_tests PRIVATE
+    OI_TEST_PLUGIN_PATH="$<TARGET_FILE:oi_plugin_example_threshold>")
+  add_test(NAME oi_station_server_tests COMMAND oi_station_server_tests)
+  set_tests_properties(oi_station_server_tests PROPERTIES TIMEOUT 120)
+endif()
