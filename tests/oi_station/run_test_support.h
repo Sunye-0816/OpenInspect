@@ -1,8 +1,8 @@
 // Copyright 2026 The OpenInspect Authors
 // SPDX-License-Identifier: Apache-2.0
 //
-// 检测服务运行测试共用的部分（test_run.cpp、test_events.cpp、test_locks.cpp）：检查宏，
-// 假相机驱动 acquire.fake_run，示例插件的亮点计数流程组成的工位文件，
+// 检测服务运行测试共用的部分（test_run.cpp、test_events.cpp、test_locks.cpp、test_replace.cpp）：
+// 检查宏，假相机驱动 acquire.fake_run，示例插件的亮点计数流程组成的工位文件，假时钟，
 // 调 HTTP 接口、连 WebSocket、解析第 5 节图像消息的小工具。
 // 都写成 inline，用不到的不会引起“没用到的函数”警告。
 #pragma once
@@ -17,7 +17,9 @@
 #include <fstream>
 #include <functional>
 #include <iostream>
+#include <iterator>
 #include <memory>
+#include <mutex>
 #include <random>
 #include <string>
 #include <thread>
@@ -154,6 +156,27 @@ inline std::unique_ptr<oi::ICameraDriver> makeRunDriver() { return std::make_uni
 // 工具
 // ---------------------------------------------------------------------------
 
+// 测试自己拨的时钟。服务里的锁、令牌、审计日志、备份的文件名都用它。
+class FakeClock {
+public:
+    using TimePoint = std::chrono::system_clock::time_point;
+    TimePoint now() const {
+        std::lock_guard<std::mutex> lock(mutex_);
+        return now_;
+    }
+    void advance(std::chrono::seconds d) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        now_ += d;
+    }
+    std::function<TimePoint()> fn() {
+        return [this] { return now(); };
+    }
+
+private:
+    mutable std::mutex mutex_;
+    TimePoint now_{std::chrono::hours(491000)};  // 2026 年，整点
+};
+
 struct TempDir {
     fs::path path;
     TempDir() {
@@ -171,6 +194,11 @@ struct TempDir {
 inline void writeFile(const fs::path& path, const std::string& text) {
     std::ofstream out(path, std::ios::binary | std::ios::trunc);
     out << text;
+}
+
+inline std::string fileText(const fs::path& path) {
+    std::ifstream in(path, std::ios::binary);
+    return std::string(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
 }
 
 // 一个工位：示例流程，假相机，等帧和重连都用最短的间隔，停止得快。
@@ -343,6 +371,19 @@ inline httplib::ws::ReadResult readUntil(WsClient& ws, std::string* msg,
         if (r != httplib::ws::Timeout) return r;
     }
     return httplib::ws::Fail;
+}
+
+// 读到下一条 type 的文本消息，跳过别的消息；10 秒内没有时返回 null。
+inline Json nextMessageOfType(WsClient& ws, const std::string& type) {
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+    std::string msg;
+    while (true) {
+        const httplib::ws::ReadResult r = readUntil(ws, &msg, deadline);
+        if (r == httplib::ws::Fail) return Json();
+        if (r != httplib::ws::Text) continue;
+        Json j = parseText(msg);
+        if (j["type"] == type) return j;
+    }
 }
 
 inline std::unique_ptr<WsClient> connectEvents(int port, const httplib::Headers& headers = {}) {

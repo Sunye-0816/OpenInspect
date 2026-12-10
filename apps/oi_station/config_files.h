@@ -5,6 +5,7 @@
 // 键顺序解析出来的 JSON；还有一个工位用哪个流程文件、哪些工位共用它。这里只读文件，不加载流程。
 #pragma once
 
+#include <chrono>
 #include <string>
 #include <vector>
 
@@ -39,6 +40,15 @@ Status readConfigText(const std::string& utf8_path, ConfigText* out);
 // 是它（键的顺序和文件里一样），text 为 null；不是时 content 为 null，text 是原文（不合法的 UTF-8
 // 换成 U+FFFD）。
 Json configFileJson(const ConfigText& file);
+
+// 把替换请求里的 content 写成文件的原文（3.4 第 4 步）：UTF-8、LF、两个空格缩进、键的顺序和请求里
+// 一样，末尾一个换行。检查时报的行号列号就是这个原文里的。
+std::string configFileText(const Json& content);
+
+// 把旧文件的原文存进数据目录里的 backups/<年月日>_<时分秒>_<毫秒>_<name>.json（3.4 第 5 步）。同一
+// 毫秒里已经有这个名字时，在 name 后面加 _2、_3……。*relative 是相对数据目录的路径，分隔符是 /。
+Status writeBackup(const std::string& data_dir, const std::string& name, const std::string& bytes,
+                   std::chrono::system_clock::time_point t, std::string* relative);
 
 // 一个工位的流程文件，和用它的工位。
 struct FlowRef {

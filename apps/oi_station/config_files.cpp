@@ -5,11 +5,15 @@
 #include <monocypher.h>
 
 #include <cstdint>
+#include <cstdio>
 #include <filesystem>
 #include <fstream>
 #include <sstream>
 #include <system_error>
 #include <utility>
+
+#include "file_write.h"
+#include "time_text.h"
 
 namespace oi {
 namespace station {
@@ -85,6 +89,37 @@ Json configFileJson(const ConfigText& file) {
         j["text"] = nullptr;
     }
     return j;
+}
+
+std::string configFileText(const Json& content) {
+    return content.dump(2, ' ', false, Json::error_handler_t::replace) + "\n";
+}
+
+Status writeBackup(const std::string& data_dir, const std::string& name, const std::string& bytes,
+                   std::chrono::system_clock::time_point t, std::string* relative) {
+    const fs::path dir = fs::u8path(data_dir) / "backups";
+    std::error_code ec;
+    fs::create_directories(dir, ec);
+    if (ec) {
+        return Status(StatusCode::kInternal,
+                      "cannot create the backup directory " + dir.u8string() + ": " + ec.message());
+    }
+    int ms = static_cast<int>(
+        std::chrono::duration_cast<std::chrono::milliseconds>(t.time_since_epoch()).count() % 1000);
+    if (ms < 0) ms += 1000;
+    char ms_text[16];
+    std::snprintf(ms_text, sizeof(ms_text), "%03d", ms);
+    const std::string stem = formatFileStamp(t) + "_" + ms_text + "_" + name;
+    for (int n = 1; n <= 1000; ++n) {
+        const std::string file_name = stem + (n == 1 ? "" : "_" + std::to_string(n)) + ".json";
+        const fs::path path = dir / fs::u8path(file_name);
+        if (fs::exists(path, ec) || ec) continue;
+        const Status st = writeFileDurably(path.u8string(), bytes);
+        if (!st.ok()) return st;
+        *relative = "backups/" + file_name;
+        return Status::Ok();
+    }
+    return Status(StatusCode::kInternal, "cannot find a free backup name for " + stem);
 }
 
 bool findStationFlow(const StationFile& file, const std::string& station, FlowRef* out) {

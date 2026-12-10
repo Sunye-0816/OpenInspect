@@ -4,6 +4,7 @@
 
 #include <httplib.h>
 
+#include <algorithm>
 #include <chrono>
 #include <condition_variable>
 #include <cstddef>
@@ -23,9 +24,12 @@
 #include "auth.h"
 #include "config_files.h"
 #include "event_hub.h"
+#include "file_write.h"
 #include "http_rules.h"
 #include "image_message.h"
+#include "live_runner.h"
 #include "lock_manager.h"
+#include "oi/flow.h"
 #include "oi/plugin_api.h"
 #include "oi/station.h"
 #include "output_json.h"
@@ -118,9 +122,13 @@ void sendError(Response& res, const ApiError& e) {
     sendJson(res, e.http_status, errorBody(e.code, e.reason, e.message));
 }
 
-// 按 Status 的错误码返回（第 1 节的表）。
+// Status 对应的错误（第 1 节的表）。
+ApiError errorFor(const Status& st, const std::string& reason = "") {
+    return {httpStatusFor(st.code()), statusCodeName(st.code()), reason, st.message()};
+}
+
 void sendStatus(Response& res, const Status& st, const std::string& reason = "") {
-    sendError(res, {httpStatusFor(st.code()), statusCodeName(st.code()), reason, st.message()});
+    sendError(res, errorFor(st, reason));
 }
 
 // 锁在别人手里（3.7）：正文在 error 之外再带一个 lock，写着谁锁的。
@@ -129,6 +137,19 @@ void sendLocked(Response& res, int http_status, const char* code, const LockInfo
     Json body = errorBody(code, "locked", message);
     body["lock"] = lockToJson(lock);
     sendJson(res, http_status, body);
+}
+
+// If-Match 里的版本号：去掉两边的引号。
+std::string ifMatchRevision(const Request& req) {
+    std::string v = req.get_header_value("If-Match");
+    if (v.size() >= 2 && v.front() == '"' && v.back() == '"') v = v.substr(1, v.size() - 2);
+    return v;
+}
+
+Json stringsJson(const std::vector<std::string>& items) {
+    Json j = Json::array();
+    for (const auto& item : items) j.push_back(item);
+    return j;
 }
 
 Json statusJson(const Status& st) {
@@ -352,6 +373,9 @@ struct StationServer::Impl {
     bool sweeper_stop = false;
     // 进到插件里的查询（创建推理后端和相机驱动、查找相机）一次只做一个，插件不用考虑并发。
     std::mutex plugin_mutex;
+    // 替换工位文件、流程（3.4、3.5）和开始运行一次只做一个：替换要在停止的时候做完，开始运行读到的
+    // 是替换前或者替换后的完整文件。
+    std::mutex edit_mutex;
     std::string started_at;
     int port = 0;
     bool started = false;
@@ -397,6 +421,8 @@ struct StationServer::Impl {
     void deleteStationFileLock(const Request& req, Response& res, const Identity& who);
     void postFlowLock(const Request& req, Response& res, const Identity& who);
     void deleteFlowLock(const Request& req, Response& res, const Identity& who);
+    void putStationFile(const Request& req, Response& res, const Identity& who);
+    void putFlow(const Request& req, Response& res, const Identity& who);
     // WebSocket 的握手前检查（3.10、第 4 节）：Origin、连接数。通过时返回 true。
     bool checkEventsHandshake(const Request& req, Response& res);
     void serveEvents(const Request& req, httplib::ws::WebSocket& ws);
@@ -408,8 +434,19 @@ struct StationServer::Impl {
     Status stopRun(const Identity& who, bool service_exit);
     // 找 {id}、{seq} 指的那一帧；找不到时写好错误返回，返回 false。
     bool lookupFrame(const Request& req, Response& res, std::string* station, KeptFrame* frame);
-    // 按磁盘上现在的工位文件找工位 {id} 的流程文件（第 1 节、3.5）；找不到时写好错误返回 false。
+    // 按磁盘上现在的工位文件找工位 station 的流程文件（第 1 节、3.5）。找不到时返回 false，
+    // *error 是要返回的错误。station_file 不为空时给出解析好的工位文件。
+    bool findFlow(const std::string& station, FlowRef* flow, StationFile* station_file,
+                  ApiError* error);
+    // 同 findFlow，工位是路径里的 {id}；找不到时写好错误返回 false。
     bool lookupFlow(const Request& req, Response& res, std::string* station, FlowRef* flow);
+    // 替换（3.4、3.5）共用的第 1~3 步：运行中、锁、If-Match，再检查正文是 {"content": {...}}。
+    // 通过时 *current 是现在的文件，*content 是新内容；不通过时写好错误和审计日志，返回 false。
+    bool checkReplace(const Request& req, Response& res, const Identity& who, LockTarget target,
+                      const std::string& path, const std::string& what, AuditRecord* record,
+                      ConfigText* current, Json* content);
+    // 替换失败：返回错误，同时写审计日志（result 是错误码，detail 带 reason 和 message）。
+    void failReplace(Response& res, const ApiError& e, AuditRecord* record);
     // 锁定（续期）、解锁（3.7）。what 是错误信息里锁住的东西，例如 "the station file"。
     void acquireLock(Response& res, const Identity& who, LockTarget target, const std::string& path,
                      std::vector<std::string> stations, const std::string& what);
@@ -431,10 +468,12 @@ void StationServer::Impl::setup() {
     addRoute("POST", "/api/v1/run/start", Access::kEngineer, &Impl::postRunStart);
     addRoute("POST", "/api/v1/run/stop", Access::kEngineer, &Impl::postRunStop);
     addRoute("GET", "/api/v1/station-file", Access::kViewer, &Impl::getStationFile);
+    addRoute("PUT", "/api/v1/station-file", Access::kEngineer, &Impl::putStationFile);
     addRoute("POST", "/api/v1/station-file/lock", Access::kEngineer, &Impl::postStationFileLock);
     addRoute("DELETE", "/api/v1/station-file/lock", Access::kEngineer,
              &Impl::deleteStationFileLock);
     addRoute("GET", "/api/v1/stations/:id/flow", Access::kViewer, &Impl::getFlow);
+    addRoute("PUT", "/api/v1/stations/:id/flow", Access::kEngineer, &Impl::putFlow);
     addRoute("POST", "/api/v1/stations/:id/flow/lock", Access::kEngineer, &Impl::postFlowLock);
     addRoute("DELETE", "/api/v1/stations/:id/flow/lock", Access::kEngineer, &Impl::deleteFlowLock);
     addRoute("GET", "/api/v1/locks", Access::kViewer, &Impl::getLocks);
@@ -817,6 +856,7 @@ void StationServer::Impl::getCameras(const Request&, Response& res, const Identi
 }
 
 Status StationServer::Impl::startRun(const Identity& who, bool auto_start, bool* conflict) {
+    std::lock_guard<std::mutex> edit(edit_mutex);  // 等正在做的替换做完
     const Status st = run.start(who.authenticated ? who.user : "", conflict);
     if (*conflict) return st;
     AuditRecord record = auditRecord(who, "run.start", "");
@@ -1007,27 +1047,36 @@ void StationServer::Impl::getStationFile(const Request&, Response& res, const Id
     sendJson(res, 200, j);
 }
 
-bool StationServer::Impl::lookupFlow(const Request& req, Response& res, std::string* station,
-                                     FlowRef* flow) {
-    *station = req.path_params.at("id");
-    StationFile station_file;
-    const Status st = loadStationFile(options.station_file, &station_file);
+bool StationServer::Impl::findFlow(const std::string& station, FlowRef* flow,
+                                   StationFile* station_file, ApiError* error) {
+    StationFile parsed;
+    const Status st = loadStationFile(options.station_file, &parsed);
     if (st.code() == StatusCode::kNotFound) {
-        sendStatus(res, st, "file_not_found");
+        *error = errorFor(st, "file_not_found");
         return false;
     }
     if (!st.ok()) {
         // 工位文件坏了就找不到工位用哪个流程，先把工位文件改好。
-        sendError(res, {409, "FailedPrecondition", "station_file_invalid",
-                        "fix the station file first: " + st.message()});
+        *error = {409, "FailedPrecondition", "station_file_invalid",
+                  "fix the station file first: " + st.message()};
         return false;
     }
-    if (!findStationFlow(station_file, *station, flow)) {
-        sendError(res, {404, "NotFound", "station_not_found",
-                        "no station '" + *station + "' in the station file"});
+    if (!findStationFlow(parsed, station, flow)) {
+        *error = {404, "NotFound", "station_not_found",
+                  "no station '" + station + "' in the station file"};
         return false;
     }
+    if (station_file != nullptr) *station_file = std::move(parsed);
     return true;
+}
+
+bool StationServer::Impl::lookupFlow(const Request& req, Response& res, std::string* station,
+                                     FlowRef* flow) {
+    *station = req.path_params.at("id");
+    ApiError error;
+    if (findFlow(*station, flow, nullptr, &error)) return true;
+    sendError(res, error);
+    return false;
 }
 
 void StationServer::Impl::getFlow(const Request& req, Response& res, const Identity&) {
@@ -1129,6 +1178,212 @@ void StationServer::Impl::deleteFlowLock(const Request& req, Response& res, cons
     FlowRef flow;
     if (!lookupFlow(req, res, &station, &flow)) return;
     releaseLock(res, who, LockTarget::kFlow, flow.path, "the flow of station '" + station + "'");
+}
+
+void StationServer::Impl::failReplace(Response& res, const ApiError& e, AuditRecord* record) {
+    record->result = e.code;
+    if (!e.reason.empty()) record->detail["reason"] = e.reason;
+    record->detail["message"] = e.message;
+    writeAudit(*record);
+    sendError(res, e);
+}
+
+bool StationServer::Impl::checkReplace(const Request& req, Response& res, const Identity& who,
+                                       LockTarget target, const std::string& path,
+                                       const std::string& what, AuditRecord* record,
+                                       ConfigText* current, Json* content) {
+    // 1. 运行中（包括正在开始、正在停止）不能替换。
+    if (run.state() != RunState::kStopped) {
+        failReplace(res,
+                    {409, "FailedPrecondition", "running",
+                     "stop the run before replacing " + what + " (format version 1)"},
+                    record);
+        return false;
+    }
+    // 2. 要先锁定。
+    LockInfo holder;
+    switch (locks.check(target, path, who.token, &holder)) {
+        case LockManager::Result::kOk:
+            break;
+        case LockManager::Result::kNotLocked:
+            failReplace(res,
+                        {409, "FailedPrecondition", "lock_required",
+                         "lock " + what + " before replacing it (POST .../lock)"},
+                        record);
+            return false;
+        case LockManager::Result::kLockedByOther: {
+            const std::string message = holder.user + " is editing " + what;
+            record->result = "FailedPrecondition";
+            record->detail["reason"] = "locked";
+            record->detail["message"] = message;
+            record->detail["lock_user"] = holder.user;
+            writeAudit(*record);
+            sendLocked(res, 409, "FailedPrecondition", holder, message);
+            return false;
+        }
+    }
+    // 3. 要带 If-Match，和文件现在的版本一样（读的时候以后没人改过）。
+    if (!req.has_header("If-Match")) {
+        failReplace(res,
+                    {428, "FailedPrecondition", "revision_required",
+                     "send If-Match with the revision you read (GET returns it in ETag)"},
+                    record);
+        return false;
+    }
+    const Status st = readConfigText(path, current);
+    if (!st.ok()) {
+        failReplace(res, errorFor(st, st.code() == StatusCode::kNotFound ? "file_not_found" : ""),
+                    record);
+        return false;
+    }
+    if (ifMatchRevision(req) != current->revision) {
+        failReplace(res,
+                    {412, "FailedPrecondition", "revision_mismatch",
+                     what + " was changed after you read it (now revision " + current->revision +
+                         "); read it again"},
+                    record);
+        return false;
+    }
+    record->detail["old_revision"] = current->revision;
+    // 正文是 {"content": {...}}，外层不认识的字段不管（第 1 节）。
+    Json body = Json::parse(req.body, nullptr, false);
+    if (!body.is_object() || !body.contains("content") || !body["content"].is_object()) {
+        failReplace(res, {400, "InvalidArgument", "", "the body must be {\"content\": {...}}"},
+                    record);
+        return false;
+    }
+    *content = std::move(body["content"]);
+    return true;
+}
+
+void StationServer::Impl::putStationFile(const Request& req, Response& res, const Identity& who) {
+    std::lock_guard<std::mutex> edit(edit_mutex);
+    AuditRecord record = auditRecord(who, "station_file.replace", options.station_file);
+    const std::string path = displayPath(options.station_file);
+    ConfigText current;
+    Json content;
+    if (!checkReplace(req, res, who, LockTarget::kStationFile, path, "the station file", &record,
+                      &current, &content)) {
+        return;
+    }
+    // 4. 按要写的原文检查，行号列号和写出来的文件对得上。相对路径的解析同 loadStationFile。
+    const std::string text = configFileText(content);
+    if (text.size() > kMaxConfigFileBytes) {
+        failReplace(res,
+                    {400, "InvalidArgument", "", "the station file would be larger than 8 MiB"},
+                    &record);
+        return;
+    }
+    StationFile parsed;
+    Status st = parseStationFile(
+        text, std::filesystem::u8path(options.station_file).parent_path().u8string(), &parsed);
+    if (!st.ok()) {
+        failReplace(res, errorFor(st), &record);
+        return;
+    }
+    // 5. 先备份旧文件，再替换。
+    std::string backup;
+    if (options.data_dir.empty()) {
+        st = Status(StatusCode::kInternal, "the service has no data directory to keep backups in");
+    } else {
+        st = writeBackup(options.data_dir, "station", current.bytes, now(), &backup);
+    }
+    if (st.ok()) st = replaceFileDurably(options.station_file, text);
+    if (!st.ok()) {
+        failReplace(res, errorFor(st), &record);
+        return;
+    }
+    // 6. 审计日志、推送。新的工位文件下次开始运行时生效。
+    const std::string revision = contentRevision(text);
+    record.detail["new_revision"] = revision;
+    record.detail["backup"] = backup;
+    writeAudit(record);
+    hub.configChanged("station_file", {}, revision, who.user, now());
+    res.set_header("ETag", "\"" + revision + "\"");
+    Json j;
+    j["revision"] = revision;
+    j["backup"] = backup;
+    sendJson(res, 200, j);
+}
+
+void StationServer::Impl::putFlow(const Request& req, Response& res, const Identity& who) {
+    std::lock_guard<std::mutex> edit(edit_mutex);
+    const std::string station = req.path_params.at("id");
+    AuditRecord record = auditRecord(who, "flow.replace", station);
+    FlowRef flow;
+    StationFile station_file;
+    ApiError error;
+    if (!findFlow(station, &flow, &station_file, &error)) {
+        failReplace(res, error, &record);
+        return;
+    }
+    std::vector<std::string> shared_with;
+    for (const auto& s : flow.stations) {
+        if (s != station) shared_with.push_back(s);
+    }
+    record.detail["path"] = flow.path;
+    record.detail["shared_with"] = stringsJson(shared_with);
+    const std::string what = "the flow of station '" + station + "'";
+    ConfigText current;
+    Json content;
+    if (!checkReplace(req, res, who, LockTarget::kFlow, flow.path, what, &record, &current,
+                      &content)) {
+        return;
+    }
+    // 4. 按要写的原文加载一遍（会创建算子、调用 init()，带模型的要加载模型），再检查流程的输入和
+    //    用这个文件的每个工位的相机对得上。相对路径参数按流程文件所在的目录解析。
+    const std::string text = configFileText(content);
+    if (text.size() > kMaxConfigFileBytes) {
+        failReplace(res, {400, "InvalidArgument", "", "the flow file would be larger than 8 MiB"},
+                    &record);
+        return;
+    }
+    Status st;
+    std::string reason;
+    {
+        std::lock_guard<std::mutex> plugins(plugin_mutex);
+        std::unique_ptr<Flow> loaded;
+        st = Flow::fromJson(text, registry, &loaded,
+                            std::filesystem::u8path(flow.path).parent_path().u8string());
+        for (const auto& cfg : station_file.stations) {
+            if (!st.ok()) break;
+            if (std::find(flow.stations.begin(), flow.stations.end(), cfg.id) ==
+                flow.stations.end()) {
+                continue;
+            }
+            st = cli::checkStationInputs(cfg, loaded->inputs());
+            if (!st.ok()) reason = "inputs_mismatch";
+        }
+        loaded.reset();  // 算子在插件的锁里放掉
+    }
+    if (!st.ok()) {
+        failReplace(res, errorFor(st, reason), &record);
+        return;
+    }
+    // 5. 先备份旧文件，再替换。
+    std::string backup;
+    if (options.data_dir.empty()) {
+        st = Status(StatusCode::kInternal, "the service has no data directory to keep backups in");
+    } else {
+        st = writeBackup(options.data_dir, "flow_" + station, current.bytes, now(), &backup);
+    }
+    if (st.ok()) st = replaceFileDurably(flow.path, text);
+    if (!st.ok()) {
+        failReplace(res, errorFor(st), &record);
+        return;
+    }
+    // 6. 审计日志、推送。
+    const std::string revision = contentRevision(text);
+    record.detail["new_revision"] = revision;
+    record.detail["backup"] = backup;
+    writeAudit(record);
+    hub.configChanged("flow", flow.stations, revision, who.user, now());
+    res.set_header("ETag", "\"" + revision + "\"");
+    Json j;
+    j["revision"] = revision;
+    j["backup"] = backup;
+    j["shared_with"] = stringsJson(shared_with);
+    sendJson(res, 200, j);
 }
 
 void StationServer::Impl::sweepLocks() {

@@ -47,26 +47,6 @@ using LockResult = LockManager::Result;
 
 constexpr auto kSec = std::chrono::seconds(1);
 
-// 测试自己拨的时钟。服务里的锁、令牌、审计日志都用它。
-class FakeClock {
-public:
-    TimePoint now() const {
-        std::lock_guard<std::mutex> lock(mutex_);
-        return now_;
-    }
-    void advance(std::chrono::seconds d) {
-        std::lock_guard<std::mutex> lock(mutex_);
-        now_ += d;
-    }
-    std::function<TimePoint()> fn() {
-        return [this] { return now(); };
-    }
-
-private:
-    mutable std::mutex mutex_;
-    TimePoint now_{std::chrono::hours(491000)};  // 2026 年
-};
-
 struct LockEvent {
     LockTarget target = LockTarget::kFlow;
     std::string path;
@@ -325,24 +305,6 @@ void testConfigFiles() {
 // 3. 起服务调接口
 // ---------------------------------------------------------------------------
 
-std::string fileText(const fs::path& path) {
-    std::ifstream in(path, std::ios::binary);
-    return std::string(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
-}
-
-// 读到下一条 lock 消息，跳过别的消息；10 秒内没有时返回 null。
-Json nextLockMessage(WsClient& ws) {
-    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
-    std::string msg;
-    while (true) {
-        const httplib::ws::ReadResult r = readUntil(ws, &msg, deadline);
-        if (r == httplib::ws::Fail) return Json();
-        if (r != httplib::ws::Text) continue;
-        Json j = parseText(msg);
-        if (j["type"] == "lock") return j;
-    }
-}
-
 httplib::Result postLock(httplib::Client& cli, const std::string& path, const std::string& token) {
     return cli.Post(path, bearer(token), "", "application/json");
 }
@@ -508,7 +470,7 @@ void testOverHttp() {
     // 退出登录：它的锁解开，推 lock null（不用订阅）。
     res = cli.Post("/api/v1/auth/logout", bearer(zhang), "", "application/json");
     CHECK(res && res->status == 204);
-    j = nextLockMessage(*ws);
+    j = nextMessageOfType(*ws, "lock");
     CHECK(j["target"] == "flow" && j["path"] == shared_flow &&
           j["stations"] == Json::array({"top", "side"}) && j.contains("lock") &&
           j["lock"].is_null() && j["time"] == oi::station::formatLocalTime(clock.now()));
@@ -516,19 +478,19 @@ void testOverHttp() {
     // 锁定推 lock 对象；续期不推，所以 121 秒后收到的下一条就是过期解开的 null。
     res = postLock(cli, flowLock("back"), zhang2);
     CHECK(res && res->status == 200);
-    j = nextLockMessage(*ws);
+    j = nextMessageOfType(*ws, "lock");
     CHECK(j["target"] == "flow" && j["path"] == back_flow && j["lock"]["user"] == "zhang" &&
           j["lock"]["stations"] == Json::array({"back"}));
     res = postLock(cli, flowLock("back"), zhang2);
     CHECK(res && res->status == 200);
     clock.advance(121 * kSec);
-    j = nextLockMessage(*ws);
+    j = nextMessageOfType(*ws, "lock");
     CHECK(j["path"] == back_flow && j.contains("lock") && j["lock"].is_null());
 
     // 令牌作废（账号被删掉）：服务每隔一会儿查一次，它的锁解开。
     res = postLock(cli, kStationLock, zhang2);
     CHECK(res && res->status == 200);
-    j = nextLockMessage(*ws);
+    j = nextMessageOfType(*ws, "lock");
     CHECK(j["target"] == "station_file" && j["lock"]["user"] == "zhang");
     oi::station::UsersFile users;
     CHECK(oi::station::loadUsersFile(users_path.u8string(), &users).ok());
@@ -538,7 +500,7 @@ void testOverHttp() {
         users.users.end());
     CHECK(oi::station::saveUsersFile(users_path.u8string(), users).ok());  // 大小变了，一定看得出
     clock.advance(2 * kSec);  // 账号文件最多每秒查一次
-    j = nextLockMessage(*ws);
+    j = nextMessageOfType(*ws, "lock");
     CHECK(j["target"] == "station_file" && j["path"] == station_file && j.contains("lock") &&
           j["lock"].is_null());
     j = parseBody(cli.Get("/api/v1/locks"));
