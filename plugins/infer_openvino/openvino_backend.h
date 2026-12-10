@@ -21,6 +21,8 @@ class OpenVinoBackend final : public oi::IInferenceBackend {
 public:
     // runtime_dir 为空时（插件模式），按插件所在目录旁的 openvino/ 查找 C 运行库；
     // 白盒测试可显式传入插件旁的 openvino/ 目录路径。
+    // 注意：一个进程只认第一次传进来的非空 runtime_dir。运行库加载和 ov_core 创建只做一次，
+    // 之后的实例即使传了别的目录，也用第一次加载的运行库。
     explicit OpenVinoBackend(std::string runtime_dir = {});
     ~OpenVinoBackend() override;
 
