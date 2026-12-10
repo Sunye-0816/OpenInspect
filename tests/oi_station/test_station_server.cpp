@@ -425,12 +425,12 @@ void testErrors(httplib::Client& cli) {
     checkError(cli.send(big), 413, "InvalidArgument", "", "body over 8 MiB");
 
     // 8 MiB 以内、类型对的正文不影响只读的资源。
-    httplib::Request small;
-    small.method = "GET";
-    small.path = "/api/v1/info";
-    small.body = "{}";
-    small.set_header("Content-Type", "application/json; charset=utf-8");
-    res = cli.send(small);
+    httplib::Request json_body;
+    json_body.method = "GET";
+    json_body.path = "/api/v1/info";
+    json_body.body = "{}";
+    json_body.set_header("Content-Type", "application/json; charset=utf-8");
+    res = cli.send(json_body);
     CHECK(res && res->status == 200);
 }
 
