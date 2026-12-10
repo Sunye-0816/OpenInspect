@@ -334,6 +334,59 @@ rfdetr 的 COCO 预训练模型有 91 个槽位，槽位号就是 COCO 的类别
 - **导出模型**：在开发机上安装 `python[detect]` 后，使用 `python3 -m oi_tools.export_rfdetr --variant <nano|small|medium|large> --out <输出目录>`（自训练检查点另传 `--checkpoint <路径> --license <SPDX>`）生成 `model.onnx` 和 `model.json`。
 - **权重许可证状态**：仅支持 Apache-2.0 许可的 `nano`、`small`、`medium`、`large` 四个尺寸（`atto`/`femto`/`pico`/`xlarge`/`2xlarge` 为 PML 付费许可，已排除）。官方预训练 COCO 权重在 `third_party/dependencies.json` 中状态为 `pending`（因论文含 Objects365 预训练），仅用于本地开发、测试与对比，不随产品发布，也不用于初始化随产品发布的模型。
 
+## 缺陷检测（anomaly.dinomaly）
+
+`anomaly.dinomaly`（`plugins/anomaly_dinomaly/`，依赖 `oi::model_input`、`oi::cv_bridge` 与 `opencv_imgproc`，许可证 `Apache-2.0 AND Zlib`）是阶段二的无监督/单类缺陷检测算子：只用良品图即可训练，适合缺陷样本稀缺的产线。编译时不依赖 ONNX Runtime，运行前由宿主（`oi::Flow`）通过 `setHost()` 传入注册表，在 `init()` 中调用 `Registry::createBackend` 创建推理后端并加载模型。
+
+- **训练与导出**：在训练机（需 Python 3.11+，安装 `python[anomaly]`）上运行：
+
+  ```sh
+  python3 -m oi_tools.train_dinomaly --good <良品目录> --out <输出目录> \
+      [--defect <缺陷目录>] [--encoder small|base|large] [--size 392] [--max-steps 5000]
+  ```
+
+  - 编码器为带寄存器的 DINOv2（`timm/vit_{small,base,large}_patch14_reg4_dinov2.lvd142m`，Apache-2.0），首次训练由 `timm` 自动下载到缓存；导出的模型包含 DINOv2 权重，许可证为 `Apache-2.0`。
+  - 工具已将 Dinomaly 默认的 `Resize(448) + CenterCrop(392)` 改为“直接拉伸到 `S × S`、不裁剪、不抗锯齿”，覆盖图像边缘并与 C++ `oi::model_input` 预处理保持一致。
+  - 优先按 opset 17 导出单文件 `model.onnx`（不含外部权重文件），若不支持自动回退到 opset 18 并写入 `model.json`；同时在 `--out` 目录生成 `train_report.json`（含验证集分数、AUROC/F1 与建议阈值 `suggested_threshold`）。
+- **`model.json` 约定**：与 `model.onnx` 同目录，格式版本 2。`task` 为 `"anomaly"`、`architecture` 为 `"dinomaly-small"` / `"dinomaly-base"` / `"dinomaly-large"`、`color` 为 `"rgb"`、`resize` 为 `"stretch"`、`classes` 为 `[]`、`max_detections` 为 `0`；**`mean` 为 `[0.0, 0.0, 0.0]`、`std` 为 `[1.0, 1.0, 1.0]`**（ImageNet 归一化已包含在导出的 ONNX 图内，C++ 只做 0~1 换算与拉伸，不再归一化）。`init()` 校验上述字段及 `oi::evaluateLicense(license)`（被拒返回 `kPermissionDenied`），并按输出名查找 `pred_score`（`[1|-1]`）和 `anomaly_map`（`[1|-1, 1, h, w]`），忽略 `pred_label`、`pred_mask` 等其它输出。
+- **参数**：
+  - `model_path`（必填字符串）：`model.onnx` 路径（按流程文件所在目录解析相对路径）；
+  - `backend`（字符串，默认 `"auto"`）：传给 `Registry::createBackend` 的后端名；
+  - `threshold`（浮点，默认 `0.5`，范围 `(0, 1]`，不允许 `0`）：归一化分数**严格大于**它判 `FAIL`，`<=` 判 `PASS`；不允许 `0` 是因 `Measurement` 约定上下限均为 `0` 时不做判定。
+- **输入与输出**：
+  - 输入：`image`（`Image`，支持 U8 / U16 / F32，1 / 3 / 4 通道）；
+  - 输出：`result`（`AnomalyResult`，含 `score` 与 `heatmap`）、`score`（`double`，便于 `oi_cli bench` 统计和 PLC 输出）、`measurements`（`std::vector<Measurement>`，唯一一项 `anomaly_score`，单位为空，范围 `[0, threshold]`，进入总判定）。
+  - 输入张量、预处理中间缓冲与后端输出张量均在 `init()` 预分配并在 `run()` 中复用；每次 `run()` 为输出热力图分配独立缓冲区，确保下游持有的上一帧热力图不会被下一次调用改写；分数或热力图含 `NaN` / 无穷大时返回 `kInternal`（不判 `PASS`）。
+- **分数与热力图含义**：导出的图内置 anomalib `PostProcessor` 的归一化 `(s - θ) / (max - min) + 0.5` 并裁剪到 `[0, 1]`，归一化后 **`0.5` 即训练阶段确定的阈值**。`AnomalyResult::heatmap` 是 `h × w` 的单通道 F32 图，值域同样在 `[0, 1]`（`0.5` 为像素级阈值），以拉伸关系覆盖整张 `W × H` 输入图：热力图像素 `(u, v)` 对应输入图 `((u + 0.5) × W / w − 0.5, (v + 0.5) × H / h − 0.5)`。
+- **阈值调节**：调大 `threshold` 更宽松，调小更严格。由于 anomalib 的 `F1AdaptiveThreshold` 可能把 `θ` 定在验证集最低分缺陷图本身（使其归一化后正好落在 `0.5` 附近并在严格 `> 0.5` 下漏检），建议验证时放入少量缺陷图，优先采用 `train_report.json` 给出的 `suggested_threshold`（良品最高原始分与缺陷最低原始分中点换算值），再按产线实测微调；无缺陷图时 `θ` 取验证集良品最高原始分，良品均不超过 `0.5`。
+- **实测耗时**（macOS Apple M2 CPU，Release 构建，ONNX Runtime 1.32.0 CPU 执行提供器，输入 `392 × 392`，`oi_cli bench --warmup 3 --repeat 20`）：
+  - `dinomaly-small`：均值 `241.8 ms`，p50 `236.4 ms`，p95 `275.0 ms`；
+  - `dinomaly-base`：均值 `767.6 ms`，p50 `752.0 ms`，p95 `856.2 ms`。
+  - CPU 工控机优先选 `small`；更高节拍需求可减小输入尺寸（如 `--size 280`，须为 14 的倍数）或使用后续 GPU 后端。
+- **示例流程**（仓库不包含模型权重，不设 CTest）：
+
+  ```json
+  {
+    "format": "openinspect.flow",
+    "version": 1,
+    "name": "Dinomaly 缺陷检测示例",
+    "inputs": [{"name": "image", "type": "Image"}],
+    "nodes": [
+      {
+        "id": "detect",
+        "op": "anomaly.dinomaly",
+        "params": {
+          "model_path": "models/dinomaly_small/model.onnx",
+          "backend": "auto",
+          "threshold": 0.5
+        },
+        "inputs": {"image": "input.image"}
+      }
+    ],
+    "outputs": ["detect.result", "detect.score", "detect.measurements"]
+  }
+  ```
+
 ## 相机（oi/camera.h）
 
 取图在流程外面做：程序打开相机、取到一帧，放进流程的输入（例如 `input.image`），再运行流程。一台相机在整个运行期间

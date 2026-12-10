@@ -272,6 +272,15 @@ if(TARGET oi_plugin_detect_rf_detr)
   add_test(NAME oi_detect_rf_detr_tests COMMAND oi_detect_rf_detr_tests)
 endif()
 
+if(TARGET oi_plugin_anomaly_dinomaly)
+  add_executable(oi_anomaly_dinomaly_tests opencv/test_anomaly_dinomaly.cpp)
+  target_link_libraries(oi_anomaly_dinomaly_tests PRIVATE oi::core oi::cv_bridge opencv_imgproc)
+  add_dependencies(oi_anomaly_dinomaly_tests oi_plugin_anomaly_dinomaly)
+  target_compile_definitions(oi_anomaly_dinomaly_tests PRIVATE
+    OI_ANOMALY_DINOMALY_PLUGIN_PATH="$<TARGET_FILE:oi_plugin_anomaly_dinomaly>")
+  add_test(NAME oi_anomaly_dinomaly_tests COMMAND oi_anomaly_dinomaly_tests)
+endif()
+
 # oi_cli：PGM/PPM 读取和 bench 统计的单元测试，以及用示例插件跑 oi_cli run/bench（检查退出码和输出）。
 if(TARGET oi_cli_netpbm)
   add_executable(oi_netpbm_tests cli/test_netpbm.cpp)
