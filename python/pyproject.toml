@@ -13,7 +13,11 @@ dependencies = []
 [project.optional-dependencies]
 # Every package here must be approved in third_party/dependencies.json (tools/check_licenses.py).
 detect = ["rfdetr", "onnx"]
-anomaly = ["anomalib"]
+anomaly = [
+    "anomalib[cpu]>=2.9,<3; python_version >= '3.11'",
+    "onnx>=1.16",
+    "onnxscript",
+]
 camera = ["harvesters"]
 dev = ["pytest", "ruff"]
 
