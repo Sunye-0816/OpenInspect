@@ -14,15 +14,34 @@ if(WIN32)
   target_link_libraries(oi_station_third_party INTERFACE ws2_32)
 endif()
 
-# 服务本身编成静态库，测试（tests/oi_station）在进程内起服务。
+# Monocypher（账号文件的 Argon2id 密码哈希）。上游支持按 C++ 编译并放进命名空间，这样根项目
+# 不用启用 C 语言，符号也不会和别的库里的 Monocypher 冲突。
+set(oi_monocypher_source ${PROJECT_SOURCE_DIR}/third_party/monocypher/src/monocypher.c)
+set_source_files_properties(${oi_monocypher_source} PROPERTIES LANGUAGE CXX)
+oi_add_third_party_library(oi_monocypher
+  SOURCES ${oi_monocypher_source}
+  INCLUDE_DIRS ${PROJECT_SOURCE_DIR}/third_party/monocypher/src
+  DEFINITIONS MONOCYPHER_CPP_NAMESPACE=oi_monocypher)
+
+# 除 main.cpp 以外都编成静态库，测试（tests/oi_station）直接调用，或在进程内起服务。
 add_library(oi_station_server STATIC
+  account_cli.cpp
   api_json.cpp
+  base64.cpp
+  console_input.cpp
   http_rules.cpp
+  password_hash.cpp
+  secure_random.cpp
   station_server.cpp
-  time_text.cpp)
+  time_text.cpp
+  users_file.cpp)
 target_include_directories(oi_station_server PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
-target_link_libraries(oi_station_server PUBLIC oi::core oi_station_third_party)
+target_link_libraries(oi_station_server PUBLIC oi::core oi_station_third_party oi_monocypher)
 target_compile_definitions(oi_station_server PUBLIC OI_STATION_VERSION="${PROJECT_VERSION}")
+if(WIN32)
+  # 系统随机数 BCryptGenRandom（secure_random.cpp）。
+  target_link_libraries(oi_station_server PRIVATE bcrypt)
+endif()
 
 add_executable(oi_station main.cpp)
 target_link_libraries(oi_station PRIVATE oi_station_server)

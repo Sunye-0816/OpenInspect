@@ -5,10 +5,14 @@
 //
 //   oi_station <工位文件> --plugins <插件目录> [--listen <地址>] [--port <端口>]
 //              [--allow-host <主机名>]...
+//   oi_station --users <账号文件> --add-user <名字> --role <角色>     （另有 --set-password、
+//              --set-role、--remove-user、--list-users，见 account_cli.h）
 //
-// 现在提供服务信息、注册表和相机列表。还没有登录，所以只能监听本机地址（默认 127.0.0.1，
-// 端口默认 8640）。--allow-host 另外允许的 Host 头主机名（比如工控机的计算机名），可以写多次。
-// Ctrl+C 或 SIGTERM 停止。退出码：0 正常停止，1 出错。
+// 第一种是服务：现在提供服务信息、注册表和相机列表。还没有登录，所以只能监听本机地址（默认
+// 127.0.0.1，端口默认 8640）。--allow-host 另外允许的 Host 头主机名（比如工控机的计算机名），
+// 可以写多次。Ctrl+C 或 SIGTERM 停止。
+// 第二种是管账号：改完账号文件就退出，密码从标准输入读。
+// 退出码：0 正常，1 出错。
 #include <atomic>
 #include <charconv>
 #include <chrono>
@@ -21,6 +25,8 @@
 #include <thread>
 #include <vector>
 
+#include "account_cli.h"
+#include "console_input.h"
 #include "http_rules.h"
 #include "oi/plugin_loader.h"
 #include "oi/registry.h"
@@ -40,11 +46,19 @@ void printUsage() {
         << "usage:\n"
            "  oi_station <station.json> --plugins <dir> [--listen <address>] [--port <port>]\n"
            "             [--allow-host <name>]...\n"
+           "  oi_station --users <file> --add-user <name> --role <role>\n"
+           "  oi_station --users <file> --set-password <name>\n"
+           "  oi_station --users <file> --set-role <name> --role <role>\n"
+           "  oi_station --users <file> --remove-user <name>\n"
+           "  oi_station --users <file> --list-users\n"
            "\n"
            "  --listen      address to listen on, default 127.0.0.1 (loopback only for now)\n"
            "  --port        TCP port, default 8640 (0 picks a free port)\n"
            "  --allow-host  extra host name accepted in the Host header, e.g. the computer "
-           "name\n";
+           "name\n"
+           "  --users       users file; --add-user creates it. Passwords are read from standard\n"
+           "                input, at least 8 characters\n"
+           "  --role        viewer, engineer or admin\n";
 }
 
 struct Options {
@@ -54,7 +68,33 @@ struct Options {
     std::string listen = "127.0.0.1";
     int port = kDefaultPort;
     std::vector<std::string> allowed_hosts;
+    // 管账号的命令（有 --add-user 等时）。
+    bool account_mode = false;
+    oi::station::AccountCommand account;
 };
+
+// 管账号的命令和它们要不要 --role。
+struct AccountOption {
+    const char* flag;
+    oi::station::AccountAction action;
+    bool takes_name;
+    bool needs_role;
+};
+
+constexpr AccountOption kAccountOptions[] = {
+    {"--add-user", oi::station::AccountAction::kAdd, true, true},
+    {"--set-password", oi::station::AccountAction::kSetPassword, true, false},
+    {"--set-role", oi::station::AccountAction::kSetRole, true, true},
+    {"--remove-user", oi::station::AccountAction::kRemove, true, false},
+    {"--list-users", oi::station::AccountAction::kList, false, false},
+};
+
+const AccountOption* findAccountOption(const std::string& flag) {
+    for (const auto& option : kAccountOptions) {
+        if (flag == option.flag) return &option;
+    }
+    return nullptr;
+}
 
 bool parsePort(const std::string& text, int* out) {
     int value = 0;
@@ -68,18 +108,43 @@ bool parsePort(const std::string& text, int* out) {
 bool parseArgs(const std::vector<std::string>& args, Options* opts, std::string* error) {
     std::vector<std::string> positional;
     bool has_plugins = false;
+    std::string service_flag;  // 见到的第一个只给服务用的选项
+    const AccountOption* account_option = nullptr;
+    std::string users_file;
+    bool has_role = false;
     for (std::size_t i = 0; i < args.size(); ++i) {
         const std::string& a = args[i];
         const bool has_value = i + 1 < args.size();
+        const AccountOption* found = findAccountOption(a);
         if (a == "-h" || a == "--help") {
             opts->help = true;
             return true;
+        } else if (found != nullptr && (has_value || !found->takes_name)) {
+            if (account_option != nullptr) {
+                *error =
+                    "only one of --add-user, --set-password, --set-role, --remove-user and "
+                    "--list-users at a time";
+                return false;
+            }
+            account_option = found;
+            if (found->takes_name) opts->account.name = args[++i];
+        } else if (a == "--users" && has_value) {
+            users_file = args[++i];
+        } else if (a == "--role" && has_value) {
+            if (!oi::station::parseRole(args[++i], &opts->account.role)) {
+                *error = "--role must be viewer, engineer or admin";
+                return false;
+            }
+            has_role = true;
         } else if (a == "--plugins" && has_value) {
             opts->plugin_dir = args[++i];
             has_plugins = true;
+            if (service_flag.empty()) service_flag = a;
         } else if (a == "--listen" && has_value) {
             opts->listen = args[++i];
+            if (service_flag.empty()) service_flag = a;
         } else if (a == "--port" && has_value) {
+            if (service_flag.empty()) service_flag = a;
             if (!parsePort(args[++i], &opts->port)) {
                 *error = "--port must be an integer 0..65535";
                 return false;
@@ -91,12 +156,44 @@ bool parseArgs(const std::vector<std::string>& args, Options* opts, std::string*
                 return false;
             }
             opts->allowed_hosts.push_back(name);
+            if (service_flag.empty()) service_flag = a;
         } else if (!a.empty() && a[0] == '-') {
             *error = "unknown option or missing value: " + a;
             return false;
         } else {
             positional.push_back(a);
         }
+    }
+
+    if (account_option != nullptr) {
+        if (!positional.empty()) {
+            *error = std::string(account_option->flag) + " does not take a station file";
+            return false;
+        }
+        if (!service_flag.empty()) {
+            *error = std::string(account_option->flag) + " cannot be combined with " + service_flag;
+            return false;
+        }
+        if (users_file.empty()) {
+            *error = std::string(account_option->flag) + " needs --users <file>";
+            return false;
+        }
+        if (account_option->needs_role != has_role) {
+            *error = std::string(account_option->flag) +
+                     (has_role ? " does not take --role" : " needs --role <viewer|engineer|admin>");
+            return false;
+        }
+        opts->account_mode = true;
+        opts->account.action = account_option->action;
+        opts->account.users_file = users_file;
+        return true;
+    }
+    if (!users_file.empty() || has_role) {
+        // 登录在后面的版本里加，服务现在还不读账号文件。
+        *error =
+            "--users and --role are only used with --add-user, --set-password, --set-role, "
+            "--remove-user or --list-users for now";
+        return false;
     }
     if (positional.size() != 1) {
         *error = "expected exactly one station file";
@@ -119,6 +216,18 @@ void handleStopSignal(int signum) {
     std::signal(signum, SIG_DFL);
 }
 
+int runAccountMode(const oi::station::AccountCommand& command) {
+    oi::station::AccountCommandOptions options;
+    options.read_password = &oi::station::readPasswordLine;
+    options.confirm_password = oi::station::stdinIsTerminal();
+    const oi::Status st = oi::station::runAccountCommand(command, options, std::cout);
+    if (!st.ok()) {
+        std::cerr << "error: " << st.message() << "\n";
+        return kExitError;
+    }
+    return kExitOk;
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -134,6 +243,7 @@ int main(int argc, char** argv) {
         printUsage();
         return kExitOk;
     }
+    if (opts.account_mode) return runAccountMode(opts.account);
 
     // 还没有登录功能：别的电脑来的请求没法分权限，所以只能监听本机（docs/api/service-api.md 第 2
     // 节）。

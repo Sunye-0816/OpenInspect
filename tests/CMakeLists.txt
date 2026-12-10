@@ -667,6 +667,20 @@ if(TARGET oi_cli AND TARGET oi_plugin_example_threshold)
   endif()
 endif()
 
+# oi_station 的账号：base64、Argon2id 密码哈希、账号文件、管账号的命令；再用真的程序跑一遍命令行。
+if(TARGET oi_station_server)
+  add_executable(oi_station_accounts_tests oi_station/test_accounts.cpp)
+  target_link_libraries(oi_station_accounts_tests PRIVATE oi_station_server)
+  add_test(NAME oi_station_accounts_tests COMMAND oi_station_accounts_tests)
+  set_tests_properties(oi_station_accounts_tests PROPERTIES TIMEOUT 300)
+
+  add_test(NAME oi_station_account_cli COMMAND ${CMAKE_COMMAND}
+    "-DOI_STATION=$<TARGET_FILE:oi_station>"
+    "-DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/oi_station_账号命令行"
+    -P ${CMAKE_CURRENT_SOURCE_DIR}/oi_station/check_account_cli.cmake)
+  set_tests_properties(oi_station_account_cli PROPERTIES TIMEOUT 300)
+endif()
+
 # oi_station：请求检查的纯函数，以及在进程内起服务、用 cpp-httplib 的客户端调接口。
 if(TARGET oi_station_server AND TARGET oi_plugin_example_threshold)
   add_executable(oi_station_server_tests oi_station/test_station_server.cpp)
