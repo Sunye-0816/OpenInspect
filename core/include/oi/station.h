@@ -60,7 +60,7 @@ struct StationConfig {
     SaveImagesWhen save_when = SaveImagesWhen::kNever;
     // 存图目录（UTF-8），save_when 不是 kNever 时必填；相对路径已按工位文件所在的目录解析。
     std::string save_dir;
-    // 存图目录里最多保留多少张，超出时删掉最旧的；0 表示不限。
+    // 本工位存的图在目录里最多保留多少张，超出时删掉本工位最旧的；0 表示不限。
     int save_max_files = 1000;
 };
 
