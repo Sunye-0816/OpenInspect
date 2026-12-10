@@ -45,7 +45,18 @@ Status newPasswordHash(const AccountCommand& command, const AccountCommandOption
 }  // namespace
 
 Status runAccountCommand(const AccountCommand& command, const AccountCommandOptions& options,
-                         std::ostream& out) {
+                         std::ostream& out, AuditRecord* change) {
+    AuditRecord unused;
+    AuditRecord& record = change != nullptr ? *change : unused;
+    record = AuditRecord{};
+    // 账号文件改好以后填上审计日志的一条。
+    const auto changed = [&](const char* action, Json detail) {
+        record.action = action;
+        record.target = command.name;
+        detail["users_file"] = command.users_file;
+        record.detail = std::move(detail);
+    };
+
     UsersFile file;
     Status st = loadUsersFile(command.users_file, &file);
     // 只有加账号时可以从没有账号文件开始。
@@ -80,6 +91,7 @@ Status runAccountCommand(const AccountCommand& command, const AccountCommandOpti
             if (!st.ok()) return st;
             out << "added user '" << command.name << "' (" << roleName(command.role) << ") to "
                 << command.users_file << "\n";
+            changed("user.add", Json{{"role", roleName(command.role)}});
             return Status::Ok();
         }
         case AccountAction::kSetPassword: {
@@ -89,6 +101,7 @@ Status runAccountCommand(const AccountCommand& command, const AccountCommandOpti
             st = saveUsersFile(command.users_file, file);
             if (!st.ok()) return st;
             out << "changed the password of '" << command.name << "'\n";
+            changed("user.set_password", Json::object());
             return Status::Ok();
         }
         case AccountAction::kSetRole: {
@@ -104,14 +117,18 @@ Status runAccountCommand(const AccountCommand& command, const AccountCommandOpti
             if (!st.ok()) return st;
             out << "changed the role of '" << command.name << "' from " << roleName(old_role)
                 << " to " << roleName(command.role) << "\n";
+            changed("user.set_role",
+                    Json{{"old_role", roleName(old_role)}, {"new_role", roleName(command.role)}});
             return Status::Ok();
         }
         case AccountAction::kRemove: {
             if (user == nullptr) return userNotFound(command);
+            const Role old_role = user->role;
             file.users.erase(file.users.begin() + (user - file.users.data()));
             st = saveUsersFile(command.users_file, file);
             if (!st.ok()) return st;
             out << "removed user '" << command.name << "' from " << command.users_file << "\n";
+            changed("user.remove", Json{{"role", roleName(old_role)}});
             return Status::Ok();
         }
         case AccountAction::kList:

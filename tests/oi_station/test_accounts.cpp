@@ -7,7 +7,8 @@
 //    （phc-winner-argon2 的 src/test.c，另用 argon2-cffi 25.1.0
 //    算过）的结果；格式不对、参数超范围的 哈希一律不认；
 // 3. 名字和密码的规定、账号文件的严格解析、保存（中文路径、覆盖已有文件、不留临时文件）；
-// 4. 管账号的命令：加、改密码、改角色、删、列，出错时账号文件不变，文件里没有明文密码。
+// 4. 管账号的命令：加、改密码、改角色、删、列，出错时账号文件不变，文件里没有明文密码；改了账号
+//    文件的命令给出审计日志的一条。
 // 退出码 = 失败的检查数。
 #include <monocypher.h>
 
@@ -722,6 +723,67 @@ void testAccountCommands() {
     }
 }
 
+// 改了账号文件的命令给出审计日志的一条，没改的不给。
+void testAccountChangeRecords() {
+    using oi::station::AccountAction;
+    TempDir dir;
+    const fs::path users = dir.path / "users.json";
+    const std::string path = users.u8string();
+    const auto run = [&](const oi::station::AccountCommand& cmd, std::deque<std::string> answers,
+                         oi::station::AuditRecord* change) {
+        ScriptedInput in;
+        in.answers = std::move(answers);
+        std::ostringstream out;
+        change->action = "stale";  // 每次都要重新填
+        return oi::station::runAccountCommand(cmd, in.options(false), out, change);
+    };
+    oi::station::AuditRecord change;
+
+    CHECK(
+        run(command(AccountAction::kAdd, users, "zhang", Role::kEngineer), {"pass-word-1"}, &change)
+            .ok());
+    CHECK(change.action == "user.add" && change.target == "zhang" && change.result == "ok" &&
+          !change.user && !change.role && !change.client);
+    CHECK((change.detail.dump() ==
+           oi::station::Json{{"role", "engineer"}, {"users_file", path}}.dump()));
+
+    CHECK(run(command(AccountAction::kSetPassword, users, "zhang"), {"pass-word-2"}, &change).ok());
+    CHECK(change.action == "user.set_password" && change.target == "zhang");
+    CHECK((change.detail.dump() == oi::station::Json{{"users_file", path}}.dump()));
+
+    CHECK(run(command(AccountAction::kSetRole, users, "zhang", Role::kAdmin), {}, &change).ok());
+    CHECK(change.action == "user.set_role" && change.target == "zhang");
+    CHECK((change.detail.dump() ==
+           oi::station::Json{{"old_role", "engineer"}, {"new_role", "admin"}, {"users_file", path}}
+               .dump()));
+
+    // 角色本来就是这个、列账号、出错：没改文件，action 为空。
+    CHECK(run(command(AccountAction::kSetRole, users, "zhang", Role::kAdmin), {}, &change).ok());
+    CHECK(change.action.empty());
+    CHECK(run(command(AccountAction::kList, users), {}, &change).ok());
+    CHECK(change.action.empty());
+    CHECK(run(command(AccountAction::kRemove, users, "nobody"), {}, &change).code() ==
+          StatusCode::kNotFound);
+    CHECK(change.action.empty());
+    CHECK(
+        run(command(AccountAction::kAdd, users, "li", Role::kViewer), {"short"}, &change).code() ==
+        StatusCode::kInvalidArgument);
+    CHECK(change.action.empty());
+
+    CHECK(run(command(AccountAction::kRemove, users, "zhang"), {}, &change).ok());
+    CHECK(change.action == "user.remove" && change.target == "zhang");
+    CHECK((change.detail.dump() ==
+           oi::station::Json{{"role", "admin"}, {"users_file", path}}.dump()));
+
+    // 不要审计记录时可以不给。
+    ScriptedInput in;
+    in.answers = {"pass-word-3"};
+    std::ostringstream out;
+    CHECK(oi::station::runAccountCommand(command(AccountAction::kAdd, users, "wang", Role::kViewer),
+                                         in.options(false), out)
+              .ok());
+}
+
 }  // namespace
 
 int main() {
@@ -735,6 +797,7 @@ int main() {
     testUsersFileParse();
     testUsersFileSaveLoad();
     testAccountCommands();
+    testAccountChangeRecords();
     if (g_failures == 0) std::cout << "all tests passed (0 failures)\n";
     return g_failures;
 }

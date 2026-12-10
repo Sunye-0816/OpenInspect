@@ -27,6 +27,8 @@ oi_add_third_party_library(oi_monocypher
 add_library(oi_station_server STATIC
   account_cli.cpp
   api_json.cpp
+  audit_log.cpp
+  auth.cpp
   base64.cpp
   console_input.cpp
   http_rules.cpp

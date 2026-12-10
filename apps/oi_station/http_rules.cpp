@@ -122,6 +122,31 @@ bool isJsonContentType(const std::string& content_type) {
     return equalsIgnoreCase(media.substr(begin, end - begin), "application/json");
 }
 
+bool parseBearerToken(const std::string& header, std::string* token) {
+    constexpr std::size_t kMaxTokenChars = 256;
+    const std::string scheme = "bearer";
+    if (header.size() <= scheme.size() ||
+        !equalsIgnoreCase(header.substr(0, scheme.size()), scheme) ||
+        header[scheme.size()] != ' ') {
+        return false;
+    }
+    std::size_t begin = scheme.size();
+    while (begin < header.size() && header[begin] == ' ') ++begin;
+    const std::string value = header.substr(begin);
+    if (value.empty() || value.size() > kMaxTokenChars) return false;
+    std::size_t i = 0;
+    const auto is_token_char = [](char c) {
+        return (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || isDigit(c) || c == '-' ||
+               c == '.' || c == '_' || c == '~' || c == '+' || c == '/';
+    };
+    while (i < value.size() && is_token_char(value[i])) ++i;
+    if (i == 0) return false;
+    while (i < value.size() && value[i] == '=') ++i;
+    if (i != value.size()) return false;
+    *token = value;
+    return true;
+}
+
 bool matchPathPattern(const std::string& pattern, const std::string& path) {
     const std::vector<std::string> want = splitPath(pattern);
     const std::vector<std::string> got = splitPath(path);
