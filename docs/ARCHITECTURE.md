@@ -256,6 +256,11 @@ Windows 的 Winsock 和 macOS、Linux 的 socket 写法不同，按 AGENTS.md �
 - 后端实例和算子实例一样不是线程安全的，每个流水线线程用自己的实例。宿主不卸载插件，后端实例可以比注册表活得久。
 - 所有方法都不抛异常；`Registry` 仍然会接住工厂函数抛出的异常，转成 `kInternal`。
 - **`infer.onnxruntime`**（`plugins/infer_onnxruntime/`，只在 `OI_WITH_ONNXRUNTIME=ON` 时编译，优先级 100）：兜底推理后端，只使用 CPU 执行提供器（`precision` 只支持 `"fp32"`，`device` 只支持 `"auto"` 和 `"cpu"`）。支持的元素类型为 `float`、`double`、`int8`、`uint8`、`int16`、`uint16`、`int32`、`int64`、`bool`（`float` 输入零拷贝，整型输入先四舍五入再转换，`bool` 按非零转换，输出统一转成 `float`）；支持的专用选项为 `onnxruntime.intra_op_threads`（非负整数，0 表示默认值）和 `onnxruntime.graph_optimization`（`disable`、`basic`、`extended`、`all`，默认 `all`）。插件不链接 ONNX Runtime，运行库与许可证文件放在插件旁的 `onnxruntime/` 目录，进程首次使用时先设置 `ORT_DISABLE_TELEMETRY=1` 关闭遥测，再通过 `oi/platform.h` 按完整路径加载。
+- **`infer.openvino`**（`plugins/infer_openvino/`，只在 `OI_WITH_OPENVINO=ON` 时编译，优先级 200）：面向 CPU 与 x86 上 Intel 显卡的推理后端，优先级高于 `infer.onnxruntime`。
+  - **设备映射**：`"auto"` 与 `"cpu"` 均映射到 `CPU`，`"gpu"` 映射到 `GPU`，`"gpu:<n>"` 映射到 `GPU.<n>`；合法设备不在本机可用列表时返回 `kUnavailable`，其它值（如 `"cuda:0"`、`"npu"`）返回 `kInvalidArgument`。`"auto"` 不使用 OpenVINO 的 `AUTO` 设备：工业检测要求同一批次图片前后精度一致，不能在推理中途先跑 CPU、显卡编译完成后再切到 GPU。
+  - **精度与编译属性**：`"fp32"` 编译时显式设置 `INFERENCE_PRECISION_HINT=f32`（避免在支持 BF16 等低精度的硬件上默认降精度导致输出偏差）；`"fp16"` 先查询设备的 `OPTIMIZATION_CAPABILITIES`，仅在列出 `FP16` 时设为 `f16`，否则返回 `kInvalidArgument`；`"int8"` 及其他值返回 `kInvalidArgument`。编译时固定设置 `PERFORMANCE_HINT=LATENCY`。
+  - **专用选项**：`openvino.num_threads`（非负整数，对应 `INFERENCE_NUM_THREADS`，0 表示使用 OpenVINO 默认值）和 `openvino.cache_dir`（模型编译缓存目录，对应 `CACHE_DIR`，空字符串表示不缓存，适合 GPU 加速重复启动）。
+  - **元素类型与加载方式**：支持的元素类型与 `infer.onnxruntime` 相同（`float`、`double`、`int8`、`uint8`、`int16`、`uint16`、`int32`、`int64`、`bool`，`float` 输入零拷贝，输出统一转成 `float`）。插件不链接 OpenVINO，仅通过 C 接口（`openvino/c/openvino.h`）按完整路径加载插件旁 `openvino/` 目录里的 C 运行库；每个进程只加载一次、创建一个共享 `ov_core_t`（进程退出时不释放也不调用 `ov_shutdown`）。
 
 ## 模型元数据 model.json（格式版本 2）
 
