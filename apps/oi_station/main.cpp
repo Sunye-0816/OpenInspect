@@ -5,12 +5,15 @@
 //
 //   oi_station <工位文件> --plugins <插件目录> [--listen <地址>] [--port <端口>]
 //              [--users <账号文件>] [--data-dir <数据目录>] [--allow-host <主机名>]...
+//              [--keep-frames <帧数>] [--auto-start]
 //   oi_station --users <账号文件> --add-user <名字> --role <角色>     （另有 --set-password、
 //              --set-role、--remove-user、--list-users，见 account_cli.h）
 //
-// 第一种是服务：现在提供服务信息、注册表、相机列表、登录和审计日志。默认只监听 127.0.0.1，端口
-// 8640；监听别的地址（让别的电脑连）时必须给有账号的账号文件。--allow-host 另外允许的 Host 头
-// 主机名（比如工控机的计算机名），可以写多次。Ctrl+C 或 SIGTERM 停止。
+// 第一种是服务：现在提供服务信息、注册表、相机列表、登录、审计日志、运行和工位留着的帧。默认只监听
+// 127.0.0.1，端口 8640；监听别的地址（让别的电脑连）时必须给有账号的账号文件。--allow-host 另外
+// 允许的 Host 头主机名（比如工控机的计算机名），可以写多次。--keep-frames 每个工位留着最近几帧
+// 给界面放大看原图（默认 4）。--auto-start 服务启动以后马上开始运行，开始失败时服务照常运行，
+// 可以改好以后再开始。Ctrl+C 或 SIGTERM 停止（先停止运行）。
 // 第二种是管账号：改完账号文件就退出，密码从标准输入读。
 // 两种都往数据目录里的审计日志 audit.jsonl 写：数据目录默认是工位文件（管账号时是账号文件）旁边的
 // oi_station_data。
@@ -30,6 +33,7 @@
 #include "account_cli.h"
 #include "audit_log.h"
 #include "console_input.h"
+#include "image_file.h"
 #include "oi/plugin_loader.h"
 #include "oi/registry.h"
 #include "oi/station.h"
@@ -43,12 +47,15 @@ constexpr int kExitOk = 0;
 constexpr int kExitError = 1;
 constexpr int kDefaultPort = 8640;
 constexpr char kDefaultDataDirName[] = "oi_station_data";
+constexpr int kDefaultKeepFrames = 4;
+constexpr int kMaxKeepFrames = 64;
 
 void printUsage() {
     std::cerr
         << "usage:\n"
            "  oi_station <station.json> --plugins <dir> [--listen <address>] [--port <port>]\n"
            "             [--users <file>] [--data-dir <dir>] [--allow-host <name>]...\n"
+           "             [--keep-frames <n>] [--auto-start]\n"
            "  oi_station --users <file> --add-user <name> --role <role>\n"
            "  oi_station --users <file> --set-password <name>\n"
            "  oi_station --users <file> --set-role <name> --role <role>\n"
@@ -66,6 +73,10 @@ void printUsage() {
            "                accounts)\n"
            "  --allow-host  extra host name accepted in the Host header, e.g. the computer "
            "name\n"
+           "  --keep-frames recent frames kept per station for zooming in, default 4 (0..64).\n"
+           "                Kept frames stay in memory; with drivers that hand out their own\n"
+           "                buffers the camera's buffer_count must be larger\n"
+           "  --auto-start  start the run right after the service starts\n"
            "  --role        viewer, engineer or admin\n";
 }
 
@@ -78,6 +89,8 @@ struct Options {
     std::vector<std::string> allowed_hosts;
     std::string users_file;
     std::string data_dir;  // 空表示用默认的
+    int keep_frames = kDefaultKeepFrames;
+    bool auto_start = false;
     // 管账号的命令（有 --add-user 等时）。
     bool account_mode = false;
     oi::station::AccountCommand account;
@@ -106,11 +119,12 @@ const AccountOption* findAccountOption(const std::string& flag) {
     return nullptr;
 }
 
-bool parsePort(const std::string& text, int* out) {
+// 十进制整数，在 min_value~max_value 之间。
+bool parseIntInRange(const std::string& text, int min_value, int max_value, int* out) {
     int value = 0;
     const char* end = text.data() + text.size();
     const auto r = std::from_chars(text.data(), end, value);
-    if (r.ec != std::errc() || r.ptr != end || value < 0 || value > 65535) return false;
+    if (r.ec != std::errc() || r.ptr != end || value < min_value || value > max_value) return false;
     *out = value;
     return true;
 }
@@ -156,7 +170,7 @@ bool parseArgs(const std::vector<std::string>& args, Options* opts, std::string*
             if (service_flag.empty()) service_flag = a;
         } else if (a == "--port" && has_value) {
             if (service_flag.empty()) service_flag = a;
-            if (!parsePort(args[++i], &opts->port)) {
+            if (!parseIntInRange(args[++i], 0, 65535, &opts->port)) {
                 *error = "--port must be an integer 0..65535";
                 return false;
             }
@@ -167,6 +181,15 @@ bool parseArgs(const std::vector<std::string>& args, Options* opts, std::string*
                 return false;
             }
             opts->allowed_hosts.push_back(name);
+            if (service_flag.empty()) service_flag = a;
+        } else if (a == "--keep-frames" && has_value) {
+            if (service_flag.empty()) service_flag = a;
+            if (!parseIntInRange(args[++i], 0, kMaxKeepFrames, &opts->keep_frames)) {
+                *error = "--keep-frames must be an integer 0.." + std::to_string(kMaxKeepFrames);
+                return false;
+            }
+        } else if (a == "--auto-start") {
+            opts->auto_start = true;
             if (service_flag.empty()) service_flag = a;
         } else if (!a.empty() && a[0] == '-') {
             *error = "unknown option or missing value: " + a;
@@ -298,6 +321,8 @@ int main(int argc, char** argv) {
     if (!opts.users_file.empty())
         server_options.users_file = absolutePath(opts.users_file).u8string();
     server_options.data_dir = dataDirFor(opts, station_path);
+    server_options.keep_frames = static_cast<std::size_t>(opts.keep_frames);
+    if (oi::station::canSaveImages()) server_options.write_image = &oi::station::saveImageFile;
     oi::station::StationServer server(registry, server_options);
     const oi::Status start_st = server.start(host, opts.port);
     if (!start_st.ok()) {
@@ -314,6 +339,16 @@ int main(int argc, char** argv) {
     g_stop_signal.store(false);
     std::signal(SIGINT, &handleStopSignal);
     std::signal(SIGTERM, &handleStopSignal);
+    if (opts.auto_start) {
+        std::cout << "starting the run..." << std::endl;
+        const oi::Status run_st = server.startRun();
+        if (run_st.ok()) {
+            std::cout << "running" << std::endl;
+        } else {
+            // 服务照常运行：改好工位文件或者接好相机以后，可以从界面或接口再开始。
+            std::cerr << "error: cannot start the run: " << run_st.message() << std::endl;
+        }
+    }
     while (!g_stop_signal.load(std::memory_order_relaxed)) {
         std::this_thread::sleep_for(std::chrono::milliseconds(100));
     }

@@ -6,6 +6,7 @@
 
 #include <chrono>
 #include <cstddef>
+#include <cstdint>
 #include <exception>
 #include <iostream>
 #include <mutex>
@@ -19,9 +20,12 @@
 #include "audit_log.h"
 #include "auth.h"
 #include "http_rules.h"
+#include "image_message.h"
 #include "oi/plugin_api.h"
 #include "oi/station.h"
+#include "output_json.h"
 #include "password_hash.h"
+#include "run_manager.h"
 #include "time_text.h"
 
 #ifndef OI_STATION_VERSION
@@ -45,6 +49,11 @@ constexpr std::size_t kDefaultAuditLimit = 100;
 constexpr std::size_t kMaxAuditLimit = 1000;
 // pre_request_handler 查好的身份放在 Response::user_data 里的这个键下面，交给资源的处理函数。
 constexpr char kIdentityKey[] = "oi_station.identity";
+// 3.8：整张缩小图的长边、原图局部的大小。
+constexpr int kDefaultMaxSide = 1024;
+constexpr int kMinMaxSide = 16;
+constexpr int kMaxMaxSide = 4096;
+constexpr std::int64_t kMaxRegionPixels = 1024 * 1024;
 
 // 角色从低到高。kPublic 表示不用登录（第 3 节的表）。
 enum class Access { kPublic = 0, kViewer = 1, kEngineer = 2, kAdmin = 3 };
@@ -129,6 +138,29 @@ bool parseQueryCount(const std::string& text, std::size_t* out) {
     return true;
 }
 
+// 查询参数里的整数，可以带负号，只认 1~9 位十进制数字。
+bool parseQueryInt(const std::string& text, int* out) {
+    const bool negative = !text.empty() && text[0] == '-';
+    std::size_t count = 0;
+    if (!parseQueryCount(negative ? text.substr(1) : text, &count)) return false;
+    *out = negative ? -static_cast<int>(count) : static_cast<int>(count);
+    return true;
+}
+
+// 路径里的检测序号：1~20 位十进制数字，不超过 uint64。
+bool parseSeq(const std::string& text, std::uint64_t* out) {
+    if (text.empty() || text.size() > 20) return false;
+    std::uint64_t value = 0;
+    for (char c : text) {
+        if (c < '0' || c > '9') return false;
+        const std::uint64_t digit = static_cast<std::uint64_t>(c - '0');
+        if (value > (UINT64_MAX - digit) / 10) return false;
+        value = value * 10 + digit;
+    }
+    *out = value;
+    return true;
+}
+
 // HTTP 库自己拒绝的请求（请求行或头不对、正文太大、网址太长等）对应的错误码。
 const char* codeForHttpStatus(int http_status) {
     switch (http_status) {
@@ -167,6 +199,25 @@ std::string joinComma(const std::vector<std::string>& items) {
     return out;
 }
 
+// 第 5 节的头：type、station、seq、frame_id、x、y、width、height、channels、depth、source_*。
+Json imageHeader(const char* type, const std::string& station, const KeptFrame& frame, int x, int y,
+                 const Image& pixels) {
+    Json j;
+    j["type"] = type;
+    j["station"] = station;
+    j["seq"] = frame.seq;
+    j["frame_id"] = frame.frame_id;
+    j["x"] = x;
+    j["y"] = y;
+    j["width"] = pixels.width;
+    j["height"] = pixels.height;
+    j["channels"] = pixels.channels;
+    j["depth"] = depthName(pixels.depth);
+    j["source_width"] = frame.image.width;
+    j["source_height"] = frame.image.height;
+    return j;
+}
+
 }  // namespace
 
 struct StationServer::Impl {
@@ -180,7 +231,10 @@ struct StationServer::Impl {
     };
 
     Impl(const Registry& r, StationServerOptions o)
-        : registry(r), options(std::move(o)), auth(authOptionsFor(options)) {
+        : registry(r),
+          options(std::move(o)),
+          auth(authOptionsFor(options)),
+          run(registry, runOptionsFor(options)) {
         if (!options.data_dir.empty()) {
             audit = std::make_unique<AuditLog>(options.data_dir, AuditLog::kDefaultMaxBytes,
                                                options.clock);
@@ -195,9 +249,19 @@ struct StationServer::Impl {
         return a;
     }
 
+    static RunManagerOptions runOptionsFor(const StationServerOptions& o) {
+        RunManagerOptions r;
+        r.station_file = o.station_file;
+        r.keep_frames = o.keep_frames;
+        r.write_image = o.write_image;
+        r.clock = o.clock;
+        return r;
+    }
+
     const Registry& registry;
     const StationServerOptions options;
     Authenticator auth;
+    RunManager run;
     std::unique_ptr<AuditLog> audit;  // 没有数据目录时为空
     httplib::Server http;
     std::vector<Route> routes;
@@ -235,6 +299,20 @@ struct StationServer::Impl {
     void getAudit(const Request& req, Response& res, const Identity& who);
     void getRegistry(const Request& req, Response& res, const Identity& who);
     void getCameras(const Request& req, Response& res, const Identity& who);
+    void getRun(const Request& req, Response& res, const Identity& who);
+    void postRunStart(const Request& req, Response& res, const Identity& who);
+    void postRunStop(const Request& req, Response& res, const Identity& who);
+    void getFrames(const Request& req, Response& res, const Identity& who);
+    void getFrameImage(const Request& req, Response& res, const Identity& who);
+    void getFrameRegion(const Request& req, Response& res, const Identity& who);
+
+    // 开始运行并写审计日志 run.start。auto_start：服务启动后自动开始的。conflict：不是 stopped
+    // （HTTP 的 409 running），这时不算一次开始，不写审计日志。
+    Status startRun(const Identity& who, bool auto_start, bool* conflict);
+    // 停止运行；这次调用停下来的才写审计日志 run.stop，service_exit 时写明是服务退出。
+    Status stopRun(const Identity& who, bool service_exit);
+    // 找 {id}、{seq} 指的那一帧；找不到时写好错误返回，返回 false。
+    bool lookupFrame(const Request& req, Response& res, std::string* station, KeptFrame* frame);
 };
 
 void StationServer::Impl::setup() {
@@ -245,6 +323,14 @@ void StationServer::Impl::setup() {
     addRoute("GET", "/api/v1/audit", Access::kEngineer, &Impl::getAudit);
     addRoute("GET", "/api/v1/registry", Access::kViewer, &Impl::getRegistry);
     addRoute("GET", "/api/v1/cameras", Access::kViewer, &Impl::getCameras);
+    addRoute("GET", "/api/v1/run", Access::kViewer, &Impl::getRun);
+    addRoute("POST", "/api/v1/run/start", Access::kEngineer, &Impl::postRunStart);
+    addRoute("POST", "/api/v1/run/stop", Access::kEngineer, &Impl::postRunStop);
+    addRoute("GET", "/api/v1/stations/:id/frames", Access::kViewer, &Impl::getFrames);
+    addRoute("GET", "/api/v1/stations/:id/frames/:seq/image", Access::kViewer,
+             &Impl::getFrameImage);
+    addRoute("GET", "/api/v1/stations/:id/frames/:seq/region", Access::kViewer,
+             &Impl::getFrameRegion);
 
     http.set_payload_max_length(kMaxBodyBytes);
 
@@ -437,7 +523,7 @@ AuditRecord StationServer::Impl::auditRecord(const Identity& who, const std::str
         record.user = who.user;
         record.role = who.user_role;
     }
-    record.client = who.client;
+    if (!who.client.empty()) record.client = who.client;  // 服务自己做的为 null
     return record;
 }
 
@@ -604,6 +690,178 @@ void StationServer::Impl::getCameras(const Request&, Response& res, const Identi
     sendJson(res, 200, camerasToJson(registry));
 }
 
+Status StationServer::Impl::startRun(const Identity& who, bool auto_start, bool* conflict) {
+    const Status st = run.start(who.authenticated ? who.user : "", conflict);
+    if (*conflict) return st;
+    AuditRecord record = auditRecord(who, "run.start", "");
+    if (st.ok()) {
+        Json stations = Json::array();
+        for (const auto& id : run.stationIds()) stations.push_back(id);
+        record.detail["stations"] = std::move(stations);
+    } else {
+        record.result = statusCodeName(st.code());
+        record.detail["message"] = st.message();
+    }
+    if (auto_start) record.detail["auto_start"] = true;
+    writeAudit(record);
+    return st;
+}
+
+Status StationServer::Impl::stopRun(const Identity& who, bool service_exit) {
+    bool stopped_here = false;
+    const Status st = run.stop(&stopped_here);
+    if (stopped_here) {
+        AuditRecord record = auditRecord(who, "run.stop", "");
+        if (service_exit) record.detail["reason"] = "service_exit";
+        writeAudit(record);
+    }
+    return st;
+}
+
+void StationServer::Impl::getRun(const Request&, Response& res, const Identity&) {
+    sendJson(res, 200, run.toJson());
+}
+
+void StationServer::Impl::postRunStart(const Request&, Response& res, const Identity& who) {
+    bool conflict = false;
+    const Status st = startRun(who, false, &conflict);
+    if (conflict) {
+        sendError(res, {409, "FailedPrecondition", "running", st.message()});
+        return;
+    }
+    if (!st.ok()) {
+        sendError(res, {httpStatusFor(st.code()), statusCodeName(st.code()), "", st.message()});
+        return;
+    }
+    sendJson(res, 200, run.toJson());
+}
+
+void StationServer::Impl::postRunStop(const Request&, Response& res, const Identity& who) {
+    const Status st = stopRun(who, false);
+    if (!st.ok()) {
+        // 只有正在开始时会失败。
+        sendError(res, {409, "FailedPrecondition", "starting", st.message()});
+        return;
+    }
+    sendJson(res, 200, run.toJson());
+}
+
+void StationServer::Impl::getFrames(const Request& req, Response& res, const Identity&) {
+    const std::string station = req.path_params.at("id");
+    std::vector<KeptFrame> frames;
+    if (!run.listFrames(station, &frames)) {
+        sendError(res, {404, "NotFound", "station_not_found",
+                        "no station '" + station + "' in the current or last run"});
+        return;
+    }
+    Json list = Json::array();
+    for (const auto& frame : frames) {
+        Json j;
+        j["seq"] = frame.seq;
+        j["frame_id"] = frame.frame_id;
+        j["time"] = formatLocalTime(frame.time);
+        j["width"] = frame.image.width;
+        j["height"] = frame.image.height;
+        j["channels"] = frame.image.channels;
+        j["depth"] = depthName(frame.image.depth);
+        list.push_back(std::move(j));
+    }
+    Json body;
+    body["frames"] = std::move(list);
+    sendJson(res, 200, body);
+}
+
+bool StationServer::Impl::lookupFrame(const Request& req, Response& res, std::string* station,
+                                      KeptFrame* frame) {
+    *station = req.path_params.at("id");
+    std::uint64_t seq = 0;
+    if (!parseSeq(req.path_params.at("seq"), &seq)) {
+        sendError(res, {400, "InvalidArgument", "", "seq must be a non-negative integer"});
+        return false;
+    }
+    switch (run.findFrame(*station, seq, frame)) {
+        case FrameLookup::kFound:
+            return true;
+        case FrameLookup::kNoStation:
+            sendError(res, {404, "NotFound", "station_not_found",
+                            "no station '" + *station + "' in the current or last run"});
+            return false;
+        case FrameLookup::kGone:
+            break;
+    }
+    sendError(
+        res, {404, "NotFound", "frame_gone",
+              "frame " + std::to_string(seq) + " of station '" + *station + "' is no longer kept"});
+    return false;
+}
+
+void StationServer::Impl::getFrameImage(const Request& req, Response& res, const Identity&) {
+    int max_side = kDefaultMaxSide;
+    if (req.has_param("max_side")) {
+        std::size_t value = 0;
+        if (!parseQueryCount(req.get_param_value("max_side"), &value) || value < kMinMaxSide ||
+            value > kMaxMaxSide) {
+            sendError(res, {400, "InvalidArgument", "",
+                            "max_side must be an integer " + std::to_string(kMinMaxSide) + ".." +
+                                std::to_string(kMaxMaxSide)});
+            return;
+        }
+        max_side = static_cast<int>(value);
+    }
+    std::string station;
+    KeptFrame frame;
+    if (!lookupFrame(req, res, &station, &frame)) return;
+    const Image small_image = downscaleTo8Bit(frame.image, max_side);
+    if (small_image.empty()) {
+        sendError(res, {500, "Internal", "",
+                        "cannot convert an image with " + std::to_string(frame.image.channels) +
+                            " channels"});
+        return;
+    }
+    res.status = 200;
+    res.set_content(
+        encodeImageMessage(imageHeader("image", station, frame, 0, 0, small_image), small_image),
+        "application/octet-stream");
+}
+
+void StationServer::Impl::getFrameRegion(const Request& req, Response& res, const Identity&) {
+    int x = 0;
+    int y = 0;
+    int w = 0;
+    int h = 0;
+    const bool parsed = req.has_param("x") && req.has_param("y") && req.has_param("w") &&
+                        req.has_param("h") && parseQueryInt(req.get_param_value("x"), &x) &&
+                        parseQueryInt(req.get_param_value("y"), &y) &&
+                        parseQueryInt(req.get_param_value("w"), &w) &&
+                        parseQueryInt(req.get_param_value("h"), &h);
+    if (!parsed) {
+        sendError(res, {400, "InvalidArgument", "", "x, y, w and h must all be integers"});
+        return;
+    }
+    if (w < 1 || h < 1 || static_cast<std::int64_t>(w) * h > kMaxRegionPixels) {
+        sendError(res, {400, "InvalidArgument", "",
+                        "w and h must be at least 1 and w * h at most " +
+                            std::to_string(kMaxRegionPixels)});
+        return;
+    }
+    std::string station;
+    KeptFrame frame;
+    if (!lookupFrame(req, res, &station, &frame)) return;
+    Image region;
+    int out_x = 0;
+    int out_y = 0;
+    if (!cropImage(frame.image, x, y, w, h, &region, &out_x, &out_y)) {
+        sendError(res, {400, "InvalidArgument", "out_of_image",
+                        "the region lies outside the " + std::to_string(frame.image.width) + "x" +
+                            std::to_string(frame.image.height) + " image"});
+        return;
+    }
+    res.status = 200;
+    res.set_content(
+        encodeImageMessage(imageHeader("region", station, frame, out_x, out_y, region), region),
+        "application/octet-stream");
+}
+
 StationServer::StationServer(const Registry& registry, StationServerOptions options)
     : impl_(std::make_unique<Impl>(registry, std::move(options))) {
     impl_->setup();
@@ -663,11 +921,21 @@ Status StationServer::start(const std::string& address, int port) {
 
 int StationServer::port() const { return impl_->port; }
 
+Status StationServer::startRun() {
+    if (!impl_->started || impl_->stopped) {
+        return Status(StatusCode::kFailedPrecondition, "the service is not running");
+    }
+    bool conflict = false;
+    return impl_->startRun(Identity{}, true, &conflict);
+}
+
 void StationServer::stop() {
     impl_->http.stop();
     if (impl_->thread.joinable()) impl_->thread.join();
     if (impl_->started && !impl_->stopped) {
         impl_->stopped = true;
+        // 3.6：服务退出时先停止运行，等工位停下、存图队列写完。
+        impl_->stopRun(Identity{}, true);
         AuditRecord record;
         record.action = "service.stop";
         record.target = impl_->options.station_file;
