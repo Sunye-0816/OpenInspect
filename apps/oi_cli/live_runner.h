@@ -17,6 +17,7 @@
 
 #include "bench_stats.h"
 #include "oi/context.h"
+#include "oi/operator.h"
 #include "oi/registry.h"
 #include "oi/station.h"
 #include "oi/status.h"
@@ -29,6 +30,10 @@ namespace cli {
 // 流程输出里的 Measurement 只要有一项为 FAIL 即返回 kFail；否则有 PASS 返回 kPass；都没有返回
 // kUnknown。
 Verdict overallVerdict(const Context& ctx, const std::vector<std::string>& output_keys);
+
+// 工位的相机和流程输入一一对应：个数一样，每台相机的 input 是流程的一个输入，类型是 Image。
+// 对不上时返回 kInvalidArgument，信息带工位 ID。oi_station 替换流程前也用它检查。
+Status checkStationInputs(const StationConfig& station, const std::vector<PortDef>& flow_inputs);
 
 // 单件检测的最终结果分类（与统计项 PASS / FAIL / 无判定 / 出错 一一对应）。
 enum class CycleOutcome {

@@ -178,6 +178,35 @@ void closeCamera(std::unique_ptr<ICamera>* camera) {
 
 }  // namespace
 
+Status checkStationInputs(const StationConfig& station, const std::vector<PortDef>& flow_inputs) {
+    if (flow_inputs.size() != station.cameras.size()) {
+        return {StatusCode::kInvalidArgument,
+                "station '" + station.id + "': flow has " + std::to_string(flow_inputs.size()) +
+                    " input(s), but station defines " + std::to_string(station.cameras.size()) +
+                    " camera(s)"};
+    }
+    for (const StationCamera& cam_cfg : station.cameras) {
+        const PortDef* matched_input = nullptr;
+        for (const auto& port : flow_inputs) {
+            if (port.name == cam_cfg.input) {
+                matched_input = &port;
+                break;
+            }
+        }
+        if (matched_input == nullptr) {
+            return {StatusCode::kInvalidArgument,
+                    "station '" + station.id + "': camera input '" + cam_cfg.input +
+                        "' does not match flow input '" + flow_inputs[0].name + "'"};
+        }
+        if (matched_input->type != "Image") {
+            return {StatusCode::kInvalidArgument, "station '" + station.id + "': flow input '" +
+                                                      matched_input->name + "' has type '" +
+                                                      matched_input->type + "', expected 'Image'"};
+        }
+    }
+    return Status::Ok();
+}
+
 Verdict overallVerdict(const Context& ctx, const std::vector<std::string>& output_keys) {
     Verdict verdict = Verdict::kUnknown;
     for (const auto& key : output_keys) {
@@ -282,33 +311,8 @@ Status LiveRunner::init(const StationFile& station_file, const Registry& registr
                 {st.code(), "station '" + cfg.id + "': load flow failed: " + st.message()});
         }
 
-        const auto& flow_inputs = rt->flow->inputs();
-        if (flow_inputs.size() != cfg.cameras.size()) {
-            return cleanupAndFail({StatusCode::kInvalidArgument,
-                                   "station '" + cfg.id + "': flow has " +
-                                       std::to_string(flow_inputs.size()) +
-                                       " input(s), but station defines " +
-                                       std::to_string(cfg.cameras.size()) + " camera(s)"});
-        }
-        const PortDef* matched_input = nullptr;
-        for (const auto& port : flow_inputs) {
-            if (port.name == cam_cfg.input) {
-                matched_input = &port;
-                break;
-            }
-        }
-        if (matched_input == nullptr) {
-            return cleanupAndFail(
-                {StatusCode::kInvalidArgument, "station '" + cfg.id + "': camera input '" +
-                                                   cam_cfg.input + "' does not match flow input '" +
-                                                   flow_inputs[0].name + "'"});
-        }
-        if (matched_input->type != "Image") {
-            return cleanupAndFail(
-                {StatusCode::kInvalidArgument, "station '" + cfg.id + "': flow input '" +
-                                                   matched_input->name + "' has type '" +
-                                                   matched_input->type + "', expected 'Image'"});
-        }
+        st = checkStationInputs(cfg, rt->flow->inputs());
+        if (!st.ok()) return cleanupAndFail(st);
         rt->input_key = "input." + cam_cfg.input;
 
         // 2. 每个工位各自创建一个相机驱动实例，避免重连时跨线程共用同一个驱动实例。

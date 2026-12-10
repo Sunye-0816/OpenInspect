@@ -229,7 +229,7 @@ struct EventHub::Connection {
 };
 
 struct EventHub::Event {
-    enum class Kind { kRegister, kRunState, kCamera, kCycle, kLock };
+    enum class Kind { kRegister, kRunState, kCamera, kCycle, kLock, kConfig };
     Kind kind = Kind::kRunState;
     std::chrono::system_clock::time_point time;
     // kRegister：新连接和它的 welcome（连接线程写好 type、api_version、user、role，分发线程补上
@@ -250,6 +250,8 @@ struct EventHub::Event {
     // kLock：哪个文件（lock 的 target、path、stations），解开时 has_lock 为 false。
     LockInfo lock;
     bool has_lock = false;
+    // kConfig：写好的 config_changed 消息（很少有，直接在替换的线程里转好）。
+    Json config;
 };
 
 EventHub::EventHub(EventHubOptions options) : options_(std::move(options)) {}
@@ -348,6 +350,24 @@ void EventHub::onLock(LockTarget target, const std::string& path,
         e.lock.path = path;
         e.lock.stations = stations;
     }
+    push(std::move(e));
+}
+
+void EventHub::configChanged(const std::string& what, const std::vector<std::string>& stations,
+                             const std::string& revision, const std::string& by,
+                             std::chrono::system_clock::time_point time) {
+    if (connection_count_.load() == 0) return;
+    Event e;
+    e.kind = Event::Kind::kConfig;
+    e.time = time;
+    Json& j = e.config;
+    j["type"] = "config_changed";
+    j["time"] = formatLocalTime(time);
+    j["what"] = what;
+    j["stations"] = Json::array();
+    for (const auto& s : stations) j["stations"].push_back(s);
+    j["revision"] = revision;
+    j["by"] = by.empty() ? Json(nullptr) : Json(by);
     push(std::move(e));
 }
 
@@ -474,6 +494,11 @@ void EventHub::dispatch(Event& event, std::vector<std::shared_ptr<Connection>>& 
             for (const auto& s : event.lock.stations) j["stations"].push_back(s);
             j["lock"] = event.has_lock ? lockToJson(event.lock) : Json(nullptr);
             const auto data = textOf(j);
+            for (const auto& c : connections) c->queue.push(otherMessage(data));
+            return;
+        }
+        case Event::Kind::kConfig: {
+            const auto data = textOf(event.config);
             for (const auto& c : connections) c->queue.push(otherMessage(data));
             return;
         }

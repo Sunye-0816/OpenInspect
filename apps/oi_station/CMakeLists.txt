@@ -33,6 +33,7 @@ add_library(oi_station_server STATIC
   config_files.cpp
   console_input.cpp
   event_hub.cpp
+  file_write.cpp
   http_rules.cpp
   image_file.cpp
   image_message.cpp
