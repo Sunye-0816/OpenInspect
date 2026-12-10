@@ -32,6 +32,8 @@ add_library(oi_station_server STATIC
   base64.cpp
   console_input.cpp
   http_rules.cpp
+  image_message.cpp
+  output_json.cpp
   password_hash.cpp
   secure_random.cpp
   station_server.cpp

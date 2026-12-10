@@ -12,6 +12,7 @@
 #include <functional>
 #include <memory>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "bench_stats.h"
@@ -48,6 +49,9 @@ struct CycleResult {
     double latency_ms = 0.0;    // 流程完成时 steady_clock - frame.image.timestamp_ns（毫秒）；
                                 // 相机未提供时间戳（timestamp_ns <= 0）时等于 flow_ms
     Image image;                // 共享底层缓冲区，不拷贝像素数据
+    // 流程输出（Flow::outputs() 的键和值，按流程里的顺序）。只有 LiveRunOptions::collect_outputs
+    // 为 true 时才填；图像等大块数据共享缓冲区，不拷贝像素。流程出错时只有出错前已经写出的那些。
+    std::vector<std::pair<std::string, Value>> outputs;
 };
 
 // 相机连接状态变化与相机级错误事件。
@@ -95,6 +99,9 @@ struct LiveCallbacks {
 struct LiveRunOptions {
     // 每个工位检测满 max_cycles 次后自动停止该工位线程；0 表示不限次数（直到 requestStop）。
     std::uint64_t max_cycles = 0;
+    // 把流程输出放进 CycleResult::outputs（检测服务 oi_station 要推给界面）。oi_cli live 不用，
+    // 省掉每件一次的拷贝。
+    bool collect_outputs = false;
 };
 
 // 连续运行引擎：负责工位启动准备、每工位独立线程取图与跑流程、自动重连、软件触发和统计汇总。

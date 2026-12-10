@@ -12,7 +12,8 @@
 // 7. 软件触发按间隔发送、落后不补发（下次定在“现在 + 间隔”）；
 // 8. 停止请求在 grab_timeout_ms 余量内生效，以及在长重连等待期间快速退出；
 // 9. 流程出错（U16 图传给只收 U8 的 example.threshold_count）计数且工位继续运行；
-// 10. 双工位并发运行 + 主线程并发读统计（适合在 TSan / ASan 下压测）。
+// 10. 双工位并发运行 + 主线程并发读统计（适合在 TSan / ASan 下压测）；
+// 11. collect_outputs 时 CycleResult 带上流程输出。
 // 退出码 = 失败的检查数。
 #include <atomic>
 #include <chrono>
@@ -31,6 +32,7 @@
 #include <string>
 #include <thread>
 #include <utility>
+#include <variant>
 #include <vector>
 
 #include "live_runner.h"
@@ -628,6 +630,60 @@ void testNormalCyclesVerdictsAndStats(const oi::Registry& registry) {
     }
 }
 
+// collect_outputs：CycleResult::outputs 按流程的 outputs 带上输出；不要时为空（oi_cli live
+// 的默认）。
+void testCollectOutputs(const oi::Registry& registry) {
+    for (const bool collect : {true, false}) {
+        FakeCameraBroker::instance().reset();
+        auto cam = FakeCameraBroker::instance().addCamera("CamOut");
+        cam->script.push_back({GrabAction::Kind::kFrame, 1, makeBrightU8(3), true});
+        cam->script.push_back({GrabAction::Kind::kFrame, 2, makeBrightU8(30), true});
+        cam->script.push_back({GrabAction::Kind::kFrame, 3, makeU16Image(), true});  // 流程出错
+
+        oi::StationFile sf;
+        sf.stations.push_back(makeStation("out_st", cliDataPath("count_bright.json"), "CamOut"));
+        std::mutex res_mu;
+        std::vector<oi::cli::CycleResult> results;
+        oi::cli::LiveCallbacks cbs;
+        cbs.on_cycle = [&](const oi::cli::CycleResult& r) {
+            std::lock_guard<std::mutex> lock(res_mu);
+            results.push_back(r);
+        };
+        oi::cli::LiveRunOptions options;
+        options.max_cycles = 3;
+        options.collect_outputs = collect;
+        oi::cli::LiveRunner runner;
+        const bool ok =
+            runner.init(sf, registry, std::move(cbs), options).ok() && runner.start().ok();
+        CHECK(ok);
+        if (!ok) continue;
+        CHECK(waitUntil([&]() { return runner.allFinished(); }, 5000));
+        runner.wait();
+
+        std::lock_guard<std::mutex> lock(res_mu);
+        CHECK(results.size() == 3);
+        if (results.size() != 3) continue;
+        if (!collect) {
+            for (const auto& r : results) CHECK(r.outputs.empty());
+            continue;
+        }
+        for (int i = 0; i < 2; ++i) {
+            const auto& r = results[static_cast<std::size_t>(i)];
+            CHECK(r.outputs.size() == 1);
+            if (r.outputs.size() != 1) continue;
+            CHECK(r.outputs[0].first == "count.measurements");
+            const auto* m = std::get_if<std::vector<oi::Measurement>>(&r.outputs[0].second);
+            CHECK(m != nullptr && !m->empty());
+            if (m != nullptr && !m->empty()) {
+                CHECK(m->front().value == (i == 0 ? 3.0 : 30.0));
+                CHECK(m->front().verdict == (i == 0 ? oi::Verdict::kPass : oi::Verdict::kFail));
+            }
+        }
+        // 流程出错时没有输出。
+        CHECK(results[2].outcome == oi::cli::CycleOutcome::kError && results[2].outputs.empty());
+    }
+}
+
 void testTimeoutAndDroppedFrames(const oi::Registry& registry) {
     FakeCameraBroker::instance().reset();
     auto cam = FakeCameraBroker::instance().addCamera("CamDrop");
@@ -1189,6 +1245,7 @@ int main() {
 
     testStartupErrorsAndCleanup(registry);
     testNormalCyclesVerdictsAndStats(registry);
+    testCollectOutputs(registry);
     testTimeoutAndDroppedFrames(registry);
     testDisconnectReconnectAndFeatureReapply(registry);
     testStartupOpenFailThenConnect(registry);
