@@ -127,6 +127,15 @@ Status convertParam(const Node& node, const json::Value& value, const ParamDef& 
     if (std::holds_alternative<std::string>(def.default_value)) {
         if (!value.isString()) return invalid(value, where + " must be a string");
         std::string s = value.asString();
+        if (!def.choices.empty()) {
+            std::string allowed;
+            bool found = false;
+            for (const ParamChoice& choice : def.choices) {
+                if (choice.value == s) found = true;
+                allowed += (allowed.empty() ? "\"" : ", \"") + choice.value + "\"";
+            }
+            if (!found) return invalid(value, where + " must be one of " + allowed);
+        }
         // 名字以 _path 结尾的参数：相对路径按流程文件所在目录解析。
         if (!s.empty() && !base_dir.empty() && endsWith(def.name, "_path")) {
             const std::filesystem::path p = std::filesystem::u8path(s);

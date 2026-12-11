@@ -84,7 +84,7 @@ void testContext() {
     CHECK(ctx.find("missing") == nullptr);
 
     // 覆盖 Line2D 与 Circle2D 集合在 Context 中的存取及 ABI 版本号递增。
-    CHECK(OI_PLUGIN_ABI_VERSION == 4);
+    CHECK(OI_PLUGIN_ABI_VERSION == 5);
     oi::Line2D line;
     line.p1_px = {10.5, 20.25};
     line.p2_px = {110.5, 20.25};
@@ -129,6 +129,47 @@ void testRegistryLicenseGate() {
     CHECK(reg.add(&makeFake).code() == oi::StatusCode::kAlreadyExists);
     FakeOp::license = "AGPL-3.0-only";
     CHECK(reg.add(&makeFake).code() == oi::StatusCode::kPermissionDenied);
+    CHECK(reg.list().size() == 1);
+}
+
+// 参数可选值（ParamDef::choices）的写法不对时 Registry::add 拒绝。kind 选一种写法。
+class ChoicesOp : public oi::IOperator {
+public:
+    static int kind;
+    oi::OperatorInfo info() const override {
+        oi::OperatorInfo i;
+        i.name = "test.choices_" + std::to_string(kind);
+        i.license = "Apache-2.0";
+        oi::ParamDef mode{"mode", "", std::string("fast"), 0, 0, "", "", {{"fast"}, {"fine"}}};
+        if (kind == 1) mode.default_value = std::string("slow");  // 默认值不在可选值里
+        if (kind == 2) mode.choices.push_back({"fast", "重复"});  // 值重复
+        if (kind == 3) mode.default_value = std::int64_t{1};      // 不是字符串参数
+        i.params = {mode};
+        return i;
+    }
+    oi::Status init(const oi::Params&) override { return oi::Status::Ok(); }
+    oi::Status run(oi::Context&, const std::vector<std::string>&,
+                   const std::vector<std::string>&) override {
+        return oi::Status::Ok();
+    }
+};
+int ChoicesOp::kind = 0;
+std::unique_ptr<oi::IOperator> makeChoices() { return std::make_unique<ChoicesOp>(); }
+
+void testRegistryParamChoices() {
+    oi::Registry reg;
+    ChoicesOp::kind = 0;
+    CHECK(reg.add(&makeChoices).ok());
+    const char* expected[] = {"", "default value \"slow\" is not one of the choices",
+                              "duplicate choice \"fast\"",
+                              "choices are only for string parameters"};
+    for (int kind = 1; kind <= 3; ++kind) {
+        ChoicesOp::kind = kind;
+        const oi::Status st = reg.add(&makeChoices);
+        CHECK(st.code() == oi::StatusCode::kInvalidArgument);
+        CHECK(st.message().find("parameter 'mode': ") != std::string::npos &&
+              st.message().find(expected[kind]) != std::string::npos);
+    }
     CHECK(reg.list().size() == 1);
 }
 
@@ -551,6 +592,7 @@ int main() {
     testLicensePolicy();
     testContext();
     testRegistryLicenseGate();
+    testRegistryParamChoices();
     testBackendRegistry();
     testCameraDriverRegistry();
     testCameraUsage();

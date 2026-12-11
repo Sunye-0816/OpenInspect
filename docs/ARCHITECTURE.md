@@ -6,10 +6,10 @@
 |---|---|
 | `oi/types.h` | `Image`、`Region`、`Pose2D`、`Line2D`、`Circle2D`、`Detection`、`Measurement`、`AnomalyResult`，以及能放进 `Context` 的 `Value` |
 | `oi/context.h` | 一次检测内的共享键值表，键名 `<节点ID>.<端口名>` |
-| `oi/operator.h` | `IOperator`：`info()` 声明名称、版本、许可证、端口、参数；`setHost()` 拿到宿主的注册表；`init()` 加载；`run()` 执行 |
+| `oi/operator.h` | `IOperator`：`info()` 声明名称、版本、许可证、端口、参数（以及给界面看的名字、单位、可选值，见下文“算子信息里给界面用的部分”）；`setHost()` 拿到宿主的注册表；`init()` 加载；`run()` 执行 |
 | `oi/inference.h` | `IInferenceBackend`：推理后端插件（`infer.tensorrt`、`infer.openvino`、`infer.onnxruntime`）实现它，见下文“推理后端” |
 | `oi/camera.h` | `ICameraDriver`、`ICamera`：相机驱动插件（`acquire.aravis` 等）实现它，枚举、打开相机，读写参数，取图，见下文“相机” |
-| `oi/registry.h` | 算子、推理后端和相机驱动的注册表；`add()`、`addBackend()`、`addCameraDriver()` 时检查许可证 |
+| `oi/registry.h` | 算子、推理后端和相机驱动的注册表；`add()`、`addBackend()`、`addCameraDriver()` 时检查许可证，`add()` 还检查参数的可选值 |
 | `oi/flow.h` | 流程：从 JSON 加载算子图，校验后按拓扑序执行，记录每个节点的耗时 |
 | `oi/station.h` | 工位文件：每个工位用哪台相机、跑哪条流程、怎么存图，供连续运行读取，见下文“工位文件” |
 | `oi/calibration.h` | 相机标定：读写标定文件，像素坐标和测量平面毫米坐标互相换算 |
@@ -27,9 +27,28 @@
 3. 调用 `oi_register_plugin()`，插件在里面对每个算子调用 `Registry::add()`，推理后端插件调用 `Registry::addBackend()`，
    相机驱动插件调用 `Registry::addCameraDriver()`。
 4. `Registry::add()`、`addBackend()`、`addCameraDriver()` 读取 `info().license`，不允许闭源商用的许可证直接拒绝
-   （`kPermissionDenied`）。
+   （`kPermissionDenied`）。`Registry::add()` 还检查参数的可选值（见下一节），写法不对返回 `kInvalidArgument`。
 
 插件必须用和宿主相同的编译器、相同版本的 OpenInspect 编译（接口是 C++ 类，不是纯 C ABI）。
+
+## 算子信息里给界面用的部分
+
+界面的流程编辑器（任务 024）按注册表里的 `OperatorInfo` 生成算子列表、节点上的端口和参数面板。下面这些成员只给界面用，
+都可以不写；界面上的名字用中文，`summary`、`description` 照旧用英文，放在悬停提示里（AGENTS.md 第 9 节）。
+
+| 成员 | 说明 |
+|---|---|
+| `OperatorInfo::label`、`PortDef::label`、`ParamDef::label` | 界面上显示的名字，例如“卡尺测量”“图像”“搜索长度”；空时显示 `name` |
+| `OperatorInfo::side_effects` | 运行时会影响外部（写 PLC、发网络消息、写文件）。界面上试跑流程时不运行这样的节点，以及要用到它们输出的节点 |
+| `ParamDef::unit` | 单位，原样显示在输入框后面，例如 `px`、`mm`、`°`、`ms`；单位随别的参数变时不写 |
+| `ParamDef::choices` | 字符串参数的可选值，每项是 `value`（写进流程文件）和 `label`（界面上显示），界面上是下拉框 |
+| `ParamDef::advanced` | 不常改的参数，参数面板里默认收起 |
+
+- `choices` 只能给字符串参数，值不能重复，默认值必须是其中之一，否则 `Registry::add()` 拒绝这个算子。
+  流程加载时检查参数的值是其中之一（见下一节），插件的 `init()` 照样可以自己再查。
+- 文件路径不用另外标：名字以 `_path` 结尾的字符串参数就是路径，加载时相对路径按流程文件所在目录解析（见下一节）。
+- 这些成员是插件 ABI 5 加的。新成员都带默认值，只写 `ParamDef` 前五项的花括号写法照样编译，
+  要写可选值时按顺序往后写，例如 `{"polarity", "...", std::string("any"), 0, 0, "极性", "", {{"any", "都可以"}, ...}}`。
 
 ## 为什么核心不依赖 OpenCV
 
@@ -99,7 +118,8 @@
 - 节点的输出端口不用写：算子 `info().outputs` 里的每个端口都写到 `<节点ID>.<端口名>`。
 - 端口类型按字符串完全相等比较，写法见 `oi/operator.h` 里 `PortDef::type` 的注释（C++ 类型名去掉 `oi::`）。
 - 参数按算子 `info().params` 里默认值的类型转换：整数参数只接受整数；浮点参数接受整数和小数；布尔、字符串参数只接受同类型的值。
-  声明了范围（`min < max`）的数值参数超出范围就报错；写了算子没有声明的参数名也报错，防止拼错。
+  声明了范围（`min < max`）的数值参数超出范围就报错；声明了可选值（`choices`）的字符串参数不是其中之一就报错；
+  写了算子没有声明的参数名也报错，防止拼错。
 - 名字以 `_path` 结尾的字符串参数如果是相对路径，按流程文件所在的目录解析成绝对路径，这样流程文件和模板图可以放在一起整体搬动。
 - 加载时检查：JSON 语法（报行号和列号）、未知的键、重复的节点 ID、算子不存在、参数不合法、端口没连或连到不存在的来源、
   两端类型不一致、有环。任何一项不通过都不会得到流程对象，错误信息写明位置。
@@ -773,7 +793,9 @@ oi_station D:/line1/station.json --plugins plugins --ui-dir ui --listen 0.0.0.0 
 ## 界面（`ui/`）
 
 React + TypeScript 写的网页（任务 023 起），用 Vite 编译成 `ui/dist/`，由 `oi_station --ui-dir ui/dist` 当静态文件
-给出，只通过接口（[docs/api/service-api.md](api/service-api.md)）连服务。随产品发布的只有 `ui/dist/`。
+给出，只通过接口（[docs/api/service-api.md](api/service-api.md)）连服务。随产品发布的只有 `ui/dist/`；
+里面的 `licenses.txt` 是编译时生成的、打包进界面的第三方包（React、React Flow 等）的许可证和版权声明，
+浏览器打开 `/licenses.txt` 就能看。
 
 | 路径 | 内容 |
 |---|---|
@@ -805,7 +827,7 @@ React + TypeScript 写的网页（任务 023 起），用 Vite 编译成 `ui/dis
 - 不加路由、状态管理、组件库、图标库和字体文件，中文用系统字体。
 
 开发时先起服务，再起 Vite 的开发服务器。Vite 把 `/api`（含 WebSocket）转给服务，服务看到的 `Host` 和 `Origin`
-都是 `localhost:5173`，当成同源，不用加 `--allow-origin`（AGENTS.md 第 8 节那句下次改契约时一起改掉）：
+都是 `localhost:5173`，当成同源，不用加 `--allow-origin`：
 
 ```sh
 ./build/dev/bin/oi_station tests/data/cli/live_test_pattern.json --plugins build/dev/bin/test_plugins

@@ -18,12 +18,28 @@ namespace oi {
 using ParamValue = std::variant<bool, std::int64_t, double, std::string>;
 using Params = std::map<std::string, ParamValue>;
 
+// 字符串参数的一个可选值，见 ParamDef::choices。
+struct ParamChoice {
+    std::string value;    // 写进流程文件的值
+    std::string label{};  // 界面上显示的名字（中文），空时显示 value
+};
+
 struct ParamDef {
     std::string name;
     std::string description;
     ParamValue default_value;
     double min = 0.0;  // 仅用于数值参数；min == max 表示不限范围
     double max = 0.0;
+    // 下面几项给界面生成参数面板用，都可以不写。它们都带默认值，
+    // 只写前五项的花括号写法照样编译。
+    std::string label{};  // 界面上显示的名字（中文），空时显示 name
+    // 单位，原样显示在输入框后面，例如 "px"、"mm"、"°"、"ms"。
+    // 没有单位，或者单位随别的参数变时不写。
+    std::string unit{};
+    // 字符串参数只能取其中一个值（界面上是下拉框），为空表示不限。不为空时，
+    // Registry::add 检查默认值在里面、值不重复，流程加载时检查参数的值在里面。
+    std::vector<ParamChoice> choices{};
+    bool advanced = false;  // 不常改的参数，参数面板里默认收起
 };
 
 struct PortDef {
@@ -34,6 +50,7 @@ struct PortDef {
     // "std::vector<Pose2D>"、"std::vector<Detection>"、"std::vector<Measurement>"、
     // "AnomalyResult"、"std::vector<Line2D>"、"std::vector<Circle2D>"。
     std::string type;
+    std::string label{};  // 界面上显示的名字（中文），空时显示 name
 };
 
 struct OperatorInfo {
@@ -44,6 +61,9 @@ struct OperatorInfo {
     std::vector<PortDef> inputs;
     std::vector<PortDef> outputs;
     std::vector<ParamDef> params;
+    std::string label{};  // 界面上显示的名字（中文），例如 "卡尺测量"；空时显示 name
+    // 运行时会影响外部（写 PLC、发网络消息、写文件）。界面上试跑流程时不运行这样的节点。
+    bool side_effects = false;
 };
 
 class Registry;

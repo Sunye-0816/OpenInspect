@@ -40,6 +40,11 @@ const service = process.env.OI_STATION_URL ?? "http://127.0.0.1:8640";
 
 export default defineConfig({
     plugins: [react(), contentSecurityPolicy()],
+    build: {
+        // 打包进界面的第三方包（React、React Flow 等）的许可证和版权声明，随界面目录发布。
+        // 用 .txt：oi_station 按纯文本给出，浏览器里打开 /licenses.txt 就能看。
+        license: { fileName: "licenses.txt" },
+    },
     server: {
         proxy: {
             "/api": { target: service, ws: true },

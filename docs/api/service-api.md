@@ -10,7 +10,8 @@
 - 地址 `http://<主机>:<端口>/api/v1/`。默认只监听 `127.0.0.1`，默认端口 **8640**，用启动参数改（任务 022）。
 - 不在 `/api/` 下的路径给界面的静态文件（3.9）。
 - 正文是 UTF-8 JSON（`Content-Type: application/json`），图像是二进制（第 5 节）。带正文的请求必须声明
-  `Content-Type: application/json`，否则返回 415；请求正文最大 8 MiB，超过返回 413。
+  `Content-Type: application/json`，否则返回 415；请求正文最大 8 MiB，超过返回 413。上传样图（3.12）例外：
+  正文是图片文件本身，`Content-Type: application/octet-stream`，最大 64 MiB。
 - 时间写成带时区的 RFC 3339 本地时间，精确到毫秒，例如 `"2026-12-10T13:05:00.123+08:00"`。
   耗时是数字，单位看字段名的后缀（`_ms` 毫秒，`_sec` 秒）。
 - 返回都带 `Cache-Control: no-store`。不发 CORS 头，所以浏览器里只有服务自己给的页面（同源）能调接口。
@@ -137,6 +138,7 @@
 | `run.start`、`run.stop` | 开始、停止运行 | 空字符串 |
 | `station_file.replace` | 替换工位文件 | 工位文件路径 |
 | `flow.replace` | 替换流程 | 工位 ID |
+| `flow.create` | 新建流程文件（3.5） | 工位 ID |
 | `lock.break` | 管理员解开别人的锁 | 锁住的文件路径 |
 | `user.add`、`user.remove`、`user.set_password`、`user.set_role` | 用命令行改账号 | 名字 |
 
@@ -161,7 +163,8 @@
 | `GET /api/v1/registry` | `viewer` | 算子、推理后端、相机驱动（3.2） |
 | `GET /api/v1/cameras` | `viewer` | 能找到的相机（3.3） |
 | `GET`、`PUT /api/v1/station-file` | `viewer`、`engineer` | 读、替换工位文件（3.4） |
-| `GET`、`PUT /api/v1/stations/{id}/flow` | `viewer`、`engineer` | 读、替换工位的流程（3.5） |
+| `GET`、`PUT /api/v1/stations/{id}/flow` | `viewer`、`engineer` | 读、替换（新建）工位的流程（3.5） |
+| `POST /api/v1/stations/{id}/flow/try` | `engineer` | 试跑流程（3.11） |
 | `GET /api/v1/run` | `viewer` | 运行状态和统计（3.6） |
 | `POST /api/v1/run/start`、`POST /api/v1/run/stop` | `engineer` | 开始、停止运行 |
 | `GET /api/v1/locks` | `viewer` | 现在的锁（3.7） |
@@ -170,6 +173,9 @@
 | `GET /api/v1/stations/{id}/frames` | `viewer` | 工位留着的最近几帧（3.8） |
 | `GET /api/v1/stations/{id}/frames/{seq}/image` | `viewer` | 一帧缩小后的 8 位图 |
 | `GET /api/v1/stations/{id}/frames/{seq}/region` | `viewer` | 一帧原图的一块 |
+| `GET`、`POST /api/v1/samples` | `viewer`、`engineer` | 列出、上传样图（3.12） |
+| `GET /api/v1/samples/{id}/image`、`GET /api/v1/samples/{id}/region` | `viewer` | 样图缩小后的 8 位图、原图的一块 |
+| `DELETE /api/v1/samples/{id}` | `engineer` | 删掉一张样图 |
 | `GET /api/v1/audit` | `engineer` | 审计日志（第 2 节） |
 | `GET /api/v1/events` | `viewer` | WebSocket（第 4 节） |
 
@@ -180,7 +186,7 @@
   "service": "oi_station",
   "service_version": "0.1.0",
   "api_version": 1,
-  "plugin_abi_version": 4,
+  "plugin_abi_version": 5,
   "started_at": "2026-12-10T08:00:00.000+08:00",
   "station_file_name": "一号线",
   "login_required": false
@@ -199,15 +205,21 @@
 {
   "operators": [
     {
-      "name": "example.threshold_count",
+      "name": "measure.caliper",
+      "label": "卡尺测量",
       "version": "0.1.0",
       "license": "Apache-2.0",
-      "summary": "Count pixels brighter than a threshold (reference plugin)",
-      "inputs": [{"name": "image", "type": "Image"}],
-      "outputs": [{"name": "measurements", "type": "std::vector<Measurement>"}],
+      "summary": "Subpixel 1D caliper edge/pair measurement in image coordinates; ...",
+      "side_effects": false,
+      "inputs": [{"name": "image", "type": "Image", "label": "图像"}],
+      "outputs": [
+        {"name": "measurements", "type": "std::vector<Measurement>", "label": "测量值"},
+        {"name": "edges", "type": "std::vector<Pose2D>", "label": "边缘点"}
+      ],
       "params": [
-        {"name": "threshold", "description": "Gray level, 0-255", "type": "std::int64_t", "default": 128, "min": 0, "max": 255},
-        {"name": "max_count", "description": "Upper limit for PASS", "type": "std::int64_t", "default": 1099511627776}
+        {"name": "length", "label": "长度", "description": "Caliper length along search direction (px)", "type": "double", "default": 100.0, "min": 3.0, "max": 100000.0, "unit": "px", "choices": [], "advanced": false},
+        {"name": "polarity", "label": "极性", "description": "Edge polarity along search direction: dark_to_light, light_to_dark, any", "type": "std::string", "default": "any", "unit": "", "choices": [{"value": "dark_to_light", "label": "暗到亮"}, {"value": "light_to_dark", "label": "亮到暗"}, {"value": "any", "label": "都可以"}], "advanced": false},
+        {"name": "sigma", "label": "平滑", "description": "1D Gaussian smoothing sigma along search direction (px)", "type": "double", "default": 1.5, "min": 0.3, "max": 20.0, "unit": "px", "choices": [], "advanced": true}
       ]
     }
   ],
@@ -220,9 +232,16 @@
 }
 ```
 
-- 字段对应 `OperatorInfo`、`BackendInfo`、`CameraDriverInfo`，每个数组按 `name` 排序。上面的版本号和许可证只是示例。
+- 字段对应 `OperatorInfo`、`BackendInfo`、`CameraDriverInfo`，每个数组按 `name` 排序。上面的版本号、许可证和
+  中文名只是示例。
 - 参数的 `type` 是默认值的类型，写法同端口：`bool`、`std::int64_t`、`double`、`std::string`。
 - 数值参数声明了范围（`ParamDef` 的 `min < max`）才有 `min`、`max` 两个字段。
+- `label`：界面上显示的名字（算子、端口、参数、可选值都有），插件没写时为空字符串，界面显示 `name`（可选值显示
+  `value`）。`summary`、`description` 是英文，界面放在悬停提示里。
+- `side_effects`：运行时会影响外部（写 PLC 等），试跑（3.11）时不运行这样的节点。
+- 参数的 `unit`：显示在输入框后面的单位，没有时为空字符串。`choices`：字符串参数的可选值，没有时为空数组；
+  不为空时 `type` 一定是 `std::string`，`default` 一定是其中一项的 `value`，流程里的值也只能是其中之一。
+  `advanced`：不常改的参数，界面默认收起。这几项的含义见 ARCHITECTURE.md 的“算子信息里给界面用的部分”。
 - `available`：推理后端、相机驱动在本机能不能用，和 `oi_cli` 列出来的一样。
 
 ### 3.3 相机 `GET /api/v1/cameras`
@@ -307,6 +326,13 @@
 - 流程文件的路径按工位文件解析。`shared_with`：还有哪些工位用同一个流程文件（按解析后的绝对路径比较）。
   替换这个流程会同时改掉它们的。
 - `content`、`text`、`revision` 同工位文件。读的时候不加载流程，所以没有 `problem`。
+- 工位文件有错、找不到工位用哪个流程时返回 409，`reason` 为 `station_file_invalid`，先把工位文件改好（3.4）。
+- 流程文件不存在时返回 404，`reason` 为 `file_not_found`，正文在 `error` 之外再带 `path` 和 `shared_with`，
+  界面可以提示新建（见下面的新建流程文件）：
+
+```json
+{"error": {"code": "NotFound", "reason": "file_not_found", "message": "flow file not found: D:/OpenInspect/line1/flows/new.json"}, "path": "D:/OpenInspect/line1/flows/new.json", "shared_with": []}
+```
 
 `PUT /api/v1/stations/top/flow`（`engineer`，要先锁定这个流程，见 3.7），请求头带 `If-Match`，
 正文 `{"content": {...}}`。返回 200：
@@ -321,6 +347,20 @@
   `InvalidArgument`），`message` 带节点 ID。加载会创建算子实例并调用 `init()`，带模型的流程要加载模型，可能要几秒。
 - 再检查流程的输入和这个工位（以及 `shared_with` 里的工位）的相机一对一对得上、类型都是 `Image`，
   对不上返回 400，`reason` 为 `inputs_mismatch`。
+
+加载不通过、而且错误能对应到某个节点时（算子不存在、参数不对、输入没连上、`init()` 失败等），`error` 里多一个
+`node` 字段，是那个节点的 ID，界面拿它标出节点：
+
+```json
+{"error": {"code": "InvalidArgument", "message": "line 12, column 30: node \"gauge\" parameter \"sigma\" must be between 0.3 and 20", "node": "gauge"}}
+```
+
+新建流程文件：文件不存在时，`PUT` 带 `If-None-Match: *`，不带 `If-Match`。检查和执行的顺序同上，只是：
+
+- 第 3 步：文件已经在了（比如别人刚建好）返回 412，`reason` 为 `file_exists`，要重新读一遍。`If-Match` 和
+  `If-None-Match` 都没带，照旧返回 428 `revision_required`；带了 `If-Match` 而文件不在，返回 404 `file_not_found`。
+- 第 5 步：没有旧文件，不写备份，返回的 `backup` 为 `null`；流程文件所在的目录不在时一起建。
+- 审计日志的 `action` 为 `flow.create`。
 
 ### 3.6 运行
 
@@ -443,6 +483,87 @@
   `reason` 为 `origin_not_allowed`。开发时界面跑在别的端口上，可以用启动参数另外允许（任务 022）。
 - 写操作都要 `Authorization` 头里的令牌，别的网站没法让浏览器带上它，跨站请求伪造就挡住了。
 
+### 3.11 试跑 `POST /api/v1/stations/{id}/flow/try`
+
+工程师改流程时，用这个工位留着的一帧（3.8）或者一张样图（3.12）把流程跑一次，看每个节点的输出。试跑不改文件，
+所以不用先锁定，也不写审计日志。
+
+请求（`engineer`）：
+
+```json
+{"content": {"format": "openinspect.flow", "version": 1, "inputs": [{"name": "image", "type": "Image"}], "nodes": ["..."]}, "image": {"frame": 36012}}
+```
+
+- `content`：要试的流程，可以是还没保存的；不带时跑磁盘上的流程文件。相对路径参数照样按流程文件所在的目录解析。
+- `image`：`{"frame": <seq>}` 用这个工位留着的一帧，`{"sample": <编号>}` 用一张样图，只能写其中一个。
+- `reload`：可选，为 `true` 时不用留着的流程，重新加载（见下）。
+
+服务按顺序检查和执行：
+
+1. 正在运行（包括正在开始、正在停止）：409，`reason` 为 `running`。版本 1 只在停止运行时试跑，免得和产线抢 CPU、显卡。
+2. 别人正在试跑：409，`reason` 为 `busy`。同一时间只跑一个。
+3. 找流程和图：工位文件有错返回 409 `station_file_invalid`（同 3.5）；不带 `content` 而流程文件不存在返回 404
+   `file_not_found`；这一帧已经不在了返回 404 `frame_gone`，样图不在了返回 404 `sample_not_found`。
+4. 加载流程，检查同 `PUT` 的第 4 步：加载不通过返回 400（带 `node`），输入对不上返回 400 `inputs_mismatch`。
+   `side_effects` 的节点，以及要用到它们输出的节点，先从流程里去掉，不加载、不运行。
+5. 把图放进流程唯一的输入（版本 1 每个工位正好一台相机），跑一次，返回 200：
+
+```json
+{
+  "image": {"frame": 36012, "width": 2448, "height": 2048, "channels": 1, "depth": "u16"},
+  "reused": false,
+  "load_ms": 812.4,
+  "total_ms": 35.1,
+  "error": {"code": "NotFound", "message": "node \"gauge\" (measure.caliper_fixtured): no edge found", "node": "gauge"},
+  "nodes": [
+    {"id": "locate", "op": "locate.shape_match", "state": "ok", "elapsed_ms": 30.2, "error": null, "outputs": {"poses": {"type": "std::vector<Pose2D>", "value": ["..."]}}},
+    {"id": "gauge", "op": "measure.caliper_fixtured", "state": "error", "elapsed_ms": 4.9, "error": {"code": "NotFound", "message": "no edge found"}, "outputs": {}},
+    {"id": "width", "op": "measure.distance_point_line", "state": "not_run", "elapsed_ms": null, "error": null, "outputs": {}},
+    {"id": "plc", "op": "io.modbus_tcp", "state": "skipped", "elapsed_ms": null, "error": null, "outputs": {}}
+  ]
+}
+```
+
+- `image`：同请求里的 `frame` 或 `sample`，加上图的尺寸、通道数和位深。
+- `nodes` 按流程里 `nodes` 的顺序列出每个节点。`state`：`ok` 跑完了；`error` 这个节点出错；`not_run` 前面有节点
+  出错，没跑到；`skipped` 试跑时不运行（`side_effects`，或者要用到它们的输出）。
+- `outputs`：这个节点的全部输出端口（不只是流程输出），键是端口名，写法见第 6 节；出错的节点给出它已经写出的。
+- `error`：跑的时候出错（某个节点出错，或者跑之前检查输入不通过）时为 `{"code", "message", "node"}`，没有对应的
+  节点时不写 `node`；没出错为 `null`。跑的时候出错照样返回 200。
+- `elapsed_ms`、`total_ms` 同 `FlowRunReport`。`load_ms` 是这次加载流程用的毫秒数，用的是留着的流程时为 0。
+- 服务留着最近一次试跑加载好的流程：下一次是同一个工位、内容也一样（按服务写成文本以后比较）时直接用，
+  `reused` 为 `true`，带模型的流程不用再等几秒。流程用到的文件（模板图、模型）换过了，就带 `"reload": true`。
+  开始运行时放掉留着的流程。
+- 开始运行（3.6）要等正在跑的试跑跑完。
+- 全部节点都跳过时什么都不跑，照样返回 200。
+
+### 3.12 样图 `/api/v1/samples`
+
+工程师把自己电脑上的图片传给服务，在上面试跑（3.11）。样图只放在内存里：最多 16 张，像素加起来最多 1 GiB，
+超了丢掉最早传的；服务重启就没了。上传、删除不改文件，不写审计日志。
+
+`POST /api/v1/samples?name=零件_0012.png`（`engineer`）：
+
+- 正文就是图片文件，`Content-Type: application/octet-stream`，最大 64 MiB（超过返回 413）。按文件内容认格式：带
+  OpenCV 编译时认 PNG、JPEG、BMP、PGM、PPM，不带时只认 PGM、PPM。16 位的 PNG、PGM 保留 16 位；彩色图转成
+  B、G、R 三通道，PNG 的透明通道丢掉。
+- 认不出来或者文件坏了：400，`reason` 为 `bad_image`；解出来的像素超过 256 MiB：400，`reason` 为 `image_too_large`。
+- `name`：可选，给人看的名字（一般是文件名，URL 编码的 UTF-8），最长 255 字节。
+- 返回 200：
+
+```json
+{"sample": {"id": 3, "name": "零件_0012.png", "width": 2448, "height": 2048, "channels": 1, "depth": "u8", "uploaded_by": "zhang", "time": "2026-12-10T14:00:00.000+08:00"}}
+```
+
+`GET /api/v1/samples`（`viewer`）：从新到旧，`{"samples": [ ...同上的 sample 对象... ]}`。编号从 1 开始递增，
+服务重启后重新从 1 开始。
+
+`GET /api/v1/samples/3/image?max_side=1024`、`GET /api/v1/samples/3/region?x=1200&y=980&w=64&h=64`（`viewer`）：
+同 3.8 的帧，只是二进制头里没有 `station`、`seq`、`frame_id`，换成 `"sample": 3`（第 5 节）。样图不在了返回 404，
+`reason` 为 `sample_not_found`。
+
+`DELETE /api/v1/samples/3`（`engineer`）：返回 204；本来就不在也返回 204。
+
 ## 4. WebSocket `GET /api/v1/events`
 
 - 地址 `ws://<主机>:<端口>/api/v1/events`。同时最多 8 个连接，再多的在握手前返回 503，`reason` 为 `too_many_connections`。
@@ -545,7 +666,7 @@
 {"type": "stats", "time": "2026-12-10T09:00:06.000+08:00", "stations": [{"id": "top", "state": "running", "interval": {"elapsed_sec": 1.0, "cycles": 10, "...": "同 total"}, "total": {"elapsed_sec": 3601.0, "...": "..."}}]}
 ```
 
-`config_changed`：工位文件或者流程被替换了。`what` 为 `station_file` 时 `stations` 为空数组。
+`config_changed`：工位文件或者流程被替换了，或者新建了流程文件。`what` 为 `station_file` 时 `stations` 为空数组。
 
 ```json
 {"type": "config_changed", "time": "2026-12-10T13:10:00.456+08:00", "what": "flow", "stations": ["top", "side"], "revision": "1c9a7f3e5b2d4068", "by": "zhang"}
@@ -594,6 +715,7 @@ WebSocket 的预览图和 HTTP 的 `.../image`、`.../region` 用同一种格式
 |---|---|
 | `type` | `preview`：WebSocket 推的预览图；`image`：HTTP 取的整张缩小图；`region`：HTTP 取的原图局部 |
 | `station`、`seq`、`frame_id` | 哪个工位的哪一件，同 `cycle` 消息 |
+| `sample` | 样图的 `image`、`region`（3.12）：样图编号，这时没有 `station`、`seq`、`frame_id` |
 | `x`、`y` | 这块的左上角在原图里的位置（原图像素）；`preview`、`image` 为 0 |
 | `width`、`height` | 这块像素的宽和高 |
 | `channels` | 1 为灰度；3 为彩色，每个像素按 B、G、R 排（同 `oi::Image`） |
@@ -688,7 +810,9 @@ WebSocket 的预览图和 HTTP 的 `.../image`、`.../region` 用同一种格式
   要不要加 TLS 以后单独定。
 - 账号文件只存加盐的慢哈希，令牌只在内存里，审计日志不写密码、令牌和文件内容。
 - 暴力猜密码靠登录的失败次数限制挡；DNS 重绑定和跨站请求靠 3.10 的检查挡。
+- 样图（3.12）由服务用 OpenCV 解码，只有登录的工程师能传，大小和张数都有上限。
 
 ## 8. 以后加的（只加资源或字段，不升版本）
 
-运行记录和回放、管账号的接口、运行中改参数立即生效、掩膜和热力图的像素、TLS。
+运行记录和回放、管账号的接口、运行中改参数立即生效、掩膜和热力图的像素、TLS；试跑时看中间图像、运行中试跑、
+样图存盘。

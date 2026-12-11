@@ -5,7 +5,9 @@
 #include <algorithm>
 #include <cstddef>
 #include <exception>
+#include <set>
 #include <string>
+#include <variant>
 
 #include "oi/license_policy.h"
 
@@ -18,6 +20,31 @@ constexpr std::size_t kBackendPrefixLen = sizeof(kBackendPrefix) - 1;
 constexpr char kAutoBackend[] = "auto";
 constexpr char kCameraDriverPrefix[] = "acquire.";
 constexpr std::size_t kCameraDriverPrefixLen = sizeof(kCameraDriverPrefix) - 1;
+
+// 参数的可选值（ParamDef::choices）：只给字符串参数，值不重复，默认值是其中之一。
+Status checkParamChoices(const OperatorInfo& info) {
+    for (const ParamDef& def : info.params) {
+        if (def.choices.empty()) continue;
+        const std::string where = "operator '" + info.name + "' parameter '" + def.name + "'";
+        const std::string* default_value = std::get_if<std::string>(&def.default_value);
+        if (default_value == nullptr) {
+            return {StatusCode::kInvalidArgument,
+                    where + ": choices are only for string parameters"};
+        }
+        std::set<std::string> seen;
+        for (const ParamChoice& choice : def.choices) {
+            if (!seen.insert(choice.value).second) {
+                return {StatusCode::kInvalidArgument,
+                        where + ": duplicate choice \"" + choice.value + "\""};
+            }
+        }
+        if (seen.count(*default_value) == 0) {
+            return {StatusCode::kInvalidArgument,
+                    where + ": default value \"" + *default_value + "\" is not one of the choices"};
+        }
+    }
+    return Status::Ok();
+}
 
 }  // namespace
 
@@ -33,6 +60,8 @@ Status Registry::add(OperatorFactory factory) {
                 "operator '" + info.name + "' declares license '" + info.license +
                     "', which does not allow closed-source commercial use"};
     }
+    Status st = checkParamChoices(info);
+    if (!st.ok()) return st;
     if (entries_.count(info.name)) {
         return {StatusCode::kAlreadyExists, "operator '" + info.name + "' already registered"};
     }
