@@ -1,8 +1,7 @@
 // Copyright 2026 The OpenInspect Authors
 // SPDX-License-Identifier: Apache-2.0
 //
-// 运行画面。这一版只列出打开页面时读到的工位和状态；实时更新、预览图、判定和计数在任务 023
-// 后面的 PR 加上。
+// 运行画面。这一版只列出工位和它们的状态，预览图、判定和计数在任务 023 的下一个 PR 加上。
 
 import type { RunState } from "../api/types";
 import { STATION_STATE_TEXT } from "../text";

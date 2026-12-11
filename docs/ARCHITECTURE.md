@@ -778,13 +778,15 @@ React + TypeScript 写的网页（任务 023 起），用 Vite 编译成 `ui/dis
 | 路径 | 内容 |
 |---|---|
 | `ui/src/api/` | HTTP 接口、出错的格式和中文说明（`errors.ts`）、登录令牌（`client.ts`） |
+| `ui/src/live/` | 实时连接：Web Worker（`liveWorker.ts`）里连 WebSocket、断线重连、把二进制图像解码成 `ImageBitmap`；`runState.ts` 按推送更新运行状态 |
 | `ui/src/components/` | 顶栏、登录、服务信息、运行画面 |
 | `ui/tests/unit/` | 单元测试，Playwright 跑，不开浏览器 |
 | `ui/tests/e2e/` | 端到端测试：在临时目录里写工位文件、建账号，起 `build/dev` 里的 `oi_station`（插件目录 `bin/test_plugins`），用 Chromium 打开 `ui/dist` |
 
 - 登录：本机来的不登录按操作工看，点顶栏的“登录”换成工程师；别的电脑来的（`GET /api/v1/info` 的 `login_required`）
   先登录。令牌放在 `sessionStorage`：刷新页面不用重新登录，每个标签页各是一次登录。服务说令牌过期或者不认识
-  （HTTP 401，比如服务重启过）时清掉令牌、提示重新登录，按没登录接着看。
+  （HTTP 401，或者 WebSocket 关闭码 4401，比如服务重启过）时清掉令牌、提示重新登录，按没登录接着看。
+- WebSocket 和图像解码都在 Worker 里，页面的主线程只管画。断线自动重连，等 1 秒起、每次加倍、最多 10 秒。
 - 编译出的 `index.html` 带内容安全策略：脚本、样式、连接都只允许本站（`vite.config.ts`）。编译目标是 Vite 8 的默认值：
   Chrome 和 Edge 111 以上、Safari 16.4 以上。
 - 不加路由、状态管理、组件库、图标库和字体文件，中文用系统字体。
