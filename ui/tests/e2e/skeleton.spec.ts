@@ -3,7 +3,8 @@
 //
 // 界面骨架：服务信息、本机不登录按操作工看、登录和退出、服务重启以后重新登录、别的电脑先登录。
 
-import { expect, type Page, test } from "@playwright/test";
+import { expect, test } from "@playwright/test";
+import { login, watchPolicyViolations } from "./pages";
 import { ENGINEER, lanAddress, TestStation } from "./station";
 
 let station: TestStation;
@@ -15,21 +16,6 @@ test.beforeAll(async () => {
 test.afterAll(async () => {
     await station.dispose();
 });
-
-// 内容安全策略挡住了什么（比如 WebSocket 被 connect-src 拦下）都算失败。
-function watchPolicyViolations(page: Page): string[] {
-    const violations: string[] = [];
-    page.on("console", (m) => {
-        if (m.text().includes("Content Security Policy")) violations.push(m.text());
-    });
-    return violations;
-}
-
-async function login(page: Page, user: string, password: string): Promise<void> {
-    await page.getByLabel("用户名").fill(user);
-    await page.getByLabel("密码").fill(password);
-    await page.getByRole("button", { name: "登录", exact: true }).last().click();
-}
 
 test("本机不登录按操作工看；服务信息页有版本和注册表", async ({ page }) => {
     const violations = watchPolicyViolations(page);

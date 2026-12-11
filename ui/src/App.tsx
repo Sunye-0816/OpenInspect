@@ -1,7 +1,8 @@
 // Copyright 2026 The OpenInspect Authors
 // SPDX-License-Identifier: Apache-2.0
 //
-// 页面框架：先读服务信息和当前身份；别的电脑来的先登录；能看了以后连 WebSocket，按推送更新运行状态。
+// 页面框架：先读服务信息和当前身份；别的电脑来的先登录；能看了以后连 WebSocket，按推送更新运行状态、
+// 每个工位这一件的结果和每秒的统计。
 
 import { useCallback, useEffect, useState, useSyncExternalStore } from "react";
 import { api, getToken, onTokenRejected, setToken, subscribeToken } from "./api/client";
@@ -10,16 +11,29 @@ import type { Me, RunState, ServiceInfo } from "./api/types";
 import { InfoView } from "./components/InfoView";
 import { LoginDialog, LoginPage } from "./components/LoginForm";
 import { RunView } from "./components/RunView";
-import { TopBar, type View } from "./components/TopBar";
+import { type RunAction, TopBar, type View } from "./components/TopBar";
 import { type ConnectionStatus, LiveClient } from "./live/liveClient";
-import type { ServerMessage } from "./live/messages";
+import type { ServerMessage, Subscription } from "./live/messages";
 import { applyMessage } from "./live/runState";
+import { LiveStore } from "./live/stationLive";
 
 // loading：正在读；login：别的电脑来的，要先登录；ready：能看了；offline：连不上服务，过一会儿再试。
 type Phase = "loading" | "login" | "ready" | "offline";
 
 const RETRY_LOAD_MS = 3000;
 const SESSION_LOST = "登录已失效（服务可能重启过），请重新登录";
+// 每件的结果和每秒的统计。
+const SUBSCRIPTION: Subscription = { results: true, stats: true };
+
+// 开始失败时服务把原因记进 last_error，运行画面上会显示；这里只提示没记进去的：连不上、没权限、
+// 状态不对（已经在运行、正在开始）。令牌被拒绝的由 onTokenRejected 提示。
+function runFailureNotice(e: unknown, action: RunAction): string | null {
+    const what = action === "start" ? "开始运行失败" : "停止运行失败";
+    if (!(e instanceof ApiError)) return `${what}：${String(e)}`;
+    if (e.status === 401) return null;
+    if (action === "start" && e.status !== 0 && e.status !== 403 && e.status !== 409) return null;
+    return `${what}：${describeError(e)}`;
+}
 
 export function App() {
     const token = useSyncExternalStore(subscribeToken, getToken);
@@ -31,7 +45,10 @@ export function App() {
     const [view, setView] = useState<View>("run");
     const [loginOpen, setLoginOpen] = useState(false);
     const [notice, setNotice] = useState<string | null>(null);
+    const [pending, setPending] = useState<RunAction | null>(null);
     const [loads, setLoads] = useState(0); // 加一就重新读服务信息和身份
+    // 每件的结果来得快，不直接放进 React 的状态，由它攒着、每一帧更新一次。
+    const [liveStore] = useState(() => new LiveStore());
 
     const reload = useCallback(() => setLoads((n) => n + 1), []);
 
@@ -74,16 +91,20 @@ export function App() {
         };
     }, [loads, token, reload]);
 
-    const onMessage = useCallback((m: ServerMessage) => {
-        setRun((r) => applyMessage(r, m));
-        if (m.type === "run_state" || m.type === "config_changed") {
-            // 工位可能变了（换了工位文件、开始了新的一次运行），以服务为准再读一次。
-            api.run().then(setRun, () => undefined);
-        }
-        if (m.type === "config_changed" && m.what === "station_file") {
-            api.info().then(setInfo, () => undefined);
-        }
-    }, []);
+    const onMessage = useCallback(
+        (m: ServerMessage) => {
+            setRun((r) => applyMessage(r, m));
+            liveStore.apply(m);
+            if (m.type === "run_state" || m.type === "config_changed") {
+                // 工位可能变了（换了工位文件、开始了新的一次运行），以服务为准再读一次。
+                api.run().then(setRun, () => undefined);
+            }
+            if (m.type === "config_changed" && m.what === "station_file") {
+                api.info().then(setInfo, () => undefined);
+            }
+        },
+        [liveStore],
+    );
 
     // 能看了就连 WebSocket；令牌变了就用新令牌重连。
     useEffect(() => {
@@ -102,7 +123,7 @@ export function App() {
             },
             onMessage,
         });
-        client.connect(token, { results: false, stats: true });
+        client.connect(token, SUBSCRIPTION);
         return () => {
             client.close();
             setConnection(null);
@@ -117,7 +138,23 @@ export function App() {
         }
     }
 
+    // 开始、停止都等服务做完才返回，期间按钮变灰；状态的变化 WebSocket 也会推。
+    async function control(action: RunAction) {
+        setPending(action);
+        try {
+            setRun(await (action === "start" ? api.startRun() : api.stopRun()));
+        } catch (e) {
+            const text = runFailureNotice(e, action);
+            if (text !== null) setNotice(text);
+            api.run().then(setRun, () => undefined);
+        } finally {
+            setPending(null);
+        }
+    }
+
     const ready = phase === "ready" && info !== null && me !== null;
+    // 和服务断开了：画面留着不清空，整页盖一层提示。
+    const disconnected = ready && connection?.state === "retrying";
     return (
         <div className="app">
             <TopBar
@@ -126,7 +163,9 @@ export function App() {
                 run={ready ? run : null}
                 connection={ready ? connection : null}
                 view={ready ? view : null}
+                pending={pending}
                 onView={setView}
+                onRun={(action) => void control(action)}
                 onLogin={() => setLoginOpen(true)}
                 onLogout={() => void logout()}
             />
@@ -138,18 +177,27 @@ export function App() {
                     </button>
                 </div>
             )}
-            <main>
-                {phase === "loading" && <p className="placeholder">正在连接检测服务…</p>}
-                {phase === "offline" && <p className="error">连不上检测服务，过几秒自动再试。</p>}
-                {phase === "login" && <LoginPage onDone={() => setNotice(null)} />}
-                {ready &&
-                    (view === "run" ? (
-                        <RunView run={run} />
-                    ) : (
-                        // 令牌变了（登录、退出、被拒绝）就重新读注册表。
-                        <InfoView key={token ?? ""} info={info} />
-                    ))}
-            </main>
+            <div className="content">
+                <main>
+                    {phase === "loading" && <p className="placeholder">正在连接检测服务…</p>}
+                    {phase === "offline" && (
+                        <p className="error">连不上检测服务，过几秒自动再试。</p>
+                    )}
+                    {phase === "login" && <LoginPage onDone={() => setNotice(null)} />}
+                    {ready &&
+                        (view === "run" ? (
+                            <RunView run={run} live={liveStore} />
+                        ) : (
+                            // 令牌变了（登录、退出、被拒绝）就重新读注册表。
+                            <InfoView key={token ?? ""} info={info} />
+                        ))}
+                </main>
+                {disconnected && (
+                    <div className="disconnected" role="alert" data-testid="disconnected">
+                        <span>和检测服务断开，正在重连</span>
+                    </div>
+                )}
+            </div>
             {loginOpen && ready && (
                 <LoginDialog
                     onDone={() => {

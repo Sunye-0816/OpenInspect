@@ -1,27 +1,51 @@
 // Copyright 2026 The OpenInspect Authors
 // SPDX-License-Identifier: Apache-2.0
 //
-// 运行画面。这一版只列出工位和它们的状态，预览图、判定和计数在任务 023 的下一个 PR 加上。
+// 运行画面：每个工位一格，按工位数自动排，整屏放下不滚动。开始运行失败时在上面显示原因。
 
+import { useSyncExternalStore } from "react";
 import type { RunState } from "../api/types";
-import { STATION_STATE_TEXT } from "../text";
+import { gridSize, outputLimit } from "../layout";
+import { type LiveStore, NO_LIVE } from "../live/stationLive";
+import { StationTile } from "./StationTile";
 
-export function RunView({ run }: { run: RunState | null }) {
+interface Props {
+    run: RunState | null;
+    live: LiveStore;
+}
+
+export function RunView({ run, live }: Props) {
+    const snapshot = useSyncExternalStore(live.subscribe, live.getSnapshot);
+
     if (run === null) return <p className="placeholder">正在读运行状态…</p>;
+    if (run.stations.length === 0) {
+        return <p className="placeholder">工位文件里没有工位。</p>;
+    }
+    const grid = gridSize(run.stations.length);
+    const maxOutputs = outputLimit(grid);
+    const running = run.state === "running";
     return (
         <section className="run-view">
-            {run.last_error !== null && (
-                <p className="error" role="alert">
+            {run.state === "stopped" && run.last_error !== null && (
+                <p className="run-error" role="alert" data-testid="run-error">
                     开始运行失败：{run.last_error.message}
                 </p>
             )}
-            <ul className="stations">
+            <ul
+                className="tiles"
+                style={{
+                    gridTemplateColumns: `repeat(${grid.cols}, minmax(0, 1fr))`,
+                    gridTemplateRows: `repeat(${grid.rows}, minmax(0, 1fr))`,
+                }}
+            >
                 {run.stations.map((s) => (
-                    <li key={s.id} data-testid={`station-${s.id}`}>
-                        <span className="station-id">{s.id}</span>
-                        <span className="station-state">{STATION_STATE_TEXT[s.state]}</span>
-                        <span>已检 {s.total.cycles} 件</span>
-                    </li>
+                    <StationTile
+                        key={s.id}
+                        station={s}
+                        live={snapshot.get(s.id) ?? NO_LIVE}
+                        running={running}
+                        maxOutputs={maxOutputs}
+                    />
                 ))}
             </ul>
         </section>
