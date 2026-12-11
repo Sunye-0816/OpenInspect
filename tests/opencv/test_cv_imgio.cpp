@@ -2,7 +2,8 @@
 // SPDX-License-Identifier: Apache-2.0
 //
 // 检查 OpenCV 的 PNG、JPEG 编解码（vcpkg.json 里的 png、jpeg 特性）和 oi/cv_imgio.h：
-// 用中文文件名读写图片，确认 Windows 上的 UTF-8 路径也能用。退出码 = 失败的检查数。
+// 用中文文件名读写图片，确认 Windows 上的 UTF-8 路径也能用；解码内存里的内容。
+// 退出码 = 失败的检查数。
 #include <cstdint>
 #include <filesystem>
 #include <fstream>
@@ -92,6 +93,26 @@ void testUtf8Paths(const std::filesystem::path& dir) {
     CHECK(gray.size() == src.size() && gray.type() == CV_8UC1);
 }
 
+// 解码内存里的内容：16 位 PNG 原样解回来；空的、坏的报 kInvalidArgument，信息里带 what。
+void testDecodeBytes() {
+    const cv::Mat src = makeTestImage(CV_16UC1);
+    std::vector<unsigned char> bytes;
+    CHECK(cv::imencode(".png", src, bytes));
+    cv::Mat back;
+    CHECK(oi::decodeImageBytes(bytes.data(), bytes.size(), &back).ok());
+    CHECK(sameImage(src, back));
+
+    const std::string text = "not an image";
+    const oi::Status bad =
+        oi::decodeImageBytes(text.data(), text.size(), &back, cv::IMREAD_UNCHANGED, "样图");
+    CHECK(bad.code() == oi::StatusCode::kInvalidArgument);
+    CHECK(bad.message() == "unsupported or corrupt 样图");
+    const oi::Status empty =
+        oi::decodeImageBytes(text.data(), 0, &back, cv::IMREAD_UNCHANGED, "样图");
+    CHECK(empty.code() == oi::StatusCode::kInvalidArgument && empty.message() == "样图 is empty");
+    CHECK(!oi::decodeImageBytes(bytes.data(), bytes.size(), nullptr).ok());
+}
+
 // 出错时返回错误状态，不抛异常。
 void testErrors(const std::filesystem::path& dir) {
     const std::string dir_utf8 = dir.u8string();
@@ -124,6 +145,7 @@ int main() {
     testJpegRoundTrip();
     testUtf8Paths(dir);
     testErrors(dir);
+    testDecodeBytes();
 
     fs::remove_all(dir, ec);
     std::cout << "OpenCV " << CV_VERSION
