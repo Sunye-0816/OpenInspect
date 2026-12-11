@@ -1,7 +1,7 @@
 // Copyright 2026 The OpenInspect Authors
 // SPDX-License-Identifier: Apache-2.0
 //
-// 顶栏：工位文件名、页面切换、运行状态、和服务的连接、开始和停止（只给工程师和管理员）、
+// 顶栏：工位文件名、页面切换（运行、流程、服务信息）、运行状态、和服务的连接、开始和停止（只给工程师和管理员）、
 // 当前用户和角色、登录退出。
 
 import { useEffect, useState } from "react";
@@ -9,7 +9,7 @@ import type { Me, RunState, ServiceInfo } from "../api/types";
 import type { ConnectionStatus } from "../live/liveClient";
 import { RUN_STATE_TEXT, userText } from "../text";
 
-export type View = "run" | "info";
+export type View = "run" | "flow" | "info";
 export type RunAction = "start" | "stop";
 
 interface Props {
@@ -112,6 +112,13 @@ export function TopBar(props: Props) {
                         onClick={() => onView("run")}
                     >
                         运行
+                    </button>
+                    <button
+                        type="button"
+                        aria-pressed={view === "flow"}
+                        onClick={() => onView("flow")}
+                    >
+                        流程
                     </button>
                     <button
                         type="button"

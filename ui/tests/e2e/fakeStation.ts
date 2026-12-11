@@ -2,7 +2,8 @@
 // SPDX-License-Identifier: Apache-2.0
 //
 // 假的检测服务：给出 ui/dist 和界面用到的几个 HTTP 接口，WebSocket 上发什么由测试决定。用来测真服务
-// 做不出来的画面：各种几何输出的叠加、指定的判定和计数（截图）、大量预览图（性能）。
+// 做不出来的画面：各种几何输出的叠加、指定的判定和计数（截图）、大量预览图（性能）、各种流程图
+// （注册表和流程文件由测试给）。
 // 界面的 WebSocket 开在 Web Worker 里，Playwright 的 routeWebSocket 拦不到，所以自己当服务端。
 // WebSocket（RFC 6455）只实现到够用：发出的帧不分片、不加掩码；收到的帧带掩码，只认文本、关闭和 ping。
 
@@ -11,7 +12,15 @@ import { readFile } from "node:fs/promises";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import type { AddressInfo, Socket } from "node:net";
 import path from "node:path";
-import type { Role, RunState, StationRun, StationStats } from "../../src/api/types";
+import type {
+    FlowFileInfo,
+    Registry,
+    Role,
+    RunError,
+    RunState,
+    StationRun,
+    StationStats,
+} from "../../src/api/types";
 import type { CycleMessage, OutputValue } from "../../src/live/messages";
 import type { ImageHeader } from "../../src/live/oiim";
 
@@ -205,9 +214,51 @@ export interface Hello {
     subscribe?: Record<string, unknown>;
 }
 
+// GET /api/v1/stations/<id>/flow 的回复。
+export interface FlowReply {
+    status: number;
+    body: unknown;
+}
+
+// 流程文件在：200，路径按工位 ID 编。
+export function flowFile(station: string, content: unknown, sharedWith: string[] = []): FlowReply {
+    const file: FlowFileInfo = {
+        station,
+        path: `D:/OpenInspect/一号线/flows/${station}.json`,
+        shared_with: sharedWith,
+        revision: "0123456789abcdef",
+        content,
+        text: content === null ? "{" : null,
+    };
+    return { status: 200, body: file };
+}
+
+// 流程文件不在：404 file_not_found，error 之外带 path 和 shared_with。
+export function missingFlowFile(station: string): FlowReply {
+    const path = `D:/OpenInspect/一号线/flows/${station}.json`;
+    return {
+        status: 404,
+        body: {
+            error: {
+                code: "NotFound",
+                reason: "file_not_found",
+                message: `flow file not found: ${path}`,
+            },
+            path,
+            shared_with: [],
+        },
+    };
+}
+
 export class FakeStation {
     // GET /api/v1/run 和 welcome 给的运行状态，测试可以直接改。
     run: RunState;
+    // GET /api/v1/registry 给的注册表。
+    registry: Registry = { operators: [], backends: [], camera_drivers: [] };
+    // 每个工位的流程；没有的按流程文件不在（404）。工位文件里的工位就是 run 里的工位。
+    readonly flows = new Map<string, FlowReply>();
+    // GET /api/v1/station-file 的 problem（工位文件有错）。
+    stationFileProblem: RunError | null = null;
     // 认得的令牌（页面放在 sessionStorage 里的），别的令牌按服务重启过处理（401）。
     readonly tokens = new Map<string, { user: string; role: Role }>();
     private readonly server: Server;
@@ -264,9 +315,13 @@ export class FakeStation {
         return { socket, hello };
     }
 
+    // 关服务。浏览器会预先多开连接备用，这种连接一直不发请求，server.close() 要等到它超时（60 秒）
+    // 才算关完，所以剩下的 HTTP 连接直接断开。
     async dispose(): Promise<void> {
         for (const s of this.sockets) if (!s.closed) s.close(1001);
-        await new Promise<void>((resolve) => this.server.close(() => resolve()));
+        const closed = new Promise<void>((resolve) => this.server.close(() => resolve()));
+        this.server.closeAllConnections();
+        await closed;
     }
 
     private nextSocket(): Promise<FakeSocket> {
@@ -347,16 +402,42 @@ export class FakeStation {
                     json(200, this.run);
                     return;
                 case "/api/v1/registry":
-                    json(200, { operators: [], backends: [], camera_drivers: [] });
+                    json(200, this.registry);
+                    return;
+                case "/api/v1/station-file":
+                    json(200, {
+                        path: "D:/OpenInspect/一号线/station.json",
+                        revision: "fedcba9876543210",
+                        content: {
+                            format: "openinspect.station",
+                            version: 1,
+                            name: "一号线",
+                            stations: this.run.stations.map((s) => ({
+                                id: s.id,
+                                flow: `flows/${s.id}.json`,
+                                cameras: [{ driver: "acquire.aravis", id: s.id }],
+                            })),
+                        },
+                        text: null,
+                        problem: this.stationFileProblem,
+                    });
                     return;
                 case "/api/v1/auth/logout":
                     res.writeHead(204).end();
                     return;
-                default:
+                default: {
+                    const flow = /^\/api\/v1\/stations\/([^/]+)\/flow$/.exec(url.pathname);
+                    if (flow !== null) {
+                        const station = decodeURIComponent(flow[1] ?? "");
+                        const reply = this.flows.get(station) ?? missingFlowFile(station);
+                        json(reply.status, reply.body);
+                        return;
+                    }
                     json(404, {
                         error: { code: "NotFound", reason: "", message: "no such resource" },
                     });
                     return;
+                }
             }
         }
         // 界面的静态文件；没有扩展名的路径给 index.html（同 oi_station 的 --ui-dir）。
