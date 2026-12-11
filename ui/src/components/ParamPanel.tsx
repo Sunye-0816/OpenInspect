@@ -7,7 +7,7 @@
 // 提示里。文字、数字和节点 ID 改完（按回车或者离开输入框）才写进流程，Esc 放弃；开关、下拉框一改就写。
 
 import { type KeyboardEvent, useState } from "react";
-import type { OperatorInfo, ParamInfo } from "../api/types";
+import type { OperatorInfo, ParamInfo, TryNodeResult } from "../api/types";
 import { nodeIdError } from "../flow/edit";
 import type { NodeView } from "../flow/graph";
 import {
@@ -18,6 +18,7 @@ import {
     rangeText,
     unknownParams,
 } from "../flow/params";
+import { TryOutputs } from "./TryOutputs";
 
 type Json = Record<string, unknown>;
 
@@ -221,10 +222,12 @@ interface Props {
     onReset(name: string): void;
     // 节点改名（新 ID 已经查过能用）。
     onRename(to: string): void;
+    // 这个节点这次试跑的结果，写在参数下面；没试跑过时为 null。
+    result?: TryNodeResult | null;
 }
 
 export function ParamPanel(props: Props) {
-    const { node, count, info, content, editable, onSet, onReset, onRename } = props;
+    const { node, count, info, content, editable, onSet, onReset, onRename, result = null } = props;
     const advanced = info?.params.filter((p) => p.advanced) ?? [];
     // 收起的参数里有问题时先展开，免得看不见。
     const [more, setMore] = useState(
@@ -310,6 +313,7 @@ export function ParamPanel(props: Props) {
                 />
             )}
             {body}
+            {node !== null && result !== null && <TryOutputs result={result} info={info} />}
         </aside>
     );
 }
