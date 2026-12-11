@@ -2,8 +2,8 @@
 // SPDX-License-Identifier: Apache-2.0
 //
 // 检测服务 oi_station 骨架的测试（docs/api/service-api.md）：
-// 1. 请求检查的纯函数：Host 头、本机地址、Content-Type、路径模板，时间的写法，以及注册表 JSON 里
-//    给界面用的字段（label、side_effects、unit、choices、advanced）；
+// 1. 请求检查的纯函数：Host 头、本机地址、Content-Type、路径模板，时间的写法，注册表 JSON 里
+//    给界面用的字段（label、side_effects、unit、choices、advanced），以及流程错误对应的节点；
 // 2. 在进程内起服务（端口 0，由系统分配），用 cpp-httplib 的客户端调接口：服务信息（工位文件名每次
 //    都重读）、注册表（示例插件）、相机列表（三个假相机驱动：正常、本机不能用、查找出错）；
 // 3. 错误的格式和 HTTP 状态码：未知资源 404、方法不对 405、Host 不对 403、正文太大 413、
@@ -336,6 +336,30 @@ void testTimeText() {
         std::chrono::system_clock::time_point(std::chrono::milliseconds(1765343100123LL)));
     CHECK(std::regex_match(t, rfc3339));
     CHECK(t.size() >= 23 && t.substr(19, 4) == ".123");
+}
+
+// 流程错误对应的节点（3.5 的 error.node）：核心的错误以 node "<ID>" 开头，前面可能有位置。
+void testFlowErrorNode() {
+    using oi::station::flowErrorNode;
+    CHECK(flowErrorNode("line 12, column 30: node \"gauge\" parameter \"sigma\" must be between "
+                        "0.3 and 20") == "gauge");
+    CHECK(flowErrorNode("node \"locate_2\" (locate.shape_match): init failed: no template") ==
+          "locate_2");
+    CHECK(flowErrorNode("line 3, column 9: node \"a\": unknown operator \"x.y\"") == "a");
+    // 不是哪个节点的错。
+    CHECK(flowErrorNode("line 1, column 1: the flow needs at least one node").empty());
+    CHECK(flowErrorNode("line 4, column 11: invalid node id \"1a\" (use letters, digits and '_', "
+                        "not starting with a digit)")
+              .empty());
+    CHECK(flowErrorNode("the flow has a cycle; these nodes are on it or depend on it: \"a\"")
+              .empty());
+    CHECK(flowErrorNode("flow input \"input.image\" is missing").empty());
+    // 节点名只出现在后面（不是错误的主语）时不算；格式不完整时不算。
+    CHECK(flowErrorNode("unknown flow output \"node \"a\"\"").empty());
+    CHECK(flowErrorNode("line 2: node \"a\" x").empty());
+    CHECK(flowErrorNode("node \"\" x").empty());
+    CHECK(flowErrorNode("node \"abc").empty());
+    CHECK(flowErrorNode("").empty());
 }
 
 void testRegistryUiFields() {
@@ -934,6 +958,7 @@ void testLogin() {
 int main() {
     testHttpRules();
     testTimeText();
+    testFlowErrorNode();
     testRegistryUiFields();
     testServer();
     testLogin();

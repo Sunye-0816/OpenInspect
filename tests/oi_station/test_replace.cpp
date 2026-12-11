@@ -8,6 +8,8 @@
 // _2）、审计日志、
 //    WebSocket 的 config_changed；共用的流程文件按路径锁、shared_with。
 // 3. 文件不在、工位不在、服务没有数据目录。
+// 4. 新建流程文件（If-None-Match: *）：GET 不在时的 path、shared_with，已经在了 412，目录一起建，
+//    不备份，审计 flow.create；加载出错时 error 带节点 ID。
 
 #include <httplib.h>
 
@@ -240,6 +242,7 @@ void testReplace() {
                   "application/json");
     checkError(res, 400, "InvalidArgument", "", "node reads an unknown input");
     CHECK(parseBody(res)["error"]["message"].get<std::string>().find("count") != std::string::npos);
+    CHECK(parseBody(res)["error"]["node"] == "count");
     Json bad_op = flow;
     bad_op["nodes"][0]["op"] = "example.no_such_op";
     res = cli.Put(kSideFlow, withRevision(zhang, flow_revision), contentBody(bad_op),
@@ -247,6 +250,21 @@ void testReplace() {
     checkError(res, 404, "NotFound", "", "unknown operator");
     CHECK(parseBody(res)["error"]["message"].get<std::string>().find("example.no_such_op") !=
           std::string::npos);
+    CHECK(parseBody(res)["error"]["node"] == "count");
+    // 参数不对：init() 之前由 Flow::fromJson 查出来，也带节点 ID。
+    Json bad_param = flow;
+    bad_param["nodes"][0]["params"]["threshold"] = 300;
+    res = cli.Put(kSideFlow, withRevision(zhang, flow_revision), contentBody(bad_param),
+                  "application/json");
+    checkError(res, 400, "InvalidArgument", "", "parameter out of range");
+    CHECK(parseBody(res)["error"]["node"] == "count");
+    // 不是哪个节点的错：没有 node。
+    Json no_nodes = flow;
+    no_nodes["nodes"] = Json::array();
+    res = cli.Put(kSideFlow, withRevision(zhang, flow_revision), contentBody(no_nodes),
+                  "application/json");
+    checkError(res, 400, "InvalidArgument", "", "flow without nodes");
+    CHECK(!parseBody(res)["error"].contains("node"));
     // 流程的输入和工位的相机对不上：400 inputs_mismatch。
     Json renamed_input = flow;
     renamed_input["inputs"][0]["name"] = "frame";
@@ -254,6 +272,7 @@ void testReplace() {
     res = cli.Put(kSideFlow, withRevision(zhang, flow_revision), contentBody(renamed_input),
                   "application/json");
     checkError(res, 400, "InvalidArgument", "inputs_mismatch", "flow input renamed");
+    CHECK(!parseBody(res)["error"].contains("node"));
     audit = lastAudit(data_dir, "flow.replace");
     CHECK(audit["target"] == "side" && audit["result"] == "InvalidArgument" &&
           audit["detail"]["reason"] == "inputs_mismatch" &&
@@ -308,6 +327,111 @@ void testReplace() {
     server.stop();
 }
 
+httplib::Headers createHeaders(const std::string& token, const std::string& value = "*") {
+    httplib::Headers h = bearer(token);
+    h.emplace("If-None-Match", value);
+    return h;
+}
+
+void testCreateFlow() {
+    TempDir dir;
+    // top 用已有的 flows/top.json；new、new2 共用还不存在的 flows/新流程/new.json（目录也不在）。
+    fs::create_directories(dir.path / "flows");
+    const fs::path sample = fs::u8path(OI_CLI_TEST_DATA_DIR) / "count_bright.json";
+    fs::copy_file(sample, dir.path / "flows" / "top.json");
+    const std::vector<Json> stations = {flowStation("top", "cam_a", "flows/top.json"),
+                                        flowStation("new", "cam_b", "flows/新流程/new.json"),
+                                        flowStation("new2", "cam_c", "flows/新流程/new.json")};
+    const fs::path station_path = dir.path / "station.json";
+    writeFile(station_path, stationContent("新建测试", stations).dump(2));
+    writeUsersFile(dir.path / "users.json");
+    const fs::path data_dir = dir.path / "data";
+    const fs::path new_path = dir.path / "flows" / fs::u8path("新流程") / "new.json";
+
+    FakeClock clock;
+    oi::station::StationServerOptions options;
+    options.station_file = station_path.u8string();
+    options.users_file = (dir.path / "users.json").u8string();
+    options.data_dir = data_dir.u8string();
+    options.clock = clock.fn();
+    oi::station::StationServer server(testRegistry(), options);
+    CHECK(server.start("127.0.0.1", 0).ok());
+    const int port = server.port();
+    httplib::Client cli("127.0.0.1", port);
+    const std::string zhang = loginToken(cli, "zhang");
+    CHECK(!zhang.empty());
+    auto ws = connectEvents(port);
+    CHECK(ws->connect());
+    CHECK(ws->send(R"({"type": "hello"})"));
+    CHECK(nextMessageOfType(*ws, "welcome").is_object());
+
+    // GET：文件不在时 404，正文另带 path 和 shared_with，界面拿来提示新建。
+    const std::string kNewFlow = "/api/v1/stations/new/flow";
+    auto res = cli.Get(kNewFlow);
+    checkError(res, 404, "NotFound", "file_not_found", "get a missing flow file");
+    Json j = parseBody(res);
+    CHECK(j["path"] == oi::station::displayPath(new_path.u8string()));
+    CHECK(j["shared_with"] == Json::array({"new2"}));
+
+    Json flow = Json::parse(fileText(sample));
+    CHECK(statusOf(cli.Post("/api/v1/stations/new/flow/lock", bearer(zhang), "",
+                            "application/json")) == 200);
+    // If-Match、If-None-Match 都没带：428；If-None-Match 不是 *：400。
+    checkError(cli.Put(kNewFlow, bearer(zhang), contentBody(flow), "application/json"), 428,
+               "FailedPrecondition", "revision_required", "create without If-None-Match");
+    checkError(
+        cli.Put(kNewFlow, createHeaders(zhang, "\"abc\""), contentBody(flow), "application/json"),
+        400, "InvalidArgument", "", "If-None-Match is not *");
+    CHECK(lastAudit(data_dir, "flow.create")["result"] == "InvalidArgument");
+    // 加载不通过：不建文件，也不建目录；错误带节点 ID。
+    Json bad = flow;
+    bad["nodes"][0]["op"] = "example.no_such_op";
+    res = cli.Put(kNewFlow, createHeaders(zhang), contentBody(bad), "application/json");
+    checkError(res, 404, "NotFound", "", "create a flow with an unknown operator");
+    CHECK(parseBody(res)["error"]["node"] == "count");
+    CHECK(!fs::exists(new_path.parent_path()));
+
+    // 成功：目录一起建，原文同替换，不备份（backup 为 null），审计 flow.create，推 config_changed。
+    res = cli.Put(kNewFlow, createHeaders(zhang), contentBody(flow), "application/json");
+    CHECK(res && res->status == 200);
+    j = parseBody(res);
+    const std::string text = flow.dump(2) + "\n";
+    const std::string revision = oi::station::contentRevision(text);
+    CHECK(fileText(new_path) == text);
+    CHECK(j["revision"] == revision && j["backup"].is_null() &&
+          j["shared_with"] == Json::array({"new2"}));
+    CHECK(res && res->get_header_value("ETag") == "\"" + revision + "\"");
+    CHECK(!fs::exists(data_dir / "backups"));
+    Json audit = lastAudit(data_dir, "flow.create");
+    CHECK(audit["user"] == "zhang" && audit["result"] == "ok" && audit["target"] == "new" &&
+          audit["detail"]["new_revision"] == revision && audit["detail"]["backup"].is_null() &&
+          !audit["detail"].contains("old_revision"));
+    j = nextMessageOfType(*ws, "config_changed");
+    CHECK(j["what"] == "flow" && j["stations"] == Json::array({"new", "new2"}) &&
+          j["revision"] == revision);
+    CHECK(revisionOf(cli, "/api/v1/stations/new2/flow") == revision);
+    CHECK(tempFiles(dir.path) == 0);
+
+    // 已经在了：412 file_exists，要重新读一遍；文件不变。
+    res = cli.Put(kNewFlow, createHeaders(zhang), contentBody(flow), "application/json");
+    checkError(res, 412, "FailedPrecondition", "file_exists", "create an existing flow file");
+    CHECK(parseBody(res)["error"]["message"].get<std::string>().find(revision) !=
+          std::string::npos);
+    CHECK(lastAudit(data_dir, "flow.create")["detail"]["reason"] == "file_exists");
+    CHECK(fileText(new_path) == text);
+    // 建好以后照常带 If-Match 替换，旧文件备份。
+    flow["nodes"][0]["params"]["threshold"] = 90;
+    res = cli.Put(kNewFlow, withRevision(zhang, revision), contentBody(flow), "application/json");
+    CHECK(res && res->status == 200 && parseBody(res)["backup"].is_string());
+    // 带 If-Match 而文件不在：404 file_not_found（不会新建）。
+    fs::remove(new_path);
+    checkError(
+        cli.Put(kNewFlow, withRevision(zhang, revision), contentBody(flow), "application/json"),
+        404, "NotFound", "file_not_found", "replace a flow file that was deleted");
+    CHECK(!fs::exists(new_path));
+    server.stop();
+}
+
 // 没有数据目录（只有嵌进别的程序时会这样，oi_station 默认用工位文件旁边的目录）：不能备份就不替换。
 void testNoDataDir() {
     TempDir dir;
@@ -339,6 +463,7 @@ void testNoDataDir() {
 int main() {
     testRegistry();
     testReplace();
+    testCreateFlow();
     testNoDataDir();
     const int failures = g_failures.load();
     if (failures == 0) {

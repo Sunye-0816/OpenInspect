@@ -147,6 +147,37 @@ Json errorBody(const std::string& code, const std::string& reason, const std::st
     return body;
 }
 
+std::string flowErrorNode(const std::string& message) {
+    std::size_t i = 0;
+    // 可选的位置前缀 "line N, column M: "。
+    auto digits = [&] {
+        const std::size_t start = i;
+        while (i < message.size() && message[i] >= '0' && message[i] <= '9') ++i;
+        return i > start;
+    };
+    auto literal = [&](const char* text) {
+        const std::string t(text);
+        if (message.compare(i, t.size(), t) != 0) return false;
+        i += t.size();
+        return true;
+    };
+    if (literal("line ")) {
+        if (!digits() || !literal(", column ") || !digits() || !literal(": ")) return "";
+    }
+    if (!literal("node \"")) return "";
+    // 节点 ID 只有字母、数字和下划线（Flow::fromJson 查过）。
+    const std::size_t start = i;
+    while (i < message.size()) {
+        const char c = message[i];
+        const bool ok =
+            (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_';
+        if (!ok) break;
+        ++i;
+    }
+    if (i == start || i >= message.size() || message[i] != '"') return "";
+    return message.substr(start, i - start);
+}
+
 Json registryToJson(const Registry& registry) {
     Json operators = Json::array();
     for (const auto& info : registry.list()) {  // list() 已按名字排序

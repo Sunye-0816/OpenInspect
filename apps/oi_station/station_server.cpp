@@ -113,6 +113,7 @@ struct ApiError {
     std::string code = "Internal";
     std::string reason;
     std::string message;
+    std::string node{};  // 加载流程出错时对应的节点 ID（3.5），空时不写
 };
 
 void sendJson(Response& res, int http_status, const Json& body) {
@@ -121,7 +122,9 @@ void sendJson(Response& res, int http_status, const Json& body) {
 }
 
 void sendError(Response& res, const ApiError& e) {
-    sendJson(res, e.http_status, errorBody(e.code, e.reason, e.message));
+    Json body = errorBody(e.code, e.reason, e.message);
+    if (!e.node.empty()) body["error"]["node"] = e.node;
+    sendJson(res, e.http_status, body);
 }
 
 // Status 对应的错误（第 1 节的表）。
@@ -152,6 +155,15 @@ Json stringsJson(const std::vector<std::string>& items) {
     Json j = Json::array();
     for (const auto& item : items) j.push_back(item);
     return j;
+}
+
+// 和 station 共用这个流程文件的别的工位（3.5 的 shared_with）。
+std::vector<std::string> sharedWith(const FlowRef& flow, const std::string& station) {
+    std::vector<std::string> out;
+    for (const auto& s : flow.stations) {
+        if (s != station) out.push_back(s);
+    }
+    return out;
 }
 
 Json statusJson(const Status& st) {
@@ -446,9 +458,10 @@ struct StationServer::Impl {
     bool lookupFlow(const Request& req, Response& res, std::string* station, FlowRef* flow);
     // 替换（3.4、3.5）共用的第 1~3 步：运行中、锁、If-Match，再检查正文是 {"content": {...}}。
     // 通过时 *current 是现在的文件，*content 是新内容；不通过时写好错误和审计日志，返回 false。
+    // create 为 true 时是新建（3.5，带 If-None-Match: *）：第 3 步改成检查文件不在，*current 为空。
     bool checkReplace(const Request& req, Response& res, const Identity& who, LockTarget target,
-                      const std::string& path, const std::string& what, AuditRecord* record,
-                      ConfigText* current, Json* content);
+                      const std::string& path, const std::string& what, bool create,
+                      AuditRecord* record, ConfigText* current, Json* content);
     // 替换失败：返回错误，同时写审计日志（result 是错误码，detail 带 reason 和 message）。
     void failReplace(Response& res, const ApiError& e, AuditRecord* record);
     // 锁定（续期）、解锁（3.7）。what 是错误信息里锁住的东西，例如 "the station file"。
@@ -1096,20 +1109,26 @@ void StationServer::Impl::getFlow(const Request& req, Response& res, const Ident
     std::string station;
     FlowRef flow;
     if (!lookupFlow(req, res, &station, &flow)) return;
+    const Json shared_with = stringsJson(sharedWith(flow, station));
     ConfigText file;
     const Status st = readConfigText(flow.path, &file);
+    if (st.code() == StatusCode::kNotFound) {
+        // 界面拿 path 和 shared_with 提示新建（PUT 带 If-None-Match: *）。
+        Json j = errorBody(statusCodeName(st.code()), "file_not_found", st.message());
+        j["path"] = flow.path;
+        j["shared_with"] = shared_with;
+        sendJson(res, 404, j);
+        return;
+    }
     if (!st.ok()) {
-        sendStatus(res, st, st.code() == StatusCode::kNotFound ? "file_not_found" : "");
+        sendStatus(res, st);
         return;
     }
     Json body = configFileJson(file);
     Json j;
     j["station"] = station;
     j["path"] = file.path;
-    j["shared_with"] = Json::array();
-    for (const auto& s : flow.stations) {
-        if (s != station) j["shared_with"].push_back(s);
-    }
+    j["shared_with"] = shared_with;
     j["revision"] = file.revision;
     j["content"] = std::move(body["content"]);
     j["text"] = std::move(body["text"]);
@@ -1203,7 +1222,7 @@ void StationServer::Impl::failReplace(Response& res, const ApiError& e, AuditRec
 
 bool StationServer::Impl::checkReplace(const Request& req, Response& res, const Identity& who,
                                        LockTarget target, const std::string& path,
-                                       const std::string& what, AuditRecord* record,
+                                       const std::string& what, bool create, AuditRecord* record,
                                        ConfigText* current, Json* content) {
     // 1. 运行中（包括正在开始、正在停止）不能替换。
     if (run.state() != RunState::kStopped) {
@@ -1235,21 +1254,45 @@ bool StationServer::Impl::checkReplace(const Request& req, Response& res, const 
             return false;
         }
     }
-    // 3. 要带 If-Match，和文件现在的版本一样（读的时候以后没人改过）。
-    if (!req.has_header("If-Match")) {
+    // 3. 新建：文件要不在（别人刚建好时要重新读一遍）。
+    if (create) {
+        if (req.get_header_value("If-None-Match") != "*") {
+            failReplace(res,
+                        {400, "InvalidArgument", "",
+                         "If-None-Match must be * (create the file only if it does not exist)"},
+                        record);
+            return false;
+        }
+        ConfigText existing;
+        const Status st = readConfigText(path, &existing);
+        if (st.ok()) {
+            failReplace(
+                res,
+                {412, "FailedPrecondition", "file_exists",
+                 what + " already exists (revision " + existing.revision + "); read it again"},
+                record);
+            return false;
+        }
+        if (st.code() != StatusCode::kNotFound) {
+            failReplace(res, errorFor(st), record);
+            return false;
+        }
+    }
+    // 3. 替换：要带 If-Match，和文件现在的版本一样（读的时候以后没人改过）。
+    if (!create && !req.has_header("If-Match")) {
         failReplace(res,
                     {428, "FailedPrecondition", "revision_required",
                      "send If-Match with the revision you read (GET returns it in ETag)"},
                     record);
         return false;
     }
-    const Status st = readConfigText(path, current);
+    const Status st = create ? Status::Ok() : readConfigText(path, current);
     if (!st.ok()) {
         failReplace(res, errorFor(st, st.code() == StatusCode::kNotFound ? "file_not_found" : ""),
                     record);
         return false;
     }
-    if (ifMatchRevision(req) != current->revision) {
+    if (!create && ifMatchRevision(req) != current->revision) {
         failReplace(res,
                     {412, "FailedPrecondition", "revision_mismatch",
                      what + " was changed after you read it (now revision " + current->revision +
@@ -1257,7 +1300,7 @@ bool StationServer::Impl::checkReplace(const Request& req, Response& res, const 
                     record);
         return false;
     }
-    record->detail["old_revision"] = current->revision;
+    if (!create) record->detail["old_revision"] = current->revision;
     // 正文是 {"content": {...}}，外层不认识的字段不管（第 1 节）。
     Json body = Json::parse(req.body, nullptr, false);
     if (!body.is_object() || !body.contains("content") || !body["content"].is_object()) {
@@ -1275,8 +1318,8 @@ void StationServer::Impl::putStationFile(const Request& req, Response& res, cons
     const std::string path = displayPath(options.station_file);
     ConfigText current;
     Json content;
-    if (!checkReplace(req, res, who, LockTarget::kStationFile, path, "the station file", &record,
-                      &current, &content)) {
+    if (!checkReplace(req, res, who, LockTarget::kStationFile, path, "the station file", false,
+                      &record, &current, &content)) {
         return;
     }
     // 4. 按要写的原文检查，行号列号和写出来的文件对得上。相对路径的解析同 loadStationFile。
@@ -1322,7 +1365,9 @@ void StationServer::Impl::putStationFile(const Request& req, Response& res, cons
 void StationServer::Impl::putFlow(const Request& req, Response& res, const Identity& who) {
     std::lock_guard<std::mutex> edit(edit_mutex);
     const std::string station = req.path_params.at("id");
-    AuditRecord record = auditRecord(who, "flow.replace", station);
+    // 带 If-None-Match、不带 If-Match 是新建流程文件（3.5）。
+    const bool create = !req.has_header("If-Match") && req.has_header("If-None-Match");
+    AuditRecord record = auditRecord(who, create ? "flow.create" : "flow.replace", station);
     FlowRef flow;
     StationFile station_file;
     ApiError error;
@@ -1330,16 +1375,13 @@ void StationServer::Impl::putFlow(const Request& req, Response& res, const Ident
         failReplace(res, error, &record);
         return;
     }
-    std::vector<std::string> shared_with;
-    for (const auto& s : flow.stations) {
-        if (s != station) shared_with.push_back(s);
-    }
+    const std::vector<std::string> shared_with = sharedWith(flow, station);
     record.detail["path"] = flow.path;
     record.detail["shared_with"] = stringsJson(shared_with);
     const std::string what = "the flow of station '" + station + "'";
     ConfigText current;
     Json content;
-    if (!checkReplace(req, res, who, LockTarget::kFlow, flow.path, what, &record, &current,
+    if (!checkReplace(req, res, who, LockTarget::kFlow, flow.path, what, create, &record, &current,
                       &content)) {
         return;
     }
@@ -1370,12 +1412,22 @@ void StationServer::Impl::putFlow(const Request& req, Response& res, const Ident
         loaded.reset();  // 算子在插件的锁里放掉
     }
     if (!st.ok()) {
-        failReplace(res, errorFor(st, reason), &record);
+        ApiError e = errorFor(st, reason);
+        // 能对应到节点时带上节点 ID，界面拿它标出节点；输入对不上不是哪个节点的错。
+        if (reason.empty()) e.node = flowErrorNode(st.message());
+        failReplace(res, e, &record);
         return;
     }
-    // 5. 先备份旧文件，再替换。
+    // 5. 先备份旧文件，再替换。新建时没有旧文件，不备份；目录不在时一起建。
     std::string backup;
-    if (options.data_dir.empty()) {
+    if (create) {
+        std::error_code ec;
+        std::filesystem::create_directories(std::filesystem::u8path(flow.path).parent_path(), ec);
+        if (ec) {
+            st = Status(StatusCode::kInternal,
+                        "cannot create the directory of " + flow.path + ": " + ec.message());
+        }
+    } else if (options.data_dir.empty()) {
         st = Status(StatusCode::kInternal, "the service has no data directory to keep backups in");
     } else {
         st = writeBackup(options.data_dir, "flow_" + station, current.bytes, now(), &backup);
@@ -1387,14 +1439,15 @@ void StationServer::Impl::putFlow(const Request& req, Response& res, const Ident
     }
     // 6. 审计日志、推送。
     const std::string revision = contentRevision(text);
+    const Json backup_json = create ? Json(nullptr) : Json(backup);
     record.detail["new_revision"] = revision;
-    record.detail["backup"] = backup;
+    record.detail["backup"] = backup_json;
     writeAudit(record);
     hub.configChanged("flow", flow.stations, revision, who.user, now());
     res.set_header("ETag", "\"" + revision + "\"");
     Json j;
     j["revision"] = revision;
-    j["backup"] = backup;
+    j["backup"] = backup_json;
     j["shared_with"] = stringsJson(shared_with);
     sendJson(res, 200, j);
 }
