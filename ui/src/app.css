@@ -763,6 +763,93 @@ main {
     font-size: 12px;
 }
 
+/* 改流程时打开的试跑面板：上面是帧和样图的缩略图，下面是选的图。 */
+.flow-edit-bar button[aria-pressed="true"] {
+    border-color: var(--accent);
+    background: #dbeafe;
+}
+
+.try-panel {
+    display: flex;
+    flex: 0 0 clamp(280px, 28vw, 560px);
+    flex-direction: column;
+    gap: 8px;
+    min-height: 0;
+    padding: 8px;
+    overflow-y: auto;
+    border: 1px solid var(--line);
+    border-radius: 8px;
+    background: var(--panel);
+}
+
+.try-empty {
+    margin: 0;
+    color: var(--muted);
+}
+
+.try-choices {
+    display: flex;
+    gap: 6px;
+    margin: 0;
+    padding: 0 0 4px;
+    overflow-x: auto;
+    list-style: none;
+}
+
+.try-choices li {
+    flex: 0 0 auto;
+}
+
+.try-choice {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 2px;
+    width: 104px;
+    min-height: 0;
+    padding: 4px;
+}
+
+.try-choice[aria-pressed="true"] {
+    border-color: var(--accent);
+    box-shadow: 0 0 0 2px var(--accent);
+}
+
+.try-thumb {
+    width: 94px;
+    height: 70px;
+    object-fit: contain;
+    background: #111827;
+}
+
+.try-choice-name {
+    max-width: 94px;
+    overflow: hidden;
+    font-size: 12px;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.try-view {
+    display: flex;
+    flex: 1;
+    align-items: center;
+    justify-content: center;
+    min-height: 160px;
+    background: #111827;
+    border-radius: 6px;
+}
+
+.try-image {
+    max-width: 100%;
+    max-height: 100%;
+    object-fit: contain;
+}
+
+.try-image.empty {
+    visibility: hidden;
+}
+
 /* 改流程时画布右边：选中节点的参数。 */
 .param-panel {
     display: flex;
