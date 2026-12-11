@@ -1,0 +1,120 @@
+// Copyright 2026 The OpenInspect Authors
+// SPDX-License-Identifier: Apache-2.0
+//
+// 接口出错时的返回（docs/api/service-api.md 第 1 节）：{"error": {"code", "reason", "message"}}。
+// 程序按 code 和 reason 判断；message 是服务给人看的英文说明，界面只在详情里显示。
+
+export class ApiError extends Error {
+    // HTTP 状态码；0 表示没连上服务（网络不通、服务没开）。
+    readonly status: number;
+    readonly code: string;
+    // 细分原因，没有时为空字符串。
+    readonly reason: string;
+    // 429 的 Retry-After（秒），没有时为 null。
+    readonly retryAfterSec: number | null;
+
+    constructor(
+        status: number,
+        code: string,
+        reason: string,
+        message: string,
+        retryAfterSec: number | null = null,
+    ) {
+        super(message);
+        this.name = "ApiError";
+        this.status = status;
+        this.code = code;
+        this.reason = reason;
+        this.retryAfterSec = retryAfterSec;
+    }
+}
+
+function isRecord(v: unknown): v is Record<string, unknown> {
+    return typeof v === "object" && v !== null && !Array.isArray(v);
+}
+
+// 正文不是接口文档的格式时（比如中间的代理给的错误页）按 HTTP 状态码给一个 code。
+function codeFromStatus(status: number): string {
+    switch (status) {
+        case 400:
+            return "InvalidArgument";
+        case 401:
+            return "Unauthenticated";
+        case 403:
+            return "PermissionDenied";
+        case 404:
+            return "NotFound";
+        case 409:
+            return "FailedPrecondition";
+        case 429:
+            return "TooManyRequests";
+        case 503:
+            return "Unavailable";
+        case 504:
+            return "DeadlineExceeded";
+        default:
+            return "Internal";
+    }
+}
+
+// 把出错的回复转成 ApiError。body 是解析过的 JSON，解析不了时传 null。
+export function toApiError(status: number, body: unknown, retryAfter: string | null): ApiError {
+    let code = codeFromStatus(status);
+    let reason = "";
+    let message = `HTTP ${status}`;
+    const error = isRecord(body) ? body.error : undefined;
+    if (isRecord(error)) {
+        if (typeof error.code === "string" && error.code !== "") code = error.code;
+        if (typeof error.reason === "string") reason = error.reason;
+        if (typeof error.message === "string") message = error.message;
+    }
+    let retryAfterSec: number | null = null;
+    if (retryAfter !== null && /^\d{1,6}$/.test(retryAfter.trim())) {
+        retryAfterSec = Number(retryAfter.trim());
+    }
+    return new ApiError(status, code, reason, message, retryAfterSec);
+}
+
+// 令牌过期或者服务不认识（退出过、服务重启过）：要清掉令牌，重新登录。
+export function isTokenRejected(e: ApiError): boolean {
+    return (
+        e.code === "Unauthenticated" &&
+        (e.reason === "token_expired" || e.reason === "token_invalid")
+    );
+}
+
+const REASON_TEXT: Record<string, string> = {
+    bad_credentials: "用户名或密码不对",
+    token_expired: "登录已过期，请重新登录",
+    token_invalid: "登录已失效（服务可能重启过），请重新登录",
+    login_required: "请先登录",
+    host_not_allowed: "服务不接受这个地址，请用 IP 地址打开界面",
+    origin_not_allowed: "服务不接受这个页面的连接",
+    too_many_connections: "连到服务的页面太多，请关掉不用的页面",
+    running: "正在运行，请先停止",
+    starting: "正在开始运行，请稍候",
+    station_not_found: "工位文件里没有这个工位",
+};
+
+const CODE_TEXT: Record<string, string> = {
+    InvalidArgument: "请求的内容不对",
+    NotFound: "找不到要的东西",
+    AlreadyExists: "已经有了",
+    FailedPrecondition: "现在不能这样做",
+    PermissionDenied: "没有权限",
+    Unavailable: "服务暂时不可用，请稍后再试",
+    Internal: "服务内部出错，请看服务的日志",
+    DeadlineExceeded: "服务处理超时",
+    Unauthenticated: "请先登录",
+};
+
+// 给人看的中文说明。
+export function describeError(e: ApiError): string {
+    if (e.status === 0) return "连不上检测服务";
+    if (e.code === "TooManyRequests") {
+        return e.retryAfterSec === null
+            ? "登录失败次数太多，请稍后再试"
+            : `登录失败次数太多，请 ${e.retryAfterSec} 秒后再试`;
+    }
+    return REASON_TEXT[e.reason] ?? CODE_TEXT[e.code] ?? `出错了（${e.code}）`;
+}

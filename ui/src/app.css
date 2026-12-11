@@ -1,0 +1,231 @@
+/* Copyright 2026 The OpenInspect Authors */
+/* SPDX-License-Identifier: Apache-2.0 */
+
+/* 只用系统字体：Windows 上是微软雅黑，界面不带字体文件。按钮至少 44 像素高，触摸屏好点。 */
+:root {
+    --bg: #f3f4f6;
+    --panel: #ffffff;
+    --text: #1f2937;
+    --muted: #6b7280;
+    --line: #d1d5db;
+    --bar: #1f2937;
+    --bar-text: #f9fafb;
+    --accent: #2563eb;
+    --ok: #15803d;
+    --ng: #b91c1c;
+    --warn: #c2410c;
+    font-family: "Microsoft YaHei", "PingFang SC", "Noto Sans CJK SC", system-ui, sans-serif;
+    font-size: 16px;
+    color: var(--text);
+    background: var(--bg);
+}
+
+* {
+    box-sizing: border-box;
+}
+
+body {
+    margin: 0;
+}
+
+button {
+    min-height: 44px;
+    padding: 0 16px;
+    border: 1px solid var(--line);
+    border-radius: 6px;
+    background: var(--panel);
+    color: var(--text);
+    font: inherit;
+    cursor: pointer;
+}
+
+button:disabled {
+    cursor: default;
+    opacity: 0.6;
+}
+
+button.primary {
+    border-color: var(--accent);
+    background: var(--accent);
+    color: #fff;
+}
+
+.app {
+    display: flex;
+    flex-direction: column;
+    min-height: 100vh;
+}
+
+.top-bar {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 12px 24px;
+    padding: 8px 16px;
+    background: var(--bar);
+    color: var(--bar-text);
+}
+
+.top-bar .title {
+    display: flex;
+    align-items: baseline;
+    gap: 12px;
+    margin-right: auto;
+}
+
+.top-bar .product {
+    font-weight: bold;
+}
+
+.top-bar .station-file {
+    font-size: 20px;
+}
+
+.top-bar .views,
+.top-bar .status,
+.top-bar .account {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+}
+
+.top-bar .views button {
+    border-color: transparent;
+    background: transparent;
+    color: var(--bar-text);
+}
+
+.top-bar .views button[aria-pressed="true"] {
+    border-color: var(--bar-text);
+}
+
+.badge {
+    padding: 4px 10px;
+    border-radius: 999px;
+    background: #4b5563;
+    color: #fff;
+    white-space: nowrap;
+}
+
+.badge.run-running,
+.badge.connection-open {
+    background: var(--ok);
+}
+
+.badge.run-starting,
+.badge.run-stopping,
+.badge.connection-connecting {
+    background: var(--accent);
+}
+
+.badge.connection-retrying,
+.badge.connection-rejected {
+    background: var(--warn);
+}
+
+.notice {
+    display: flex;
+    align-items: center;
+    gap: 16px;
+    padding: 8px 16px;
+    background: #fef3c7;
+}
+
+main {
+    flex: 1;
+    padding: 16px;
+}
+
+.placeholder {
+    color: var(--muted);
+}
+
+.error {
+    color: var(--ng);
+}
+
+.login-page,
+.login-dialog {
+    max-width: 360px;
+    padding: 24px;
+    border: 1px solid var(--line);
+    border-radius: 8px;
+    background: var(--panel);
+}
+
+.login-page {
+    margin: 48px auto;
+}
+
+.login-form {
+    display: flex;
+    flex-direction: column;
+    gap: 16px;
+}
+
+.login-form label {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+}
+
+.login-form input {
+    min-height: 44px;
+    padding: 0 10px;
+    border: 1px solid var(--line);
+    border-radius: 6px;
+    font: inherit;
+}
+
+.login-form .actions {
+    display: flex;
+    justify-content: flex-end;
+    gap: 8px;
+}
+
+.stations {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(240px, 1fr));
+    gap: 12px;
+    margin: 0;
+    padding: 0;
+    list-style: none;
+}
+
+.stations li {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    padding: 16px;
+    border: 1px solid var(--line);
+    border-radius: 8px;
+    background: var(--panel);
+}
+
+.station-id {
+    font-size: 20px;
+    font-weight: bold;
+}
+
+.info-view .facts {
+    display: grid;
+    grid-template-columns: max-content 1fr;
+    gap: 4px 16px;
+}
+
+.info-view dd {
+    margin: 0;
+}
+
+.info-view table {
+    width: 100%;
+    border-collapse: collapse;
+    background: var(--panel);
+}
+
+.info-view th,
+.info-view td {
+    padding: 6px 8px;
+    border: 1px solid var(--line);
+    text-align: left;
+}

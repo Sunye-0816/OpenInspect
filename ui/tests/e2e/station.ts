@@ -1,0 +1,183 @@
+// Copyright 2026 The OpenInspect Authors
+// SPDX-License-Identifier: Apache-2.0
+//
+// 端到端测试用的检测服务：在临时目录里写工位文件、用命令行建账号，起 build/dev 里编出的 oi_station
+// （环境变量 OI_BUILD_DIR 可以改），插件目录用 bin/test_plugins（测试相机和 example_threshold），
+// 界面目录用 ui/dist。监听 0.0.0.0，测试可以从本机地址以外的地址打开，当成别的电脑。
+
+import { type ChildProcess, spawn, spawnSync } from "node:child_process";
+import { copyFileSync, existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { createServer } from "node:net";
+import { networkInterfaces, tmpdir } from "node:os";
+import path from "node:path";
+
+const UI_DIR = path.resolve(import.meta.dirname, "..", "..");
+const REPO_DIR = path.dirname(UI_DIR);
+const BUILD_DIR = process.env.OI_BUILD_DIR ?? path.join(REPO_DIR, "build", "dev");
+const EXE = process.platform === "win32" ? ".exe" : "";
+const STATION_BIN = path.join(BUILD_DIR, "bin", `oi_station${EXE}`);
+const TEST_PLUGINS = path.join(BUILD_DIR, "bin", "test_plugins");
+const START_TIMEOUT_MS = 20_000;
+
+export const ENGINEER = { name: "eng", password: "engineer-pass-1" };
+
+// 测试相机的一个工位；features 是 Width、Height、PixelFormat、AcquisitionFrameRate 等。
+export interface StationSpec {
+    id: string;
+    camera: string;
+    features: Record<string, string>;
+}
+
+export const GRAY_STATION: StationSpec = {
+    id: "gray",
+    camera: "pattern-1",
+    features: { Width: "320", Height: "240", PixelFormat: "Mono8", AcquisitionFrameRate: "10" },
+};
+
+function freePort(): Promise<number> {
+    return new Promise((resolve, reject) => {
+        const server = createServer();
+        server.once("error", reject);
+        server.listen(0, "0.0.0.0", () => {
+            const address = server.address();
+            server.close(() => {
+                if (address !== null && typeof address === "object") resolve(address.port);
+                else reject(new Error("no port"));
+            });
+        });
+    });
+}
+
+// 本机的一个局域网 IPv4 地址（不是 127.x）。从这个地址打开页面，服务把它当成别的电脑。
+export function lanAddress(): string | null {
+    for (const list of Object.values(networkInterfaces())) {
+        for (const a of list ?? []) {
+            if (a.family === "IPv4" && !a.internal) return a.address;
+        }
+    }
+    return null;
+}
+
+export class TestStation {
+    readonly dir: string;
+    readonly port: number;
+    private process: ChildProcess | null = null;
+    private output = "";
+
+    private constructor(dir: string, port: number) {
+        this.dir = dir;
+        this.port = port;
+    }
+
+    static async start(stations: StationSpec[] = [GRAY_STATION]): Promise<TestStation> {
+        for (const p of [STATION_BIN, TEST_PLUGINS, path.join(UI_DIR, "dist", "index.html")]) {
+            if (!existsSync(p)) {
+                throw new Error(
+                    `${p} is missing: build the dev preset and run npm run build first`,
+                );
+            }
+        }
+        const dir = mkdtempSync(path.join(tmpdir(), "oi-ui-e2e-"));
+        copyFileSync(
+            path.join(REPO_DIR, "tests", "data", "cli", "count_bright.json"),
+            path.join(dir, "count_bright.json"),
+        );
+        const stationFile = {
+            format: "openinspect.station",
+            version: 1,
+            name: "界面测试",
+            stations: stations.map((s) => ({
+                id: s.id,
+                flow: "count_bright.json",
+                cameras: [
+                    {
+                        input: "image",
+                        driver: "acquire.test_pattern",
+                        id: s.camera,
+                        features: Object.entries(s.features).map(([name, value]) => ({
+                            name,
+                            value,
+                        })),
+                    },
+                ],
+            })),
+        };
+        writeFileSync(path.join(dir, "station.json"), JSON.stringify(stationFile, null, 2));
+        // 密码从标准输入读（不是终端时只读一行）。
+        const add = spawnSync(
+            STATION_BIN,
+            [
+                "--users",
+                path.join(dir, "users.json"),
+                "--add-user",
+                ENGINEER.name,
+                "--role",
+                "engineer",
+            ],
+            { input: `${ENGINEER.password}\n`, encoding: "utf8" },
+        );
+        if (add.status !== 0) throw new Error(`cannot add the test user: ${add.stderr}`);
+        const station = new TestStation(dir, await freePort());
+        await station.launch();
+        return station;
+    }
+
+    url(host = "127.0.0.1"): string {
+        return `http://${host}:${this.port}/`;
+    }
+
+    // 停掉再在同一个端口上起来：令牌只在服务的内存里，重启以后都作废。
+    async restart(): Promise<void> {
+        await this.stop();
+        await this.launch();
+    }
+
+    async dispose(): Promise<void> {
+        await this.stop();
+        rmSync(this.dir, { recursive: true, force: true });
+    }
+
+    private launch(): Promise<void> {
+        const args = [
+            path.join(this.dir, "station.json"),
+            ...["--plugins", TEST_PLUGINS, "--ui-dir", path.join(UI_DIR, "dist")],
+            ...[
+                "--users",
+                path.join(this.dir, "users.json"),
+                "--data-dir",
+                path.join(this.dir, "data"),
+            ],
+            ...["--listen", "0.0.0.0", "--port", String(this.port)],
+        ];
+        const child = spawn(STATION_BIN, args, { stdio: ["ignore", "pipe", "pipe"] });
+        this.process = child;
+        return new Promise((resolve, reject) => {
+            const timer = setTimeout(() => {
+                reject(new Error(`oi_station did not start:\n${this.output}`));
+            }, START_TIMEOUT_MS);
+            const onData = (chunk: Buffer) => {
+                this.output += chunk.toString("utf8");
+                if (this.output.includes("listening on")) {
+                    clearTimeout(timer);
+                    resolve();
+                }
+            };
+            child.stdout?.on("data", onData);
+            child.stderr?.on("data", onData);
+            child.once("exit", (code) => {
+                clearTimeout(timer);
+                reject(new Error(`oi_station exited with ${code}:\n${this.output}`));
+            });
+        });
+    }
+
+    private async stop(): Promise<void> {
+        const child = this.process;
+        this.process = null;
+        this.output = "";
+        if (child === null || child.exitCode !== null) return;
+        const exited = new Promise<void>((resolve) => child.once("exit", () => resolve()));
+        child.kill(); // Linux、macOS 上是 SIGTERM，服务正常退出
+        await exited;
+    }
+}

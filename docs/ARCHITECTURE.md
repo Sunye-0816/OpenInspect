@@ -704,8 +704,8 @@ while (running) {
 - **检测服务 `oi_station`**（任务 022）：没有界面的常驻程序。按工位文件连续检测，和 `oi_cli live` 用同一个
   `LiveRunner`；同时提供 HTTP 和 WebSocket 接口：开始和停止运行，推送每件的结果、相机事件、统计和预览图，
   读和替换工位文件、流程。
-- **界面**（任务 023 起）：React 写的网页，由服务当静态文件给出。工控机上用一个套系统 WebView（Windows 上是
-  WebView2）的外壳窗口打开，别的电脑直接用浏览器打开。界面只通过接口连服务，不加载插件，不碰相机。
+- **界面**（任务 023 起，见下面的“界面”一节）：React 写的网页，由服务当静态文件给出。工控机上先用系统自带的
+  Edge 以应用模式打开，别的电脑直接用浏览器打开。界面只通过接口连服务，不加载插件，不碰相机。
 - 界面卡住、关掉或者网断了，检测照常：工位线程只把结果放进有上限的队列，从不等界面；客户端收得慢时先丢预览图。
 - 接口的契约在 [docs/api/service-api.md](api/service-api.md)（版本 1）。服务默认只监听本机 `127.0.0.1`；
   要让别的电脑连，用启动参数指定监听地址，而且必须配置账号文件：别的电脑要登录，权限分操作工（只看）、
@@ -769,6 +769,48 @@ oi_station D:/line1/station.json --plugins plugins --ui-dir ui --listen 0.0.0.0 
 - `backups/`：每次替换工位文件、流程之前的旧文件，名字是 `<年月日>_<时分秒>_<毫秒>_station.json` 和
   `<年月日>_<时分秒>_<毫秒>_flow_<工位 ID>.json`（同一毫秒重名时再加 `_2`、`_3`），不自动删。
 - 写不了审计日志时服务不启动：之后的登录和改动都记不下来。
+
+## 界面（`ui/`）
+
+React + TypeScript 写的网页（任务 023 起），用 Vite 编译成 `ui/dist/`，由 `oi_station --ui-dir ui/dist` 当静态文件
+给出，只通过接口（[docs/api/service-api.md](api/service-api.md)）连服务。随产品发布的只有 `ui/dist/`。
+
+| 路径 | 内容 |
+|---|---|
+| `ui/src/api/` | HTTP 接口、出错的格式和中文说明（`errors.ts`）、登录令牌（`client.ts`） |
+| `ui/src/components/` | 顶栏、登录、服务信息、运行画面 |
+| `ui/tests/unit/` | 单元测试，Playwright 跑，不开浏览器 |
+| `ui/tests/e2e/` | 端到端测试：在临时目录里写工位文件、建账号，起 `build/dev` 里的 `oi_station`（插件目录 `bin/test_plugins`），用 Chromium 打开 `ui/dist` |
+
+- 登录：本机来的不登录按操作工看，点顶栏的“登录”换成工程师；别的电脑来的（`GET /api/v1/info` 的 `login_required`）
+  先登录。令牌放在 `sessionStorage`：刷新页面不用重新登录，每个标签页各是一次登录。服务说令牌过期或者不认识
+  （HTTP 401，比如服务重启过）时清掉令牌、提示重新登录，按没登录接着看。
+- 编译出的 `index.html` 带内容安全策略：脚本、样式、连接都只允许本站（`vite.config.ts`）。编译目标是 Vite 8 的默认值：
+  Chrome 和 Edge 111 以上、Safari 16.4 以上。
+- 不加路由、状态管理、组件库、图标库和字体文件，中文用系统字体。
+
+开发时先起服务，再起 Vite 的开发服务器。Vite 把 `/api`（含 WebSocket）转给服务，服务看到的 `Host` 和 `Origin`
+都是 `localhost:5173`，当成同源，不用加 `--allow-origin`（AGENTS.md 第 8 节那句下次改契约时一起改掉）：
+
+```sh
+./build/dev/bin/oi_station tests/data/cli/live_test_pattern.json --plugins build/dev/bin/test_plugins
+cd ui
+npm run dev    # 打开 http://localhost:5173/；服务不在 127.0.0.1:8640 时设环境变量 OI_STATION_URL
+```
+
+`npm run e2e` 先编译界面，再起 `build/dev` 里的 `oi_station`（编在别处时设 `OI_BUILD_DIR`）。第一次跑之前
+`npx playwright install chromium`；本机已经有 Chromium 时可以设 `OI_CHROMIUM_PATH` 指过去。
+
+工控机上用 Edge 的应用模式打开（没有地址栏的窗口），操作工的电脑可以全屏：
+
+```bat
+oi_station D:/line1/station.json --plugins plugins --ui-dir ui
+start msedge --app=http://127.0.0.1:8640/
+start msedge --kiosk http://127.0.0.1:8640/ --edge-kiosk-type=fullscreen
+```
+
+原生外壳程序（套 WebView2 的窗口）和安装包一起再定：编译它要用的 WebView2 SDK 是微软的“专有免费”许可，
+不在白名单里（任务 023 的“不做”）。
 
 ## 待定（后续任务单）
 

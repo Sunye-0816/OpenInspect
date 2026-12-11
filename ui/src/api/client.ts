@@ -1,0 +1,111 @@
+// Copyright 2026 The OpenInspect Authors
+// SPDX-License-Identifier: Apache-2.0
+//
+// HTTP 接口（docs/api/service-api.md 第 2、3 节）和登录令牌。
+//
+// 令牌放在 sessionStorage：刷新页面不用重新登录；每个标签页各是一次登录（接口文档：锁属于一次登录），
+// 关掉标签页就没了。服务说令牌过期或不认识时清掉令牌，通知 onTokenRejected 的监听者。
+
+import { ApiError, isTokenRejected, toApiError } from "./errors";
+import type { LoginResult, Me, Registry, RunState, ServiceInfo } from "./types";
+
+const API_ROOT = "/api/v1";
+const TOKEN_KEY = "openinspect.token";
+
+function readStoredToken(): string | null {
+    try {
+        return sessionStorage.getItem(TOKEN_KEY);
+    } catch {
+        return null;
+    }
+}
+
+let token: string | null = readStoredToken();
+const tokenListeners = new Set<() => void>();
+const rejectListeners = new Set<(e: ApiError) => void>();
+
+export function getToken(): string | null {
+    return token;
+}
+
+export function setToken(value: string | null): void {
+    if (value === token) return;
+    token = value;
+    try {
+        if (value === null) sessionStorage.removeItem(TOKEN_KEY);
+        else sessionStorage.setItem(TOKEN_KEY, value);
+    } catch {
+        // 存不了（比如浏览器禁用了存储）就只在这个页面里有效。
+    }
+    for (const listener of tokenListeners) listener();
+}
+
+// 给 React 的 useSyncExternalStore 用。
+export function subscribeToken(listener: () => void): () => void {
+    tokenListeners.add(listener);
+    return () => tokenListeners.delete(listener);
+}
+
+export function onTokenRejected(listener: (e: ApiError) => void): () => void {
+    rejectListeners.add(listener);
+    return () => rejectListeners.delete(listener);
+}
+
+async function request<T>(method: "GET" | "POST", path: string, body?: unknown): Promise<T> {
+    const headers: Record<string, string> = { Accept: "application/json" };
+    if (body !== undefined) headers["Content-Type"] = "application/json";
+    const sent = token;
+    if (sent !== null) headers.Authorization = `Bearer ${sent}`;
+    let res: Response;
+    try {
+        res = await fetch(API_ROOT + path, {
+            method,
+            headers,
+            body: body === undefined ? null : JSON.stringify(body),
+            cache: "no-store",
+        });
+    } catch {
+        throw new ApiError(0, "Unavailable", "", "cannot reach the service");
+    }
+    const text = await res.text().catch(() => "");
+    let json: unknown = null;
+    if (text !== "") {
+        try {
+            json = JSON.parse(text);
+        } catch {
+            json = null;
+        }
+    }
+    if (!res.ok) {
+        const error = toApiError(res.status, json, res.headers.get("Retry-After"));
+        // 只处理这次请求带的令牌：期间已经换了令牌（重新登录过）时不动新的。
+        if (sent !== null && sent === token && isTokenRejected(error)) {
+            setToken(null);
+            for (const listener of rejectListeners) listener(error);
+        }
+        throw error;
+    }
+    return json as T;
+}
+
+export const api = {
+    info: () => request<ServiceInfo>("GET", "/info"),
+    me: () => request<Me>("GET", "/auth/me"),
+    registry: () => request<Registry>("GET", "/registry"),
+    run: () => request<RunState>("GET", "/run"),
+
+    async login(user: string, password: string): Promise<LoginResult> {
+        const result = await request<LoginResult>("POST", "/auth/login", { user, password });
+        setToken(result.token);
+        return result;
+    },
+
+    // 服务那边作废令牌、解开它持有的锁。连不上服务也在本地清掉。
+    async logout(): Promise<void> {
+        try {
+            await request<null>("POST", "/auth/logout");
+        } finally {
+            setToken(null);
+        }
+    },
+};
