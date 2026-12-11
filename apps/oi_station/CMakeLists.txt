@@ -34,6 +34,7 @@ add_library(oi_station_server STATIC
   console_input.cpp
   event_hub.cpp
   file_write.cpp
+  flow_try.cpp
   http_rules.cpp
   image_file.cpp
   image_message.cpp
