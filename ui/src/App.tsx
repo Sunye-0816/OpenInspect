@@ -2,9 +2,9 @@
 // SPDX-License-Identifier: Apache-2.0
 //
 // 页面框架：先读服务信息和当前身份；别的电脑来的先登录；能看了以后连 WebSocket，按推送更新运行状态、
-// 每个工位这一件的结果和每秒的统计。
+// 每个工位这一件的结果、每秒的统计和预览图。
 
-import { useCallback, useEffect, useState, useSyncExternalStore } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { api, getToken, onTokenRejected, setToken, subscribeToken } from "./api/client";
 import { ApiError, describeError } from "./api/errors";
 import type { Me, RunState, ServiceInfo } from "./api/types";
@@ -13,17 +13,28 @@ import { LoginDialog, LoginPage } from "./components/LoginForm";
 import { RunView } from "./components/RunView";
 import { type RunAction, TopBar, type View } from "./components/TopBar";
 import { type ConnectionStatus, LiveClient } from "./live/liveClient";
-import type { ServerMessage, Subscription } from "./live/messages";
+import type { ServerMessage } from "./live/messages";
+import { PreviewStore } from "./live/previewStore";
 import { applyMessage } from "./live/runState";
 import { LiveStore } from "./live/stationLive";
+import { isLocalClient, liveSubscription } from "./live/subscription";
 
 // loading：正在读；login：别的电脑来的，要先登录；ready：能看了；offline：连不上服务，过一会儿再试。
 type Phase = "loading" | "login" | "ready" | "offline";
 
 const RETRY_LOAD_MS = 3000;
 const SESSION_LOST = "登录已失效（服务可能重启过），请重新登录";
-// 每件的结果和每秒的统计。
-const SUBSCRIPTION: Subscription = { results: true, stats: true };
+// 订阅变了（格子大小变了、切换页面）以后等这么久再发，拖动窗口时不连着发。
+const SUBSCRIBE_DELAY_MS = 150;
+
+function subscribeVisibility(listener: () => void): () => void {
+    document.addEventListener("visibilitychange", listener);
+    return () => document.removeEventListener("visibilitychange", listener);
+}
+
+function pageVisible(): boolean {
+    return document.visibilityState !== "hidden";
+}
 
 // 开始失败时服务把原因记进 last_error，运行画面上会显示；这里只提示没记进去的：连不上、没权限、
 // 状态不对（已经在运行、正在开始）。令牌被拒绝的由 onTokenRejected 提示。
@@ -37,6 +48,7 @@ function runFailureNotice(e: unknown, action: RunAction): string | null {
 
 export function App() {
     const token = useSyncExternalStore(subscribeToken, getToken);
+    const visible = useSyncExternalStore(subscribeVisibility, pageVisible);
     const [phase, setPhase] = useState<Phase>("loading");
     const [info, setInfo] = useState<ServiceInfo | null>(null);
     const [me, setMe] = useState<Me | null>(null);
@@ -47,13 +59,18 @@ export function App() {
     const [notice, setNotice] = useState<string | null>(null);
     const [pending, setPending] = useState<RunAction | null>(null);
     const [loads, setLoads] = useState(0); // 加一就重新读服务信息和身份
-    // 每件的结果来得快，不直接放进 React 的状态，由它攒着、每一帧更新一次。
+    // 每件的结果和预览图来得快，不放进 React 的状态，由这两个对象攒着、每一帧画一次。
     const [liveStore] = useState(() => new LiveStore());
+    const [previewStore] = useState(() => new PreviewStore());
+    const [previewSide, setPreviewSide] = useState(0);
+    const clientRef = useRef<LiveClient | null>(null);
 
     const reload = useCallback(() => setLoads((n) => n + 1), []);
 
     // HTTP 请求的令牌被拒绝：client.ts 已经清掉令牌，下面的读取会按没登录重来。
     useEffect(() => onTokenRejected((e) => setNotice(describeError(e))), []);
+
+    useEffect(() => previewStore.onLongestSideChange(setPreviewSide), [previewStore]);
 
     // 读服务信息和当前身份。令牌变了（登录、退出、被拒绝）也重新读。
     useEffect(() => {
@@ -106,6 +123,26 @@ export function App() {
         [liveStore],
     );
 
+    // 要订阅什么：预览图的大小按格子的实际像素，本机和别的电脑上限不同；不在运行画面、页面看不见时不要图。
+    const local = me !== null && isLocalClient(me.client);
+    const showPreview = view === "run" && visible;
+    const subscription = useMemo(
+        () => liveSubscription({ local, showPreview, previewSide }),
+        [local, showPreview, previewSide],
+    );
+    const subscriptionKey = JSON.stringify(subscription);
+    const subscriptionRef = useRef(subscription);
+
+    useEffect(() => {
+        subscriptionRef.current = subscription;
+        const timer = setTimeout(
+            () => clientRef.current?.subscribe(subscription),
+            SUBSCRIBE_DELAY_MS,
+        );
+        return () => clearTimeout(timer);
+        // 内容一样的订阅不重发，所以只看 subscriptionKey，不看每次新建的 subscription 对象。
+    }, [subscriptionKey]);
+
     // 能看了就连 WebSocket；令牌变了就用新令牌重连。
     useEffect(() => {
         if (phase !== "ready") return;
@@ -122,13 +159,16 @@ export function App() {
                 }
             },
             onMessage,
+            onPreview: (header, bitmap) => previewStore.push(header, bitmap),
         });
-        client.connect(token, SUBSCRIPTION);
+        clientRef.current = client;
+        client.connect(token, subscriptionRef.current);
         return () => {
+            clientRef.current = null;
             client.close();
             setConnection(null);
         };
-    }, [phase, token, onMessage, reload]);
+    }, [phase, token, onMessage, reload, previewStore]);
 
     async function logout() {
         try {
@@ -186,7 +226,7 @@ export function App() {
                     {phase === "login" && <LoginPage onDone={() => setNotice(null)} />}
                     {ready &&
                         (view === "run" ? (
-                            <RunView run={run} live={liveStore} />
+                            <RunView run={run} live={liveStore} previews={previewStore} />
                         ) : (
                             // 令牌变了（登录、退出、被拒绝）就重新读注册表。
                             <InfoView key={token ?? ""} info={info} />

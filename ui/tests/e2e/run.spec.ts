@@ -2,11 +2,18 @@
 // SPDX-License-Identifier: Apache-2.0
 //
 // 运行画面：两个测试相机工位（灰度的 OK、NG 交替；彩色的流程只认单通道图，每件都出错）。
-// 工程师开始和停止；开始失败时显示原因；操作工没有按钮；和服务断开时整页提示、画面不清空。
+// 工程师开始和停止；操作工没有按钮；和服务断开时整页提示、画面不清空；别的电脑的预览图降帧。
 
 import { expect, type Locator, test } from "@playwright/test";
 import { login, watchPolicyViolations } from "./pages";
-import { COLOR_STATION, ENGINEER, GRAY_STATION, patternStation, TestStation } from "./station";
+import {
+    COLOR_STATION,
+    ENGINEER,
+    GRAY_STATION,
+    lanAddress,
+    patternStation,
+    TestStation,
+} from "./station";
 
 let station: TestStation;
 
@@ -17,6 +24,11 @@ test.beforeAll(async () => {
 test.afterAll(async () => {
     await station.dispose();
 });
+
+// 画布上画出、收到的预览图张数（PreviewStore 写在画布的 data-drawn、data-received 上）。
+async function frames(tile: Locator, what: "drawn" | "received"): Promise<number> {
+    return Number((await tile.getByTestId("preview").getAttribute(`data-${what}`)) ?? "0");
+}
 
 // 同一时刻的判定和第一个测量的判定（一次读出来，中间不会换成下一件）。
 function verdicts(tile: Locator): Promise<[string, string]> {
@@ -30,7 +42,18 @@ async function count(tile: Locator, testId: string): Promise<number> {
     return Number(await tile.getByTestId(testId).textContent());
 }
 
-test("工程师开始运行：判定和计数在变；停止以后计数不再变", async ({ page }) => {
+// 画布中间有没有画上东西（四周可能是留白，中间一定是图）。
+function canvasHasImage(tile: Locator): Promise<boolean> {
+    return tile.getByTestId("preview").evaluate((canvas: HTMLCanvasElement) => {
+        const ctx = canvas.getContext("2d");
+        if (ctx === null || canvas.width === 0) return false;
+        const x = Math.floor(canvas.width / 2);
+        const y = Math.floor(canvas.height / 2);
+        return (ctx.getImageData(x, y, 1, 1).data[3] ?? 0) > 0;
+    });
+}
+
+test("工程师开始运行：每格都出图，判定和计数在变；停止以后计数不再变", async ({ page }) => {
     const violations = watchPolicyViolations(page);
     const errors: string[] = [];
     page.on("pageerror", (e) => errors.push(e.message));
@@ -47,6 +70,8 @@ test("工程师开始运行：判定和计数在变；停止以后计数不再�
     const color = page.getByTestId("station-color");
     for (const tile of [gray, color]) {
         await expect(tile.getByTestId("camera-state")).toHaveText("运行中");
+        await expect.poll(() => frames(tile, "drawn"), { timeout: 10_000 }).toBeGreaterThan(2);
+        expect(await canvasHasImage(tile)).toBe(true);
     }
 
     // 灰度工位每 4 件一个 NG：判定在 OK 和 NG 之间变，NG 时测量值标红。
@@ -76,8 +101,9 @@ test("工程师开始运行：判定和计数在变；停止以后计数不再�
     await page.waitForTimeout(1500);
     await expect(gray.getByTestId("total")).toHaveText(stopped ?? "");
     await expect(gray.getByTestId("rate")).toHaveText("—");
-    // 停下以后最后一件的判定还在。
+    // 停下以后最后一件的判定和图还在。
     await expect(gray.getByTestId("verdict")).toHaveText(/^(OK|NG)$/);
+    expect(await canvasHasImage(gray)).toBe(true);
     await expect(page.getByRole("button", { name: "开始运行" })).toBeEnabled();
     expect(violations).toEqual([]);
     expect(errors).toEqual([]);
@@ -111,16 +137,38 @@ test("操作工没有开始、停止按钮；和服务断开时整页提示，�
     await expect(page.getByTestId("run-state")).toHaveText("运行中");
     await expect(page.getByRole("button", { name: /开始|停止/ })).toHaveCount(0);
     const gray = page.getByTestId("station-gray");
-    await expect(gray.getByTestId("verdict")).toHaveText(/^(OK|NG)$/, { timeout: 10_000 });
+    await expect.poll(() => frames(gray, "drawn"), { timeout: 10_000 }).toBeGreaterThan(0);
+    await expect(gray.getByTestId("verdict")).toHaveText(/^(OK|NG)$/);
     await expect(page.getByTestId("disconnected")).toHaveCount(0);
 
     await station.stop(); // 服务退出时先停止运行，再断开
     await expect(page.getByTestId("disconnected")).toHaveText("和检测服务断开，正在重连");
     await expect(gray.getByTestId("verdict")).toHaveText(/^(OK|NG)$/);
     expect(await count(gray, "total")).toBeGreaterThan(0);
+    expect(await canvasHasImage(gray)).toBe(true);
 
     await station.launch();
     await expect(page.getByTestId("disconnected")).toHaveCount(0, { timeout: 20_000 });
     await expect(page.getByTestId("connection")).toHaveText("已连接");
     await expect(page.getByTestId("run-state")).toHaveText("已停止");
+});
+
+test("别的电脑：预览图每秒最多 4 张（本机是 10 张）", async ({ page }) => {
+    const host = lanAddress();
+    test.skip(host === null, "这台机器没有局域网地址");
+    const token = await station.login();
+    await station.control("start", token);
+    try {
+        await page.goto(station.url(host ?? ""));
+        await login(page, ENGINEER.name, ENGINEER.password);
+        const gray = page.getByTestId("station-gray");
+        await expect.poll(() => frames(gray, "received"), { timeout: 10_000 }).toBeGreaterThan(0);
+        const first = await frames(gray, "received");
+        await page.waitForTimeout(3000);
+        const received = (await frames(gray, "received")) - first;
+        expect(received).toBeGreaterThan(0);
+        expect(received).toBeLessThanOrEqual(14);
+    } finally {
+        await station.control("stop", token);
+    }
 });

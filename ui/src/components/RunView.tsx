@@ -3,19 +3,28 @@
 //
 // 运行画面：每个工位一格，按工位数自动排，整屏放下不滚动。开始运行失败时在上面显示原因。
 
-import { useSyncExternalStore } from "react";
+import { useEffect, useSyncExternalStore } from "react";
 import type { RunState } from "../api/types";
 import { gridSize, outputLimit } from "../layout";
+import type { PreviewStore } from "../live/previewStore";
 import { type LiveStore, NO_LIVE } from "../live/stationLive";
 import { StationTile } from "./StationTile";
 
 interface Props {
     run: RunState | null;
     live: LiveStore;
+    previews: PreviewStore;
 }
 
-export function RunView({ run, live }: Props) {
+export function RunView({ run, live, previews }: Props) {
     const snapshot = useSyncExternalStore(live.subscribe, live.getSnapshot);
+    // 工位列表（换行隔开）；还没读到运行状态时为 null。
+    const stationKey = run === null ? null : run.stations.map((s) => s.id).join("\n");
+
+    // 换过工位文件以后，不在的工位的图释放掉。
+    useEffect(() => {
+        if (stationKey !== null) previews.retain(stationKey.split("\n"));
+    }, [stationKey, previews]);
 
     if (run === null) return <p className="placeholder">正在读运行状态…</p>;
     if (run.stations.length === 0) {
@@ -44,6 +53,7 @@ export function RunView({ run, live }: Props) {
                         station={s}
                         live={snapshot.get(s.id) ?? NO_LIVE}
                         running={running}
+                        previews={previews}
                         maxOutputs={maxOutputs}
                     />
                 ))}
