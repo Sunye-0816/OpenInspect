@@ -11,6 +11,7 @@
 #include <cstdint>
 #include <exception>
 #include <filesystem>
+#include <functional>
 #include <iostream>
 #include <memory>
 #include <mutex>
@@ -297,6 +298,82 @@ Json sampleJson(const Sample& sample) {
     return j;
 }
 
+// 整张缩小图的 max_side 参数（3.8、3.12），默认 1024。不对时写好错误返回 false。
+bool parseMaxSide(const Request& req, Response& res, int* max_side) {
+    *max_side = kDefaultMaxSide;
+    if (!req.has_param("max_side")) return true;
+    std::size_t value = 0;
+    if (!parseQueryCount(req.get_param_value("max_side"), &value) || value < kMinMaxSide ||
+        value > kMaxMaxSide) {
+        sendError(res, {400, "InvalidArgument", "",
+                        "max_side must be an integer " + std::to_string(kMinMaxSide) + ".." +
+                            std::to_string(kMaxMaxSide)});
+        return false;
+    }
+    *max_side = static_cast<int>(value);
+    return true;
+}
+
+// 原图局部的 x、y、w、h 参数（3.8、3.12）。
+struct RegionQuery {
+    int x = 0;
+    int y = 0;
+    int w = 0;
+    int h = 0;
+};
+
+// 不对时写好错误返回 false。
+bool parseRegionQuery(const Request& req, Response& res, RegionQuery* q) {
+    const bool parsed = req.has_param("x") && req.has_param("y") && req.has_param("w") &&
+                        req.has_param("h") && parseQueryInt(req.get_param_value("x"), &q->x) &&
+                        parseQueryInt(req.get_param_value("y"), &q->y) &&
+                        parseQueryInt(req.get_param_value("w"), &q->w) &&
+                        parseQueryInt(req.get_param_value("h"), &q->h);
+    if (!parsed) {
+        sendError(res, {400, "InvalidArgument", "", "x, y, w and h must all be integers"});
+        return false;
+    }
+    if (q->w < 1 || q->h < 1 || static_cast<std::int64_t>(q->w) * q->h > kMaxRegionPixels) {
+        sendError(res, {400, "InvalidArgument", "",
+                        "w and h must be at least 1 and w * h at most " +
+                            std::to_string(kMaxRegionPixels)});
+        return false;
+    }
+    return true;
+}
+
+// 整张缩小图（3.8、3.12）：长边不超过 max_side，换成 8 位。header 给出第 5 节的头。
+void sendDownscaled(Response& res, const Image& source, int max_side,
+                    const std::function<Json(const Image& pixels)>& header) {
+    const Image small_image = downscaleTo8Bit(source, max_side);
+    if (small_image.empty()) {
+        sendError(
+            res, {500, "Internal", "",
+                  "cannot convert an image with " + std::to_string(source.channels) + " channels"});
+        return;
+    }
+    res.status = 200;
+    res.set_content(encodeImageMessage(header(small_image), small_image),
+                    "application/octet-stream");
+}
+
+// 原图局部（3.8、3.12）：从 (x, y) 起宽 w、高 h，超出原图的部分裁掉。header 给出第 5 节的头。
+void sendRegion(Response& res, const Image& source, int x, int y, int w, int h,
+                const std::function<Json(int x, int y, const Image& pixels)>& header) {
+    Image region;
+    int out_x = 0;
+    int out_y = 0;
+    if (!cropImage(source, x, y, w, h, &region, &out_x, &out_y)) {
+        sendError(res, {400, "InvalidArgument", "out_of_image",
+                        "the region lies outside the " + std::to_string(source.width) + "x" +
+                            std::to_string(source.height) + " image"});
+        return;
+    }
+    res.status = 200;
+    res.set_content(encodeImageMessage(header(out_x, out_y, region), region),
+                    "application/octet-stream");
+}
+
 // 推送中心用的 WebSocket 连接（cpp-httplib）。
 class HttplibEventSocket : public EventSocket {
 public:
@@ -479,6 +556,8 @@ struct StationServer::Impl {
     void postFlowTry(const Request& req, Response& res, const Identity& who);
     void getSamples(const Request& req, Response& res, const Identity& who);
     void postSample(const Request& req, Response& res, const Identity& who);
+    void getSampleImage(const Request& req, Response& res, const Identity& who);
+    void getSampleRegion(const Request& req, Response& res, const Identity& who);
     void deleteSample(const Request& req, Response& res, const Identity& who);
     // 放掉试跑留着的流程（算子在插件的锁里放掉）。拿着 edit_mutex 调用。
     void releaseTriedFlow();
@@ -495,6 +574,8 @@ struct StationServer::Impl {
     Status stopRun(const Identity& who, bool service_exit);
     // 找 {id}、{seq} 指的那一帧；找不到时写好错误返回，返回 false。
     bool lookupFrame(const Request& req, Response& res, std::string* station, KeptFrame* frame);
+    // 找路径里的样图编号指的那一张；找不到时写好错误返回，返回 false。
+    bool lookupSample(const Request& req, Response& res, Sample* sample);
     // 按磁盘上现在的工位文件找工位 station 的流程文件（第 1 节、3.5）。找不到时返回 false，
     // *error 是要返回的错误。station_file 不为空时给出解析好的工位文件。
     bool findFlow(const std::string& station, FlowRef* flow, StationFile* station_file,
@@ -547,6 +628,8 @@ void StationServer::Impl::setup() {
              &Impl::getFrameRegion);
     addRoute("GET", "/api/v1/samples", Access::kViewer, &Impl::getSamples);
     addRoute("POST", "/api/v1/samples", Access::kEngineer, &Impl::postSample, true);
+    addRoute("GET", "/api/v1/samples/:sample/image", Access::kViewer, &Impl::getSampleImage);
+    addRoute("GET", "/api/v1/samples/:sample/region", Access::kViewer, &Impl::getSampleRegion);
     addRoute("DELETE", "/api/v1/samples/:sample", Access::kEngineer, &Impl::deleteSample);
     // WebSocket 在 hello 里查令牌（浏览器的 WebSocket 不能带 Authorization 头），握手本身不用登录。
     // 不升级的 GET 返回 400。
@@ -1058,70 +1141,25 @@ bool StationServer::Impl::lookupFrame(const Request& req, Response& res, std::st
 }
 
 void StationServer::Impl::getFrameImage(const Request& req, Response& res, const Identity&) {
-    int max_side = kDefaultMaxSide;
-    if (req.has_param("max_side")) {
-        std::size_t value = 0;
-        if (!parseQueryCount(req.get_param_value("max_side"), &value) || value < kMinMaxSide ||
-            value > kMaxMaxSide) {
-            sendError(res, {400, "InvalidArgument", "",
-                            "max_side must be an integer " + std::to_string(kMinMaxSide) + ".." +
-                                std::to_string(kMaxMaxSide)});
-            return;
-        }
-        max_side = static_cast<int>(value);
-    }
+    int max_side = 0;
+    if (!parseMaxSide(req, res, &max_side)) return;
     std::string station;
     KeptFrame frame;
     if (!lookupFrame(req, res, &station, &frame)) return;
-    const Image small_image = downscaleTo8Bit(frame.image, max_side);
-    if (small_image.empty()) {
-        sendError(res, {500, "Internal", "",
-                        "cannot convert an image with " + std::to_string(frame.image.channels) +
-                            " channels"});
-        return;
-    }
-    res.status = 200;
-    res.set_content(
-        encodeImageMessage(imageHeader("image", station, frame, 0, 0, small_image), small_image),
-        "application/octet-stream");
+    sendDownscaled(res, frame.image, max_side, [&](const Image& pixels) {
+        return imageHeader("image", station, frame, 0, 0, pixels);
+    });
 }
 
 void StationServer::Impl::getFrameRegion(const Request& req, Response& res, const Identity&) {
-    int x = 0;
-    int y = 0;
-    int w = 0;
-    int h = 0;
-    const bool parsed = req.has_param("x") && req.has_param("y") && req.has_param("w") &&
-                        req.has_param("h") && parseQueryInt(req.get_param_value("x"), &x) &&
-                        parseQueryInt(req.get_param_value("y"), &y) &&
-                        parseQueryInt(req.get_param_value("w"), &w) &&
-                        parseQueryInt(req.get_param_value("h"), &h);
-    if (!parsed) {
-        sendError(res, {400, "InvalidArgument", "", "x, y, w and h must all be integers"});
-        return;
-    }
-    if (w < 1 || h < 1 || static_cast<std::int64_t>(w) * h > kMaxRegionPixels) {
-        sendError(res, {400, "InvalidArgument", "",
-                        "w and h must be at least 1 and w * h at most " +
-                            std::to_string(kMaxRegionPixels)});
-        return;
-    }
+    RegionQuery q;
+    if (!parseRegionQuery(req, res, &q)) return;
     std::string station;
     KeptFrame frame;
     if (!lookupFrame(req, res, &station, &frame)) return;
-    Image region;
-    int out_x = 0;
-    int out_y = 0;
-    if (!cropImage(frame.image, x, y, w, h, &region, &out_x, &out_y)) {
-        sendError(res, {400, "InvalidArgument", "out_of_image",
-                        "the region lies outside the " + std::to_string(frame.image.width) + "x" +
-                            std::to_string(frame.image.height) + " image"});
-        return;
-    }
-    res.status = 200;
-    res.set_content(
-        encodeImageMessage(imageHeader("region", station, frame, out_x, out_y, region), region),
-        "application/octet-stream");
+    sendRegion(res, frame.image, q.x, q.y, q.w, q.h, [&](int x, int y, const Image& pixels) {
+        return imageHeader("region", station, frame, x, y, pixels);
+    });
 }
 
 void StationServer::Impl::getStationFile(const Request&, Response& res, const Identity&) {
@@ -1721,6 +1759,38 @@ void StationServer::Impl::postSample(const Request& req, Response& res, const Id
     Json body;
     body["sample"] = sampleJson(samples.add(std::move(sample)));
     sendJson(res, 200, body);
+}
+
+bool StationServer::Impl::lookupSample(const Request& req, Response& res, Sample* sample) {
+    std::uint64_t id = 0;
+    if (!parseSeq(req.path_params.at("sample"), &id) || id == 0) {
+        sendError(res, {400, "InvalidArgument", "", "the sample id must be a positive integer"});
+        return false;
+    }
+    if (samples.find(id, sample)) return true;
+    sendError(res, {404, "NotFound", "sample_not_found",
+                    "sample " + std::to_string(id) + " is not kept"});
+    return false;
+}
+
+void StationServer::Impl::getSampleImage(const Request& req, Response& res, const Identity&) {
+    int max_side = 0;
+    if (!parseMaxSide(req, res, &max_side)) return;
+    Sample sample;
+    if (!lookupSample(req, res, &sample)) return;
+    sendDownscaled(res, sample.image, max_side, [&](const Image& pixels) {
+        return sampleMessageHeader("image", sample.id, 0, 0, pixels, sample.image);
+    });
+}
+
+void StationServer::Impl::getSampleRegion(const Request& req, Response& res, const Identity&) {
+    RegionQuery q;
+    if (!parseRegionQuery(req, res, &q)) return;
+    Sample sample;
+    if (!lookupSample(req, res, &sample)) return;
+    sendRegion(res, sample.image, q.x, q.y, q.w, q.h, [&](int x, int y, const Image& pixels) {
+        return sampleMessageHeader("region", sample.id, x, y, pixels, sample.image);
+    });
 }
 
 void StationServer::Impl::deleteSample(const Request& req, Response& res, const Identity&) {

@@ -3,9 +3,9 @@
 //
 // 样图（docs/api/service-api.md 3.12）的测试。退出码 = 失败的检查数。
 // 1. SampleStore：编号、从新到旧、和取出来的共享像素、删除、按张数和字节数丢掉最早传的。
-// 2. 起服务调接口：上传（角色、Content-Type、名字、坏图、太大）、列出、删除、满 16 张丢最早的；
-//    正文要带 Content-Length（分块传输 411）、按资源查上限（样图 64 MiB、别的 8 MiB，413）；
-//    上传、删除不写审计日志。在样图上试跑在 test_try.cpp。
+// 2. 起服务调接口：上传（角色、Content-Type、名字、坏图、太大）、列出、整张缩小图和原图局部的
+//    二进制头、删除、满 16 张丢最早的；正文要带 Content-Length（分块传输 411）、按资源查上限
+//    （样图 64 MiB、别的 8 MiB，413）；上传、删除不写审计日志。在样图上试跑在 test_try.cpp。
 #include <httplib.h>
 
 #include <algorithm>
@@ -95,6 +95,16 @@ std::string ppm16(int width, int height, const std::vector<int>& rgb) {
         out.push_back(static_cast<char>(v & 0xff));
     }
     return out;
+}
+
+int pixel16(const ImageMessage& m, int x, int y, int c) {
+    const auto width = m.header["width"].get<std::size_t>();
+    const auto channels = m.header["channels"].get<std::size_t>();
+    const std::size_t i =
+        (static_cast<std::size_t>(y) * width + static_cast<std::size_t>(x)) * channels +
+        static_cast<std::size_t>(c);
+    return static_cast<unsigned char>(m.pixels[2 * i]) |
+           (static_cast<unsigned char>(m.pixels[2 * i + 1]) << 8);
 }
 
 // 上传成功时返回样图编号，失败时返回 0。
@@ -209,6 +219,43 @@ void testServer() {
     j = parseBody(cli.Get(samples));
     CHECK(j["samples"].size() == 2 && j["samples"][0]["id"] == 2 && j["samples"][1] == first);
 
+    // 整张缩小图：头里是 sample，没有 station、seq、frame_id。
+    ImageMessage m = parseImageMessage(cli.Get(samples + "/1/image?max_side=16"));
+    CHECK(m.ok && m.header == Json({{"type", "image"},
+                                    {"sample", 1},
+                                    {"x", 0},
+                                    {"y", 0},
+                                    {"width", 4},
+                                    {"height", 3},
+                                    {"channels", 1},
+                                    {"depth", "u8"},
+                                    {"source_width", 4},
+                                    {"source_height", 3}}));
+    CHECK(m.ok && pixel(m, 3, 2) == 50);
+    // 原图局部：不缩小、不换位深，超出的裁掉；B、G、R 的顺序。
+    m = parseImageMessage(cli.Get(samples + "/2/region?x=1&y=0&w=5&h=5"));
+    CHECK(m.ok && m.header == Json({{"type", "region"},
+                                    {"sample", 2},
+                                    {"x", 1},
+                                    {"y", 0},
+                                    {"width", 1},
+                                    {"height", 1},
+                                    {"channels", 3},
+                                    {"depth", "u16"},
+                                    {"source_width", 2},
+                                    {"source_height", 1}}));
+    CHECK(m.ok && pixel16(m, 0, 0, 0) == 65535 && pixel16(m, 0, 0, 2) == 4000);
+    checkError(cli.Get(samples + "/2/region?x=5&y=0&w=2&h=2"), 400, "InvalidArgument",
+               "out_of_image", "outside");
+    checkError(cli.Get(samples + "/2/image?max_side=8"), 400, "InvalidArgument", "", "max_side");
+    // 样图不在、编号不对。
+    checkError(cli.Get(samples + "/99/image"), 404, "NotFound", "sample_not_found",
+               "missing image");
+    checkError(cli.Get(samples + "/99/region?x=0&y=0&w=1&h=1"), 404, "NotFound", "sample_not_found",
+               "missing region");
+    checkError(cli.Get(samples + "/0/image"), 400, "InvalidArgument", "", "sample 0");
+    checkError(cli.Get(samples + "/x1/image"), 400, "InvalidArgument", "", "sample x1");
+
     // 删除：204，本来就不在也是 204；viewer 不能删。
     checkError(cli.Delete(samples + "/1", bearer(wang)), 403, "PermissionDenied", "",
                "viewer delete");
@@ -218,6 +265,7 @@ void testServer() {
     }
     j = parseBody(cli.Get(samples));
     CHECK(j["samples"].size() == 1 && j["samples"][0]["id"] == 2);
+    checkError(cli.Get(samples + "/1/image"), 404, "NotFound", "sample_not_found", "deleted");
     checkError(cli.Delete(samples + "/one", eng), 400, "InvalidArgument", "", "delete one");
 
     // 最多 16 张：再传 16 张，最早的（2 号）被丢掉。
@@ -228,6 +276,7 @@ void testServer() {
     j = parseBody(cli.Get(samples));
     CHECK(j["samples"].size() == 16 && j["samples"][0]["id"] == last &&
           j["samples"][15]["id"] == last - 15);
+    checkError(cli.Get(samples + "/2/image"), 404, "NotFound", "sample_not_found", "dropped");
 
     // 正文要带 Content-Length：分块传输的不收（JSON 的也一样）。
     const auto chunked = [](const std::string& body) {
