@@ -48,17 +48,20 @@ export function useFlowLock(station: string, current: LockInfo | null) {
     const lockedRef = useRef(false);
     lockedRef.current = edit.state === "held" || edit.state === "lost";
 
-    const start = useCallback(async () => {
+    // 锁上了返回 true。
+    const start = useCallback(async (): Promise<boolean> => {
         const before = edit;
         setEdit({ state: "acquiring" });
         setError(null);
         try {
             const { lock } = await api.lockFlow(station);
             setEdit({ state: "held", lock });
+            return true;
         } catch (e) {
             setError(failureText(e));
             // 锁丢了以后重新锁不上：还是只读，改动留着。
             setEdit(before.state === "lost" ? before : { state: "off" });
+            return false;
         }
     }, [station, edit]);
 
