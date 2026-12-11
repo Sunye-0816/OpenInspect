@@ -24,6 +24,12 @@
     box-sizing: border-box;
 }
 
+html,
+body,
+#root {
+    height: 100%;
+}
+
 body {
     margin: 0;
 }
@@ -53,7 +59,7 @@ button.primary {
 .app {
     display: flex;
     flex-direction: column;
-    min-height: 100vh;
+    height: 100%;
 }
 
 .top-bar {
@@ -83,10 +89,35 @@ button.primary {
 
 .top-bar .views,
 .top-bar .status,
+.top-bar .run-controls,
 .top-bar .account {
     display: flex;
     align-items: center;
     gap: 8px;
+}
+
+.run-controls button {
+    min-width: 7em;
+    font-weight: bold;
+    color: #fff;
+}
+
+.run-controls .start {
+    border-color: var(--ok);
+    background: var(--ok);
+}
+
+.run-controls .stop {
+    border-color: var(--ng);
+    background: var(--ng);
+}
+
+/* 不能点的时候换成灰色，不和能点的绿、红混。 */
+.run-controls button:disabled {
+    border-color: #4b5563;
+    background: #4b5563;
+    color: #d1d5db;
+    opacity: 1;
 }
 
 .top-bar .views button {
@@ -108,7 +139,8 @@ button.primary {
 }
 
 .badge.run-running,
-.badge.connection-open {
+.badge.connection-open,
+.badge.camera-running {
     background: var(--ok);
 }
 
@@ -119,7 +151,9 @@ button.primary {
 }
 
 .badge.connection-retrying,
-.badge.connection-rejected {
+.badge.connection-rejected,
+.badge.camera-waiting_camera,
+.badge.camera-reconnecting {
     background: var(--warn);
 }
 
@@ -131,9 +165,39 @@ button.primary {
     background: #fef3c7;
 }
 
+/* main 自己滚动（服务信息页可能很长）；断开的提示盖在 .content 上，滚到哪里都盖得住。 */
+.content {
+    position: relative;
+    display: flex;
+    flex: 1;
+    flex-direction: column;
+    min-height: 0;
+}
+
 main {
     flex: 1;
-    padding: 16px;
+    min-height: 0;
+    overflow: auto;
+    padding: 12px;
+}
+
+.disconnected {
+    position: absolute;
+    inset: 0;
+    z-index: 10;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    background: rgb(17 24 39 / 45%);
+}
+
+.disconnected span {
+    padding: 16px 32px;
+    border-radius: 8px;
+    background: var(--warn);
+    color: #fff;
+    font-size: 28px;
+    font-weight: bold;
 }
 
 .placeholder {
@@ -183,28 +247,234 @@ main {
     gap: 8px;
 }
 
-.stations {
+/* 运行画面：格子的行列数由 RunView 按工位数设，格子一样大，整屏放下。 */
+.run-view {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    height: 100%;
+}
+
+.run-error {
+    margin: 0;
+    padding: 8px 12px;
+    border-radius: 6px;
+    background: #fee2e2;
+    color: var(--ng);
+}
+
+.tiles {
     display: grid;
-    grid-template-columns: repeat(auto-fill, minmax(240px, 1fr));
-    gap: 12px;
+    flex: 1;
+    gap: 8px;
+    min-height: 0;
     margin: 0;
     padding: 0;
     list-style: none;
 }
 
-.stations li {
+/* 每个格子是一个尺寸容器：字号、图旁边放还是图下面放，都按格子的大小定。 */
+.tile {
     display: flex;
     flex-direction: column;
-    gap: 4px;
-    padding: 16px;
+    min-width: 0;
+    min-height: 0;
+    overflow: hidden;
     border: 1px solid var(--line);
     border-radius: 8px;
     background: var(--panel);
+    container-type: size;
 }
 
-.station-id {
-    font-size: 20px;
+.tile-head {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 6px 10px;
+}
+
+.tile-head .station-id {
+    flex: 1;
+    min-width: 0;
+    overflow: hidden;
+    font-size: clamp(18px, 3.2cqh, 32px);
     font-weight: bold;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.verdict {
+    min-width: 4em;
+    padding: 2px 14px;
+    border-radius: 6px;
+    background: #6b7280;
+    color: #fff;
+    font-size: clamp(22px, 5cqh, 48px);
+    font-weight: bold;
+    line-height: 1.25;
+    text-align: center;
+}
+
+.verdict.outcome-pass {
+    background: var(--ok);
+}
+
+.verdict.outcome-fail {
+    background: var(--ng);
+}
+
+.verdict.outcome-error {
+    background: var(--warn);
+}
+
+.verdict.outcome-empty {
+    background: #e5e7eb;
+    color: var(--muted);
+}
+
+.tile-body {
+    display: flex;
+    flex: 1;
+    gap: 10px;
+    min-height: 0;
+    padding: 0 10px 8px;
+}
+
+.tile-side {
+    display: flex;
+    flex: 0 0 auto;
+    flex-direction: column;
+    gap: 8px;
+    width: clamp(150px, 30cqw, 300px);
+    min-height: 0;
+    overflow: hidden;
+    font-size: clamp(13px, 2cqh, 18px);
+}
+
+.outputs {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    margin: 0;
+    padding: 0;
+    list-style: none;
+}
+
+.output {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    column-gap: 8px;
+    padding: 2px 6px;
+    border-left: 4px solid var(--line);
+}
+
+.output .name {
+    overflow: hidden;
+    color: var(--muted);
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.output .value {
+    font-weight: bold;
+    font-variant-numeric: tabular-nums;
+    text-align: right;
+    white-space: nowrap;
+}
+
+.output .limits {
+    grid-column: 1 / -1;
+    color: var(--muted);
+    font-size: 0.85em;
+}
+
+.output.verdict-pass {
+    border-left-color: var(--ok);
+}
+
+/* 超限的标红：底色、左边的条和数值都变红。 */
+.output.verdict-fail {
+    border-left-color: var(--ng);
+    background: #fee2e2;
+}
+
+.output.verdict-fail .value {
+    color: var(--ng);
+}
+
+.outputs .more {
+    padding-left: 10px;
+    color: var(--muted);
+    font-size: 0.85em;
+}
+
+/* 图旁边放时两列，图下面放时四列：每个格子里同一个数总在同一个位置。 */
+.counters {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 4px 8px;
+    margin: 0;
+}
+
+.counter {
+    min-width: 0;
+}
+
+.counter dt {
+    overflow: hidden;
+    color: var(--muted);
+    font-size: 0.85em;
+    white-space: nowrap;
+}
+
+.counter dd {
+    margin: 0;
+    overflow: hidden;
+    font-weight: bold;
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+}
+
+.tile-note {
+    margin: 0;
+    padding: 4px 10px;
+    overflow: hidden;
+    font-size: 14px;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.tile-note.cycle-error {
+    background: #ffedd5;
+    color: var(--warn);
+}
+
+.tile-note.camera-message {
+    border-top: 1px solid var(--line);
+    color: var(--muted);
+}
+
+/* 又高又窄的格子（比如两个工位左右放）：输出和计数放到图下面，左右排开。 */
+@container (aspect-ratio < 1.15) {
+    .tile-body {
+        flex-direction: column;
+    }
+
+    .tile-side {
+        flex-direction: row;
+        align-items: flex-start;
+        width: auto;
+        max-height: 45cqh;
+    }
+
+    .tile-side > * {
+        flex: 1;
+        min-width: 0;
+    }
+
+    .counters {
+        grid-template-columns: repeat(4, minmax(0, 1fr));
+    }
 }
 
 .info-view .facts {

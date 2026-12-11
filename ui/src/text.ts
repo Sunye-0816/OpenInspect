@@ -1,9 +1,10 @@
 // Copyright 2026 The OpenInspect Authors
 // SPDX-License-Identifier: Apache-2.0
 //
-// 界面上的中文说法。
+// 界面上的中文说法和数字的写法。
 
 import type { Me, Role, RunStateName, StationStateName } from "./api/types";
+import type { CycleMessage } from "./live/messages";
 
 export const ROLE_TEXT: Record<Role, string> = {
     viewer: "操作工",
@@ -24,6 +25,29 @@ export const STATION_STATE_TEXT: Record<StationStateName, string> = {
     running: "运行中",
     reconnecting: "重连中",
 };
+
+// 一件的总判定。不只靠颜色：OK、NG 这些字也写出来。
+export const OUTCOME_TEXT: Record<CycleMessage["outcome"], string> = {
+    pass: "OK",
+    fail: "NG",
+    none: "无判定",
+    error: "出错",
+};
+
+// 测量值、输出的数：整数照原样写（计数不能被四舍五入），小数最多 6 位有效数字；没有值时写“—”。
+const DECIMAL = new Intl.NumberFormat("zh-CN", { maximumSignificantDigits: 6, useGrouping: false });
+
+export function formatNumber(v: number | null): string {
+    if (v === null || !Number.isFinite(v)) return "—";
+    if (Number.isInteger(v) && Math.abs(v) <= Number.MAX_SAFE_INTEGER)
+        return String(v === 0 ? 0 : v);
+    return DECIMAL.format(v);
+}
+
+// 耗时、速率这类保留一位小数的数。
+export function formatFixed(v: number | null, digits = 1): string {
+    return v === null || !Number.isFinite(v) ? "—" : v.toFixed(digits);
+}
 
 // 顶栏上的“谁、什么角色”。本机不登录按操作工看。
 export function userText(me: Me): string {

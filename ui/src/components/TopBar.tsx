@@ -1,13 +1,16 @@
 // Copyright 2026 The OpenInspect Authors
 // SPDX-License-Identifier: Apache-2.0
 //
-// 顶栏：工位文件名、运行状态、和服务的连接、当前用户和角色、登录退出，以及页面切换。
+// 顶栏：工位文件名、页面切换、运行状态、和服务的连接、开始和停止（只给工程师和管理员）、
+// 当前用户和角色、登录退出。
 
+import { useEffect, useState } from "react";
 import type { Me, RunState, ServiceInfo } from "../api/types";
 import type { ConnectionStatus } from "../live/liveClient";
 import { RUN_STATE_TEXT, userText } from "../text";
 
 export type View = "run" | "info";
+export type RunAction = "start" | "stop";
 
 interface Props {
     info: ServiceInfo | null;
@@ -15,7 +18,9 @@ interface Props {
     run: RunState | null;
     connection: ConnectionStatus | null; // null：还没开始连
     view: View | null; // null：不显示页面切换（还没登录时）
+    pending: RunAction | null; // 点了开始或停止、请求还没返回
     onView(view: View): void;
+    onRun(action: RunAction): void;
     onLogin(): void;
     onLogout(): void;
 }
@@ -34,7 +39,63 @@ function connectionText(c: ConnectionStatus | null): string {
     }
 }
 
-export function TopBar({ info, me, run, connection, view, onView, onLogin, onLogout }: Props) {
+// active 期间每秒加一，从 0 开始；不 active 时为 0。
+function useElapsedSeconds(active: boolean): number {
+    const [elapsed, setElapsed] = useState(0);
+    useEffect(() => {
+        if (!active) return;
+        const started = Date.now();
+        const timer = setInterval(() => {
+            setElapsed(Math.floor((Date.now() - started) / 1000));
+        }, 1000);
+        return () => {
+            clearInterval(timer);
+            setElapsed(0);
+        };
+    }, [active]);
+    return active ? elapsed : 0;
+}
+
+// 开始、停止两个按钮分开放，不做成一个来回切换的按钮：连点两下不会刚开始就停掉。
+// 带模型的流程开始要几秒到几十秒，按钮上显示已经等了几秒。
+function RunControls({
+    run,
+    pending,
+    onRun,
+}: {
+    run: RunState;
+    pending: RunAction | null;
+    onRun(action: RunAction): void;
+}) {
+    const starting = run.state === "starting" || pending === "start";
+    const stopping = run.state === "stopping" || pending === "stop";
+    const elapsed = useElapsedSeconds(starting || stopping);
+    const waited = elapsed >= 2 ? `（${elapsed} 秒）` : "";
+    return (
+        <div className="run-controls">
+            <button
+                type="button"
+                className="start"
+                disabled={run.state !== "stopped" || pending !== null}
+                onClick={() => onRun("start")}
+            >
+                {starting ? `正在开始…${waited}` : "开始运行"}
+            </button>
+            <button
+                type="button"
+                className="stop"
+                disabled={run.state !== "running" || pending !== null}
+                onClick={() => onRun("stop")}
+            >
+                {stopping ? `正在停止…${waited}` : "停止运行"}
+            </button>
+        </div>
+    );
+}
+
+export function TopBar(props: Props) {
+    const { info, me, run, connection, view, pending, onView, onRun, onLogin, onLogout } = props;
+    const canControl = me !== null && me.role !== "viewer" && run !== null;
     return (
         <header className="top-bar">
             <div className="title">
@@ -72,6 +133,7 @@ export function TopBar({ info, me, run, connection, view, onView, onLogin, onLog
                     {connectionText(connection)}
                 </span>
             </div>
+            {canControl && <RunControls run={run} pending={pending} onRun={onRun} />}
             <div className="account">
                 {me !== null && <span data-testid="user">{userText(me)}</span>}
                 {me?.user != null ? (

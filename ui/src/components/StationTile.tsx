@@ -1,0 +1,158 @@
+// Copyright 2026 The OpenInspect Authors
+// SPDX-License-Identifier: Apache-2.0
+//
+// 运行画面上一个工位的格子：工位名、相机状态、这一件的判定，输出和计数，最下面是流程出错和相机事件的原因。
+// 预览图在下一个 PR 加上，放在输出和计数的左边。
+
+import { memo } from "react";
+import type { StationRun, StationStats } from "../api/types";
+import type { StationLive } from "../live/stationLive";
+import { limitText, type OutputItem, summarizeOutputs } from "../outputs";
+import { formatFixed, formatNumber, OUTCOME_TEXT, STATION_STATE_TEXT } from "../text";
+
+interface Props {
+    station: StationRun;
+    live: StationLive;
+    running: boolean; // 整个运行在“运行中”：每秒的统计才有意义
+    maxOutputs: number;
+}
+
+function OutputRow({ item }: { item: OutputItem }) {
+    switch (item.kind) {
+        case "measurement": {
+            const unit = item.unit === "" ? "" : ` ${item.unit}`;
+            return (
+                <li className={`output verdict-${item.verdict}`} data-verdict={item.verdict}>
+                    <span className="name">{item.name}</span>
+                    <span className="value">
+                        {formatNumber(item.value)}
+                        {unit}
+                    </span>
+                    <span className="limits">{limitText(item.lower, item.upper)}</span>
+                </li>
+            );
+        }
+        case "anomaly":
+            return (
+                <li className="output">
+                    <span className="name">{item.key} 异常分数</span>
+                    <span className="value">{formatFixed(item.score, 3)}</span>
+                </li>
+            );
+        case "value":
+            return (
+                <li className="output">
+                    <span className="name">{item.key}</span>
+                    <span className="value">{item.text}</span>
+                </li>
+            );
+    }
+}
+
+function Counter({ label, value, testId }: { label: string; value: string; testId: string }) {
+    return (
+        <div className="counter">
+            <dt>{label}</dt>
+            <dd data-testid={testId}>{value}</dd>
+        </div>
+    );
+}
+
+// 耗时的 p95：运行中看上一秒的，停下以后看整次运行的；没有成功的件时写“—”。
+function p95(stats: StationStats | null, key: "flow_ms" | "latency_ms"): string {
+    if (stats === null || stats.timing_count === 0) return "—";
+    return `${formatFixed(stats[key].p95)} ms`;
+}
+
+export const StationTile = memo(function StationTile({
+    station,
+    live,
+    running,
+    maxOutputs,
+}: Props) {
+    const { cycle } = live;
+    const interval = running ? live.interval : null;
+    const total = station.total;
+    const timing = running ? interval : total;
+    const outcome = cycle?.outcome ?? null;
+    const summary = cycle === null ? null : summarizeOutputs(cycle.outputs, maxOutputs);
+    const cycleError = cycle?.outcome === "error" ? cycle.error : null;
+
+    return (
+        <li className="tile" data-testid={`station-${station.id}`}>
+            <header className="tile-head">
+                <span className="station-id" title={station.id}>
+                    {station.id}
+                </span>
+                <span className={`badge camera-${station.state}`} data-testid="camera-state">
+                    {STATION_STATE_TEXT[station.state]}
+                </span>
+                <span
+                    className={`verdict outcome-${outcome ?? "empty"}`}
+                    data-testid="verdict"
+                    title={cycle === null ? "还没有结果" : `第 ${cycle.seq} 件`}
+                >
+                    {outcome === null ? "—" : OUTCOME_TEXT[outcome]}
+                </span>
+            </header>
+            <div className="tile-body">
+                <div className="tile-side">
+                    {summary !== null && summary.items.length > 0 && (
+                        <ul className="outputs" data-testid="outputs">
+                            {summary.items.map((item, i) => (
+                                <OutputRow key={i} item={item} />
+                            ))}
+                            {summary.more > 0 && <li className="more">还有 {summary.more} 项</li>}
+                        </ul>
+                    )}
+                    <dl className="counters">
+                        <Counter label="总数" value={String(total.cycles)} testId="total" />
+                        <Counter label="OK" value={String(total.pass_count)} testId="pass" />
+                        <Counter label="NG" value={String(total.fail_count)} testId="fail" />
+                        <Counter label="出错" value={String(total.error_count)} testId="errors" />
+                        <Counter
+                            label="每秒"
+                            value={
+                                interval === null ? "—" : `${formatFixed(interval.rate_per_sec)} 件`
+                            }
+                            testId="rate"
+                        />
+                        <Counter
+                            label="丢帧"
+                            value={String(total.dropped_frames)}
+                            testId="dropped"
+                        />
+                        <Counter
+                            label="流程 p95"
+                            value={p95(timing, "flow_ms")}
+                            testId="flow-p95"
+                        />
+                        <Counter
+                            label="延迟 p95"
+                            value={p95(timing, "latency_ms")}
+                            testId="latency-p95"
+                        />
+                    </dl>
+                </div>
+            </div>
+            {cycleError !== null && (
+                <p
+                    className="tile-note cycle-error"
+                    data-testid="cycle-error"
+                    title={cycleError.message}
+                >
+                    流程出错：{cycleError.message}
+                </p>
+            )}
+            {station.camera_message !== "" && (
+                <p
+                    className="tile-note camera-message"
+                    data-testid="camera-message"
+                    title={station.camera_message}
+                >
+                    相机：{station.camera_message}
+                </p>
+            )}
+        </li>
+    );
+});

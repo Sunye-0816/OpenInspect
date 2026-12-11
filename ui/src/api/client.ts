@@ -94,6 +94,10 @@ export const api = {
     registry: () => request<Registry>("GET", "/registry"),
     run: () => request<RunState>("GET", "/run"),
 
+    // 3.6：开始、停止都等服务做完才返回（带模型的流程开始要几秒到几十秒），返回运行状态。要 engineer。
+    startRun: () => request<RunState>("POST", "/run/start"),
+    stopRun: () => request<RunState>("POST", "/run/stop"),
+
     async login(user: string, password: string): Promise<LoginResult> {
         const result = await request<LoginResult>("POST", "/auth/login", { user, password });
         setToken(result.token);

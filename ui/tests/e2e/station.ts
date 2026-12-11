@@ -28,11 +28,29 @@ export interface StationSpec {
     features: Record<string, string>;
 }
 
-export const GRAY_STATION: StationSpec = {
-    id: "gray",
-    camera: "pattern-1",
-    features: { Width: "320", Height: "240", PixelFormat: "Mono8", AcquisitionFrameRate: "10" },
-};
+// 测试相机 pattern-<n> 的工位，每秒 10 帧。count_bright.json 只认单通道 8 位图：Mono8 的工位 OK、NG
+// 交替（每 4 帧一个 NG），BGR8 的工位每件都是流程出错。
+export function patternStation(
+    id: string,
+    camera: number,
+    pixelFormat: "Mono8" | "BGR8" = "Mono8",
+    width = 320,
+    height = 240,
+): StationSpec {
+    return {
+        id,
+        camera: `pattern-${camera}`,
+        features: {
+            Width: String(width),
+            Height: String(height),
+            PixelFormat: pixelFormat,
+            AcquisitionFrameRate: "10",
+        },
+    };
+}
+
+export const GRAY_STATION = patternStation("gray", 1);
+export const COLOR_STATION = patternStation("color", 2, "BGR8");
 
 function freePort(): Promise<number> {
     return new Promise((resolve, reject) => {
@@ -132,12 +150,34 @@ export class TestStation {
         await this.launch();
     }
 
+    // 不经过页面，用接口登录，返回令牌。
+    async login(user = ENGINEER): Promise<string> {
+        const res = await fetch(`${this.url()}api/v1/auth/login`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ user: user.name, password: user.password }),
+        });
+        if (!res.ok) throw new Error(`login failed: HTTP ${res.status} ${await res.text()}`);
+        return ((await res.json()) as { token: string }).token;
+    }
+
+    // 不经过页面，用接口开始或停止运行（要工程师的令牌）。
+    async control(action: "start" | "stop", token: string): Promise<void> {
+        const res = await fetch(`${this.url()}api/v1/run/${action}`, {
+            method: "POST",
+            headers: { Authorization: `Bearer ${token}` },
+        });
+        if (!res.ok)
+            throw new Error(`run/${action} failed: HTTP ${res.status} ${await res.text()}`);
+    }
+
     async dispose(): Promise<void> {
         await this.stop();
         rmSync(this.dir, { recursive: true, force: true });
     }
 
-    private launch(): Promise<void> {
+    // 起服务（start 和 restart 里用；测试断线时先 stop 再 launch）。
+    launch(): Promise<void> {
         const args = [
             path.join(this.dir, "station.json"),
             ...["--plugins", TEST_PLUGINS, "--ui-dir", path.join(UI_DIR, "dist")],
@@ -171,7 +211,8 @@ export class TestStation {
         });
     }
 
-    private async stop(): Promise<void> {
+    // 停掉服务，临时目录留着。
+    async stop(): Promise<void> {
         const child = this.process;
         this.process = null;
         this.output = "";
