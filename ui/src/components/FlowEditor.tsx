@@ -3,13 +3,15 @@
 //
 // 一个工位的流程：上面是编辑用的按钮和锁的状态，下面是流程图。点“编辑”锁定流程（别人在改时写明是谁、从什么
 // 时候开始），锁上以后能改：从左边的算子列表拖进画布加节点，从端口拉线，选中按 Delete 删，拖动节点，
-// 勾流程输出，在右边的参数面板改参数和节点 ID，撤销、重做（Ctrl+Z、Ctrl+Y）。点“保存”（Ctrl+S）写回服务，
-// 出错时说明原因，能对应到节点的把节点标红、选中。点“完成”解锁，有没保存的改动时先确认。锁丢了时变成只读，
-// 改动留着，重新锁上还能接着改。按工位和流程文件加 key：换工位就是换一个组件，锁跟着解开。
+// 勾流程输出，在右边的参数面板改参数和节点 ID，撤销、重做（Ctrl+Z、Ctrl+Y）。点“保存”（Ctrl+S）先在界面上
+// 查一遍，有问题就列出来（点一项选中那个节点），没问题再写回服务；出错时说明原因，能对应到节点的把节点标红、
+// 选中。点“完成”解锁，有没保存的改动时先确认。锁丢了时变成只读，改动留着，重新锁上还能接着改。
+// 按工位和流程文件加 key：换工位就是换一个组件，锁跟着解开。
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { api } from "../api/client";
 import type { FlowFileInfo, LockInfo, OperatorInfo } from "../api/types";
+import { flowProblems } from "../flow/check";
 import {
     addNode,
     connect,
@@ -93,8 +95,10 @@ export function FlowEditor(props: Props) {
     const [saved, setSaved] = useState<string | null>(null);
     // 共用的流程：保存前确认。
     const [confirmSave, setConfirmSave] = useState(false);
-    // 点了保存（按钮或 Ctrl+S）：先让输入框里填的写进流程，下一次渲染再保存。
-    const [saveAsked, setSaveAsked] = useState(false);
+    // 点了保存（按钮或 Ctrl+S）：先让输入框里填的写进流程，下一次渲染再保存。force：查出问题也保存（让服务查）。
+    const [saveAsked, setSaveAsked] = useState<"check" | "force" | null>(null);
+    // 点保存时查出了问题：列出来（改着的时候跟着更新），改好再保存。
+    const [checked, setChecked] = useState(false);
     const canvas = useRef<CanvasHandle>(null);
 
     const blockers = useMemo(() => editProblems(file.content), [file.content]);
@@ -109,6 +113,10 @@ export function FlowEditor(props: Props) {
 
     const editing = session !== null;
     const canSave = editable && dirty && !saving;
+    const problems = useMemo(
+        () => (content === null ? [] : flowProblems(content, shown, operators)),
+        [content, shown, operators],
+    );
 
     // 回调可能每次渲染都是新的：放在 ref 里，只在变了、离开时通知。
     const report = useRef(props);
@@ -139,6 +147,7 @@ export function FlowEditor(props: Props) {
         setSaveError(null);
         setSaved(null);
         setSavedRevision(null);
+        setChecked(false);
         await finish();
     }
 
@@ -167,19 +176,37 @@ export function FlowEditor(props: Props) {
     }
 
     // 输入框里填了还没写进流程的，离开输入框时写进去（ParamPanel 在 blur 时写），下一次渲染再保存。
-    function askSave() {
+    function askSave(force = false) {
         if (document.activeElement instanceof HTMLElement) document.activeElement.blur();
-        setSaveAsked(true);
+        setSaveAsked(force ? "force" : "check");
     }
 
     useEffect(() => {
-        if (!saveAsked) return;
-        setSaveAsked(false);
+        if (saveAsked === null) return;
+        setSaveAsked(null);
         if (!canSave) return;
+        if (saveAsked === "check" && problems.length > 0) {
+            // 上一次保存时服务说的问题不再显示，免得和这次列出来的混在一起。
+            setSaveError(null);
+            setChecked(true);
+            return;
+        }
+        setChecked(false);
         if (file.shared_with.length > 0) setConfirmSave(true);
         else void save();
         // save 每次渲染都是新的；只在点了保存以后的这次渲染里调用。
     }, [saveAsked]);
+
+    // 列出来的问题都改好了：收起列表，下次点保存再查。
+    useEffect(() => {
+        if (checked && problems.length === 0) setChecked(false);
+    }, [checked, problems.length]);
+
+    // 选中查出问题的节点，挪到画布中间。
+    function reveal(node: string) {
+        setSelected(new Set([node]));
+        canvas.current?.reveal(node);
+    }
 
     const apply = useCallback((change: (content: Json) => Json) => {
         setNotice(null);
@@ -321,7 +348,7 @@ export function FlowEditor(props: Props) {
                             className="primary"
                             disabled={!canSave}
                             title="Ctrl+S"
-                            onClick={askSave}
+                            onClick={() => askSave()}
                             data-testid="flow-save"
                         >
                             {saving ? "正在保存…" : "保存"}
@@ -381,6 +408,43 @@ export function FlowEditor(props: Props) {
                 <div className="flow-save-error" role="alert" data-testid="flow-save-error">
                     <p>{saveError.text}</p>
                     {saveError.detail !== null && <code>{saveError.detail}</code>}
+                </div>
+            )}
+            {checked && problems.length > 0 && (
+                <div className="flow-check" role="alert" data-testid="flow-check">
+                    <p>
+                        有 {problems.length}{" "}
+                        个问题，服务加载不了这个流程，改好再保存（点一项选中那个节点）：
+                    </p>
+                    <ul>
+                        {problems.map((p, i) => {
+                            const node = p.node;
+                            return (
+                                <li key={i}>
+                                    {node === null ? (
+                                        p.text
+                                    ) : (
+                                        <button
+                                            type="button"
+                                            className="link"
+                                            onClick={() => reveal(node)}
+                                        >
+                                            {p.text}
+                                        </button>
+                                    )}
+                                </li>
+                            );
+                        })}
+                    </ul>
+                    <button
+                        type="button"
+                        disabled={!canSave}
+                        title="界面上的检查可能和服务的不一样时用：服务会再查一遍，不对的照样不保存"
+                        onClick={() => askSave(true)}
+                        data-testid="flow-save-anyway"
+                    >
+                        仍然保存
+                    </button>
                 </div>
             )}
             <div className="flow-work">
