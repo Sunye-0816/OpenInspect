@@ -1,25 +1,46 @@
 // Copyright 2026 The OpenInspect Authors
 // SPDX-License-Identifier: Apache-2.0
 //
-// 试跑面板（接口文档 3.8、3.12）：列出这个工位留着的帧和样图（缩略图），选一张，大一点显示在下面；把图片文件
-// 拖进来（或者点“上传样图”选文件）传成样图，样图能删。
+// 试跑面板（接口文档 3.8、3.11、3.12）：列出这个工位留着的帧和样图（缩略图），选一张，大一点显示在下面；把图片
+// 文件拖进来（或者点“上传样图”选文件）传成样图，样图能删。点“试跑”，或者打开“改了就试跑”（停手半秒以后自动跑），
+// 用正在改的流程在选的图上跑一次。运行中不能试跑。同一时间只发一个试跑请求：跑着的时候又改了，这次的结果不用，
+// 跑完再跑最新的。
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { api } from "../api/client";
 import { ApiError, describeError } from "../api/errors";
-import type { FrameInfo, SampleInfo, TryImageRef } from "../api/types";
-import { imageKey, sampleFileProblem, sampleName, tryErrorOf, uploadErrorOf } from "../flow/tryRun";
+import type { FrameInfo, SampleInfo, TryImageRef, TryResult } from "../api/types";
+import {
+    imageKey,
+    sampleFileProblem,
+    sampleName,
+    tryContent,
+    type TryError,
+    tryErrorOf,
+    uploadErrorOf,
+} from "../flow/tryRun";
 import { type DecodedImage, toRgba } from "../live/oiim";
-import { timeText } from "../text";
+import { formatFixed, timeText } from "../text";
+
+type Json = Record<string, unknown>;
 
 // 缩略图、面板里的图要的长边（服务缩小到不超过它）。
 const THUMB_SIDE = 160;
 const VIEW_SIDE = 1024;
+// “改了就试跑”：停手这么久以后跑。
+const AUTO_DELAY_MS = 500;
 
 interface Props {
     station: string;
-    // 正在运行（包括正在开始、正在停止）：开始运行以后留着的帧会换，停止时重新读。
-    running: boolean;
+    // 正在改的流程。
+    content: Json;
+    // 正在运行（包括正在开始、正在停止）时不能试跑的原因，没在运行时为 null。开始运行以后留着的帧会换，
+    // 开始、停止时重新列。
+    runNote: string | null;
+    // 新的试跑结果；换了图、没跑起来时为 null。
+    onResult?(result: TryResult | null): void;
+    // 点了出错说明里的节点：选中它。
+    onSelectNode(node: string): void;
 }
 
 // 列表里的一张图：留着的帧，或者样图。每次运行检测序号都从 1 开始，所以键里带上时间。
@@ -96,7 +117,16 @@ function isGone(e: unknown): boolean {
     return e instanceof ApiError && (e.reason === "frame_gone" || e.reason === "sample_not_found");
 }
 
-export function TryPanel({ station, running }: Props) {
+// 说明里的节点 ID：点一下选中它。
+function NodeLink(props: { node: string; onSelect(node: string): void; text?: string }) {
+    return (
+        <button type="button" className="link" onClick={() => props.onSelect(props.node)}>
+            {props.text ?? props.node}
+        </button>
+    );
+}
+
+export function TryPanel({ station, content, runNote, onResult, onSelectNode }: Props) {
     const [frames, setFrames] = useState<FrameInfo[]>([]);
     const [samples, setSamples] = useState<SampleInfo[]>([]);
     const [listError, setListError] = useState<string | null>(null);
@@ -108,9 +138,20 @@ export function TryPanel({ station, running }: Props) {
     const [uploading, setUploading] = useState(false);
     const [dropping, setDropping] = useState(false);
     const fileInput = useRef<HTMLInputElement>(null);
+    const [auto, setAuto] = useState(false);
+    const [trying, setTrying] = useState(false);
+    // 结果和它是用哪一版流程跑的（去掉 ui 以后的文本）：流程改过了要说明。
+    const [result, setResult] = useState<{ result: TryResult; sent: string } | null>(null);
+    const [error, setError] = useState<TryError | null>(null);
+    const running = runNote !== null;
 
     const choices = useMemo(() => choicesOf(frames, samples), [frames, samples]);
     const chosen = choices.find((c) => c.key === chosenKey) ?? null;
+    const sent = useMemo(() => JSON.stringify(tryContent(content)), [content]);
+
+    // 跑的时候取最新的流程、图和回调。
+    const latest = useRef({ sent, chosen, onResult, onSelectNode });
+    latest.current = { sent, chosen, onResult, onSelectNode };
 
     // 打开时、开始和停止运行时读一遍；上传、删除以后也读。只用最后一次读到的。
     const reads = useRef(0);
@@ -159,11 +200,14 @@ export function TryPanel({ station, running }: Props) {
         }
     }, [choices, station]);
 
-    // 选的图：取大一点的显示。
+    // 选的图：取大一点的显示，换了图结果就不算了。
     const chosenRef = chosen?.ref ?? null;
     useEffect(() => {
         setView(null);
         setViewError(null);
+        setResult(null);
+        setError(null);
+        latest.current.onResult?.(null);
         if (chosenRef === null) return;
         let cancelled = false;
         loadImage(station, chosenRef, VIEW_SIDE).then(
@@ -186,6 +230,58 @@ export function TryPanel({ station, running }: Props) {
         };
         // chosenRef 每次渲染都是新对象，按键比较。
     }, [chosenKey, station, refresh]);
+
+    const busy = useRef(false);
+    const again = useRef(false);
+    // 试跑（manual：点按钮跑的，加载出错能对应到节点时选中它；reload：不用服务留着的流程，重新加载）。
+    const run = useCallback(
+        async (manual: boolean, reload = false) => {
+            if (busy.current) {
+                again.current = true;
+                return;
+            }
+            busy.current = true;
+            setTrying(true);
+            try {
+                do {
+                    again.current = false;
+                    const { sent, chosen } = latest.current;
+                    if (chosen === null) break;
+                    try {
+                        const r = await api.tryFlow(station, {
+                            content: JSON.parse(sent) as unknown,
+                            image: chosen.ref,
+                            ...(reload ? { reload: true } : {}),
+                        });
+                        // 跑的时候又改了、换了图：这次的结果不用，接着跑最新的。
+                        if (again.current || latest.current.chosen?.key !== chosen.key) continue;
+                        setResult({ result: r, sent });
+                        setError(null);
+                        latest.current.onResult?.(r);
+                    } catch (e) {
+                        if (again.current) continue;
+                        const failure = tryErrorOf(e);
+                        setResult(null);
+                        setError(failure);
+                        latest.current.onResult?.(null);
+                        if (manual && failure.node !== null)
+                            latest.current.onSelectNode(failure.node);
+                    }
+                } while (again.current);
+            } finally {
+                busy.current = false;
+                setTrying(false);
+            }
+        },
+        [station],
+    );
+
+    // 改了就试跑：流程（去掉 ui）或者图变了，停手半秒以后跑；刚打开、停止运行时也跑一次。
+    useEffect(() => {
+        if (!auto || running || chosenKey === null) return;
+        const timer = setTimeout(() => void run(false), AUTO_DELAY_MS);
+        return () => clearTimeout(timer);
+    }, [auto, running, chosenKey, sent, run]);
 
     // 文件拖到面板外面松开时，浏览器会打开这个文件（离开界面）：没人接的挡掉。
     useEffect(() => {
@@ -237,6 +333,41 @@ export function TryPanel({ station, running }: Props) {
     }
 
     const hasFiles = (e: React.DragEvent) => e.dataTransfer.types.includes("Files");
+    const shown = result?.result ?? null;
+    const failed = shown?.error ?? null;
+    let status: React.ReactNode = null;
+    if (trying) {
+        status = (
+            <p className="try-status" role="status" data-testid="try-status">
+                正在试跑…
+            </p>
+        );
+    } else if (shown !== null) {
+        const stale = result?.sent !== sent;
+        status = (
+            <p className="try-status" role="status" data-testid="try-status">
+                跑完了：流程跑了 {formatFixed(shown.total_ms)} ms，
+                {shown.reused ? (
+                    <>
+                        用的是上次加载好的流程（模板图、模型换过了就{" "}
+                        <button
+                            type="button"
+                            className="link"
+                            disabled={running}
+                            onClick={() => void run(true, true)}
+                            data-testid="try-reload"
+                        >
+                            重新加载再跑
+                        </button>
+                        ）。
+                    </>
+                ) : (
+                    `加载流程用了 ${formatFixed(shown.load_ms)} ms。`
+                )}
+                {stale && "流程改过了，这是改之前的结果。"}
+            </p>
+        );
+    }
 
     return (
         <section
@@ -260,6 +391,25 @@ export function TryPanel({ station, running }: Props) {
             }}
         >
             <div className="try-bar">
+                <button
+                    type="button"
+                    className="primary"
+                    disabled={running || chosen === null || trying}
+                    title={runNote ?? (chosen === null ? "先选一张图" : undefined)}
+                    onClick={() => void run(true)}
+                    data-testid="try-run"
+                >
+                    {trying ? "正在试跑…" : "试跑"}
+                </button>
+                <label className="try-auto" title="改了流程、换了图，停手半秒以后自动试跑">
+                    <input
+                        type="checkbox"
+                        checked={auto}
+                        onChange={(e) => setAuto(e.target.checked)}
+                        data-testid="try-auto"
+                    />
+                    改了就试跑
+                </label>
                 <button
                     type="button"
                     disabled={uploading}
@@ -339,6 +489,33 @@ export function TryPanel({ station, running }: Props) {
                 <p className="error" data-testid="try-view-error">
                     {viewError}
                 </p>
+            )}
+            {status}
+            {failed !== null && (
+                <p className="error" data-testid="try-failed">
+                    {failed.node === undefined ? (
+                        "出错："
+                    ) : (
+                        <>
+                            节点 <NodeLink node={failed.node} onSelect={onSelectNode} /> 出错：
+                        </>
+                    )}
+                    {failed.message}
+                </p>
+            )}
+            {error !== null && (
+                <div className="try-error" role="alert" data-testid="try-error">
+                    <p>
+                        {error.text}
+                        {error.node !== null && (
+                            <>
+                                {" "}
+                                <NodeLink node={error.node} onSelect={onSelectNode} text="选中它" />
+                            </>
+                        )}
+                    </p>
+                    {error.detail !== null && <code>{error.detail}</code>}
+                </div>
             )}
             <div className="try-view">
                 <ImageCanvas image={view} className="try-image" testId="try-image" />
