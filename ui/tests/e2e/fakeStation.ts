@@ -3,7 +3,7 @@
 //
 // 假的检测服务：给出 ui/dist 和界面用到的几个 HTTP 接口，WebSocket 上发什么由测试决定。用来测真服务
 // 做不出来的画面：各种几何输出的叠加、指定的判定和计数（截图）、大量预览图（性能）、各种流程图
-// （注册表和流程文件由测试给）、流程的锁（别人锁着、锁过期、被管理员解开）。
+// （注册表和流程文件由测试给）、流程的锁（别人锁着、锁过期、被管理员解开）、保存流程（加载出错等由测试给）。
 // 界面的 WebSocket 开在 Web Worker 里，Playwright 的 routeWebSocket 拦不到，所以自己当服务端。
 // WebSocket（RFC 6455）只实现到够用：发出的帧不分片、不加掩码；收到的帧带掩码，只认文本、关闭和 ping。
 
@@ -255,6 +255,28 @@ export function missingFlowFile(station: string): FlowReply {
     };
 }
 
+// 保存流程（PUT）收到的请求；ifMatch 去掉了引号。
+export interface FlowSave {
+    station: string;
+    ifMatch: string | null;
+    ifNoneMatch: string | null;
+    content: unknown;
+}
+
+function errorBody(code: string, reason: string, message: string): unknown {
+    return { error: { code, reason, message } };
+}
+
+async function readJson(req: IncomingMessage): Promise<unknown> {
+    const chunks: Buffer[] = [];
+    for await (const chunk of req) chunks.push(chunk as Buffer);
+    try {
+        return JSON.parse(Buffer.concat(chunks).toString("utf8"));
+    } catch {
+        return null;
+    }
+}
+
 export class FakeStation {
     // GET /api/v1/run 和 welcome 给的运行状态，测试可以直接改。
     run: RunState;
@@ -269,6 +291,15 @@ export class FakeStation {
     // 收到的锁定、续期、解锁请求，例如 "POST top"、"DELETE top"。
     readonly lockRequests: string[] = [];
     private lockCount = 0;
+    // 收到的保存流程的请求。
+    readonly flowSaves: FlowSave[] = [];
+    // 下一次保存流程的回复：真服务加载流程才查得出的错（节点出错、相机对不上等）由测试放进来，用一个少一个；
+    // 没有时按真服务的顺序查运行中、锁、版本，通过就保存。
+    readonly saveReplies: FlowReply[] = [];
+    private saveCount = 0;
+    // 读流程（GET）和运行状态的次数。
+    flowReads = 0;
+    runReads = 0;
     // 认得的令牌（页面放在 sessionStorage 里的），别的令牌按服务重启过处理（401）。
     readonly tokens = new Map<string, { user: string; role: Role }>();
     private readonly server: Server;
@@ -337,6 +368,125 @@ export class FakeStation {
     releaseFlowLock(station: string): void {
         this.flowLocks.delete(flowPath(station));
         this.broadcastLock(station, null);
+    }
+
+    // 别人保存了流程：换成新内容和新版本，推 config_changed。返回新版本。
+    changeFlowAsOther(station: string, content: unknown, by = "li"): string {
+        const revision = this.nextRevision();
+        const old = this.flows.get(station);
+        const shared = old?.status === 200 ? (old.body as FlowFileInfo).shared_with : [];
+        this.flows.set(station, this.savedFile(station, content, revision, shared));
+        this.broadcastConfigChanged([station, ...shared], revision, by);
+        return revision;
+    }
+
+    private nextRevision(): string {
+        return (++this.saveCount).toString(16).padStart(16, "0");
+    }
+
+    private savedFile(station: string, content: unknown, revision: string, shared: string[]) {
+        const file: FlowFileInfo = {
+            station,
+            path: flowPath(station),
+            shared_with: shared,
+            revision,
+            content,
+            text: null,
+        };
+        return { status: 200, body: file };
+    }
+
+    private broadcastConfigChanged(stations: string[], revision: string, by: string | null): void {
+        for (const s of this.sockets) {
+            s.sendJson({
+                type: "config_changed",
+                time: TIME,
+                what: "flow",
+                stations,
+                revision,
+                by,
+            });
+        }
+    }
+
+    // 3.5 保存（替换、新建）流程：按真服务的顺序查运行中、锁、版本，不加载流程。保存好了换掉 flows 里的内容，
+    // 推 config_changed。
+    private async onFlowPut(
+        req: IncomingMessage,
+        station: string,
+        token: string | null,
+        who: { user: string | null; role: Role },
+        json: (status: number, body: unknown) => void,
+    ): Promise<void> {
+        const body = await readJson(req);
+        const header = (name: string) => {
+            const v = req.headers[name];
+            return typeof v === "string" ? v : null;
+        };
+        const ifMatch = header("if-match");
+        const ifNoneMatch = header("if-none-match");
+        this.flowSaves.push({
+            station,
+            ifMatch: ifMatch === null ? null : ifMatch.replace(/^"|"$/g, ""),
+            ifNoneMatch,
+            content:
+                typeof body === "object" && body !== null
+                    ? (body as { content?: unknown }).content
+                    : undefined,
+        });
+        if (who.role === "viewer" || who.user === null) {
+            json(403, errorBody("PermissionDenied", "", "engineer required"));
+            return;
+        }
+        const injected = this.saveReplies.shift();
+        if (injected !== undefined) {
+            json(injected.status, injected.body);
+            return;
+        }
+        if (this.run.state !== "stopped") {
+            json(409, errorBody("FailedPrecondition", "running", "stop the run first"));
+            return;
+        }
+        const held = this.flowLocks.get(flowPath(station));
+        if (held === undefined) {
+            json(409, errorBody("FailedPrecondition", "lock_required", "lock the flow first"));
+            return;
+        }
+        if (held.token !== token) {
+            json(409, {
+                ...(errorBody("FailedPrecondition", "locked", "locked by someone else") as object),
+                lock: held.lock,
+            });
+            return;
+        }
+        const old = this.flows.get(station);
+        const file = old?.status === 200 ? (old.body as FlowFileInfo) : null;
+        const saved = this.flowSaves.at(-1) as FlowSave;
+        if (ifNoneMatch === "*") {
+            if (file !== null) {
+                json(412, errorBody("FailedPrecondition", "file_exists", "the file exists"));
+                return;
+            }
+        } else if (saved.ifMatch === null) {
+            json(428, errorBody("FailedPrecondition", "revision_required", "send If-Match"));
+            return;
+        } else if (file === null) {
+            json(404, errorBody("NotFound", "file_not_found", "flow file not found"));
+            return;
+        } else if (saved.ifMatch !== file.revision) {
+            json(412, errorBody("FailedPrecondition", "revision_mismatch", "the file changed"));
+            return;
+        }
+        const revision = this.nextRevision();
+        const shared = file?.shared_with ?? [];
+        this.flows.set(station, this.savedFile(station, saved.content, revision, shared));
+        this.broadcastConfigChanged([station, ...shared], revision, who.user);
+        const n = String(this.saveCount).padStart(3, "0");
+        json(200, {
+            revision,
+            backup: file === null ? null : `backups/20261211_093000_${n}_flow_${station}.json`,
+            shared_with: shared,
+        });
     }
 
     private newLock(station: string, user: string, client: string): LockInfo {
@@ -501,6 +651,7 @@ export class FakeStation {
                     json(200, { ...who, expires_at: null, client: "127.0.0.1" });
                     return;
                 case "/api/v1/run":
+                    this.runReads++;
                     json(200, this.run);
                     return;
                 case "/api/v1/registry":
@@ -537,6 +688,11 @@ export class FakeStation {
                     const flow = /^\/api\/v1\/stations\/([^/]+)\/flow$/.exec(url.pathname);
                     if (flow !== null) {
                         const station = decodeURIComponent(flow[1] ?? "");
+                        if (req.method === "PUT") {
+                            await this.onFlowPut(req, station, token, who, json);
+                            return;
+                        }
+                        this.flowReads++;
                         const reply = this.flows.get(station) ?? missingFlowFile(station);
                         json(reply.status, reply.body);
                         return;
