@@ -762,6 +762,15 @@ if(TARGET oi_station_server)
   target_link_libraries(oi_station_messages_tests PRIVATE oi_station_server)
   add_test(NAME oi_station_messages_tests COMMAND oi_station_messages_tests)
 
+  # 样图的解码：按文件头认格式、先算解码要多大内存，各种格式和位深（带 OpenCV 时用它编出测试图）。
+  add_executable(oi_station_decode_tests oi_station/test_image_decode.cpp)
+  target_link_libraries(oi_station_decode_tests PRIVATE oi_station_server)
+  if(TARGET oi::cv_imgio)
+    target_link_libraries(oi_station_decode_tests PRIVATE oi::cv_imgio)
+    target_compile_definitions(oi_station_decode_tests PRIVATE OI_TEST_WITH_OPENCV=1)
+  endif()
+  add_test(NAME oi_station_decode_tests COMMAND oi_station_decode_tests)
+
   # 运行：开始、停止、状态、留着的帧，用假相机和示例插件的流程（直接调 RunManager，也起服务调接口）。
   if(TARGET oi_plugin_example_threshold)
     add_executable(oi_station_run_tests oi_station/test_run.cpp)
