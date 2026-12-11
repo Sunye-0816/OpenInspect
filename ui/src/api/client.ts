@@ -9,6 +9,7 @@
 import { ApiError, isTokenRejected, toApiError } from "./errors";
 import type {
     FlowFileInfo,
+    FlowSaved,
     LockInfo,
     LoginResult,
     Me,
@@ -61,11 +62,12 @@ export function onTokenRejected(listener: (e: ApiError) => void): () => void {
 }
 
 async function request<T>(
-    method: "GET" | "POST" | "DELETE",
+    method: "GET" | "POST" | "PUT" | "DELETE",
     path: string,
     body?: unknown,
+    extraHeaders: Record<string, string> = {},
 ): Promise<T> {
-    const headers: Record<string, string> = { Accept: "application/json" };
+    const headers: Record<string, string> = { Accept: "application/json", ...extraHeaders };
     if (body !== undefined) headers["Content-Type"] = "application/json";
     const sent = token;
     if (sent !== null) headers.Authorization = `Bearer ${sent}`;
@@ -117,6 +119,16 @@ export const api = {
         request<{ lock: LockInfo }>("POST", `/stations/${encodeURIComponent(station)}/flow/lock`),
     unlockFlow: (station: string) =>
         request<null>("DELETE", `/stations/${encodeURIComponent(station)}/flow/lock`),
+
+    // 3.5：替换流程，要先锁定。If-Match 带读到的版本：别人改过时 412 revision_mismatch；运行中 409 running；
+    // 服务加载不了时多为 400，能对应到节点时 ApiError 的 body.error.node 是那个节点。要 engineer。
+    saveFlow: (station: string, content: unknown, revision: string) =>
+        request<FlowSaved>(
+            "PUT",
+            `/stations/${encodeURIComponent(station)}/flow`,
+            { content },
+            { "If-Match": `"${revision}"` },
+        ),
 
     // 3.6：开始、停止都等服务做完才返回（带模型的流程开始要几秒到几十秒），返回运行状态。要 engineer。
     startRun: () => request<RunState>("POST", "/run/start"),
