@@ -1,13 +1,14 @@
 // Copyright 2026 The OpenInspect Authors
 // SPDX-License-Identifier: Apache-2.0
 //
-// 参数面板：改流程时在画布右边，显示选中节点的参数，按算子声明的参数（ParamDef）生成：开关、整数、小数、
-// 下拉框、路径（文本框，相对路径按流程文件所在的目录算）、文字。输入框后面是单位，下面是范围；超出范围、
+// 参数面板：改流程时在画布右边，显示选中节点的 ID 和参数，参数按算子声明的参数（ParamDef）生成：开关、整数、
+// 小数、下拉框、路径（文本框，相对路径按流程文件所在的目录算）、文字。输入框后面是单位，下面是范围；超出范围、
 // 类型不对时标红。每项能恢复默认值（从文件里删掉这一项）；advanced 的收在“更多参数”里；英文说明放在悬停
-// 提示里。文字和数字改完（按回车或者离开输入框）才写进流程，开关、下拉框一改就写。
+// 提示里。文字、数字和节点 ID 改完（按回车或者离开输入框）才写进流程，Esc 放弃；开关、下拉框一改就写。
 
 import { type KeyboardEvent, useState } from "react";
 import type { OperatorInfo, ParamInfo } from "../api/types";
+import { nodeIdError } from "../flow/edit";
 import type { NodeView } from "../flow/graph";
 import {
     paramKind,
@@ -147,6 +148,68 @@ function ParamRow({ def, nodeId, content, editable, onSet, onReset }: RowProps) 
     );
 }
 
+interface IdProps {
+    id: string;
+    content: Json;
+    editable: boolean;
+    onRename(to: string): void;
+}
+
+// 节点 ID：规则同服务加载流程，不能用时标红、不改。改了以后连线、流程输出跟着改（edit.renameNode）。
+function NodeIdField({ id, content, editable, onRename }: IdProps) {
+    const [draft, setDraft] = useState<string | null>(null);
+    const [error, setError] = useState<string | null>(null);
+
+    function commit() {
+        if (draft === null) return;
+        const to = draft.trim();
+        const problem = to === id ? null : nodeIdError(content, to, id);
+        if (problem !== null) {
+            setError(problem);
+            return;
+        }
+        setDraft(null);
+        setError(null);
+        if (to !== id) onRename(to);
+    }
+
+    function onKeyDown(e: KeyboardEvent<HTMLInputElement>) {
+        if (e.key === "Enter") commit();
+        if (e.key === "Escape") {
+            setDraft(null);
+            setError(null);
+        }
+    }
+
+    return (
+        <div className={error !== null ? "param-row param-id problem" : "param-row param-id"}>
+            <label htmlFor="param-node-id" className="param-label">
+                节点 ID
+            </label>
+            <div className="param-input">
+                <input
+                    id="param-node-id"
+                    type="text"
+                    value={draft ?? id}
+                    disabled={!editable}
+                    spellCheck={false}
+                    autoComplete="off"
+                    aria-invalid={error !== null}
+                    onChange={(e) => {
+                        setDraft(e.target.value);
+                        setError(null);
+                    }}
+                    onBlur={commit}
+                    onKeyDown={onKeyDown}
+                />
+            </div>
+            <div className="param-note">
+                {error ?? "改了以后连线、流程输出跟着改；运行结果里的名字也跟着变。"}
+            </div>
+        </div>
+    );
+}
+
 interface Props {
     // 选中的节点：只选了一个时是它，没选、选了多个时为 null；count 是选了几个。
     node: NodeView | null;
@@ -156,10 +219,12 @@ interface Props {
     editable: boolean;
     onSet(name: string, value: unknown): void;
     onReset(name: string): void;
+    // 节点改名（新 ID 已经查过能用）。
+    onRename(to: string): void;
 }
 
 export function ParamPanel(props: Props) {
-    const { node, count, info, content, editable, onSet, onReset } = props;
+    const { node, count, info, content, editable, onSet, onReset, onRename } = props;
     const advanced = info?.params.filter((p) => p.advanced) ?? [];
     // 收起的参数里有问题时先展开，免得看不见。
     const [more, setMore] = useState(
@@ -231,10 +296,18 @@ export function ParamPanel(props: Props) {
     return (
         <aside className="param-panel" aria-label="参数" data-testid="param-panel">
             {node !== null && (
-                <header title={node.tooltip}>
-                    <h3>{node.title}</h3>
-                    <p className="param-node-id">{node.subtitle}</p>
+                <header>
+                    <h3 title={node.tooltip}>{node.title}</h3>
+                    {node.kind === "input" && <p className="param-node-id">{node.subtitle}</p>}
                 </header>
+            )}
+            {node !== null && node.kind === "operator" && (
+                <NodeIdField
+                    id={node.id}
+                    content={content}
+                    editable={editable}
+                    onRename={onRename}
+                />
             )}
             {body}
         </aside>
