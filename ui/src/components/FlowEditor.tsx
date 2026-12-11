@@ -6,6 +6,7 @@
 // 勾流程输出，在右边的参数面板改参数和节点 ID，撤销、重做（Ctrl+Z、Ctrl+Y）。点“保存”（Ctrl+S）先在界面上
 // 查一遍，有问题就列出来（点一项选中那个节点），没问题再写回服务；出错时说明原因，能对应到节点的把节点标红、
 // 选中。点“完成”解锁，有没保存的改动时先确认。锁丢了时变成只读，改动留着，重新锁上还能接着改。
+// 流程文件还不在时按钮叫“新建流程”，从流程页给的空流程开始改，第一次保存时建文件。
 // 按工位和流程文件加 key：换工位就是换一个组件，锁跟着解开。
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
@@ -56,6 +57,8 @@ interface Props {
     onEditingChange(editing: boolean): void;
     // 保存好了：文件变了，改完以后流程页要重新读一遍。
     onSaved(): void;
+    // 流程文件还不在：file 是流程页给的空流程，第一次保存用 If-None-Match: * 新建文件，以后照常保存。
+    creating: boolean;
 }
 
 // 一次编辑：original 是开始改时的内容（自动排的位置已经写进去），history 里是每一步改完的内容。
@@ -80,7 +83,7 @@ function useLeaveWarning(active: boolean) {
 }
 
 export function FlowEditor(props: Props) {
-    const { station, file, graph, operators, locks, canEdit } = props;
+    const { station, file, graph, operators, locks, canEdit, creating } = props;
     const current = flowLockOf(locks, file.path);
     const { edit, error, start, finish } = useFlowLock(station, current);
     const [session, setSession] = useState<Session | null>(null);
@@ -88,7 +91,8 @@ export function FlowEditor(props: Props) {
     const [confirmFinish, setConfirmFinish] = useState(false);
     // 画布上选中的节点，参数面板显示只选了一个时的那个。
     const [selected, setSelected] = useState<ReadonlySet<string>>(new Set());
-    // 这次编辑里保存过以后文件的版本，下次保存的 If-Match 用它；没保存过时用读到的 file.revision。
+    // 这次编辑里保存过以后文件的版本，下次保存的 If-Match 用它；没保存过时用读到的 file.revision，
+    // 新建的流程没保存过时为 null（新建文件）。
     const [savedRevision, setSavedRevision] = useState<string | null>(null);
     const [saving, setSaving] = useState(false);
     const [saveError, setSaveError] = useState<SaveError | null>(null);
@@ -160,11 +164,21 @@ export function FlowEditor(props: Props) {
         setSaved(null);
         setNotice(null);
         try {
-            const r = await api.saveFlow(station, sending, savedRevision ?? file.revision);
+            const revision = savedRevision ?? (creating ? null : file.revision);
+            const r =
+                revision === null
+                    ? await api.createFlow(station, sending)
+                    : await api.saveFlow(station, sending, revision);
             setSavedRevision(r.revision);
             // 存进去的就是没改动时的样子；保存期间又改了的还算没保存。
             setSession((s) => s && { ...s, original: sending });
-            setSaved(r.backup === null ? "保存好了。" : `保存好了，原来的文件备份在 ${r.backup}。`);
+            setSaved(
+                revision === null
+                    ? "保存好了，流程文件建好了。"
+                    : r.backup === null
+                      ? "保存好了。"
+                      : `保存好了，原来的文件备份在 ${r.backup}。`,
+            );
             report.current.onSaved();
         } catch (e) {
             const error = saveErrorOf(e);
@@ -309,6 +323,8 @@ export function FlowEditor(props: Props) {
         status = "要改流程，先用工程师账号登录。";
     } else if (blockers.length > 0) {
         status = "流程文件里有界面认不全的地方（见上面），先手工改好才能在这里改。";
+    } else if (creating) {
+        status = "这个工位的流程文件还不存在。点“新建流程”从空流程开始改，保存时才建文件。";
     }
 
     return (
@@ -328,7 +344,7 @@ export function FlowEditor(props: Props) {
                         onClick={() => void begin()}
                         data-testid="flow-edit"
                     >
-                        {edit.state === "acquiring" ? "正在锁定…" : "编辑"}
+                        {edit.state === "acquiring" ? "正在锁定…" : creating ? "新建流程" : "编辑"}
                     </button>
                 )}
                 {edit.state === "lost" && (

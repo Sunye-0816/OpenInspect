@@ -5,7 +5,13 @@
 
 import { expect, test } from "@playwright/test";
 import type { OperatorInfo, PortInfo } from "../../src/api/types";
-import { parseFlow, splitSourceKey, stationIds } from "../../src/flow/flowFile";
+import {
+    cameraInputs,
+    newFlowContent,
+    parseFlow,
+    splitSourceKey,
+    stationIds,
+} from "../../src/flow/flowFile";
 import { buildGraph, type FlowGraph, MISSING_OPERATOR_TEXT } from "../../src/flow/graph";
 import {
     autoLayout,
@@ -119,6 +125,34 @@ test("工位文件里的工位 ID 和来源键", () => {
     expect(splitSourceKey("abc")).toBeNull();
     expect(splitSourceKey(".a")).toBeNull();
     expect(splitSourceKey("a.")).toBeNull();
+});
+
+test("新建的流程：输入按工位的相机（input 默认 image），还没有节点", () => {
+    const stations = {
+        stations: [
+            { id: "top", cameras: [{ driver: "d", id: "1" }] },
+            {
+                id: "side",
+                cameras: [{ input: "left" }, { input: "right" }, { input: "left" }, "x", {}],
+            },
+        ],
+    };
+    expect(cameraInputs(stations, "top")).toEqual(["image"]);
+    expect(cameraInputs(stations, "side")).toEqual(["left", "right", "image"]);
+    expect(cameraInputs(stations, "back")).toEqual([]);
+    expect(cameraInputs({ stations: [{ id: "top", cameras: "x" }] }, "top")).toEqual([]);
+    expect(cameraInputs(null, "top")).toEqual([]);
+
+    const content = newFlowContent(["image"]);
+    expect(content).toEqual({
+        format: "openinspect.flow",
+        version: 1,
+        inputs: [{ name: "image", type: "Image" }],
+        nodes: [],
+    });
+    const parsed = parseFlow(content);
+    expect(parsed.ok && parsed.flow.nodes).toEqual([]);
+    expect(parsed.ok && parsed.flow.problems).toEqual([]);
 });
 
 test("节点和连线：中文名、流程输入、流程输出、插件没加载、端口的问题、类型不一致", () => {

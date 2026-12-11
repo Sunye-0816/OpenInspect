@@ -111,6 +111,31 @@ export function stationIds(content: unknown): string[] {
     return ids;
 }
 
+// 工位文件里这个工位的相机各自把图放进流程的哪个输入（相机的 input，默认 image），顺序同文件，去掉重复的。
+export function cameraInputs(content: unknown, station: string): string[] {
+    if (!isRecord(content) || !Array.isArray(content.stations)) return [];
+    const entry = (content.stations as unknown[]).find((s) => isRecord(s) && s.id === station);
+    if (!isRecord(entry) || !Array.isArray(entry.cameras)) return [];
+    const names: string[] = [];
+    for (const c of entry.cameras as unknown[]) {
+        if (!isRecord(c)) continue;
+        const name = typeof c.input === "string" ? c.input : "image";
+        if (!names.includes(name)) names.push(name);
+    }
+    return names;
+}
+
+// 新建的流程：输入按工位的相机，类型都是 Image（服务保存时查这个）；还没有节点。没写 outputs：放进来的
+// 节点的输出端口都是流程输出。
+export function newFlowContent(inputs: readonly string[]): Record<string, unknown> {
+    return {
+        format: "openinspect.flow",
+        version: 1,
+        inputs: inputs.map((name) => ({ name, type: "Image" })),
+        nodes: [],
+    };
+}
+
 // 来源键拆成节点和端口：input.<名称> 的节点是 "input"。没有点的不是来源键。
 export function splitSourceKey(key: string): { node: string; port: string } | null {
     const dot = key.indexOf(".");
