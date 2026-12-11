@@ -132,3 +132,27 @@ export function placeNodes(graph: FlowGraph): Map<string, XY> {
     }
     return placed;
 }
+
+// 点算子列表加的节点和别的节点叠在一起时，就近找一块空地（四周留 GAP_Y）：以想放的位置为中心，按半个节点
+// 的步长往外找，先找离得近的，一样近的先下后上、先右后左。附近都占满了就放在原处。
+export function freeSpot(want: XY, size: Size, others: readonly { at: XY; size: Size }[]): XY {
+    const clear = (p: XY) =>
+        others.every(
+            (o) =>
+                p.x + size.width + GAP_Y <= o.at.x ||
+                o.at.x + o.size.width + GAP_Y <= p.x ||
+                p.y + size.height + GAP_Y <= o.at.y ||
+                o.at.y + o.size.height + GAP_Y <= p.y,
+        );
+    const stepX = (size.width + GAP_Y) / 2;
+    const stepY = (size.height + GAP_Y) / 2;
+    const candidates: XY[] = [];
+    for (let i = -12; i <= 12; i++) {
+        for (let j = -12; j <= 12; j++) {
+            candidates.push({ x: want.x + i * stepX, y: want.y + j * stepY });
+        }
+    }
+    const distance = (p: XY) => Math.hypot(p.x - want.x, p.y - want.y);
+    candidates.sort((a, b) => distance(a) - distance(b) || b.y - a.y || b.x - a.x);
+    return candidates.find(clear) ?? want;
+}

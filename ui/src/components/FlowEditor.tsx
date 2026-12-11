@@ -2,13 +2,14 @@
 // SPDX-License-Identifier: Apache-2.0
 //
 // 一个工位的流程：上面是编辑用的按钮和锁的状态，下面是流程图。点“编辑”锁定流程（别人在改时写明是谁、从什么
-// 时候开始），锁上以后能改：从端口拉线，选中按 Delete 删，拖动节点，撤销、重做（Ctrl+Z、Ctrl+Y）。
-// 点“完成”解锁，有没保存的改动时先确认。锁丢了时变成只读，改动留着，重新锁上还能接着改。
-// 按工位和流程文件加 key：换工位就是换一个组件，锁跟着解开。
+// 时候开始），锁上以后能改：从左边的算子列表拖进画布加节点，从端口拉线，选中按 Delete 删，拖动节点，
+// 撤销、重做（Ctrl+Z、Ctrl+Y）。点“完成”解锁，有没保存的改动时先确认。锁丢了时变成只读，改动留着，
+// 重新锁上还能接着改。按工位和流程文件加 key：换工位就是换一个组件，锁跟着解开。
 
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { FlowFileInfo, LockInfo, OperatorInfo } from "../api/types";
 import {
+    addNode,
     connect,
     connectionError,
     disconnect,
@@ -16,14 +17,15 @@ import {
     removeNodes,
     setPositions,
 } from "../flow/edit";
-import { parseFlow } from "../flow/flowFile";
+import { parseFlow, type XY } from "../flow/flowFile";
 import { buildGraph, type FlowGraph } from "../flow/graph";
 import { type History, record, redo, startHistory, undo } from "../flow/history";
-import { placeNodes } from "../flow/layout";
+import { freeSpot, HEAD_HEIGHT, NODE_WIDTH, nodeSize, placeNodes } from "../flow/layout";
 import { flowLockOf, lockHolderText } from "../flow/locks";
 import { useFlowLock } from "../flow/useFlowLock";
 import { ConfirmDialog } from "./ConfirmDialog";
-import { type CanvasEdit, FlowCanvas } from "./FlowCanvas";
+import { type CanvasEdit, type CanvasHandle, FlowCanvas } from "./FlowCanvas";
+import { OperatorPalette } from "./OperatorPalette";
 
 type Json = Record<string, unknown>;
 
@@ -36,6 +38,8 @@ interface Props {
     locks: readonly LockInfo[];
     // 工程师、管理员才能改。
     canEdit: boolean;
+    // 有没有没保存的改动（换工位、离开流程页时要确认）。
+    onDirtyChange(dirty: boolean): void;
 }
 
 // 一次编辑：original 是开始改时的内容（自动排的位置已经写进去），history 里是每一步改完的内容。
@@ -60,12 +64,13 @@ function useLeaveWarning(active: boolean) {
 }
 
 export function FlowEditor(props: Props) {
-    const { station, file, graph, operators, locks, canEdit } = props;
+    const { station, file, graph, operators, locks, canEdit, onDirtyChange } = props;
     const current = flowLockOf(locks, file.path);
     const { edit, error, start, finish } = useFlowLock(station, current);
     const [session, setSession] = useState<Session | null>(null);
     const [notice, setNotice] = useState<string | null>(null);
     const [confirmFinish, setConfirmFinish] = useState(false);
+    const canvas = useRef<CanvasHandle>(null);
 
     const blockers = useMemo(() => editProblems(file.content), [file.content]);
     const content = session?.history.present ?? null;
@@ -77,6 +82,11 @@ export function FlowEditor(props: Props) {
     const dirty = session !== null && session.history.present !== session.original;
     const otherHolder = edit.state === "off" || edit.state === "acquiring" ? current : null;
 
+    // 回调可能每次渲染都是新的：放在 ref 里，只在 dirty 变了、离开时通知。
+    const reportDirty = useRef(onDirtyChange);
+    reportDirty.current = onDirtyChange;
+    useEffect(() => reportDirty.current(dirty), [dirty]);
+    useEffect(() => () => reportDirty.current(false), []);
     useLeaveWarning(dirty);
 
     async function begin() {
@@ -122,6 +132,25 @@ export function FlowEditor(props: Props) {
         return () => window.removeEventListener("keydown", onKey);
     }, [editable, step]);
 
+    // 新节点标题的中间放在 at：拖进来的放在鼠标放下的地方；点一下加的（at 是画布中间）和别的节点叠在一起时，
+    // 就近挪到空地上。
+    function add(op: string, at: XY, avoidOthers: boolean) {
+        apply((c) => {
+            const want = { x: at.x - NODE_WIDTH / 2, y: at.y - HEAD_HEIGHT / 2 };
+            const added = addNode(c, op, want);
+            if (!avoidOthers) return added.content;
+            // 先加上，按画出来的图量新节点的大小和别的节点在哪，再从原来的内容加到空地上。
+            const g = graphOf(added.content, operators);
+            const placed = placeNodes(g);
+            const view = g.nodes.find((n) => n.id === added.id);
+            if (view === undefined) return added.content;
+            const others = g.nodes
+                .filter((n) => n.id !== added.id)
+                .map((n) => ({ at: placed.get(n.id) ?? { x: 0, y: 0 }, size: nodeSize(n) }));
+            return addNode(c, op, freeSpot(want, nodeSize(view), others)).content;
+        });
+    }
+
     const canvasEdit: CanvasEdit | null = editable
         ? {
               connectionError: (key, target, port) => connectionError(shown, key, target, port),
@@ -135,6 +164,7 @@ export function FlowEditor(props: Props) {
                       }
                       return next;
                   }),
+              onDropOperator: (op, at) => add(op, at, false),
               // 选中的节点：参数面板用（第 6 步最后一个 PR）。
               onSelect: () => undefined,
               onReject: setNotice,
@@ -233,9 +263,25 @@ export function FlowEditor(props: Props) {
                     </span>
                 )}
             </div>
-            <div className="flow-canvas" data-testid="flow-canvas">
-                {/* 文件变了就重新挂载，按新的流程适应窗口。 */}
-                <FlowCanvas key={file.revision} graph={shown} edit={canvasEdit} />
+            <div className="flow-work">
+                {session !== null && (
+                    <OperatorPalette
+                        operators={[...operators.values()]}
+                        disabled={!editable}
+                        onAdd={(op) =>
+                            add(op, canvas.current?.viewCenter() ?? { x: 0, y: 0 }, true)
+                        }
+                    />
+                )}
+                <div className="flow-canvas" data-testid="flow-canvas">
+                    {/* 文件变了、开始改或改完（多了、少了算子列表，画布变宽变窄）就重新挂载，适应窗口。 */}
+                    <FlowCanvas
+                        key={`${file.revision}\n${session !== null}`}
+                        ref={canvas}
+                        graph={shown}
+                        edit={canvasEdit}
+                    />
+                </div>
             </div>
             {confirmFinish && (
                 <ConfirmDialog

@@ -1,9 +1,9 @@
 // Copyright 2026 The OpenInspect Authors
 // SPDX-License-Identifier: Apache-2.0
 //
-// 在画布上改流程：从端口拉线（类型不对连不上并说明），选中按 Delete 删，拖动节点（别的节点不跟着动），
-// 撤销、重做；锁丢了变成只读、改动留着；有没保存的改动时点“完成”、关页面要确认；界面认不全的流程文件
-// 不让改。用假服务。
+// 在画布上改流程：从算子列表拖进来、点一下加节点，从端口拉线（类型不对连不上并说明），选中按 Delete 删，
+// 拖动节点（别的节点不跟着动），撤销、重做；锁丢了变成只读、改动留着；有没保存的改动时完成、换工位、
+// 离开流程页、退出登录、关页面都要确认；界面认不全的流程文件不让改。用假服务。
 
 import { expect, type Locator, type Page, test } from "@playwright/test";
 import type { OperatorInfo, PortInfo } from "../../src/api/types";
@@ -19,6 +19,7 @@ function operator(
     label: string,
     inputs: PortInfo[],
     outputs: PortInfo[],
+    sideEffects = false,
 ): OperatorInfo {
     return {
         name,
@@ -26,7 +27,7 @@ function operator(
         version: "1.0.0",
         license: "Apache-2.0",
         summary: `${name} for UI tests`,
-        side_effects: false,
+        side_effects: sideEffects,
         inputs,
         outputs,
         params: [],
@@ -52,6 +53,7 @@ const OPERATORS: OperatorInfo[] = [
         [port("values", "std::vector<Measurement>", "测量值")],
         [port("ok", "bool", "合格")],
     ),
+    operator("io.modbus_tcp", "Modbus 输出", [port("value", "bool", "值")], [], true),
 ];
 
 // 没写位置，界面自动排。caliper 的 pose、judge 的 values 还没接。
@@ -72,9 +74,10 @@ const CLEAN = "正在改：这个流程锁在你手里，别人这时不能改�
 let fake: FakeStation;
 
 test.beforeEach(async () => {
-    fake = await FakeStation.start(["top"]);
+    fake = await FakeStation.start(["top", "side"]);
     fake.registry = { operators: OPERATORS, backends: [], camera_drivers: [] };
     fake.flows.set("top", flowFile("top", FLOW));
+    fake.flows.set("side", flowFile("side", FLOW));
     fake.tokens.set("tok-eng", { user: "eng", role: "engineer" });
 });
 
@@ -131,6 +134,18 @@ async function testIds(page: Page, prefix: string): Promise<string[]> {
     return ids.map((id) => id.slice(prefix.length)).sort();
 }
 
+// 开始改、改完时画布重新挂载（左边多了、少了算子列表），重新适应窗口：等节点画出来、不再动。
+async function settled(page: Page) {
+    await expect(node(page, "locate")).toBeVisible();
+    let last = "";
+    await expect(async () => {
+        const now = JSON.stringify(await node(page, "locate").boundingBox());
+        const same = now === last;
+        last = now;
+        expect(same).toBe(true);
+    }).toPass({ intervals: [100] });
+}
+
 async function startEditing(page: Page) {
     await page.addInitScript(() => sessionStorage.setItem("openinspect.token", "tok-eng"));
     await page.goto(fake.url());
@@ -139,6 +154,7 @@ async function startEditing(page: Page) {
     await expect(node(page, "locate")).toBeVisible();
     await page.getByTestId("flow-edit").click();
     await expect(page.getByTestId("flow-lock-status")).toHaveText(CLEAN);
+    await settled(page);
 }
 
 test("连线、类型不对连不上、撤销和重做", async ({ page }) => {
@@ -181,6 +197,46 @@ test("连线、类型不对连不上、撤销和重做", async ({ page }) => {
     await expect(edge(page, "caliper.measurements->judge.values")).toHaveCount(1);
     await expect(page.getByTestId("flow-redo")).toBeDisabled();
     await expect(page.getByTestId("flow-lock-status")).toHaveText(UNSAVED);
+    expect(violations).toEqual([]);
+});
+
+test("算子列表按层分组、能搜索；拖进画布加节点，ID 自动起", async ({ page }) => {
+    const violations = watchPolicyViolations(page);
+    await startEditing(page);
+    const palette = page.getByTestId("flow-palette");
+
+    // 按层分组，顺序同处理链；按中文名、算子名、说明都能搜。
+    await expect(palette.locator("h3")).toHaveText(["定位", "测量", "判定", "对外输出"]);
+    const search = palette.getByLabel("搜索算子");
+    await search.fill("卡尺");
+    await expect(palette.locator("[data-op]")).toHaveCount(1);
+    await expect(palette.locator("h3")).toHaveText(["测量"]);
+    await search.fill("MODBUS");
+    await expect(palette.locator("[data-op]")).toHaveText(["Modbus 输出io.modbus_tcp"]);
+    await search.fill("没有这个");
+    await expect(palette).toContainText("没有找到。");
+    await search.fill("卡尺");
+
+    // 拖进画布：放在鼠标放下的地方，已经有 caliper 了，新的叫 caliper_2。
+    const pane = page.getByTestId("flow-canvas").locator(".react-flow__pane");
+    const box = await pane.boundingBox();
+    if (box === null) throw new Error("no pane");
+    const drop = { x: box.width - 160, y: 80 };
+    await palette.locator('[data-op="measure.caliper"]').dragTo(pane, { targetPosition: drop });
+    const added = node(page, "caliper_2");
+    await expect(added.locator(".flow-node-title")).toHaveText("卡尺测量");
+    const head = await center(added.locator(".flow-node-head"));
+    expect(Math.abs(head.x - (box.x + drop.x))).toBeLessThan(3);
+    expect(Math.abs(head.y - (box.y + drop.y))).toBeLessThan(3);
+    await expect(page.getByTestId("flow-lock-status")).toHaveText(UNSAVED);
+
+    // 新节点能连线；撤销两步回到原样。
+    await drawLink(page, handle(page, "input.image", "image"), handle(page, "caliper_2", "image"));
+    await expect(edge(page, "input.image->caliper_2.image")).toHaveCount(1);
+    await page.keyboard.press("Control+z");
+    await page.keyboard.press("Control+z");
+    await expect(added).toHaveCount(0);
+    await expect(page.getByTestId("flow-lock-status")).toHaveText(CLEAN);
     expect(violations).toEqual([]);
 });
 
@@ -276,6 +332,7 @@ test("锁丢了只读、改动留着；完成要确认；关页面浏览器先�
 
     // 关页面：浏览器先问。
     await page.getByTestId("flow-edit").click();
+    await settled(page);
     await drawLink(page, handle(page, "locate", "pose"), handle(page, "caliper", "pose"));
     await expect(page.getByTestId("flow-lock-status")).toHaveText(UNSAVED);
     const leaving = page.waitForEvent("dialog");
@@ -283,6 +340,75 @@ test("锁丢了只读、改动留着；完成要确认；关页面浏览器先�
     const asked = await leaving;
     expect(asked.type()).toBe("beforeunload");
     await asked.accept();
+});
+
+test("点算子加在画布中间；有没保存的改动时换工位、离开流程页、退出登录要确认", async ({ page }) => {
+    await startEditing(page);
+    const palette = page.getByTestId("flow-palette");
+    const modbus = palette.locator('[data-op="io.modbus_tcp"]');
+    await modbus.click();
+    const added = node(page, "modbus_tcp");
+    await expect(added.locator(".flow-badge.side-effects")).toHaveText("对外输出");
+    // 加在画布中间附近，在画布里，不和别的节点叠在一起。
+    const box = await added.boundingBox();
+    const canvas = await page.getByTestId("flow-canvas").boundingBox();
+    if (box === null || canvas === null) throw new Error("not visible");
+    expect(box.x).toBeGreaterThan(canvas.x);
+    expect(box.y).toBeGreaterThan(canvas.y);
+    expect(box.x + box.width).toBeLessThan(canvas.x + canvas.width);
+    expect(box.y + box.height).toBeLessThan(canvas.y + canvas.height);
+    for (const id of ["input.image", "locate", "caliper", "judge"]) {
+        const other = await node(page, id).boundingBox();
+        if (other === null) throw new Error("not visible");
+        const apart =
+            box.x + box.width <= other.x ||
+            other.x + other.width <= box.x ||
+            box.y + box.height <= other.y ||
+            other.y + other.height <= box.y;
+        expect(apart, id).toBe(true);
+    }
+    // 锁丢了算子列表不能用，重新锁上又能用。
+    fake.releaseFlowLock("top");
+    await expect(modbus).toBeDisabled();
+    await page.getByTestId("flow-relock").click();
+    await expect(modbus).toBeEnabled();
+
+    // 换工位：先确认，取消就留在原来的工位接着改。
+    const dialog = page.getByTestId("confirm-dialog");
+    await page.getByTestId("flow-station").selectOption("side");
+    await expect(dialog).toContainText("有改动还没保存，换到工位 side 会丢掉这些改动。");
+    await dialog.getByRole("button", { name: "取消" }).click();
+    await expect(page.getByTestId("flow-station")).toHaveValue("top");
+    await expect(added).toBeVisible();
+    await page.getByTestId("flow-station").selectOption("side");
+    await dialog.getByRole("button", { name: "丢掉改动" }).click();
+    await expect(page.getByTestId("flow-station")).toHaveValue("side");
+    await expect(node(page, "modbus_tcp")).toHaveCount(0);
+    await expect.poll(() => fake.lockRequests.at(-1)).toBe("DELETE top");
+
+    // 离开流程页、退出登录：先确认。
+    await page.getByTestId("flow-edit").click();
+    await modbus.click();
+    await expect(added).toBeVisible();
+    await page.getByRole("button", { name: "退出登录" }).click();
+    await expect(dialog).toContainText("流程有改动还没保存，退出登录会丢掉这些改动。");
+    await dialog.getByRole("button", { name: "取消" }).click();
+    await page.getByRole("button", { name: "运行", exact: true }).click();
+    await expect(dialog).toContainText("流程有改动还没保存，离开流程页会丢掉这些改动。");
+    await dialog.getByRole("button", { name: "取消" }).click();
+    await expect(added).toBeVisible();
+    await page.getByRole("button", { name: "运行", exact: true }).click();
+    await dialog.getByRole("button", { name: "丢掉改动" }).click();
+    await expect(page.getByRole("button", { name: "运行", exact: true })).toHaveAttribute(
+        "aria-pressed",
+        "true",
+    );
+    await expect.poll(() => fake.lockRequests.at(-1)).toBe("DELETE side");
+    // 改动丢了：再换页面不用确认。
+    await page.getByRole("button", { name: "流程", exact: true }).click();
+    await expect(node(page, "locate")).toBeVisible();
+    await page.getByRole("button", { name: "运行", exact: true }).click();
+    await expect(dialog).toHaveCount(0);
 });
 
 test("界面认不全的流程文件不让改", async ({ page }) => {
