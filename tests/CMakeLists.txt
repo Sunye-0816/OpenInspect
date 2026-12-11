@@ -38,6 +38,40 @@ if(OI_BUILD_PLUGINS)
     OI_TEST_DEP_LIBRARY_PATH="$<TARGET_FILE:oi_test_plugin_dep>")
 endif()
 
+# 测试相机驱动 acquire.test_pattern：不接相机也能连续出图，给 oi_cli live、oi_station 和界面的端到端测试用。
+# 和 example_threshold 的副本一起放在 bin/test_plugins/（oi_station 只读一个插件目录），
+# 不放进 bin/plugins/，也不随发行版。
+if(OI_BUILD_PLUGINS)
+  set(oi_test_plugins_dir ${CMAKE_BINARY_DIR}/bin/test_plugins)
+  add_library(oi_plugin_test_pattern MODULE test_pattern/test_pattern_camera.cpp)
+  target_link_libraries(oi_plugin_test_pattern PRIVATE oi::core)
+  set_target_properties(oi_plugin_test_pattern PROPERTIES
+    PREFIX ""
+    SUFFIX "${CMAKE_SHARED_LIBRARY_SUFFIX}"
+    LIBRARY_OUTPUT_DIRECTORY ${oi_test_plugins_dir}
+    RUNTIME_OUTPUT_DIRECTORY ${oi_test_plugins_dir})
+  foreach(cfg Debug Release RelWithDebInfo MinSizeRel)
+    string(TOUPPER ${cfg} CFG)
+    set_target_properties(oi_plugin_test_pattern PROPERTIES
+      LIBRARY_OUTPUT_DIRECTORY_${CFG} ${oi_test_plugins_dir}
+      RUNTIME_OUTPUT_DIRECTORY_${CFG} ${oi_test_plugins_dir})
+  endforeach()
+  # 每次构建都比一下，example_threshold 重新编译过就再复制一次。
+  add_custom_target(oi_test_plugins ALL
+    COMMAND ${CMAKE_COMMAND} -E copy_if_different
+      $<TARGET_FILE:oi_plugin_example_threshold> ${oi_test_plugins_dir}
+    DEPENDS oi_plugin_test_pattern oi_plugin_example_threshold
+    VERBATIM)
+
+  add_executable(oi_test_pattern_tests test_pattern/test_test_pattern.cpp)
+  target_link_libraries(oi_test_pattern_tests PRIVATE oi::core)
+  add_dependencies(oi_test_pattern_tests oi_test_plugins)
+  target_compile_definitions(oi_test_pattern_tests PRIVATE
+    OI_TEST_PATTERN_PLUGIN_PATH="$<TARGET_FILE:oi_plugin_test_pattern>")
+  add_test(NAME oi_test_pattern_tests COMMAND oi_test_pattern_tests)
+  set_tests_properties(oi_test_pattern_tests PROPERTIES TIMEOUT 60)
+endif()
+
 # 核心内部的 JSON 解析器（core/src/json.h 不是公开头文件，测试直接包含它）。
 add_executable(oi_json_tests core/test_json.cpp)
 target_link_libraries(oi_json_tests PRIVATE oi::core)
@@ -593,6 +627,21 @@ if(TARGET oi_cli AND TARGET oi_plugin_example_threshold)
       "-DEXPECT_PNG_BIT_DEPTH=8"
       -P ${CMAKE_CURRENT_SOURCE_DIR}/cli/check_cli.cmake)
     set_tests_properties(oi_cli_live_save_all_max2 PROPERTIES TIMEOUT 120)
+  endif()
+
+  # oi_cli live 用测试相机 acquire.test_pattern 连续跑 8 次：帧号从 1 连续，亮块平时 3×3
+  # （9 个亮像素，PASS），第 4、8 帧是 4×4（16 个，FAIL）。不需要 Aravis。
+  if(TARGET oi_plugin_test_pattern)
+    add_test(NAME oi_cli_live_test_pattern COMMAND ${CMAKE_COMMAND}
+      "-DOI_CLI=$<TARGET_FILE:oi_cli>"
+      "-DMODE=live"
+      "-DSTATION=${oi_cli_data}/live_test_pattern.json"
+      "-DEXTRA_ARGS=--cycles|8|--stats-interval|0"
+      "-DPLUGINS=${oi_test_plugins_dir}"
+      "-DEXPECT_RC=0"
+      "-DEXPECT_STDOUT=\\[pattern\\] #1 frame 1 PASS.*#4 frame 4 FAIL.*#8 frame 8 FAIL.*stats \\(total\\):.*cycles=8 \\(PASS=6 FAIL=2 NONE=0 ERROR=0\\).*dropped=0 "
+      -P ${CMAKE_CURRENT_SOURCE_DIR}/cli/check_cli.cmake)
+    set_tests_properties(oi_cli_live_test_pattern PROPERTIES TIMEOUT 120)
   endif()
 
   # oi_cli bench：重复精度与耗时统计。

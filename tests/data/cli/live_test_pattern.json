@@ -1,0 +1,24 @@
+{
+  "format": "openinspect.station",
+  "version": 1,
+  "name": "测试相机连续运行示例",
+  "stations": [
+    {
+      "id": "pattern",
+      "flow": "count_bright.json",
+      "cameras": [
+        {
+          "input": "image",
+          "driver": "acquire.test_pattern",
+          "id": "pattern-1",
+          "features": [
+            {"name": "Width", "value": "160"},
+            {"name": "Height", "value": "120"},
+            {"name": "AcquisitionFrameRate", "value": "20"}
+          ]
+        }
+      ],
+      "grab_timeout_ms": 1000
+    }
+  ]
+}
