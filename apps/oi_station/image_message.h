@@ -26,6 +26,10 @@ Json imageMessageHeader(const std::string& type, const std::string& station, std
                         std::uint64_t frame_id, int x, int y, const Image& pixels,
                         const Image& source);
 
+// 样图（3.12）的头：同 imageMessageHeader，只是没有 station、seq、frame_id，换成样图编号 sample。
+Json sampleMessageHeader(const std::string& type, std::uint64_t sample, int x, int y,
+                         const Image& pixels, const Image& source);
+
 // 预览图和整张缩小图：取最小的整数 k，使 max(宽, 高) / k 向上取整后不超过 max_side；
 // 每 k × k 个像素取平均（右边、下边不满 k 的按实际个数平均），再换成 8 位：U8 四舍五入；
 // U16 先四舍五入再右移 8 位；F32 把 0~1 映射到 0~255，超出的截断，NaN 当 0。

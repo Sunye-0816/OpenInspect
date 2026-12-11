@@ -66,6 +66,18 @@ std::uint8_t unitToByte(double sum, double count) {
     return static_cast<std::uint8_t>(v + 0.5);
 }
 
+// 头里位置和尺寸的字段：x、y，这块像素的 width、height、channels、depth，原图的宽和高。
+void addPlacement(Json* j, int x, int y, const Image& pixels, const Image& source) {
+    (*j)["x"] = x;
+    (*j)["y"] = y;
+    (*j)["width"] = pixels.width;
+    (*j)["height"] = pixels.height;
+    (*j)["channels"] = pixels.channels;
+    (*j)["depth"] = depthName(pixels.depth);
+    (*j)["source_width"] = source.width;
+    (*j)["source_height"] = source.height;
+}
+
 }  // namespace
 
 std::string encodeImageMessage(const Json& header, const Image& pixels) {
@@ -96,14 +108,16 @@ Json imageMessageHeader(const std::string& type, const std::string& station, std
     j["station"] = station;
     j["seq"] = seq;
     j["frame_id"] = frame_id;
-    j["x"] = x;
-    j["y"] = y;
-    j["width"] = pixels.width;
-    j["height"] = pixels.height;
-    j["channels"] = pixels.channels;
-    j["depth"] = depthName(pixels.depth);
-    j["source_width"] = source.width;
-    j["source_height"] = source.height;
+    addPlacement(&j, x, y, pixels, source);
+    return j;
+}
+
+Json sampleMessageHeader(const std::string& type, std::uint64_t sample, int x, int y,
+                         const Image& pixels, const Image& source) {
+    Json j;
+    j["type"] = type;
+    j["sample"] = sample;
+    addPlacement(&j, x, y, pixels, source);
     return j;
 }
 
