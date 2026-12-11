@@ -21,6 +21,7 @@ import type {
     Role,
     RunError,
     RunState,
+    RunStateName,
     SampleInfo,
     StationRun,
     StationStats,
@@ -462,6 +463,19 @@ export class FakeStation {
     releaseFlowLock(station: string): void {
         this.flowLocks.delete(flowPath(station));
         this.broadcastLock(station, null);
+    }
+
+    // 别人开始、停止了运行：改 run，推 run_state（界面收到以后还会再读一次 GET /api/v1/run）。
+    setRunState(state: RunStateName, by = "li"): void {
+        const station = state === "running" ? "running" : "stopped";
+        this.run = {
+            ...this.run,
+            state,
+            stations: this.run.stations.map((s) => ({ ...s, state: station })),
+        };
+        for (const s of this.sockets) {
+            s.sendJson({ type: "run_state", time: TIME, state, by, error: null });
+        }
     }
 
     // 别人保存了流程：换成新内容和新版本，推 config_changed。返回新版本。

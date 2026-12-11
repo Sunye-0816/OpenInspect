@@ -633,6 +633,16 @@ main {
     color: var(--ok);
 }
 
+/* 正在运行：不能保存的原因。 */
+.flow-run-note {
+    align-self: flex-start;
+    margin: 0;
+    padding: 6px 12px;
+    border-radius: 6px;
+    background: #fef3c7;
+    color: var(--text);
+}
+
 /* 保存出错：说明，下面是服务给的原文。 */
 .flow-save-error {
     padding: 8px 12px;
