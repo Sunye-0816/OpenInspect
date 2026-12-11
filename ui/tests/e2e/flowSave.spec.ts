@@ -3,7 +3,8 @@
 //
 // 保存流程：写回去的内容（位置写进节点的 ui，界面不认识的字段原样留着，参数只写本来有的和改过的）、If-Match
 // 带的版本；出错时说明原因（运行中、锁丢了、别人改过、相机对不上、节点加载出错时把节点标红、选中）；共用的
-// 流程先确认；别人保存了（config_changed）时没在改就重新读，正在改就等改完再读。用假服务。
+// 流程先确认；别人保存了（config_changed）时没在改就重新读，正在改就等改完再读；保存前在界面上查一遍，有问题
+// 列出来（点一项选中那个节点）。用假服务。
 
 import { expect, type Locator, type Page, test } from "@playwright/test";
 import type { OperatorInfo, ParamInfo, PortInfo } from "../../src/api/types";
@@ -419,4 +420,68 @@ test("共用的流程保存前确认；别人保存了：没在改时重新读�
     await expect.poll(() => fake.flowReads).toBe(reads + 1);
     await expect(node(page, "check")).toHaveCount(0);
     await expect(node(page, "locate").locator(".flow-output-mark")).toHaveCount(0);
+});
+
+test("保存前在界面上查一遍：有问题列出来不保存，点一项选中那个节点，改着列表跟着变；仍然保存交给服务查", async ({
+    page,
+}) => {
+    const violations = watchPolicyViolations(page);
+    await open(page);
+    await startEditing(page);
+    await setParam(page, "caliper", "length", "-5");
+    const save = page.getByTestId("flow-save");
+    const check = page.getByTestId("flow-check");
+    await expect(check).toHaveCount(0);
+
+    await save.click();
+    await expect(check.locator("p")).toHaveText(
+        "有 3 个问题，服务加载不了这个流程，改好再保存（点一项选中那个节点）：",
+    );
+    await expect(check.locator("li")).toHaveText([
+        "节点 caliper 的输入“参考位姿”：没接",
+        "节点 caliper 的参数“长度”：超出范围 0 ~ 1000",
+        "节点 judge 的输入“测量值”：没接",
+    ]);
+    await expect(page.getByTestId("flow-lock-status")).toHaveText(UNSAVED);
+    expect(fake.flowSaves).toHaveLength(0);
+
+    // 点一项：选中那个节点，挪到画布中间。
+    const pane = page.getByTestId("flow-canvas").locator(".react-flow");
+    const distance = async () => {
+        const a = await center(pane);
+        const b = await center(node(page, "judge"));
+        return Math.hypot(a.x - b.x, a.y - b.y);
+    };
+    expect(await distance()).toBeGreaterThan(20);
+    await check.getByRole("button", { name: "节点 judge 的输入“测量值”：没接" }).click();
+    await expect(node(page, "judge").locator(".flow-node")).toHaveClass(/selected/);
+    await expect(page.getByTestId("param-panel").getByLabel("节点 ID")).toHaveValue("judge");
+    await expect.poll(distance).toBeLessThan(2);
+
+    // 改着的时候列表跟着变。
+    await drawLink(page, handle(page, "caliper", "measurements"), handle(page, "judge", "values"));
+    await expect(check.locator("li")).toHaveCount(2);
+    await expect(check.locator("p")).toContainText("有 2 个问题");
+
+    // 仍然保存：交给服务查（假服务不查，照存）。
+    await check.getByTestId("flow-save-anyway").click();
+    await expect(page.getByTestId("flow-saved")).toBeVisible();
+    await expect(check).toHaveCount(0);
+    expect(fake.flowSaves).toHaveLength(1);
+    expect(savedNode(fake.flowSaves[0]?.content, "caliper").params).toEqual({ length: -5 });
+
+    // 再点保存又查出来；都改好了列表收起，正常保存。
+    await setParam(page, "caliper", "length", "5");
+    await save.click();
+    await expect(check.locator("li")).toHaveText(["节点 caliper 的输入“参考位姿”：没接"]);
+    // 刚才把 judge 挪到了画布中间，locate 可能出了画布：先适应窗口再连线。
+    await page.getByRole("button", { name: "适应窗口" }).click();
+    await settled(page);
+    await drawLink(page, handle(page, "locate", "pose"), handle(page, "caliper", "pose"));
+    await expect(check).toHaveCount(0);
+    await save.click();
+    await expect.poll(() => fake.flowSaves.length).toBe(2);
+    await expect(page.getByTestId("flow-saved")).toBeVisible();
+    expect(savedNode(fake.flowSaves[1]?.content, "caliper").params).toEqual({ length: 5 });
+    expect(violations).toEqual([]);
 });

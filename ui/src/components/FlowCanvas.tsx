@@ -63,9 +63,11 @@ export interface CanvasEdit {
     onReject(reason: string): void;
 }
 
-// 给外面用的：画布现在中间的位置（流程坐标），点算子列表加节点时放在这里。
+// 给外面用的：画布现在中间的位置（流程坐标），点算子列表加节点时放在这里；把一个节点挪到画布中间（缩放不变），
+// 点保存前查出的问题时用。
 export interface CanvasHandle {
     viewCenter(): XY;
+    reveal(node: string): void;
 }
 
 const ARIA_LABELS: Partial<AriaLabelConfig> = {
@@ -232,6 +234,14 @@ export function FlowCanvas({ graph, edit, selected, failed = null, ref }: Props)
                     x: box.left + box.width / 2,
                     y: box.top + box.height / 2,
                 });
+            },
+            reveal(id: string) {
+                const i = instance.current;
+                const n = i?.getNode(id);
+                if (i === null || n === undefined) return;
+                const w = n.measured?.width ?? n.width ?? 0;
+                const h = n.measured?.height ?? n.height ?? 0;
+                void i.setCenter(n.position.x + w / 2, n.position.y + h / 2, { zoom: i.getZoom() });
             },
         }),
         [],
