@@ -4,7 +4,8 @@
 // oi_cli：OpenInspect 命令行工具。
 //
 //   oi_cli [插件目录]
-//       列出插件提供的算子和推理后端。插件目录默认为当前工作目录下的 plugins。
+//       列出插件提供的算子（含中文名和每个参数的类型、默认值、范围、单位、可选值）和推理后端。
+//       插件目录默认为当前工作目录下的 plugins。
 //   oi_cli run <流程.json> <图片> [--plugins <插件目录>]
 //       用一张图片运行流程（流程必须有且只有一个 Image 类型的输入），
 //       打印流程的各个输出、每个节点的耗时和总判定。
@@ -28,11 +29,13 @@
 // run 的退出码：0 表示运行成功且总判定不是 FAIL，1 表示出错，2 表示总判定为 FAIL。
 // 不带 OpenCV 编译时只能读 PGM/PPM；带 OpenCV（-opencv 预设）编译时还能读 PNG、JPEG、BMP 等。
 #include <cstdint>
+#include <iomanip>
 #include <iostream>
 #include <locale>
 #include <memory>
 #include <sstream>
 #include <string>
+#include <type_traits>
 #include <variant>
 #include <vector>
 
@@ -210,12 +213,54 @@ std::vector<oi::Status> loadPlugins(const std::string& dir, oi::Registry& regist
     return failures;
 }
 
+// 一个参数写成一行，例如
+//   threshold: int = 128, range [0, 255]  灰度阈值
+//   word_order: string = "ABCD", one of ABCD|CDAB  字序
+//   timeout_ms: int = 1000, range [1, 60000], unit ms, advanced  超时
+std::string describeParamDef(const oi::ParamDef& def) {
+    std::ostringstream os;
+    os.imbue(std::locale::classic());
+    os << std::setprecision(15);  // 范围 1000000 不写成 1e+06
+    os << def.name << ": ";
+    bool numeric = false;
+    std::visit(
+        [&](const auto& v) {
+            using T = std::decay_t<decltype(v)>;
+            if constexpr (std::is_same_v<T, bool>) {
+                os << "bool = " << (v ? "true" : "false");
+            } else if constexpr (std::is_same_v<T, std::int64_t>) {
+                os << "int = " << v;
+                numeric = true;
+            } else if constexpr (std::is_same_v<T, double>) {
+                os << "double = " << v;
+                numeric = true;
+            } else {
+                os << "string = \"" << v << "\"";
+            }
+        },
+        def.default_value);
+    if (numeric && def.min < def.max) os << ", range [" << def.min << ", " << def.max << "]";
+    if (!def.unit.empty()) os << ", unit " << def.unit;
+    if (!def.choices.empty()) {
+        os << ", one of ";
+        for (std::size_t k = 0; k < def.choices.size(); ++k) {
+            os << (k == 0 ? "" : "|") << def.choices[k].value;
+        }
+    }
+    if (def.advanced) os << ", advanced";
+    if (!def.label.empty()) os << "  " << def.label;
+    return os.str();
+}
+
 int listOperators(const std::string& dir) {
     oi::Registry registry;
     const bool ok = loadPlugins(dir, registry).empty();
     for (const auto& info : registry.list()) {
         std::cout << info.name << "  " << info.version << "  [" << info.license << "]  "
                   << info.summary << "\n";
+        if (!info.label.empty()) std::cout << "    label: " << info.label << "\n";
+        if (info.side_effects) std::cout << "    side effects: not run when trying a flow\n";
+        for (const auto& def : info.params) std::cout << "    " << describeParamDef(def) << "\n";
     }
     const auto backends = registry.listBackends();
     if (!backends.empty()) {

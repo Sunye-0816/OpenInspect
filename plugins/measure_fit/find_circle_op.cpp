@@ -32,6 +32,7 @@ public:
     oi::OperatorInfo info() const override {
         oi::OperatorInfo i;
         i.name = fixtured_ ? "measure.find_circle_fixtured" : "measure.find_circle";
+        i.label = fixtured_ ? "找圆（跟随定位）" : "找圆";
         i.version = "0.1.0";
         i.license = "Apache-2.0 AND Zlib";
         const std::string common_summary =
@@ -47,32 +48,39 @@ public:
                 "(center_x, center_y) by pose (p + scale*R(angle)*v), offsets start_angle_deg by "
                 "pose.angle_deg, scales radius/search_length/projection_length by scale, " +
                 common_summary;
-            i.inputs = {{"image", "Image"}, {"poses", "std::vector<Pose2D>"}};
+            i.inputs = {{"image", "Image", "图像"}, {"poses", "std::vector<Pose2D>", "定位位姿"}};
         } else {
             i.summary =
                 "Subpixel circle finder in image coordinates around (center_x, center_y) with "
                 "nominal radius: " +
                 common_summary;
-            i.inputs = {{"image", "Image"}};
+            i.inputs = {{"image", "Image", "图像"}};
         }
         i.outputs = {
-            {"circles", "std::vector<Circle2D>"},
-            {"measurements", "std::vector<Measurement>"},
-            {"edges", "std::vector<Pose2D>"},
-            {"outliers", "std::vector<Pose2D>"},
+            {"circles", "std::vector<Circle2D>", "圆"},
+            {"measurements", "std::vector<Measurement>", "测量值"},
+            {"edges", "std::vector<Pose2D>", "边缘点"},
+            {"outliers", "std::vector<Pose2D>", "离群点"},
         };
+        const std::vector<oi::ParamChoice> direction_choices = {{"outward", "由内向外"},
+                                                                {"inward", "由外向内"}};
+        // 第六项起是界面用的中文名、单位等，见 oi/operator.h 的 ParamDef。
         i.params = {
-            {"center_x", "Expected circle center X (image px or fixture px)", 0.0, 0.0, 0.0},
-            {"center_y", "Expected circle center Y (image px or fixture px)", 0.0, 0.0, 0.0},
-            {"radius", "Expected circle radius (px)", 50.0, 1.0, 100000.0},
+            {"center_x", "Expected circle center X (image px or fixture px)", 0.0, 0.0, 0.0,
+             "圆心 X", "px"},
+            {"center_y", "Expected circle center Y (image px or fixture px)", 0.0, 0.0, 0.0,
+             "圆心 Y", "px"},
+            {"radius", "Expected circle radius (px)", 50.0, 1.0, 100000.0, "半径", "px"},
             {"start_angle_deg", "Arc start angle in degrees (CCW-positive in image)", 0.0, -360.0,
-             360.0},
-            {"span_deg", "Arc angular span in degrees (360 for a full circle)", 360.0, 1.0, 360.0},
+             360.0, "起始角度", "°"},
+            {"span_deg", "Arc angular span in degrees (360 for a full circle)", 360.0, 1.0, 360.0,
+             "圆弧角度", "°"},
             {"search_direction", "Radial search direction: outward or inward",
-             std::string("outward"), 0.0, 0.0},
+             std::string("outward"), 0.0, 0.0, "搜索方向", "", direction_choices},
         };
+        // 测量值是直径，单位随有没有标定文件变（px 或 mm），所以上下限不写单位。
         appendCommonParamDefs(&i.params, 16, 3, 4, "circle",
-                              "px, or mm when calibration_path is set", fixtured_);
+                              "px, or mm when calibration_path is set", "", fixtured_);
         return i;
     }
 

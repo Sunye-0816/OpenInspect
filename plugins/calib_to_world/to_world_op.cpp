@@ -23,6 +23,7 @@ public:
     oi::OperatorInfo info() const override {
         oi::OperatorInfo i;
         i.name = "calib.to_world";
+        i.label = "位姿换算到毫米";
         i.version = "0.1.0";
         i.license = "Apache-2.0";
         i.summary =
@@ -31,12 +32,13 @@ public:
             "the image must have the calibration's image size and, when both are set, "
             "its camera_id; angle_deg stays an image angle; a pixel whose line of sight "
             "has no solution gets has_physical = false and NaN millimetres";
-        i.inputs = {{"image", "Image"}, {"poses", "std::vector<Pose2D>"}};
-        i.outputs = {{"poses", "std::vector<Pose2D>"}};
+        i.inputs = {{"image", "Image", "图像"}, {"poses", "std::vector<Pose2D>", "位姿"}};
+        i.outputs = {{"poses", "std::vector<Pose2D>", "位姿（带毫米）"}};
+        // 第六项起是界面用的中文名、单位等，见 oi/operator.h 的 ParamDef。
         i.params = {
             {"calibration_path",
              "Calibration file (relative paths are resolved against the flow file's directory)",
-             std::string(), 0, 0},
+             std::string(), 0, 0, "标定文件"},
         };
         return i;
     }

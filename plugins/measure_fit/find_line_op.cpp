@@ -37,6 +37,7 @@ public:
     oi::OperatorInfo info() const override {
         oi::OperatorInfo i;
         i.name = fixtured_ ? "measure.find_line_fixtured" : "measure.find_line";
+        i.label = fixtured_ ? "找直线（跟随定位）" : "找直线";
         i.version = "0.1.0";
         i.license = "Apache-2.0 AND Zlib";
         const std::string common_summary =
@@ -51,27 +52,33 @@ public:
                 "S=(start_x,start_y) -> E=(end_x,end_y) by pose (p + scale*R(angle)*v) and scales "
                 "search_length/projection_length by scale, " +
                 common_summary;
-            i.inputs = {{"image", "Image"}, {"poses", "std::vector<Pose2D>"}};
+            i.inputs = {{"image", "Image", "图像"}, {"poses", "std::vector<Pose2D>", "定位位姿"}};
         } else {
             i.summary =
                 "Subpixel line finder in image coordinates along segment S=(start_x,start_y) -> "
                 "E=(end_x,end_y): " +
                 common_summary;
-            i.inputs = {{"image", "Image"}};
+            i.inputs = {{"image", "Image", "图像"}};
         }
         i.outputs = {
-            {"lines", "std::vector<Line2D>"},
-            {"measurements", "std::vector<Measurement>"},
-            {"edges", "std::vector<Pose2D>"},
-            {"outliers", "std::vector<Pose2D>"},
+            {"lines", "std::vector<Line2D>", "直线"},
+            {"measurements", "std::vector<Measurement>", "测量值"},
+            {"edges", "std::vector<Pose2D>", "边缘点"},
+            {"outliers", "std::vector<Pose2D>", "离群点"},
         };
+        // 第六项起是界面用的中文名、单位等，见 oi/operator.h 的 ParamDef。
         i.params = {
-            {"start_x", "Expected line segment start X (image px or fixture px)", 0.0, 0.0, 0.0},
-            {"start_y", "Expected line segment start Y (image px or fixture px)", 0.0, 0.0, 0.0},
-            {"end_x", "Expected line segment end X (image px or fixture px)", 100.0, 0.0, 0.0},
-            {"end_y", "Expected line segment end Y (image px or fixture px)", 0.0, 0.0, 0.0},
+            {"start_x", "Expected line segment start X (image px or fixture px)", 0.0, 0.0, 0.0,
+             "起点 X", "px"},
+            {"start_y", "Expected line segment start Y (image px or fixture px)", 0.0, 0.0, 0.0,
+             "起点 Y", "px"},
+            {"end_x", "Expected line segment end X (image px or fixture px)", 100.0, 0.0, 0.0,
+             "终点 X", "px"},
+            {"end_y", "Expected line segment end Y (image px or fixture px)", 0.0, 0.0, 0.0,
+             "终点 Y", "px"},
         };
-        appendCommonParamDefs(&i.params, 10, 2, 3, "line", "deg", fixtured_);
+        // 测量值是直线角度，有没有标定都是度。
+        appendCommonParamDefs(&i.params, 10, 2, 3, "line", "deg", "°", fixtured_);
         return i;
     }
 

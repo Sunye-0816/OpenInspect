@@ -35,6 +35,12 @@ constexpr char kArchPrefix[] = "dinomaly-";
 constexpr std::size_t kArchPrefixLen = sizeof(kArchPrefix) - 1;
 constexpr std::int64_t kMaxHeatmapDim = 16384;
 
+// 不常改的参数：界面的参数面板里默认收起。
+oi::ParamDef advancedParam(oi::ParamDef def) {
+    def.advanced = true;
+    return def;
+}
+
 std::string formatShape(const std::vector<std::int64_t>& shape) {
     std::string s = "[";
     for (std::size_t i = 0; i < shape.size(); ++i) {
@@ -117,6 +123,7 @@ public:
     oi::OperatorInfo info() const override {
         oi::OperatorInfo i;
         i.name = kOpName;
+        i.label = "缺陷检测（Dinomaly）";
         i.version = kOpVersion;
         i.license = kOpLicense;
         i.summary =
@@ -128,29 +135,34 @@ public:
             "threshold) stretched over the full input image where heatmap pixel (u, v) maps to "
             "input pixel ((u + 0.5) * W / w - 0.5, (v + 0.5) * H / h - 0.5), and a Measurement "
             "named 'anomaly_score' with bounds [0, threshold].";
-        i.inputs = {{"image", "Image"}};
-        i.outputs = {{"result", "AnomalyResult"},
-                     {"score", "double"},
-                     {"measurements", "std::vector<Measurement>"}};
+        i.inputs = {{"image", "Image", "图像"}};
+        i.outputs = {{"result", "AnomalyResult", "异常结果"},
+                     {"score", "double", "异常分数"},
+                     {"measurements", "std::vector<Measurement>", "测量值"}};
+        // 和 oi/inference.h 里 ModelSpec::precision 的取值一致。
+        const std::vector<oi::ParamChoice> precision_choices = {{"fp32", "fp32（32 位浮点）"},
+                                                                {"fp16", "fp16（16 位浮点）"},
+                                                                {"int8", "int8（8 位整数）"}};
+        // 第六项起是界面用的中文名、单位等，见 oi/operator.h 的 ParamDef。
         i.params = {
             {"model_path",
              "Path to model.onnx (model.json is loaded from the same directory; relative paths "
              "are resolved against the flow file)",
-             std::string(), 0, 0},
-            {"backend", "Inference backend name passed to Registry::createBackend",
-             std::string("auto"), 0, 0},
-            {"device",
-             "Target device passed verbatim to ModelSpec::device (e.g. \"auto\", \"cpu\", "
-             "\"gpu\", \"gpu:0\")",
-             std::string("auto"), 0, 0},
-            {"precision",
-             "Inference precision passed verbatim to ModelSpec::precision (\"fp32\", \"fp16\", "
-             "...)",
-             std::string("fp32"), 0, 0},
+             std::string(), 0, 0, "模型文件"},
+            advancedParam({"backend", "Inference backend name passed to Registry::createBackend",
+                           std::string("auto"), 0, 0, "推理后端"}),
+            advancedParam({"device",
+                           "Target device passed verbatim to ModelSpec::device (e.g. \"auto\", "
+                           "\"cpu\", \"gpu\", \"gpu:0\")",
+                           std::string("auto"), 0, 0, "设备"}),
+            advancedParam({"precision",
+                           "Inference precision passed verbatim to ModelSpec::precision; backends "
+                           "reject values they do not support",
+                           std::string("fp32"), 0, 0, "精度", "", precision_choices}),
             {"threshold",
              "Normalized anomaly score threshold in (0, 1]; scores strictly greater than "
              "threshold are FAIL (0 is disallowed)",
-             0.5, 0.0, 1.0},
+             0.5, 0.0, 1.0, "判定阈值"},
         };
         return i;
     }

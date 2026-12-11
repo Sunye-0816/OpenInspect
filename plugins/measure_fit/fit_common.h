@@ -195,40 +195,57 @@ struct CommonFitParams {
     std::int64_t pose_index = 0;
 };
 
+// 不常改的参数：界面的参数面板里默认收起。
+inline oi::ParamDef advancedParam(oi::ParamDef def) {
+    def.advanced = true;
+    return def;
+}
+
+// tol_unit_desc 写进英文说明；tol_unit 是界面上上下限的单位，单位随标定变时传 ""。
+// 第六项起是界面用的中文名、单位等，见 oi/operator.h 的 ParamDef。
 inline void appendCommonParamDefs(std::vector<oi::ParamDef>* params,
                                   std::int64_t default_num_calipers, std::int64_t min_points_floor,
                                   std::int64_t default_min_points, const char* default_name,
-                                  const char* tol_unit_desc, bool fixtured) {
+                                  const char* tol_unit_desc, const char* tol_unit, bool fixtured) {
     const std::string tol_suffix =
         std::string(" (") + tol_unit_desc + "; lower == 0 and upper == 0 disables verdict)";
+    const std::vector<oi::ParamChoice> polarity_choices = {
+        {"dark_to_light", "暗到亮"}, {"light_to_dark", "亮到暗"}, {"any", "都可以"}};
+    const std::vector<oi::ParamChoice> select_choices = {
+        {"first", "第一条"}, {"last", "最后一条"}, {"strongest", "最强的"}};
     params->push_back({"num_calipers", "Number of calipers placed along the search region",
-                       default_num_calipers, 3.0, 1000.0});
-    params->push_back(
-        {"search_length", "Caliper length along search direction (px)", 30.0, 3.0, 100000.0});
-    params->push_back(
-        {"projection_length", "Caliper projection width for averaging (px)", 10.0, 1.0, 100000.0});
+                       default_num_calipers, 3.0, 1000.0, "卡尺个数"});
+    params->push_back({"search_length", "Caliper length along search direction (px)", 30.0, 3.0,
+                       100000.0, "搜索长度", "px"});
+    params->push_back({"projection_length", "Caliper projection width for averaging (px)", 10.0,
+                       1.0, 100000.0, "投影宽度", "px"});
     params->push_back({"polarity", "Edge polarity: dark_to_light, light_to_dark, or any",
-                       std::string("any"), 0.0, 0.0});
+                       std::string("any"), 0.0, 0.0, "极性", "", polarity_choices});
     params->push_back({"select", "Edge selection per caliper: first, last, or strongest",
-                       std::string("first"), 0.0, 0.0});
+                       std::string("first"), 0.0, 0.0, "选哪条边", "", select_choices});
     params->push_back(
-        {"sigma", "1D Gaussian smoothing sigma along search direction (px)", 1.5, 0.3, 20.0});
+        advancedParam({"sigma", "1D Gaussian smoothing sigma along search direction (px)", 1.5, 0.3,
+                       20.0, "平滑", "px"}));
+    params->push_back({"min_contrast", "Minimum edge gradient magnitude (gray levels / px)", 20.0,
+                       1.0, 65535.0, "最小对比度", "灰度/px"});
+    params->push_back(advancedParam({"outlier_px", "Inlier distance threshold in image pixels", 1.0,
+                                     0.01, 1000.0, "离群距离", "px"}));
+    params->push_back(advancedParam(
+        {"min_points", "Minimum number of inliers required for a valid fit", default_min_points,
+         static_cast<double>(min_points_floor), 1000.0, "最少点数"}));
     params->push_back(
-        {"min_contrast", "Minimum edge gradient magnitude (gray levels / px)", 20.0, 1.0, 65535.0});
+        {"name", "Output measurement name", std::string(default_name), 0.0, 0.0, "测量名"});
     params->push_back(
-        {"outlier_px", "Inlier distance threshold in image pixels", 1.0, 0.01, 1000.0});
-    params->push_back({"min_points", "Minimum number of inliers required for a valid fit",
-                       default_min_points, static_cast<double>(min_points_floor), 1000.0});
-    params->push_back({"name", "Output measurement name", std::string(default_name), 0.0, 0.0});
-    params->push_back({"lower", "Lower tolerance limit" + tol_suffix, 0.0, 0.0, 0.0});
-    params->push_back({"upper", "Upper tolerance limit" + tol_suffix, 0.0, 0.0, 0.0});
+        {"lower", "Lower tolerance limit" + tol_suffix, 0.0, 0.0, 0.0, "下限", tol_unit});
+    params->push_back(
+        {"upper", "Upper tolerance limit" + tol_suffix, 0.0, 0.0, 0.0, "上限", tol_unit});
     params->push_back({"calibration_path",
                        "Optional calibration file; refits inliers in measurement-plane millimetres "
                        "(relative paths resolved against flow file directory)",
-                       std::string(), 0.0, 0.0});
+                       std::string(), 0.0, 0.0, "标定文件"});
     if (fixtured) {
         params->push_back({"pose_index", "Index of pose in poses input to use as fixture",
-                           std::int64_t{0}, 0.0, 1000.0});
+                           std::int64_t{0}, 0.0, 1000.0, "用第几个位姿（从 0 起）"});
     }
 }
 

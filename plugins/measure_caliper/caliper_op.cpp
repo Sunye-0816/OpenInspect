@@ -24,6 +24,12 @@ namespace {
 
 constexpr double kPi = 3.14159265358979323846;
 
+// 不常改的参数：界面的参数面板里默认收起。
+oi::ParamDef advancedParam(oi::ParamDef def) {
+    def.advanced = true;
+    return def;
+}
+
 using oi::edge::EdgeCandidate;
 using oi::edge::EdgePair;
 using oi::edge::Polarity;
@@ -142,6 +148,7 @@ public:
     oi::OperatorInfo info() const override {
         oi::OperatorInfo i;
         i.name = fixtured_ ? "measure.caliper_fixtured" : "measure.caliper";
+        i.label = fixtured_ ? "卡尺测量（跟随定位）" : "卡尺测量";
         i.version = "0.3.0";
         i.license = "Apache-2.0 AND Zlib";
         if (fixtured_) {
@@ -158,7 +165,7 @@ public:
                 "filling Pose2D x_mm/y_mm); subpixel bias up to about 0.036 px per edge (0.061 px "
                 "for pair width) at default sigma=1.5 when samples fall between pixels; set "
                 "sigma=1.0 to separate narrow bars under 6 px";
-            i.inputs = {{"image", "Image"}, {"poses", "std::vector<Pose2D>"}};
+            i.inputs = {{"image", "Image", "图像"}, {"poses", "std::vector<Pose2D>", "定位位姿"}};
         } else {
             i.summary =
                 "Subpixel 1D caliper edge/pair measurement in image coordinates; search direction "
@@ -171,43 +178,56 @@ public:
                 "Pose2D x_mm/y_mm); subpixel bias up to about 0.036 px per edge (0.061 px for "
                 "pair width) at default sigma=1.5 when samples fall between pixels; set sigma=1.0 "
                 "to separate narrow bars under 6 px";
-            i.inputs = {{"image", "Image"}};
+            i.inputs = {{"image", "Image", "图像"}};
         }
-        i.outputs = {{"measurements", "std::vector<Measurement>"},
-                     {"edges", "std::vector<Pose2D>"}};
+        i.outputs = {{"measurements", "std::vector<Measurement>", "测量值"},
+                     {"edges", "std::vector<Pose2D>", "边缘点"}};
+        const std::vector<oi::ParamChoice> polarity_choices = {
+            {"dark_to_light", "暗到亮"}, {"light_to_dark", "亮到暗"}, {"any", "都可以"}};
+        const std::vector<oi::ParamChoice> mode_choices = {{"edge", "单条边（到中心的距离）"},
+                                                           {"pair", "一对边（两边之间的距离）"}};
+        const std::vector<oi::ParamChoice> select_choices = {
+            {"first", "第一条"}, {"last", "最后一条"}, {"strongest", "最强的"}};
+        // 第六项起是界面用的中文名、单位等，见 oi/operator.h 的 ParamDef。
+        // 上下限的单位随有没有标定文件变（px 或 mm），所以不写单位。
         i.params = {
-            {"center_x", "Caliper center X (image px or fixture px)", 0.0, 0.0, 0.0},
-            {"center_y", "Caliper center Y (image px or fixture px)", 0.0, 0.0, 0.0},
+            {"center_x", "Caliper center X (image px or fixture px)", 0.0, 0.0, 0.0, "中心 X",
+             "px"},
+            {"center_y", "Caliper center Y (image px or fixture px)", 0.0, 0.0, 0.0, "中心 Y",
+             "px"},
             {"angle_deg", "Search direction angle in degrees (CCW-positive in image)", 0.0, -360.0,
-             360.0},
-            {"length", "Caliper length along search direction (px)", 100.0, 3.0, 100000.0},
+             360.0, "搜索方向", "°"},
+            {"length", "Caliper length along search direction (px)", 100.0, 3.0, 100000.0, "长度",
+             "px"},
             {"width", "Projection width perpendicular to search direction (px)", 10.0, 1.0,
-             100000.0},
+             100000.0, "宽度", "px"},
             {"polarity", "Edge polarity along search direction: dark_to_light, light_to_dark, any",
-             std::string("any"), 0.0, 0.0},
-            {"mode", "Measurement mode: edge or pair", std::string("edge"), 0.0, 0.0},
+             std::string("any"), 0.0, 0.0, "极性", "", polarity_choices},
+            {"mode", "Measurement mode: edge or pair", std::string("edge"), 0.0, 0.0, "测量方式",
+             "", mode_choices},
             {"select", "Candidate selection: first, last, or strongest", std::string("first"), 0.0,
-             0.0},
-            {"sigma", "1D Gaussian smoothing sigma along search direction (px)", 1.5, 0.3, 20.0},
+             0.0, "选哪条边", "", select_choices},
+            advancedParam({"sigma", "1D Gaussian smoothing sigma along search direction (px)", 1.5,
+                           0.3, 20.0, "平滑", "px"}),
             {"min_contrast", "Minimum edge gradient magnitude (gray levels / px)", 20.0, 1.0,
-             65535.0},
-            {"name", "Output measurement name", std::string("caliper"), 0.0, 0.0},
+             65535.0, "最小对比度", "灰度/px"},
+            {"name", "Output measurement name", std::string("caliper"), 0.0, 0.0, "测量名"},
             {"lower",
              "Lower tolerance limit in output units (px, or mm when calibration_path is set; "
              "lower == 0 and upper == 0 disables verdict)",
-             0.0, 0.0, 0.0},
+             0.0, 0.0, 0.0, "下限"},
             {"upper",
              "Upper tolerance limit in output units (px, or mm when calibration_path is set; "
              "lower == 0 and upper == 0 disables verdict)",
-             0.0, 0.0, 0.0},
+             0.0, 0.0, 0.0, "上限"},
             {"calibration_path",
              "Optional calibration file; when set, outputs measurement and edge coordinates in mm "
              "(relative paths are resolved against the flow file's directory)",
-             std::string(), 0.0, 0.0},
+             std::string(), 0.0, 0.0, "标定文件"},
         };
         if (fixtured_) {
             i.params.push_back({"pose_index", "Index of pose in poses input to use as fixture",
-                                std::int64_t{0}, 0.0, 1000.0});
+                                std::int64_t{0}, 0.0, 1000.0, "用第几个位姿（从 0 起）"});
         }
         return i;
     }

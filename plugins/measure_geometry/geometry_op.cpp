@@ -281,26 +281,36 @@ protected:
           is_angle_(is_angle),
           name_(default_name) {}
 
-    oi::OperatorInfo makeInfo(std::string summary, std::vector<oi::PortDef> inputs,
+    // label、idx_a_label、idx_b_label 是界面上显示的中文名。
+    oi::OperatorInfo makeInfo(const char* label, std::string summary,
+                              std::vector<oi::PortDef> inputs, const char* idx_a_label,
+                              const char* idx_b_label,
                               std::vector<oi::ParamDef> extra_params = {}) const {
         oi::OperatorInfo i;
         i.name = op_name_;
         i.version = "0.1.0";
         i.license = "Apache-2.0";
         i.summary = std::move(summary);
+        i.label = label;
         i.inputs = std::move(inputs);
-        i.outputs = {{"measurements", "std::vector<Measurement>"}};
+        i.outputs = {{"measurements", "std::vector<Measurement>", "测量值"}};
+        const std::vector<oi::ParamChoice> space_choices = {
+            {"image", "图像坐标（px）"}, {"plane", "测量平面坐标（mm，要有标定）"}};
+        // 距离的单位随 space 变（px 或 mm），所以只有角度的上下限写单位。
+        const char* tol_unit = is_angle_ ? "°" : "";
+        // 第六项起是界面用的中文名、单位等，见 oi/operator.h 的 ParamDef。
         i.params = {
             {idx_a_name_, "0-based element index in the first input list", std::int64_t{0}, 0.0,
-             static_cast<double>(kMaxIndex)},
+             static_cast<double>(kMaxIndex), idx_a_label},
             {idx_b_name_, "0-based element index in the second input list", std::int64_t{0}, 0.0,
-             static_cast<double>(kMaxIndex)},
-            {"space", "Coordinate space: image (px) or plane (mm)", std::string("image"), 0.0, 0.0},
-            {"name", "Output measurement name", std::string(default_name_), 0.0, 0.0},
+             static_cast<double>(kMaxIndex), idx_b_label},
+            {"space", "Coordinate space: image (px) or plane (mm)", std::string("image"), 0.0, 0.0,
+             "坐标", "", space_choices},
+            {"name", "Output measurement name", std::string(default_name_), 0.0, 0.0, "测量名"},
             {"lower", "Lower tolerance limit (lower == 0 and upper == 0 disables verdict)", 0.0,
-             0.0, 0.0},
+             0.0, 0.0, "下限", tol_unit},
             {"upper", "Upper tolerance limit (lower == 0 and upper == 0 disables verdict)", 0.0,
-             0.0, 0.0},
+             0.0, 0.0, "上限", tol_unit},
         };
         for (oi::ParamDef& p : extra_params) i.params.push_back(std::move(p));
         return i;
@@ -332,10 +342,13 @@ public:
 
     oi::OperatorInfo info() const override {
         return makeInfo(
+            "点到点距离",
             "Euclidean distance ||A - B|| between points_a[index_a] and points_b[index_b] in "
             "image (px) or plane (mm) coordinates; returns NaN with FAIL verdict when an index is "
             "out of range or physical coordinates are unavailable",
-            {{"points_a", "std::vector<Pose2D>"}, {"points_b", "std::vector<Pose2D>"}});
+            {{"points_a", "std::vector<Pose2D>", "点 A"},
+             {"points_b", "std::vector<Pose2D>", "点 B"}},
+            "点 A 的序号（从 0 起）", "点 B 的序号（从 0 起）");
     }
 
 protected:
@@ -368,15 +381,17 @@ public:
 
     oi::OperatorInfo info() const override {
         return makeInfo(
+            "点到直线距离",
             "Distance from points[point_index] to infinite line lines[line_index] in image (px) "
             "or plane (mm) coordinates; with u = (p2 - p1)/||p2 - p1|| and right-hand normal "
             "n = (-u_y, u_x), signed distance is s(P, L) = (P - p1).n (positive to the right of "
             "p1->p2, i.e. below a rightward horizontal line in image coordinates), returning s "
             "when signed=true or |s| when signed=false; returns NaN with FAIL verdict if "
             "unavailable or degenerate",
-            {{"points", "std::vector<Pose2D>"}, {"lines", "std::vector<Line2D>"}},
+            {{"points", "std::vector<Pose2D>", "点"}, {"lines", "std::vector<Line2D>", "直线"}},
+            "点的序号（从 0 起）", "直线的序号（从 0 起）",
             {{"signed", "Return signed distance s(P, L) when true, |s(P, L)| when false", false,
-              0.0, 0.0}});
+              0.0, 0.0, "带正负号"}});
     }
 
 protected:
@@ -418,12 +433,15 @@ public:
 
     oi::OperatorInfo info() const override {
         return makeInfo(
+            "两线距离",
             "Distance between two nearly parallel lines lines_a[index_a] and lines_b[index_b] in "
             "image (px) or plane (mm) coordinates, computed as "
             "(|s(mid_A, B)| + |s(mid_B, A)|) / 2 where mid is each segment midpoint and "
             "s(P, L) = (P - p1).n; intended only for nearly parallel lines; returns NaN with FAIL "
             "verdict if unavailable or degenerate",
-            {{"lines_a", "std::vector<Line2D>"}, {"lines_b", "std::vector<Line2D>"}});
+            {{"lines_a", "std::vector<Line2D>", "直线 A"},
+             {"lines_b", "std::vector<Line2D>", "直线 B"}},
+            "直线 A 的序号（从 0 起）", "直线 B 的序号（从 0 起）");
     }
 
 protected:
@@ -456,15 +474,20 @@ public:
         : GeometryMeasureOp("measure.angle_line_line", "index_a", "index_b", "angle", true) {}
 
     oi::OperatorInfo info() const override {
+        const std::vector<oi::ParamChoice> range_choices = {{"acute", "锐角（0~90°）"},
+                                                            {"directed", "带方向（-180~180°）"}};
         return makeInfo(
+            "两线夹角",
             "Angle in degrees between lines_a[index_a] and lines_b[index_b] in image or plane "
             "coordinates; directed angle theta = atan2(-(u_A x u_B), u_A.u_B) in (-180, 180] "
             "(CCW-positive in image and in the same-handed calibrated measurement plane); "
             "range='directed' outputs theta, range='acute' outputs the undirected acute angle in "
             "[0, 90]; returns NaN with FAIL verdict if unavailable or degenerate",
-            {{"lines_a", "std::vector<Line2D>"}, {"lines_b", "std::vector<Line2D>"}},
+            {{"lines_a", "std::vector<Line2D>", "直线 A"},
+             {"lines_b", "std::vector<Line2D>", "直线 B"}},
+            "直线 A 的序号（从 0 起）", "直线 B 的序号（从 0 起）",
             {{"range", "Angle range: acute ([0, 90]) or directed ((-180, 180])",
-              std::string("acute"), 0.0, 0.0}});
+              std::string("acute"), 0.0, 0.0, "角度范围", "", range_choices}});
     }
 
 protected:
@@ -514,6 +537,7 @@ public:
     oi::OperatorInfo info() const override {
         oi::OperatorInfo i;
         i.name = "measure.intersect_line_line";
+        i.label = "两线交点";
         i.version = "0.1.0";
         i.license = "Apache-2.0";
         i.summary =
@@ -523,13 +547,14 @@ public:
             "intersect in plane space; angle_deg is line A's image direction "
             "atan2(-u_A.y, u_A.x) in (-180, 180], scale=1, score=min(score_A, score_B); "
             "outputs empty points when out of range, degenerate, or parallel (|sin(theta)| < 1e-9)";
-        i.inputs = {{"lines_a", "std::vector<Line2D>"}, {"lines_b", "std::vector<Line2D>"}};
-        i.outputs = {{"points", "std::vector<Pose2D>"}};
+        i.inputs = {{"lines_a", "std::vector<Line2D>", "直线 A"},
+                    {"lines_b", "std::vector<Line2D>", "直线 B"}};
+        i.outputs = {{"points", "std::vector<Pose2D>", "交点"}};
         i.params = {
             {"index_a", "0-based element index in lines_a", std::int64_t{0}, 0.0,
-             static_cast<double>(kMaxIndex)},
+             static_cast<double>(kMaxIndex), "直线 A 的序号（从 0 起）"},
             {"index_b", "0-based element index in lines_b", std::int64_t{0}, 0.0,
-             static_cast<double>(kMaxIndex)},
+             static_cast<double>(kMaxIndex), "直线 B 的序号（从 0 起）"},
         };
         return i;
     }
@@ -614,14 +639,15 @@ public:
     oi::OperatorInfo info() const override {
         oi::OperatorInfo i;
         i.name = "measure.circle_centers";
+        i.label = "取圆心";
         i.version = "0.1.0";
         i.license = "Apache-2.0";
         i.summary =
             "Convert each Circle2D in circles into a Pose2D at its center: "
             "center_px -> (x_px, y_px), center_mm -> (x_mm, y_mm) when has_physical is true, "
             "angle_deg=0, scale=1, score=circle.score; outputs empty points when circles is empty";
-        i.inputs = {{"circles", "std::vector<Circle2D>"}};
-        i.outputs = {{"points", "std::vector<Pose2D>"}};
+        i.inputs = {{"circles", "std::vector<Circle2D>", "圆"}};
+        i.outputs = {{"points", "std::vector<Pose2D>", "圆心"}};
         return i;
     }
 

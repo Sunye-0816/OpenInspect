@@ -38,6 +38,12 @@ constexpr std::size_t kMaxWriteCount = 123;
 constexpr std::size_t kMbapSize = 7;
 constexpr std::size_t kMaxPduSize = 253;
 
+// 不常改的参数：界面的参数面板里默认收起。
+oi::ParamDef advancedParam(oi::ParamDef def) {
+    def.advanced = true;
+    return def;
+}
+
 constexpr std::uint8_t kReadHoldingRegisters = 0x03;
 constexpr std::uint8_t kWriteSingleRegister = 0x06;
 constexpr std::uint8_t kWriteMultipleRegisters = 0x10;
@@ -387,6 +393,8 @@ public:
     oi::OperatorInfo info() const override {
         oi::OperatorInfo i;
         i.name = "io.modbus_tcp";
+        i.label = "输出到 PLC（Modbus TCP）";
+        i.side_effects = true;  // 写 PLC：界面上试跑流程时不运行
         i.version = "0.1.0";
         i.license = "Apache-2.0";
         i.summary =
@@ -399,26 +407,31 @@ public:
             "init() does not connect. run() connects when needed, reads the PLC's sequence with "
             "FC03 after connecting, writes the block with FC16, retries once on a connection "
             "left from an earlier run, and returns kUnavailable on errors";
-        i.inputs = {{"measurements", "std::vector<Measurement>"}};
-        i.outputs = {{"sequence", "std::int64_t"}};
+        i.inputs = {{"measurements", "std::vector<Measurement>", "测量值"}};
+        i.outputs = {{"sequence", "std::int64_t", "序号"}};
+        const std::vector<oi::ParamChoice> value_type_choices = {
+            {"float32", "32 位浮点数"}, {"int32", "32 位整数（乘以倍数后取整）"}};
+        const std::vector<oi::ParamChoice> word_order_choices = {{"ABCD", "高位字在前（ABCD）"},
+                                                                 {"CDAB", "低位字在前（CDAB）"}};
+        // 第六项起是界面用的中文名、单位等，见 oi/operator.h 的 ParamDef。
         i.params = {
-            {"host", "PLC IP address or host name (required)", std::string(), 0, 0},
-            {"port", "Modbus TCP port", std::int64_t{502}, 1, 65535},
-            {"unit_id", "Unit identifier; most PLCs ignore it, gateways use it", std::int64_t{1}, 0,
-             255},
+            {"host", "PLC IP address or host name (required)", std::string(), 0, 0, "PLC 地址"},
+            {"port", "Modbus TCP port", std::int64_t{502}, 1, 65535, "端口"},
+            advancedParam({"unit_id", "Unit identifier; most PLCs ignore it, gateways use it",
+                           std::int64_t{1}, 0, 255, "从站号"}),
             {"start_address",
              "First holding register of the block, 0-based (register 40001 in PLC manuals is 0)",
-             std::int64_t{0}, 0, 65535},
+             std::int64_t{0}, 0, 65535, "起始寄存器（从 0 起）"},
             {"max_count", "Measurement slots; the block is 4 + 3 * max_count registers",
-             std::int64_t{16}, 1, 1000},
-            {"value_type", "float32, or int32 = round(value * scale)", std::string("float32"), 0,
-             0},
-            {"scale", "Multiplier for int32 values (> 0)", 1000.0, 0, 0},
+             std::int64_t{16}, 1, 1000, "测量值个数"},
+            {"value_type", "float32, or int32 = round(value * scale)", std::string("float32"), 0, 0,
+             "数值格式", "", value_type_choices},
+            {"scale", "Multiplier for int32 values (> 0)", 1000.0, 0, 0, "整数倍数"},
             {"word_order",
              "Register order of 32-bit values: ABCD = high word first, CDAB = low word first",
-             std::string("ABCD"), 0, 0},
-            {"timeout_ms", "Timeout for connecting and for each request", std::int64_t{1000}, 1,
-             60000},
+             std::string("ABCD"), 0, 0, "字序", "", word_order_choices},
+            advancedParam({"timeout_ms", "Timeout for connecting and for each request",
+                           std::int64_t{1000}, 1, 60000, "超时", "ms"}),
         };
         return i;
     }

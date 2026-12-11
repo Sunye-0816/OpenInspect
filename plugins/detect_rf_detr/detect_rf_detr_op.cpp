@@ -30,6 +30,12 @@ constexpr char kOpVersion[] = "0.2.0";
 // OpenCV 在 macOS 和 Linux 上静态链接并携带 zlib，与 measure.caliper 保持一致。
 constexpr char kOpLicense[] = "Apache-2.0 AND Zlib";
 constexpr char kArchPrefix[] = "rf-detr-";
+
+// 不常改的参数：界面的参数面板里默认收起。
+oi::ParamDef advancedParam(oi::ParamDef def) {
+    def.advanced = true;
+    return def;
+}
 constexpr std::size_t kArchPrefixLen = sizeof(kArchPrefix) - 1;
 constexpr std::int64_t kMaxDetectionsCap = 1000000;
 
@@ -127,6 +133,7 @@ public:
     oi::OperatorInfo info() const override {
         oi::OperatorInfo i;
         i.name = kOpName;
+        i.label = "目标检测（RF-DETR）";
         i.version = kOpVersion;
         i.license = kOpLicense;
         i.summary =
@@ -137,28 +144,35 @@ public:
             "OpenInspect pixel-center coordinates: normalized (cx, cy, w, h) is scaled to source "
             "(x1, y1, x2, y2), clamped to [0, width] x [0, height], then converted via "
             "cx = (x1 + x2) / 2 - 0.5, cy = (y1 + y2) / 2 - 0.5, width = x2 - x1, height = y2 - y1";
-        i.inputs = {{"image", "Image"}};
-        i.outputs = {{"detections", "std::vector<Detection>"}, {"count", "std::int64_t"}};
+        i.inputs = {{"image", "Image", "图像"}};
+        i.outputs = {{"detections", "std::vector<Detection>", "检测框"},
+                     {"count", "std::int64_t", "个数"}};
+        // 和 oi/inference.h 里 ModelSpec::precision 的取值一致。
+        const std::vector<oi::ParamChoice> precision_choices = {{"fp32", "fp32（32 位浮点）"},
+                                                                {"fp16", "fp16（16 位浮点）"},
+                                                                {"int8", "int8（8 位整数）"}};
+        // 第六项起是界面用的中文名、单位等，见 oi/operator.h 的 ParamDef。
         i.params = {
             {"model_path",
              "Path to model.onnx (model.json is loaded from the same directory; relative paths "
              "are resolved against the flow file)",
-             std::string(), 0, 0},
-            {"backend", "Inference backend name passed to Registry::createBackend",
-             std::string("auto"), 0, 0},
-            {"device",
-             "Target device passed verbatim to ModelSpec::device (e.g. \"auto\", \"cpu\", "
-             "\"gpu\", \"gpu:0\")",
-             std::string("auto"), 0, 0},
-            {"precision",
-             "Inference precision passed verbatim to ModelSpec::precision (\"fp32\", \"fp16\", "
-             "...)",
-             std::string("fp32"), 0, 0},
+             std::string(), 0, 0, "模型文件"},
+            advancedParam({"backend", "Inference backend name passed to Registry::createBackend",
+                           std::string("auto"), 0, 0, "推理后端"}),
+            advancedParam({"device",
+                           "Target device passed verbatim to ModelSpec::device (e.g. \"auto\", "
+                           "\"cpu\", \"gpu\", \"gpu:0\")",
+                           std::string("auto"), 0, 0, "设备"}),
+            advancedParam({"precision",
+                           "Inference precision passed verbatim to ModelSpec::precision; backends "
+                           "reject values they do not support",
+                           std::string("fp32"), 0, 0, "精度", "", precision_choices}),
             {"score_threshold", "Keep detections with sigmoid score strictly greater than this",
-             0.5, 0.0, 1.0},
-            {"max_detections",
-             "Top-K query/class pairs selected before thresholding (0 uses model.json value)",
-             std::int64_t{0}, 0.0, static_cast<double>(kMaxDetectionsCap)},
+             0.5, 0.0, 1.0, "最低置信度"},
+            advancedParam(
+                {"max_detections",
+                 "Top-K query/class pairs selected before thresholding (0 uses model.json value)",
+                 std::int64_t{0}, 0.0, static_cast<double>(kMaxDetectionsCap), "最多个数"}),
         };
         return i;
     }
