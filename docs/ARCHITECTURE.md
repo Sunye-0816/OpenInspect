@@ -823,7 +823,7 @@ React + TypeScript 写的网页（任务 023 起），用 Vite 编译成 `ui/dis
 |---|---|
 | `ui/src/api/` | HTTP 接口、出错的格式和中文说明（`errors.ts`）、登录令牌（`client.ts`） |
 | `ui/src/live/` | 实时连接：Web Worker（`liveWorker.ts`）里连 WebSocket、断线重连、把二进制图像解码成 `ImageBitmap`；`runState.ts` 按推送更新运行状态；`stationLive.ts`、`previewStore.ts` 攒着每个工位最近一件的结果和预览图，每一帧画一次；`overlay.ts` 把流程输出画在预览图上；`subscription.ts` 算订阅 |
-| `ui/src/components/` | 顶栏、登录、服务信息、运行画面（`RunView.tsx` 排格子，`StationTile.tsx` 一个工位）、流程页（`FlowView.tsx` 选工位、读流程，`FlowEditor.tsx` 编辑按钮、锁和撤销记录，`FlowCanvas.tsx` 用 React Flow 画、在画布上改，`OperatorPalette.tsx` 算子列表）、确认框（`ConfirmDialog.tsx`） |
+| `ui/src/components/` | 顶栏、登录、服务信息、运行画面（`RunView.tsx` 排格子，`StationTile.tsx` 一个工位）、流程页（`FlowView.tsx` 选工位、读流程，`FlowEditor.tsx` 编辑按钮、锁和撤销记录，`FlowCanvas.tsx` 用 React Flow 画、在画布上改，`OperatorPalette.tsx` 算子列表，`ParamPanel.tsx` 参数面板）、确认框（`ConfirmDialog.tsx`） |
 | `ui/src/outputs.ts`、`ui/src/layout.ts` | 图旁边列哪些输出；格子怎么排 |
 | `ui/src/flow/` | 流程图：读流程文件（`flowFile.ts`），和注册表合成节点、端口和连线（`graph.ts`），没写位置的节点自动排（`layout.ts`），端口类型的颜色和中文名（`portTypes.ts`），改流程的操作（`edit.ts`），撤销和重做（`history.ts`），参数的值和问题（`params.ts`） |
 | `ui/tests/unit/` | 单元测试，Playwright 跑，不开浏览器 |
@@ -867,6 +867,11 @@ React + TypeScript 写的网页（任务 023 起），用 Vite 编译成 `ui/dis
   跟着重排。有没保存的改动时，点“完成”、换工位、离开流程页、退出登录先确认，关页面、刷新由浏览器问。
   React Flow 的节点每次都是从流程内容重新算的，要把它量出来的大小（`measured`）带回去，不然它会扔掉量好的端口
   位置重新量，量好之前连线画不出来。
+- 参数面板：改流程时在画布右边，只选了一个节点时按算子声明的参数生成开关、整数、小数、下拉框、路径、文字，
+  显示单位和范围；超出范围、填得不对标红（规则同服务加载流程）。恢复默认值是从文件里删掉这一项。advanced 的
+  收在“更多参数”里，里面有问题时先展开。文字和数字按回车或离开输入框才写进流程（一次撤销一步），开关和下拉框
+  一改就写。文件里有算子没有的参数时说明，能删掉。加节点后选中它，面板直接显示它的参数。选中的节点由
+  `FlowEditor.tsx` 管，画布只报告点选、框选。
 - 编译出的 `index.html` 带内容安全策略：脚本、样式、连接都只允许本站（`vite.config.ts`）。编译目标是 Vite 8 的默认值：
   Chrome 和 Edge 111 以上、Safari 16.4 以上。
 - 不加路由、状态管理、组件库、图标库和字体文件，中文用系统字体。
