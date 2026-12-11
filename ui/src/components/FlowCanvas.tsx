@@ -3,8 +3,8 @@
 //
 // 用 React Flow 画流程图：节点的宽高用 layout.ts 算的固定下来，左边输入端口、右边输出端口，端口按类型上色；
 // 连线按来源端口的类型上色，两端类型不一样的画成红色虚线。能缩放、平移、适应窗口。
-// 给了 edit 时能改：拖节点、从端口拉线、选中以后按 Delete 删、从算子列表拖进来加节点。改动都交给 edit 的
-// 回调，由它改流程内容；这里只管拖动中的位置和选中了哪些。
+// 给了 edit 时能改：拖节点、从端口拉线、选中以后按 Delete 删、从算子列表拖进来加节点、点输出端口上的“输出”
+// 切换是不是流程输出。改动都交给 edit 的回调，由它改流程内容；这里只管拖动中的位置和选中了哪些。
 
 import "@xyflow/react/dist/style.css";
 import {
@@ -29,7 +29,12 @@ import type { FlowGraph, NodeView, PortView } from "../flow/graph";
 import { nodeSize, placeNodes } from "../flow/layout";
 import { isListType, portColor } from "../flow/portTypes";
 
-type FlowNode = Node<{ view: NodeView; editable: boolean }, "flow">;
+// toggleOutput：改流程时点输出端口上的“输出”，切换它是不是流程输出；只看时为 null。插件没加载的算子不给切换：
+// 它的输出端口是按引用推出来的，去掉流程输出可能连端口一起不见了。
+type FlowNode = Node<
+    { view: NodeView; editable: boolean; toggleOutput: ((port: string) => void) | null },
+    "flow"
+>;
 
 // 从算子列表拖进画布时 dataTransfer 里放算子名用的类型。
 export const OPERATOR_DRAG_TYPE = "application/x-openinspect-operator";
@@ -47,6 +52,8 @@ export interface CanvasEdit {
     onDropOperator(op: string, at: XY): void;
     // 点选、框选改了选中的节点。
     onSelect(nodes: string[]): void;
+    // 点了输出端口上的“输出”：切换它是不是流程输出。
+    onToggleOutput(node: string, port: string): void;
     // 拉线没连上、要删的里面有删不了的：给人看的原因。
     onReject(reason: string): void;
 }
@@ -81,7 +88,17 @@ function portTitle(port: PortView): string {
     return lines.join("\n");
 }
 
-function Port({ port, side, editable }: { port: PortView; side: "in" | "out"; editable: boolean }) {
+const OUTPUT_TOGGLE_TITLE =
+    "流程输出：运行结果里带上它，运行画面上显示，总判定也只看流程输出里的测量。点一下切换。";
+
+interface PortProps {
+    port: PortView;
+    side: "in" | "out";
+    editable: boolean;
+    toggleOutput: ((port: string) => void) | null;
+}
+
+function Port({ port, side, editable, toggleOutput }: PortProps) {
     const classes = ["port", `port-${side}`];
     if (port.problem !== null) classes.push("port-problem");
     return (
@@ -95,7 +112,21 @@ function Port({ port, side, editable }: { port: PortView; side: "in" | "out"; ed
                 style={{ background: portColor(port.type) }}
             />
             <span className="port-label">{port.label}</span>
-            {port.flowOutput && <span className="flow-output-mark">输出</span>}
+            {side === "out" && toggleOutput !== null ? (
+                <button
+                    type="button"
+                    className={
+                        port.flowOutput ? "flow-output-mark nodrag" : "flow-output-mark off nodrag"
+                    }
+                    aria-pressed={port.flowOutput}
+                    title={OUTPUT_TOGGLE_TITLE}
+                    onClick={() => toggleOutput(port.name)}
+                >
+                    输出
+                </button>
+            ) : (
+                port.flowOutput && <span className="flow-output-mark">输出</span>
+            )}
         </li>
     );
 }
@@ -127,12 +158,26 @@ function FlowNodeView({ data, selected }: NodeProps<FlowNode>) {
             <div className="flow-node-ports">
                 <ul className="ports-in">
                     {n.inputs.map((p) => (
-                        <Port key={p.name} port={p} side="in" editable={data.editable} />
+                        <Port
+                            key={p.name}
+                            port={p}
+                            side="in"
+                            editable={data.editable}
+                            toggleOutput={null}
+                        />
                     ))}
                 </ul>
                 <ul className="ports-out">
                     {n.outputs.map((p) => (
-                        <Port key={p.name} port={p} side="out" editable={data.editable} />
+                        <Port
+                            key={p.name}
+                            port={p}
+                            side="out"
+                            editable={data.editable}
+                            toggleOutput={
+                                n.kind === "operator" && !n.missing ? data.toggleOutput : null
+                            }
+                        />
                     ))}
                 </ul>
             </div>
@@ -164,6 +209,9 @@ interface Props {
 
 export function FlowCanvas({ graph, edit, selected, ref }: Props) {
     const editable = edit !== null;
+    // 节点里的按钮用最新的回调，免得每次渲染都重建全部节点。
+    const latestEdit = useRef(edit);
+    latestEdit.current = edit;
     const instance = useRef<ReactFlowInstance<FlowNode> | null>(null);
     const wrapper = useRef<HTMLDivElement>(null);
     useImperativeHandle(
@@ -200,7 +248,13 @@ export function FlowCanvas({ graph, edit, selected, ref }: Props) {
                 id: view.id,
                 type: "flow",
                 position: dragging.get(view.id) ?? positions.get(view.id) ?? { x: 0, y: 0 },
-                data: { view, editable },
+                data: {
+                    view,
+                    editable,
+                    toggleOutput: editable
+                        ? (port: string) => latestEdit.current?.onToggleOutput(view.id, port)
+                        : null,
+                },
                 ...nodeSize(view),
                 measured: measured.current.get(view.id),
                 draggable: editable,

@@ -2,8 +2,9 @@
 // SPDX-License-Identifier: Apache-2.0
 //
 // 在画布上改流程：从算子列表拖进来、点一下加节点，从端口拉线（类型不对连不上并说明），选中按 Delete 删，
-// 拖动节点（别的节点不跟着动），撤销、重做；锁丢了变成只读、改动留着；有没保存的改动时完成、换工位、
-// 离开流程页、退出登录、关页面都要确认；界面认不全的流程文件不让改。用假服务。
+// 拖动节点（别的节点不跟着动），改节点 ID（连线、流程输出跟着改），勾流程输出，撤销、重做；锁丢了变成只读、
+// 改动留着；有没保存的改动时完成、换工位、离开流程页、退出登录、关页面都要确认；界面认不全的流程文件不让改。
+// 用假服务。
 
 import { expect, type Locator, type Page, test } from "@playwright/test";
 import type { OperatorInfo, PortInfo } from "../../src/api/types";
@@ -294,6 +295,80 @@ test("选中按 Delete 删线、删节点，流程输入删不了；拖动节点
         expect(await node(page, "locate").boundingBox()).toEqual(locateBefore);
     }).toPass();
     await expect(page.getByTestId("flow-lock-status")).toHaveText(CLEAN);
+});
+
+test("勾流程输出；改节点 ID，不能用的标红，连线和流程输出跟着改；都能撤销", async ({ page }) => {
+    const violations = watchPolicyViolations(page);
+    await startEditing(page);
+    const output = (id: string) =>
+        node(page, id).getByRole("button", { name: "输出", exact: true });
+
+    // 没写 outputs：全部输出端口都是流程输出。点一下去掉 locate 的。
+    for (const id of ["locate", "caliper", "judge"]) {
+        await expect(output(id)).toHaveAttribute("aria-pressed", "true");
+    }
+    await output("locate").click();
+    await expect(output("locate")).toHaveAttribute("aria-pressed", "false");
+    await expect(output("locate")).toHaveClass(/off/);
+    await expect(output("caliper")).toHaveAttribute("aria-pressed", "true");
+    await expect(page.getByTestId("flow-lock-status")).toHaveText(UNSAVED);
+    await drawLink(page, handle(page, "caliper", "measurements"), handle(page, "judge", "values"));
+    await expect(edge(page, "caliper.measurements->judge.values")).toHaveCount(1);
+
+    // 节点 ID：不能用的标红、不改，Esc 放弃。
+    await node(page, "caliper").locator(".flow-node-head").click();
+    const panel = page.getByTestId("param-panel");
+    const id = panel.getByLabel("节点 ID");
+    const idRow = panel.locator(".param-id");
+    await expect(id).toHaveValue("caliper");
+    const rejected: [string, string][] = [
+        ["", "节点 ID 不能空着"],
+        ["2nd", "节点 ID 只能用字母、数字和下划线，不能以数字开头"],
+        ["input", "input 留给流程输入，换一个"],
+        ["locate", "已经有节点叫 locate 了"],
+    ];
+    for (const [text, problem] of rejected) {
+        await id.fill(text);
+        await id.press("Enter");
+        await expect(idRow.locator(".param-note")).toHaveText(problem);
+        await expect(idRow).toHaveClass(/problem/);
+    }
+    await id.press("Escape");
+    await expect(id).toHaveValue("caliper");
+    await expect(idRow).not.toHaveClass(/problem/);
+    await expect(node(page, "caliper")).toBeVisible();
+
+    // 改名：连线、流程输出跟着改，还选着它。
+    await id.fill("width");
+    await id.press("Enter");
+    await expect(node(page, "caliper")).toHaveCount(0);
+    await expect(node(page, "width").locator(".flow-node-id")).toHaveText("width");
+    await expect(node(page, "width").locator(".flow-node")).toHaveClass(/selected/);
+    await expect(id).toHaveValue("width");
+    expect(await testIds(page, "rf__edge-")).toEqual([
+        "input.image->locate.image",
+        "input.image->width.image",
+        "width.measurements->judge.values",
+    ]);
+    await expect(output("width")).toHaveAttribute("aria-pressed", "true");
+    await expect(output("locate")).toHaveAttribute("aria-pressed", "false");
+
+    // 撤销三步回到原样（焦点在输入框里，用按钮）。
+    await page.getByTestId("flow-undo").click();
+    await expect(node(page, "caliper")).toBeVisible();
+    await expect(edge(page, "caliper.measurements->judge.values")).toHaveCount(1);
+    await page.getByTestId("flow-undo").click();
+    await expect(edge(page, "caliper.measurements->judge.values")).toHaveCount(0);
+    await page.getByTestId("flow-undo").click();
+    await expect(output("locate")).toHaveAttribute("aria-pressed", "true");
+    await expect(page.getByTestId("flow-lock-status")).toHaveText(CLEAN);
+
+    // 不改时“输出”只是标记，点不了。
+    await page.getByTestId("flow-finish").click();
+    await expect(page.getByTestId("flow-edit")).toBeVisible();
+    await expect(node(page, "locate").getByRole("button", { name: "输出" })).toHaveCount(0);
+    await expect(node(page, "locate").locator(".flow-output-mark")).toHaveText("输出");
+    expect(violations).toEqual([]);
 });
 
 test("锁丢了只读、改动留着；完成要确认；关页面浏览器先问", async ({ page }) => {

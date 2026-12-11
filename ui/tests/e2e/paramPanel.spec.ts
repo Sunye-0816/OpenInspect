@@ -158,7 +158,7 @@ test("参数面板按参数说明生成；改了写进流程，能撤销；恢�
     await expect(panel).toHaveText("点一个节点，在这里看、改它的参数。");
     await select(page, "caliper");
     await expect(panel.locator("h3")).toHaveText("卡尺测量");
-    await expect(panel.locator(".param-node-id")).toHaveText("caliper");
+    await expect(panel.getByLabel("节点 ID")).toHaveValue("caliper");
     const row = (name: string) => panel.locator(`[data-param="${name}"]`);
     const reset = (name: string) => row(name).getByRole("button", { name: "默认" });
 
@@ -279,6 +279,9 @@ test("流程输入、插件没加载、没有参数、选了多个时的说明�
     const panel = page.getByTestId("param-panel");
     await select(page, "input.image");
     await expect(panel).toContainText("流程输入对应工位的相机，没有参数。");
+    // 流程输入的名字对应工位的相机，不能改。
+    await expect(panel.locator(".param-node-id")).toHaveText("image");
+    await expect(panel.getByLabel("节点 ID")).toHaveCount(0);
     await select(page, "ghost");
     await expect(panel.locator("h3")).toHaveText("ghost.op");
     await expect(panel).toContainText("插件没加载，不知道有哪些参数。");
@@ -314,6 +317,7 @@ test("流程输入、插件没加载、没有参数、选了多个时的说明�
     await expect(
         panel.locator('[data-param="length"]').getByRole("button", { name: "默认" }),
     ).toBeDisabled();
+    await expect(panel.getByLabel("节点 ID")).toBeDisabled();
     await page.getByTestId("flow-relock").click();
     await expect(length).toBeEnabled();
 });
