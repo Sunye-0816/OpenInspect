@@ -8,8 +8,11 @@
   2. third_party/dependencies.json 中每个 approved 条目的许可证都被允许
      （LGPL 只能 use=link-dynamic；仅限工具链的许可证只能 use=tooling-only）。
   3. vcpkg.json 和 python/pyproject.toml 中的每个依赖都已在登记表中 approved。
-  4. 代码里没有出现被禁用的包或代码片段。
-  5. 每个源文件都带有 SPDX-License-Identifier 文件头。
+  4. 界面的 ui/package.json 中的每个直接依赖都已在登记表中 approved（dependencies 随产品发布，
+     不能登记成 tooling-only）；ui/package-lock.json 中的每个包（含间接依赖）都写了许可证，
+     而且在白名单里。
+  5. 代码里没有出现被禁用的包或代码片段。
+  6. 每个源文件都带有 SPDX-License-Identifier 文件头。
 
 用法：python3 tools/check_licenses.py [--notices 输出文件]
 """
@@ -27,10 +30,13 @@ except ModuleNotFoundError:  # pragma: no cover
     tomllib = None
 
 ROOT = Path(__file__).resolve().parent.parent
-SOURCE_DIRS = ["core", "plugins", "apps", "tests", "python", "tools"]
-SOURCE_EXTS = {".h", ".hpp", ".cpp", ".cc", ".py"}
+SOURCE_DIRS = ["core", "plugins", "apps", "tests", "python", "tools", "ui"]
+SOURCE_EXTS = {".h", ".hpp", ".cpp", ".cc", ".py", ".ts", ".tsx", ".css"}
 DEPS_FILE = "third_party/dependencies.json"
-SKIP_PARTS = {"third_party", "build", "__pycache__", ".venv"}
+UI_PACKAGE = "ui/package.json"
+UI_LOCK = "ui/package-lock.json"
+SKIP_PARTS = {"third_party", "build", "__pycache__", ".venv", "node_modules", "dist",
+              "test-results", "playwright-report"}
 
 errors: list[str] = []
 
@@ -129,6 +135,40 @@ def check_manifests(policy: dict, deps: list[dict]) -> None:
 PY_DEV_TOOLS = {"pytest", "ruff"}
 
 
+def check_npm(policy: dict, deps: list[dict]) -> None:
+    """界面的 npm 依赖。直接依赖照 vcpkg.json 的规矩要先登记；间接依赖很多（大多是各平台的
+    二进制包），不逐个登记，改为按锁文件里 npm 记下的许可证逐个检查。"""
+    pkg_path = ROOT / UI_PACKAGE
+    if not pkg_path.exists():
+        return
+    pkg = json.loads(pkg_path.read_text(encoding="utf-8"))
+    registered = {norm(d["name"]): d for d in deps if d.get("status") == "approved"}
+    for section in ("dependencies", "devDependencies"):
+        for name in pkg.get(section, {}):
+            d = registered.get(norm(name))
+            if d is None:
+                err(f"{UI_PACKAGE} {section} has '{name}', which is not approved in {DEPS_FILE}")
+            elif section == "dependencies" and d.get("use") in ("tooling-only", "training-only"):
+                err(f"{UI_PACKAGE} ships '{name}' in the UI, but {DEPS_FILE} registers it as "
+                    f"{d.get('use')}")
+
+    lock_path = ROOT / UI_LOCK
+    if not lock_path.exists():
+        err(f"{UI_LOCK} is missing: run npm install in ui/ and commit the lockfile")
+        return
+    lock = json.loads(lock_path.read_text(encoding="utf-8"))
+    for path, info in sorted(lock.get("packages", {}).items()):
+        if not path:  # 根项目自己
+            continue
+        name = path.rsplit("node_modules/", 1)[-1]
+        lic = info.get("license")
+        if not isinstance(lic, str) or not lic.strip():
+            err(f"{UI_LOCK}: package '{name}' {info.get('version', '')} has no license field")
+        elif evaluate(lic.strip(), policy) != "allowed":
+            err(f"{UI_LOCK}: package '{name}' {info.get('version', '')} has license '{lic}', "
+                "which is not allowed")
+
+
 def iter_sources():
     for d in SOURCE_DIRS:
         base = ROOT / d
@@ -175,6 +215,7 @@ def main() -> int:
     check_cpp_mirror(policy)
     check_dependencies(policy, deps)
     check_manifests(policy, deps)
+    check_npm(policy, deps)
     check_sources(policy)
     if args.notices:
         write_notices(deps, args.notices)
