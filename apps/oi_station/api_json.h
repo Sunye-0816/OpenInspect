@@ -26,6 +26,10 @@ int httpStatusFor(StatusCode code);
 // {"error": {"code": ..., "reason": ..., "message": ...}}；reason 为空时不写这个字段。
 Json errorBody(const std::string& code, const std::string& reason, const std::string& message);
 
+// 加载、运行流程出错时，错误对应的节点 ID（3.5 的 error.node），对应不到节点时为空。
+// 核心报节点的错误都以 node "<ID>" 开头，前面可能有 JSON 的位置 "line N, column M: "。
+std::string flowErrorNode(const std::string& message);
+
 // 3.2：算子、推理后端和相机驱动，每个数组按 name 排序。推理后端和相机驱动各创建一个实例，
 // 看在本机能不能用（和 oi_cli 列出来的一样）。
 Json registryToJson(const Registry& registry);
