@@ -39,6 +39,7 @@ test("本机不登录按操作工看；服务信息页有版本和注册表", as
 
     await expect(page.getByTestId("station-file")).toHaveText("界面测试");
     await expect(page.getByTestId("user")).toHaveText("本机（未登录） · 操作工");
+    await expect(page.getByTestId("connection")).toHaveText("已连接");
     await expect(page.getByTestId("run-state")).toHaveText("已停止");
     await expect(page.getByTestId("station-gray")).toContainText("已停止");
 
@@ -62,6 +63,7 @@ test("登录：密码错时提示，登录后显示工程师，退出后回到�
     await login(page, ENGINEER.name, ENGINEER.password);
     await expect(dialog).toBeHidden();
     await expect(page.getByTestId("user")).toHaveText(`${ENGINEER.name} · 工程师`);
+    await expect(page.getByTestId("connection")).toHaveText("已连接");
 
     // 刷新页面不用重新登录（令牌在 sessionStorage 里）。
     await page.reload();
@@ -69,6 +71,21 @@ test("登录：密码错时提示，登录后显示工程师，退出后回到�
 
     await page.getByRole("button", { name: "退出登录" }).click();
     await expect(page.getByTestId("user")).toHaveText("本机（未登录） · 操作工");
+    await expect(page.getByTestId("connection")).toHaveText("已连接");
+});
+
+test("服务重启以后马上提示重新登录（WebSocket 关闭码 4401），按本机操作工接着看", async ({
+    page,
+}) => {
+    await page.goto(station.url());
+    await page.getByRole("button", { name: "登录" }).click();
+    await login(page, ENGINEER.name, ENGINEER.password);
+    await expect(page.getByTestId("user")).toHaveText(`${ENGINEER.name} · 工程师`);
+
+    await station.restart();
+    await expect(page.getByTestId("notice")).toContainText("请重新登录", { timeout: 20_000 });
+    await expect(page.getByTestId("user")).toHaveText("本机（未登录） · 操作工");
+    await expect(page.getByTestId("connection")).toHaveText("已连接");
 });
 
 test("服务重启以后，下一次请求提示重新登录，按本机操作工接着看", async ({ page }) => {
@@ -95,6 +112,7 @@ test("别的电脑来的先登录", async ({ page }) => {
     await expect(page.getByRole("button", { name: "取消" })).toHaveCount(0);
     await login(page, ENGINEER.name, ENGINEER.password);
     await expect(page.getByTestId("user")).toHaveText(`${ENGINEER.name} · 工程师`);
+    await expect(page.getByTestId("connection")).toHaveText("已连接");
 
     await page.getByRole("button", { name: "退出登录" }).click();
     await expect(page.getByRole("heading", { name: "登录" })).toBeVisible();
