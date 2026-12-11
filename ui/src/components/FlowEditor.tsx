@@ -15,7 +15,10 @@ import {
     disconnect,
     editProblems,
     removeNodes,
+    resetParam,
+    setParam,
     setPositions,
+    suggestNodeId,
 } from "../flow/edit";
 import { parseFlow, type XY } from "../flow/flowFile";
 import { buildGraph, type FlowGraph } from "../flow/graph";
@@ -26,6 +29,7 @@ import { useFlowLock } from "../flow/useFlowLock";
 import { ConfirmDialog } from "./ConfirmDialog";
 import { type CanvasEdit, type CanvasHandle, FlowCanvas } from "./FlowCanvas";
 import { OperatorPalette } from "./OperatorPalette";
+import { ParamPanel } from "./ParamPanel";
 
 type Json = Record<string, unknown>;
 
@@ -70,6 +74,8 @@ export function FlowEditor(props: Props) {
     const [session, setSession] = useState<Session | null>(null);
     const [notice, setNotice] = useState<string | null>(null);
     const [confirmFinish, setConfirmFinish] = useState(false);
+    // 画布上选中的节点，参数面板显示只选了一个时的那个。
+    const [selected, setSelected] = useState<ReadonlySet<string>>(new Set());
     const canvas = useRef<CanvasHandle>(null);
 
     const blockers = useMemo(() => editProblems(file.content), [file.content]);
@@ -100,6 +106,7 @@ export function FlowEditor(props: Props) {
         setConfirmFinish(false);
         setSession(null);
         setNotice(null);
+        setSelected(new Set());
         await finish();
     }
 
@@ -135,6 +142,9 @@ export function FlowEditor(props: Props) {
     // 新节点标题的中间放在 at：拖进来的放在鼠标放下的地方；点一下加的（at 是画布中间）和别的节点叠在一起时，
     // 就近挪到空地上。
     function add(op: string, at: XY, avoidOthers: boolean) {
+        if (content === null) return;
+        // 加完选中它，参数面板显示它的参数。ID 和 addNode 按现在的内容起的一样。
+        setSelected(new Set([suggestNodeId(content, op)]));
         apply((c) => {
             const want = { x: at.x - NODE_WIDTH / 2, y: at.y - HEAD_HEIGHT / 2 };
             const added = addNode(c, op, want);
@@ -165,11 +175,15 @@ export function FlowEditor(props: Props) {
                       return next;
                   }),
               onDropOperator: (op, at) => add(op, at, false),
-              // 选中的节点：参数面板用（第 6 步最后一个 PR）。
-              onSelect: () => undefined,
+              onSelect: (nodes) => setSelected(new Set(nodes)),
               onReject: setNotice,
           }
         : null;
+
+    // 参数面板显示的节点：选中的里面还在的只有一个时是它。
+    const selectedViews = shown.nodes.filter((n) => selected.has(n.id));
+    const pickedCount = selectedViews.length;
+    const picked = pickedCount === 1 ? (selectedViews[0] ?? null) : null;
 
     let status = "";
     if (edit.state === "held") {
@@ -280,8 +294,25 @@ export function FlowEditor(props: Props) {
                         ref={canvas}
                         graph={shown}
                         edit={canvasEdit}
+                        selected={selected}
                     />
                 </div>
+                {session !== null && content !== null && (
+                    <ParamPanel
+                        key={picked?.id ?? ""}
+                        node={picked}
+                        count={pickedCount}
+                        info={picked === null ? undefined : operators.get(picked.op)}
+                        content={content}
+                        editable={editable}
+                        onSet={(name, value) => {
+                            if (picked !== null) apply((c) => setParam(c, picked.id, name, value));
+                        }}
+                        onReset={(name) => {
+                            if (picked !== null) apply((c) => resetParam(c, picked.id, name));
+                        }}
+                    />
+                )}
             </div>
             {confirmFinish && (
                 <ConfirmDialog

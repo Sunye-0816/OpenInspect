@@ -23,6 +23,8 @@ export interface NodeView {
     // 节点 ID；流程输入是 input.<名称>（节点 ID 里不能有点，不会重名）。
     id: string;
     kind: "input" | "operator";
+    // 算子名；流程输入为空字符串。
+    op: string;
     // 算子的中文名，没有时是算子名；流程输入是“相机图像”或“流程输入”。
     title: string;
     // 节点 ID；流程输入是输入的名称。
@@ -87,6 +89,7 @@ export function buildGraph(
     const nodes: NodeView[] = flow.inputs.map((input) => ({
         id: inputNodeId(input.name),
         kind: "input",
+        op: "",
         title: input.type === "Image" ? "相机图像" : "流程输入",
         subtitle: input.name,
         tooltip: `流程输入 ${input.name}，类型 ${input.type}`,
@@ -131,6 +134,7 @@ export function buildGraph(
         nodes.push({
             id: n.id,
             kind: "operator",
+            op: n.op,
             title: info === undefined ? n.op : info.label || n.op,
             subtitle: n.id,
             tooltip:
