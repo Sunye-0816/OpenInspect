@@ -45,7 +45,7 @@ export interface CanvasEdit {
     onDelete(nodes: string[], edges: { target: string; port: string }[]): void;
     // 从算子列表拖进来放下：鼠标所在的位置（流程坐标）。
     onDropOperator(op: string, at: XY): void;
-    // 点选、框选改了选中的节点（可能含已经删掉的，用的时候按现在的节点筛）。
+    // 点选、框选改了选中的节点。
     onSelect(nodes: string[]): void;
     // 拉线没连上、要删的里面有删不了的：给人看的原因。
     onReject(reason: string): void;
@@ -157,10 +157,12 @@ function keepExisting(set: ReadonlySet<string>, exists: ReadonlySet<string>): Re
 interface Props {
     graph: FlowGraph;
     edit: CanvasEdit | null;
+    // 选中的节点（可能含已经删掉的，按现在的节点筛）；由外面管，参数面板跟着它。
+    selected: ReadonlySet<string>;
     ref?: Ref<CanvasHandle>;
 }
 
-export function FlowCanvas({ graph, edit, ref }: Props) {
+export function FlowCanvas({ graph, edit, selected, ref }: Props) {
     const editable = edit !== null;
     const instance = useRef<ReactFlowInstance<FlowNode> | null>(null);
     const wrapper = useRef<HTMLDivElement>(null);
@@ -183,13 +185,12 @@ export function FlowCanvas({ graph, edit, ref }: Props) {
     // React Flow 量出来的节点大小。每次给的节点都是新对象，不带上 measured 的话 React Flow 会扔掉量好的
     // 端口位置重新量，量好之前连线画不出来（每改一下连线闪一下），拉线也找不到端口。
     const measured = useRef(new Map<string, { width: number; height: number }>());
-    const [selectedNodes, setSelectedNodes] = useState<ReadonlySet<string>>(new Set());
     const [selectedEdges, setSelectedEdges] = useState<ReadonlySet<string>>(new Set());
 
     // 节点、连线删掉了，或者不能改了：选中的跟着去掉。
     const nodeIds = useMemo(() => new Set(graph.nodes.map((n) => n.id)), [graph]);
     const edgeIds = useMemo(() => new Set(graph.edges.map((e) => e.id)), [graph]);
-    const shownNodes = editable ? keepExisting(selectedNodes, nodeIds) : new Set<string>();
+    const shownNodes = editable ? keepExisting(selected, nodeIds) : new Set<string>();
     const shownEdges = editable ? keepExisting(selectedEdges, edgeIds) : new Set<string>();
 
     const positions = useMemo(() => placeNodes(graph), [graph]);
@@ -245,10 +246,7 @@ export function FlowCanvas({ graph, edit, ref }: Props) {
             }
         }
         if (moved !== null) setDragging(moved);
-        if (selection !== null) {
-            setSelectedNodes(selection);
-            edit?.onSelect([...selection]);
-        }
+        if (selection !== null) edit?.onSelect([...selection]);
     }
 
     function onEdgesChange(changes: EdgeChangeset<Edge>) {

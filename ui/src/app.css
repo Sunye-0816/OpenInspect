@@ -694,6 +694,119 @@ main {
     font-size: 12px;
 }
 
+/* 改流程时画布右边：选中节点的参数。 */
+.param-panel {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    width: 300px;
+    min-height: 0;
+    padding: 12px;
+    overflow-y: auto;
+    border: 1px solid var(--line);
+    border-radius: 8px;
+    background: var(--panel);
+}
+
+.param-panel h3 {
+    margin: 0;
+    font-size: 16px;
+}
+
+.param-node-id {
+    margin: 2px 0 0;
+    color: var(--muted);
+    font-family: ui-monospace, Consolas, monospace;
+    font-size: 13px;
+}
+
+.param-list {
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+    margin: 0;
+    padding: 0;
+    list-style: none;
+}
+
+.param-row {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+}
+
+.param-label {
+    font-size: 14px;
+}
+
+.param-input {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+}
+
+.param-input input[type="text"],
+.param-input select {
+    flex: 1;
+    min-width: 0;
+    min-height: 36px;
+    padding: 0 8px;
+    border: 1px solid var(--line);
+    border-radius: 6px;
+    font: inherit;
+}
+
+.param-input input[type="checkbox"] {
+    width: 22px;
+    height: 22px;
+}
+
+.param-unit {
+    color: var(--muted);
+    font-size: 14px;
+}
+
+.param-reset {
+    min-height: 32px;
+    margin-left: auto;
+    padding: 0 8px;
+    font-size: 13px;
+}
+
+.param-note {
+    color: var(--muted);
+    font-size: 12px;
+}
+
+.param-row.problem input[type="text"],
+.param-row.problem select {
+    border-color: var(--ng);
+    background: #fef2f2;
+}
+
+.param-row.problem .param-note {
+    color: var(--ng);
+}
+
+.param-more summary {
+    margin-bottom: 8px;
+    color: var(--muted);
+    font-size: 14px;
+    cursor: pointer;
+}
+
+.param-unknown {
+    padding: 8px;
+    border-radius: 6px;
+    background: #fee2e2;
+    color: var(--ng);
+    font-size: 14px;
+}
+
+.param-unknown p {
+    margin: 0 0 6px;
+}
+
 .flow-canvas {
     position: relative;
     flex: 1;
