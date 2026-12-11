@@ -27,7 +27,7 @@ OpenInspect 是一套开源的机器视觉标准检测软件：C++17 核心框�
    // Copyright 2026 The OpenInspect Authors
    // SPDX-License-Identifier: Apache-2.0
    ```
-   （Python 用 `#`）。复制进来的第三方代码放在 `third_party/<名称>/`，保留原版权声明和 LICENSE；
+   （Python 用 `#`，CSS 用 `/* */`）。复制进来的第三方代码放在 `third_party/<名称>/`，保留原版权声明和 LICENSE；
    上游文件没写版权声明、但代码来自别的项目时，在同目录加 `NOTICE.md` 写明来源和许可证。
    第三方源码用 `oi_add_third_party_library`（`cmake/OiThirdParty.cmake`）编译，不要为了消警告去改它。
 9. **闭源商用版的代码不进本仓库。** 商用专有插件放在另一个私有仓库，以插件形式依赖本仓库发布的核心，
@@ -77,6 +77,7 @@ OpenInspect 是一套开源的机器视觉标准检测软件：C++17 核心框�
 | `python/oi_tools/model_meta.py` + `core/include/oi/model_meta.h` | `model.json` 格式，C++ 和 Python 共用（两处必须一致） |
 | `AGENTS.md`、`CLAUDE.md`、`.github/`、根 `CMakeLists.txt`、`vcpkg.json`、`cmake/OiOnnxRuntime.cmake`、`cmake/OiOpenVINO.cmake`、`cmake/OiAravis.cmake`、`cmake/vcpkg-triplets/` | 协作规则、CI、构建、ONNX Runtime 和 OpenVINO 的版本和 SHA256、LGPL 库的链接方式 |
 | `docs/api/service-api.md` | 检测服务 `oi_station` 的 HTTP 和 WebSocket 接口，服务和界面共用 |
+| `ui/package.json`、`ui/package-lock.json`、`ui/.npmrc` | 界面的 npm 依赖和版本（同 `vcpkg.json`：加依赖、升版本都单独提契约 PR） |
 
 - 契约改动**不要**混在功能 PR 里。功能做到一半发现契约不够用，先停下，单独开一个"契约变更"PR，
   标题以 `[契约]` 开头。
@@ -91,6 +92,7 @@ OpenInspect 是一套开源的机器视觉标准检测软件：C++17 核心框�
 | `plugins/<名称>/` | 每个插件一个目录，编译成 `oi_plugin_<名称>.dll/.dylib/.so`。`example_threshold` 是模板 |
 | `plugins/common/` | 插件共用的代码（不是插件）。`oi/cv_bridge.h`：`oi::Image` 与 `cv::Mat` 零拷贝互转，CMake 目标 `oi::cv_bridge`；`oi/cv_imgio.h`：按 UTF-8 路径读写图片，目标 `oi::cv_imgio`；`oi/model_input.h`：按 `model.json` 把 `oi::Image` 预处理成模型输入张量（深度学习算子共用），目标 `oi::model_input`；Eigen 用 `oi::eigen` |
 | `apps/` | 可执行程序。`oi_cli`：列出算子，跑流程（`run`）、测耗时（`bench`），标定（`calibrate`），相机列表和取图（`cameras`、`grab`），按工位文件连续运行（`live`）。`oi_station`：检测服务，按工位文件连续检测，同时提供界面用的 HTTP 和 WebSocket 接口（`docs/api/service-api.md`），也用命令行管登录账号；用法见 ARCHITECTURE.md 的“检测服务 oi_station” |
+| `ui/` | 界面：React + TypeScript 写的网页，Vite 编译成静态文件，由 `oi_station --ui-dir` 给出，浏览器打开（任务 023 起）。只通过 `docs/api/service-api.md` 的接口连服务 |
 | `python/oi_tools/` | 训练、导出、`model.json`。依赖写在 `python/pyproject.toml` 的可选依赖里 |
 | `tests/` | C++ 测试（零依赖的迷你框架，退出码 = 失败数） |
 | `third_party/` | 许可证策略、依赖登记表、需要直接带源码的第三方代码 |
@@ -131,9 +133,9 @@ OpenInspect 是一套开源的机器视觉标准检测软件：C++17 核心框�
 
 ## 7. 不要提交的东西
 
-编译产物（`build/`）、模型文件（`.onnx`、`.pt`、`.pth`、`.engine` 等）、数据集和产线图片、
-虚拟环境、IDE 个人配置、任何密钥。测试用的小图片（单张 < 200 KB、合计 < 2 MB）可以放在
-`tests/data/`，必须是自己拍摄或合成的。
+编译产物（`build/`，界面的 `ui/node_modules/`、`ui/dist/`、`ui/test-results/`）、
+模型文件（`.onnx`、`.pt`、`.pth`、`.engine` 等）、数据集和产线图片、虚拟环境、IDE 个人配置、任何密钥。
+测试用的小图片（单张 < 200 KB、合计 < 2 MB）可以放在 `tests/data/`，必须是自己拍摄或合成的。
 
 ## 8. 编译和测试
 
@@ -244,6 +246,26 @@ Windows 上用 `windows-msvc-camera` 预设。
 - Linux 上 vcpkg 编译 GLib 前要先装 bison（`sudo apt-get install bison`）：它要先编译 gettext 的命令行工具
   （GPL，只在编译机上运行，不链接、不分发）。
 
+**界面（`ui/`）**：需要 Node.js 22.12 以上（CI 用 26 LTS）。界面是网页，和平台无关，CI 只在 Linux 上编译和测试。
+
+```sh
+cd ui
+npm ci                  # 按锁文件装依赖；ui/.npmrc 设了不运行依赖包的安装脚本
+npm run build           # 编译到 ui/dist/，用 oi_station <工位文件> --plugins <目录> --ui-dir ui/dist 打开
+npm run dev             # 开发：Vite 把 /api 转给本机的 oi_station，oi_station 要加 --allow-origin http://localhost:5173
+npm run typecheck       # 类型检查
+npm run format          # Prettier 格式化（CI 跑 npm run format:check）
+npm run test:unit       # 单元测试（Playwright，不开浏览器）
+npm run e2e             # 端到端测试：起 build/dev 里的 oi_station，第一次先 npx playwright install chromium
+```
+
+- 加 npm 依赖、升版本：先登记 `third_party/dependencies.json`，再单独提契约 PR 改 `ui/package.json` 和锁文件，
+  版本写死。`python3 tools/check_licenses.py` 会按锁文件检查每个包（含间接依赖）的许可证。
+- 随产品发布的只有 `npm run build` 编出的 `ui/dist/`；Node.js、Vite、TypeScript、Playwright 都只在编译机上用，
+  工控机上不装 Node.js。
+- 界面不带字体文件，用系统字体（Windows 上是微软雅黑）；CI 为了截图装的中文字体不分发。
+- Mac 上没有 Homebrew 时，从 nodejs.org 下载 macOS 的 `.tar.gz` 包解压到用户目录，把里面的 `bin` 加进 `PATH`。
+
 **跨平台规则**：
 
 - 核心和插件只用标准 C++17 和已登记的跨平台库。平台相关代码集中在 `core/src/` 里用 `#if defined(_WIN32)` 隔开。
@@ -267,6 +289,14 @@ Windows 上用 `windows-msvc-camera` 预设。
 
 - Python ≥ 3.10，写类型注解，`ruff check` 通过，行宽 100。
 - 训练依赖写成 `pyproject.toml` 的可选依赖（`detect`、`anomaly` 等），不放进基础依赖。
+
+**TypeScript（界面）**
+
+- 提交前用 Prettier 格式化（`npm run format`）；`tsconfig.json` 开严格模式，不用 `any` 和 `@ts-ignore`。
+- 组件和类型 `PascalCase`；函数、变量和参数 `camelCase`（和 C++ 的变量写法不同，跟 TypeScript 的习惯）；
+  模块级常量 `UPPER_SNAKE_CASE`。组件文件 `PascalCase.tsx`，其它文件 `camelCase.ts`。
+- 接口 JSON 的字段名照接口文档原样（`snake_case`），不在界面里改名。
+- React 以外的运行时依赖（路由、状态管理、组件库、图标库等）要先在 PR 里问 Max；能用浏览器自带功能的不加库。
 
 **通用**
 

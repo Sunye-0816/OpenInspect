@@ -6,6 +6,12 @@
 CMakeUserPresets.json
 vcpkg_installed/
 
+# 界面（ui/）：依赖、编译输出和测试输出
+/ui/node_modules/
+/ui/dist/
+/ui/test-results/
+/ui/playwright-report/
+
 # 模型、数据集和图片一律不提交（见 AGENTS.md 第 7 节）
 /models/**
 !/models/README.md
