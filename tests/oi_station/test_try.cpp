@@ -6,8 +6,8 @@
 //    去掉它们和指向它们的流程输出；返回的 nodes 和 error。
 // 2. 起服务调接口：角色；留着的帧、内容不带时跑磁盘上的文件；每个节点的状态、耗时、全部输出端口，
 //    出错的节点给出已经写出的；不运行的节点不创建、不 init()；留着的流程（同一个工位、同样的原文
-//    才用，reload 重新加载）；加载出错带节点、输入对不上；全部跳过；帧不在、样图不在、正文不对、
-//    流程文件不在、工位文件坏了；不写审计日志。
+//    才用，reload 重新加载）；加载出错带节点、输入对不上；全部跳过；在样图（3.12）上试跑；帧不在、
+//    样图不在、正文不对、流程文件不在、工位文件坏了；不写审计日志。
 // 3. 同一时间只跑一个（busy）；开始运行等试跑跑完，并放掉留着的流程；运行中不试跑；服务停下时
 //    放掉留着的流程。
 
@@ -564,6 +564,27 @@ void testTryServer() {
                    "NotFound", "sample_not_found", "sample");
         checkError(cli.Post(tryPath("top"), eng, frameBody(seq + 1000), json_type), 404, "NotFound",
                    "frame_gone", "frame gone");
+
+        // 样图（3.12）：传一张 40 × 30、有 5 个亮点的 PGM，在上面跑磁盘上的流程。
+        std::string pixels(static_cast<std::size_t>(kFrameWidth * kFrameHeight), '\x10');
+        for (std::size_t i = 0; i < 5; ++i) pixels[i * 7] = '\xc8';
+        res =
+            cli.Post("/api/v1/samples", eng, "P5 40 30 255\n" + pixels, "application/octet-stream");
+        const Json uploaded = parseBody(res);
+        CHECK(res && res->status == 200 && uploaded.contains("sample"));
+        const std::uint64_t sample_id =
+            uploaded.contains("sample") ? uploaded["sample"].value("id", std::uint64_t{0}) : 0;
+        res = cli.Post(tryPath("top"), eng,
+                       R"({"image": {"sample": )" + std::to_string(sample_id) + "}}", json_type);
+        CHECK(res && res->status == 200);
+        j = parseBody(res);
+        CHECK(j["image"] == Json({{"sample", sample_id},
+                                  {"width", kFrameWidth},
+                                  {"height", kFrameHeight},
+                                  {"channels", 1},
+                                  {"depth", "u8"}}));
+        CHECK(j["error"].is_null() &&
+              stateOf(j, "count")["outputs"]["measurements"]["value"][0]["value"] == 5.0);
 
         // 试跑不改文件，不写审计日志。
         CHECK(readAuditFile(data_dir / "audit.jsonl").size() == audit_lines);

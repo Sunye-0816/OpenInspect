@@ -201,14 +201,18 @@ bool isLoopbackAddress(const std::string& address) {
     return isIpv4(v4) && v4.compare(0, 4, "127.") == 0;
 }
 
-bool isJsonContentType(const std::string& content_type) {
+bool isMediaType(const std::string& content_type, const std::string& media_type) {
     std::string media = content_type.substr(0, content_type.find(';'));
     const auto not_space = [](char c) { return c != ' ' && c != '\t'; };
     std::size_t begin = 0;
     while (begin < media.size() && !not_space(media[begin])) ++begin;
     std::size_t end = media.size();
     while (end > begin && !not_space(media[end - 1])) --end;
-    return equalsIgnoreCase(media.substr(begin, end - begin), "application/json");
+    return equalsIgnoreCase(media.substr(begin, end - begin), media_type);
+}
+
+bool isJsonContentType(const std::string& content_type) {
+    return isMediaType(content_type, "application/json");
 }
 
 bool parseBearerToken(const std::string& header, std::string* token) {

@@ -317,6 +317,8 @@ void testHttpRules() {
     CHECK(!isJsonContentType("text/plain"));
     CHECK(!isJsonContentType("application/jsonx"));
     CHECK(!isJsonContentType(""));
+    CHECK(oi::station::isMediaType("Application/Octet-Stream", "application/octet-stream"));
+    CHECK(!oi::station::isMediaType("application/json", "application/octet-stream"));
 
     using oi::station::matchPathPattern;
     CHECK(matchPathPattern("/api/v1/info", "/api/v1/info"));

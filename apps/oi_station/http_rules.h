@@ -24,7 +24,10 @@ bool isAllowedOrigin(const std::string& origin, const std::string& host_header,
 // 客户端地址是不是本机：127.0.0.0/8、::1，以及映射到 IPv6 的 ::ffff:127.x.x.x。
 bool isLoopbackAddress(const std::string& address);
 
-// Content-Type 是不是 application/json（媒体类型不分大小写，忽略 charset 这类参数）。
+// Content-Type 的媒体类型是不是 media_type（不分大小写，忽略 charset 这类参数和两边的空白）。
+bool isMediaType(const std::string& content_type, const std::string& media_type);
+
+// Content-Type 是不是 application/json。
 bool isJsonContentType(const std::string& content_type);
 
 // 取 Authorization 头里的 Bearer 令牌（RFC 6750）："Bearer"（不分大小写）、空格、令牌。令牌只能有
