@@ -393,6 +393,9 @@ export class FakeStation {
         body: tryResult(body, { width: 640, height: 480, channels: 1 }),
     });
     tryDelayMs = 0;
+    // 同时在跑的试跑请求最多有几个（界面同一时间只发一个）。
+    tryMostAtOnce = 0;
+    private tryInFlight = 0;
     // 取过的图：例如 "frame top 3 160"、"sample 2 1024"（最后是 max_side）。
     readonly imageReads: string[] = [];
     // 认得的令牌（页面放在 sessionStorage 里的），别的令牌按服务重启过处理（401）。
@@ -710,35 +713,41 @@ export class FakeStation {
             const station = decodeURIComponent(m[1] ?? "");
             const body = (await readJson(req)) as TryRequest;
             this.tryRequests.push({ station, body });
-            if (!engineer) {
-                forbidden();
+            this.tryInFlight++;
+            this.tryMostAtOnce = Math.max(this.tryMostAtOnce, this.tryInFlight);
+            try {
+                if (!engineer) {
+                    forbidden();
+                    return true;
+                }
+                if (this.tryDelayMs > 0) {
+                    await new Promise((resolve) => setTimeout(resolve, this.tryDelayMs));
+                }
+                if (this.run.state !== "stopped") {
+                    json(409, errorBody("FailedPrecondition", "running", "stop the run first"));
+                    return true;
+                }
+                const image = body.image as { frame?: number; sample?: number };
+                if (
+                    image.frame !== undefined &&
+                    !(this.frames.get(station) ?? []).some((f) => f.info.seq === image.frame)
+                ) {
+                    json(404, errorBody("NotFound", "frame_gone", "the frame is gone"));
+                    return true;
+                }
+                if (
+                    image.sample !== undefined &&
+                    !this.samples.some((s) => s.info.id === image.sample)
+                ) {
+                    json(404, errorBody("NotFound", "sample_not_found", "the sample is gone"));
+                    return true;
+                }
+                const reply = this.tryReply(station, body);
+                json(reply.status, reply.body);
                 return true;
+            } finally {
+                this.tryInFlight--;
             }
-            if (this.tryDelayMs > 0) {
-                await new Promise((resolve) => setTimeout(resolve, this.tryDelayMs));
-            }
-            if (this.run.state !== "stopped") {
-                json(409, errorBody("FailedPrecondition", "running", "stop the run first"));
-                return true;
-            }
-            const image = body.image as { frame?: number; sample?: number };
-            if (
-                image.frame !== undefined &&
-                !(this.frames.get(station) ?? []).some((f) => f.info.seq === image.frame)
-            ) {
-                json(404, errorBody("NotFound", "frame_gone", "the frame is gone"));
-                return true;
-            }
-            if (
-                image.sample !== undefined &&
-                !this.samples.some((s) => s.info.id === image.sample)
-            ) {
-                json(404, errorBody("NotFound", "sample_not_found", "the sample is gone"));
-                return true;
-            }
-            const reply = this.tryReply(station, body);
-            json(reply.status, reply.body);
-            return true;
         }
         return false;
     }

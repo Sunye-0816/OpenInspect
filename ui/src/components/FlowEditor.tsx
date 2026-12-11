@@ -43,7 +43,8 @@ import { TryPanel } from "./TryPanel";
 
 type Json = Record<string, unknown>;
 
-const RUNNING_NOTE = "正在运行：停止运行以后才能保存，可以先改着。";
+const RUNNING_NOTE =
+    "正在运行：停止运行以后才能保存、试跑（试跑会和产线抢 CPU、显卡），可以先改着。";
 
 interface Props {
     station: string;
@@ -52,7 +53,8 @@ interface Props {
     graph: FlowGraph;
     operators: ReadonlyMap<string, OperatorInfo>;
     locks: readonly LockInfo[];
-    // 运行状态；还不知道时为 null。正在运行（包括正在开始、正在停止）时不能保存（接口文档 3.5），可以接着改。
+    // 运行状态；还不知道时为 null。正在运行（包括正在开始、正在停止）时不能保存、试跑（接口文档 3.5、3.11），
+    // 可以接着改。
     runState: RunStateName | null;
     // 工程师、管理员才能改。
     canEdit: boolean;
@@ -508,8 +510,13 @@ export function FlowEditor(props: Props) {
                         failed={saveError?.node ?? null}
                     />
                 </div>
-                {session !== null && tryOpen && (
-                    <TryPanel station={station} running={runNote !== null} />
+                {content !== null && tryOpen && (
+                    <TryPanel
+                        station={station}
+                        content={content}
+                        runNote={runNote}
+                        onSelectNode={reveal}
+                    />
                 )}
                 {session !== null && content !== null && (
                     <ParamPanel

@@ -2,11 +2,13 @@
 // SPDX-License-Identifier: Apache-2.0
 //
 // 试跑面板：列出留着的帧和样图（缩略图），选一张；开始、停止运行以后重新列，帧没了说明原因；上传样图（选文件、
-// 拖进来），空文件不传，认不出的说明原因，传好的选上，拖到面板外面不打开文件；删样图。用假服务。
+// 拖进来），空文件不传，认不出的说明原因，传好的选上，拖到面板外面不打开文件；删样图。试跑：发出去的流程去掉
+// ui，结果和出错的说明，重新加载；改了就试跑：停手半秒再跑，挪节点不跑，跑着又改了跑完再跑最新的，运行中不跑。
+// 用假服务。
 
 import { expect, type Locator, type Page, test } from "@playwright/test";
 import type { FrameInfo, OperatorInfo, SampleInfo } from "../../src/api/types";
-import { FakeStation, flowFile, gradient } from "./fakeStation";
+import { FakeStation, flowFile, gradient, tryResult } from "./fakeStation";
 import { watchPolicyViolations } from "./pages";
 
 const OPERATORS: OperatorInfo[] = [
@@ -19,9 +21,24 @@ const OPERATORS: OperatorInfo[] = [
         side_effects: false,
         inputs: [{ name: "image", type: "Image", label: "图像" }],
         outputs: [{ name: "pose", type: "Pose2D", label: "位姿" }],
-        params: [],
+        params: [
+            {
+                name: "min_score",
+                label: "最低分",
+                description: "min_score for UI tests",
+                type: "double",
+                default: 0.5,
+                min: 0,
+                max: 1,
+                unit: "",
+                choices: [],
+                advanced: false,
+            },
+        ],
     },
 ];
+
+const RUNNING = "正在运行：停止运行以后才能保存、试跑（试跑会和产线抢 CPU、显卡），可以先改着。";
 
 const FLOW = {
     format: "openinspect.flow",
@@ -102,6 +119,49 @@ function choices(page: Page): Locator {
 
 function choice(page: Page, title: string): Locator {
     return page.getByTestId("try-panel").getByRole("button", { name: title, exact: true });
+}
+
+function node(page: Page, id: string): Locator {
+    return page.getByTestId(`rf__node-${id}`);
+}
+
+// 开关试跑面板时画布重新挂载、适应窗口：等节点不再动。
+async function settled(page: Page) {
+    await expect(node(page, "locate")).toBeVisible();
+    let last = "";
+    await expect(async () => {
+        const now = JSON.stringify(await node(page, "locate").boundingBox());
+        const same = now === last;
+        last = now;
+        expect(same).toBe(true);
+    }).toPass({ intervals: [100] });
+}
+
+async function setMinScore(page: Page, value: string) {
+    await node(page, "locate").locator(".flow-node-head").click();
+    const input = page.getByTestId("param-panel").locator('[data-param="min_score"] input');
+    await input.fill(value);
+    await input.press("Enter");
+}
+
+// 拖动节点（移动超过 1 像素才开始拖）。
+async function moveNode(page: Page, id: string) {
+    const box = await node(page, id).locator(".flow-node-head").boundingBox();
+    if (box === null) throw new Error("not visible");
+    const x = box.x + box.width / 2;
+    const y = box.y + box.height / 2;
+    await page.mouse.move(x, y);
+    await page.mouse.down();
+    await page.mouse.move(x + 2, y);
+    await page.mouse.move(x + 42, y + 30, { steps: 5 });
+    await page.mouse.up();
+}
+
+type Json = Record<string, unknown>;
+
+function sentNodes(i: number): Json[] {
+    const content = fake.tryRequests[i]?.body.content as { nodes: Json[] };
+    return content.nodes;
 }
 
 // 开始运行，换掉留着的帧，再停止：等界面看到了运行中再停，面板停止时重新列。
@@ -241,4 +301,142 @@ test("上传样图：选文件、拖进来；空文件不传，认不出的说�
     await expect(choice(page, "零件.png")).toHaveAttribute("aria-pressed", "true");
     await expect(view).toHaveJSProperty("width", 640);
     expect(fake.samples.map((s) => s.info.name)).toEqual(["零件.png"]);
+});
+
+test("试跑：发出去的流程去掉 ui；说明结果和出错，加载出错点按钮选中节点；改了说明是改之前的结果；能重新加载；运行中变灰", async ({
+    page,
+}) => {
+    keepFrames({ seq: 3, second: 3, width: 800, height: 600 });
+    await openTry(page);
+    await settled(page);
+    const run = page.getByTestId("try-run");
+    const status = page.getByTestId("try-status");
+
+    await run.click();
+    await expect(status).toHaveText("跑完了：流程跑了 1.5 ms，加载流程用了 12.5 ms。");
+    expect(fake.tryRequests).toHaveLength(1);
+    const first = fake.tryRequests[0]?.body;
+    expect(first?.image).toEqual({ frame: 3 });
+    // 位置写在 ui 里（开始改时已经写进内容），发出去的去掉了。
+    expect(JSON.stringify(first?.content)).not.toContain('"ui"');
+    expect(sentNodes(0)).toEqual([
+        { id: "locate", op: "locate.shape_match", inputs: { image: "input.image" } },
+    ]);
+
+    // 挪节点不算改了流程；改参数算。
+    await moveNode(page, "locate");
+    await expect(page.getByTestId("flow-undo")).toBeEnabled();
+    await expect(status).toHaveText("跑完了：流程跑了 1.5 ms，加载流程用了 12.5 ms。");
+    await setMinScore(page, "0.8");
+    await expect(status).toContainText("流程改过了，这是改之前的结果。");
+    await run.click();
+    await expect(status).toHaveText("跑完了：流程跑了 1.5 ms，加载流程用了 12.5 ms。");
+    expect(sentNodes(1)[0]?.params).toEqual({ min_score: 0.8 });
+
+    // 服务用的是留着的流程：能重新加载再跑。
+    fake.tryReply = (_station, body) => ({
+        status: 200,
+        body: { ...tryResult(body, { width: 800, height: 600, channels: 1 }), reused: true },
+    });
+    await run.click();
+    await expect(status).toHaveText(
+        "跑完了：流程跑了 1.5 ms，用的是上次加载好的流程（模板图、模型换过了就 重新加载再跑）。",
+    );
+    await page.getByTestId("try-reload").click();
+    await expect.poll(() => fake.tryRequests.length).toBe(4);
+    expect(fake.tryRequests[3]?.body.reload).toBe(true);
+    expect(fake.tryRequests[2]?.body.reload).toBeUndefined();
+
+    // 跑的时候节点出错（照样 200）：说明，点节点 ID 选中它。
+    fake.tryReply = (_station, body) => ({
+        status: 200,
+        body: {
+            ...tryResult(body, { width: 800, height: 600, channels: 1 }),
+            error: { code: "NotFound", message: "no shape found", node: "locate" },
+        },
+    });
+    await page.getByTestId("flow-canvas").click({ position: { x: 5, y: 5 } });
+    await expect(page.getByTestId("param-panel").getByLabel("节点 ID")).toHaveCount(0);
+    await run.click();
+    const failed = page.getByTestId("try-failed");
+    await expect(failed).toHaveText("节点 locate 出错：no shape found");
+    await failed.getByRole("button", { name: "locate" }).click();
+    await expect(page.getByTestId("param-panel").getByLabel("节点 ID")).toHaveValue("locate");
+
+    // 加载不了（400 带 node）：说明，点“试跑”跑的直接选中那个节点。
+    fake.tryReply = () => ({
+        status: 400,
+        body: {
+            error: {
+                code: "InvalidArgument",
+                reason: "",
+                message: 'node "locate": min_score out of range',
+                node: "locate",
+            },
+        },
+    });
+    await page.getByTestId("flow-canvas").click({ position: { x: 5, y: 5 } });
+    await run.click();
+    const error = page.getByTestId("try-error");
+    await expect(error.locator("p")).toHaveText(
+        "节点 locate 有问题，服务加载不了这个流程。 选中它",
+    );
+    await expect(error.locator("code")).toHaveText('node "locate": min_score out of range');
+    await expect(failed).toHaveCount(0);
+    await expect(page.getByTestId("param-panel").getByLabel("节点 ID")).toHaveValue("locate");
+
+    // 运行中：“试跑”是灰的，说明原因。
+    fake.setRunState("running");
+    await expect(run).toBeDisabled();
+    await expect(run).toHaveAttribute("title", RUNNING);
+    await expect(page.getByTestId("flow-run-note")).toHaveText(RUNNING);
+    fake.setRunState("stopped");
+    await expect(run).toBeEnabled();
+});
+
+test("改了就试跑：打开就跑；改参数停手半秒再跑，挪节点不跑；跑着又改了，跑完再跑最新的；运行中不跑，停止以后跑", async ({
+    page,
+}) => {
+    keepFrames({ seq: 3, second: 3, width: 800, height: 600 });
+    await openTry(page);
+    await settled(page);
+    const status = page.getByTestId("try-status");
+
+    await page.getByTestId("try-auto").check();
+    await expect.poll(() => fake.tryRequests.length).toBe(1);
+    await expect(status).toHaveText("跑完了：流程跑了 1.5 ms，加载流程用了 12.5 ms。");
+
+    await setMinScore(page, "0.6");
+    await expect.poll(() => fake.tryRequests.length).toBe(2);
+    expect(sentNodes(1)[0]?.params).toEqual({ min_score: 0.6 });
+
+    await moveNode(page, "locate");
+    await expect(page.getByTestId("flow-undo")).toBeEnabled();
+    await page.waitForTimeout(1000);
+    expect(fake.tryRequests).toHaveLength(2);
+
+    // 跑得慢：跑着的时候又改了，这次的结果不用，跑完马上跑最新的；同一时间只发一个请求。
+    fake.tryDelayMs = 1500;
+    await setMinScore(page, "0.7");
+    await expect.poll(() => fake.tryRequests.length).toBe(3);
+    await expect(status).toHaveText("正在试跑…");
+    await expect(page.getByTestId("try-run")).toBeDisabled();
+    await setMinScore(page, "0.9");
+    await expect.poll(() => fake.tryRequests.length, { timeout: 5000 }).toBe(4);
+    expect(sentNodes(3)[0]?.params).toEqual({ min_score: 0.9 });
+    await expect(status).toHaveText("正在试跑…");
+    await expect(status).toHaveText("跑完了：流程跑了 1.5 ms，加载流程用了 12.5 ms。");
+    expect(fake.tryRequests).toHaveLength(4);
+    expect(fake.tryMostAtOnce).toBe(1);
+    fake.tryDelayMs = 0;
+
+    // 运行中不跑；停止以后跑最新的。
+    fake.setRunState("running");
+    await expect(page.getByTestId("flow-run-note")).toBeVisible();
+    await setMinScore(page, "0.4");
+    await page.waitForTimeout(1000);
+    expect(fake.tryRequests).toHaveLength(4);
+    fake.setRunState("stopped");
+    await expect.poll(() => fake.tryRequests.length).toBe(5);
+    expect(sentNodes(4)[0]?.params).toEqual({ min_score: 0.4 });
 });
