@@ -823,7 +823,7 @@ React + TypeScript 写的网页（任务 023 起），用 Vite 编译成 `ui/dis
 |---|---|
 | `ui/src/api/` | HTTP 接口、出错的格式和中文说明（`errors.ts`）、登录令牌（`client.ts`） |
 | `ui/src/live/` | 实时连接：Web Worker（`liveWorker.ts`）里连 WebSocket、断线重连、把二进制图像解码成 `ImageBitmap`；`runState.ts` 按推送更新运行状态；`stationLive.ts`、`previewStore.ts` 攒着每个工位最近一件的结果和预览图，每一帧画一次；`overlay.ts` 把流程输出画在预览图上；`subscription.ts` 算订阅 |
-| `ui/src/components/` | 顶栏、登录、服务信息、运行画面（`RunView.tsx` 排格子，`StationTile.tsx` 一个工位）、流程页（`FlowView.tsx` 选工位、读流程，`FlowEditor.tsx` 编辑按钮、锁和撤销记录，`FlowCanvas.tsx` 用 React Flow 画、在画布上改）、确认框（`ConfirmDialog.tsx`） |
+| `ui/src/components/` | 顶栏、登录、服务信息、运行画面（`RunView.tsx` 排格子，`StationTile.tsx` 一个工位）、流程页（`FlowView.tsx` 选工位、读流程，`FlowEditor.tsx` 编辑按钮、锁和撤销记录，`FlowCanvas.tsx` 用 React Flow 画、在画布上改，`OperatorPalette.tsx` 算子列表）、确认框（`ConfirmDialog.tsx`） |
 | `ui/src/outputs.ts`、`ui/src/layout.ts` | 图旁边列哪些输出；格子怎么排 |
 | `ui/src/flow/` | 流程图：读流程文件（`flowFile.ts`），和注册表合成节点、端口和连线（`graph.ts`），没写位置的节点自动排（`layout.ts`），端口类型的颜色和中文名（`portTypes.ts`），改流程的操作（`edit.ts`），撤销和重做（`history.ts`） |
 | `ui/tests/unit/` | 单元测试，Playwright 跑，不开浏览器 |
@@ -860,9 +860,11 @@ React + TypeScript 写的网页（任务 023 起），用 Vite 编译成 `ui/dis
 - 改流程的锁（接口文档 3.7）：工程师点“编辑”先锁定，每 30 秒续期；点“完成”、换工位、离开流程页时解锁。
   别人锁着时写明是谁、从什么时候开始。锁丢没丢看 WebSocket 推来的 `lock` 消息和续期的结果：服务在锁过期以后
   的续期里会直接给一把新锁，拿到的不是原来那把也算丢过（期间别人可能改过文件）。锁丢了变成只读，可以重新锁上。
-- 在画布上改：锁上以后从输出端口拉到输入端口连线，连不上时说明原因；选中按 Delete 删（流程输入删不了）；
+- 在画布上改：锁上以后左边出现算子列表（按层分组，顺序同处理链，能按中文名、算子名、说明搜索），拖进画布
+  （放在鼠标放下的地方）或者点一下（放在画布中间附近、不和别的节点重叠的空地上）加节点，画布变窄了所以重新
+  适应窗口；从输出端口拉到输入端口连线，连不上时说明原因；选中按 Delete 删（流程输入删不了）；
   拖动节点；Ctrl+Z、Ctrl+Y 撤销、重做。开始改时先把自动排的位置写进内容，免得挪一个节点、连一条线别的节点
-  跟着重排。有没保存的改动时，点“完成”先确认，关页面、刷新由浏览器问。
+  跟着重排。有没保存的改动时，点“完成”、换工位、离开流程页、退出登录先确认，关页面、刷新由浏览器问。
   React Flow 的节点每次都是从流程内容重新算的，要把它量出来的大小（`measured`）带回去，不然它会扔掉量好的端口
   位置重新量，量好之前连线画不出来。
 - 编译出的 `index.html` 带内容安全策略：脚本、样式、连接都只允许本站（`vite.config.ts`）。编译目标是 Vite 8 的默认值：

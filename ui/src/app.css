@@ -626,6 +626,74 @@ main {
     color: var(--text);
 }
 
+/* 改流程时左边是算子列表，右边是画布。 */
+.flow-work {
+    display: flex;
+    flex: 1;
+    gap: 8px;
+    min-height: 0;
+}
+
+.flow-palette {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    width: 240px;
+    min-height: 0;
+    padding: 8px;
+    overflow-y: auto;
+    border: 1px solid var(--line);
+    border-radius: 8px;
+    background: var(--panel);
+}
+
+.flow-palette input {
+    min-height: 44px;
+    padding: 0 10px;
+    border: 1px solid var(--line);
+    border-radius: 6px;
+    font: inherit;
+}
+
+.flow-palette h3 {
+    margin: 4px 0;
+    color: var(--muted);
+    font-size: 13px;
+}
+
+.flow-palette ul {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    margin: 0;
+    padding: 0;
+    list-style: none;
+}
+
+.flow-palette button {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    width: 100%;
+    padding: 4px 10px;
+    text-align: left;
+    cursor: grab;
+}
+
+.flow-palette button:disabled {
+    cursor: default;
+}
+
+.palette-label {
+    font-weight: bold;
+}
+
+.palette-name {
+    color: var(--muted);
+    font-family: ui-monospace, Consolas, monospace;
+    font-size: 12px;
+}
+
 .flow-canvas {
     position: relative;
     flex: 1;
