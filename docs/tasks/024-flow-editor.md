@@ -1,6 +1,6 @@
 # 024 流程编辑器
 
-- 负责人：claude（Max 2026-12-10 定：020 以后的画面都由 Claude 写）
+- 负责人：claude（Max 2026-12-10 定：020 以后的画面都由 Claude 写；2026-12-11 在本任务单 PR 的卡片上批准）
 - 分支：按顺序八个 PR，等上一个合并再开下一个：`claude/024-contract`（[契约]）、`claude/024-plugin-labels`、
   `claude/024-station-try`、`claude/024-station-samples`、`claude/024-ui-flow-view`、`claude/024-ui-flow-edit`、
   `claude/024-ui-flow-save`、`claude/024-ui-flow-try`。哪个超过约 600 行就再拆，PR 里写明
