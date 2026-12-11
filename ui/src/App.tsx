@@ -17,6 +17,7 @@ import {
 import { api, getToken, onTokenRejected, setToken, subscribeToken } from "./api/client";
 import { ApiError, describeError } from "./api/errors";
 import type { LockInfo, Me, RunState, ServiceInfo } from "./api/types";
+import { ConfirmDialog } from "./components/ConfirmDialog";
 import { InfoView } from "./components/InfoView";
 import { LoginDialog, LoginPage } from "./components/LoginForm";
 import { RunView } from "./components/RunView";
@@ -78,6 +79,9 @@ export function App() {
     const [configChanges, setConfigChanges] = useState(0);
     // 服务上现在的锁：welcome 给全部，之后按 lock 消息改。
     const [locks, setLocks] = useState<readonly LockInfo[]>([]);
+    // 流程页有没保存的改动时，换页面、退出登录先确认：等确认的操作。
+    const [flowDirty, setFlowDirty] = useState(false);
+    const [leave, setLeave] = useState<{ view: View } | { logout: true } | null>(null);
     // 每件的结果和预览图来得快，不放进 React 的状态，由这两个对象攒着、每一帧画一次。
     const [liveStore] = useState(() => new LiveStore());
     const [previewStore] = useState(() => new PreviewStore());
@@ -226,10 +230,10 @@ export function App() {
                 connection={ready ? connection : null}
                 view={ready ? view : null}
                 pending={pending}
-                onView={setView}
+                onView={(v) => (flowDirty && v !== view ? setLeave({ view: v }) : setView(v))}
                 onRun={(action) => void control(action)}
                 onLogin={() => setLoginOpen(true)}
-                onLogout={() => void logout()}
+                onLogout={() => (flowDirty ? setLeave({ logout: true }) : void logout())}
             />
             {notice !== null && (
                 <div className="notice" role="status" data-testid="notice">
@@ -259,6 +263,7 @@ export function App() {
                                 reloadKey={configChanges}
                                 locks={locks}
                                 canEdit={me.role !== "viewer"}
+                                onDirtyChange={setFlowDirty}
                             />
                         </Suspense>
                     )}
@@ -277,6 +282,23 @@ export function App() {
                         setNotice(null);
                     }}
                     onCancel={() => setLoginOpen(false)}
+                />
+            )}
+            {leave !== null && (
+                <ConfirmDialog
+                    title={"logout" in leave ? "退出登录" : "离开流程页"}
+                    message={
+                        "logout" in leave
+                            ? "流程有改动还没保存，退出登录会丢掉这些改动。"
+                            : "流程有改动还没保存，离开流程页会丢掉这些改动。"
+                    }
+                    confirmText="丢掉改动"
+                    onConfirm={() => {
+                        setLeave(null);
+                        if ("logout" in leave) void logout();
+                        else setView(leave.view);
+                    }}
+                    onCancel={() => setLeave(null)}
                 />
             )}
         </div>

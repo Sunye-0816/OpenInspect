@@ -9,6 +9,7 @@ import { parseFlow, splitSourceKey, stationIds } from "../../src/flow/flowFile";
 import { buildGraph, type FlowGraph, MISSING_OPERATOR_TEXT } from "../../src/flow/graph";
 import {
     autoLayout,
+    freeSpot,
     GAP_X,
     GAP_Y,
     layerOf,
@@ -338,6 +339,24 @@ test("写了位置的照用；只写了一部分时，没写的整块放到下�
         "input.image": { x: 1, y: 2 },
         locate: { x: 7, y: 8 },
     });
+});
+
+test("点一下加的节点：就近找空地", () => {
+    const size = { width: NODE_WIDTH, height: 100 };
+    // 没有别的节点：放在想放的地方。
+    expect(freeSpot({ x: 10, y: 20 }, size, [])).toEqual({ x: 10, y: 20 });
+    // 想放的地方有节点：先往下挪到刚好隔开 GAP_Y 的地方（半个节点一步，挪两步）。
+    const one = [{ at: { x: 0, y: 0 }, size }];
+    expect(freeSpot({ x: 0, y: 0 }, size, one)).toEqual({ x: 0, y: 100 + GAP_Y });
+    // 下面也有节点：往上。
+    const two = [...one, { at: { x: 0, y: 100 + GAP_Y }, size }];
+    expect(freeSpot({ x: 0, y: 0 }, size, two)).toEqual({ x: 0, y: -(100 + GAP_Y) });
+    // 只是挨得近（间距不到 GAP_Y）也算占了。
+    const near = [{ at: { x: NODE_WIDTH + GAP_Y - 1, y: 0 }, size }];
+    expect(freeSpot({ x: 0, y: 0 }, size, near)).not.toEqual({ x: 0, y: 0 });
+    expect(freeSpot({ x: 0, y: 0 }, size, [{ at: { x: NODE_WIDTH + GAP_Y, y: 0 }, size }])).toEqual(
+        { x: 0, y: 0 },
+    );
 });
 
 test("端口类型：颜色、列表类型、中文名", () => {

@@ -1,15 +1,17 @@
 // Copyright 2026 The OpenInspect Authors
 // SPDX-License-Identifier: Apache-2.0
 //
-// 流程页：选工位，读工位文件（有哪些工位）、注册表和这个工位的流程，画成流程图（FlowEditor）。流程和别的
-// 工位共用时写明；流程文件不在、不是合法的 JSON、工位文件有错时说明原因。
+// 流程页：选工位，读工位文件（有哪些工位）、注册表和这个工位的流程，画成流程图（FlowEditor，在那里改）。
+// 流程和别的工位共用时写明；流程文件不在、不是合法的 JSON、工位文件有错时说明原因。有没保存的改动时换工位
+// 先确认。
 
-import { useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { api } from "../api/client";
 import { ApiError, describeError } from "../api/errors";
 import type { FlowFileInfo, LockInfo, OperatorInfo } from "../api/types";
 import { parseFlow, stationIds } from "../flow/flowFile";
 import { buildGraph } from "../flow/graph";
+import { ConfirmDialog } from "./ConfirmDialog";
 import { FlowEditor } from "./FlowEditor";
 
 interface Props {
@@ -22,6 +24,8 @@ interface Props {
     locks: readonly LockInfo[];
     // 工程师、管理员才能改。
     canEdit: boolean;
+    // 有没有没保存的改动（离开流程页时要确认）。
+    onDirtyChange(dirty: boolean): void;
 }
 
 // problem：工位文件有错（服务这时不给读流程）。
@@ -52,7 +56,18 @@ function fileName(path: string): string {
     return path.split(/[\\/]/).pop() ?? path;
 }
 
-export function FlowView({ station, onStation, reloadKey, locks, canEdit }: Props) {
+export function FlowView(props: Props) {
+    const { station, onStation, reloadKey, locks, canEdit, onDirtyChange } = props;
+    const [dirty, setDirty] = useState(false);
+    // 有没保存的改动时要换去的工位，等确认。
+    const [switchTo, setSwitchTo] = useState<string | null>(null);
+    const reportDirty = useCallback(
+        (d: boolean) => {
+            setDirty(d);
+            onDirtyChange(d);
+        },
+        [onDirtyChange],
+    );
     const [operators, setOperators] = useState<ReadonlyMap<string, OperatorInfo> | null>(null);
     const [registryError, setRegistryError] = useState<string | null>(null);
     const [stations, setStations] = useState<Stations>({ state: "loading" });
@@ -148,7 +163,9 @@ export function FlowView({ station, onStation, reloadKey, locks, canEdit }: Prop
                     工位
                     <select
                         value={selected}
-                        onChange={(e) => onStation(e.target.value)}
+                        onChange={(e) =>
+                            dirty ? setSwitchTo(e.target.value) : onStation(e.target.value)
+                        }
                         data-testid="flow-station"
                     >
                         {ids.map((id) => (
@@ -212,6 +229,19 @@ export function FlowView({ station, onStation, reloadKey, locks, canEdit }: Prop
                     operators={operators}
                     locks={locks}
                     canEdit={canEdit}
+                    onDirtyChange={reportDirty}
+                />
+            )}
+            {switchTo !== null && (
+                <ConfirmDialog
+                    title="换工位"
+                    message={`有改动还没保存，换到工位 ${switchTo} 会丢掉这些改动。`}
+                    confirmText="丢掉改动"
+                    onConfirm={() => {
+                        setSwitchTo(null);
+                        onStation(switchTo);
+                    }}
+                    onCancel={() => setSwitchTo(null)}
                 />
             )}
         </section>

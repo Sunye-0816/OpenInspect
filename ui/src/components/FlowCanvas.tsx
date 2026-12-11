@@ -3,8 +3,8 @@
 //
 // 用 React Flow 画流程图：节点的宽高用 layout.ts 算的固定下来，左边输入端口、右边输出端口，端口按类型上色；
 // 连线按来源端口的类型上色，两端类型不一样的画成红色虚线。能缩放、平移、适应窗口。
-// 给了 edit 时能改：拖节点、从端口拉线、选中以后按 Delete 删。改动都交给 edit 的回调，由它改流程内容；
-// 这里只管拖动中的位置和选中了哪些。
+// 给了 edit 时能改：拖节点、从端口拉线、选中以后按 Delete 删、从算子列表拖进来加节点。改动都交给 edit 的
+// 回调，由它改流程内容；这里只管拖动中的位置和选中了哪些。
 
 import "@xyflow/react/dist/style.css";
 import {
@@ -21,14 +21,18 @@ import {
     type NodeProps,
     Position,
     ReactFlow,
+    type ReactFlowInstance,
 } from "@xyflow/react";
-import { useMemo, useRef, useState } from "react";
+import { type DragEvent, type Ref, useImperativeHandle, useMemo, useRef, useState } from "react";
 import type { XY } from "../flow/flowFile";
 import type { FlowGraph, NodeView, PortView } from "../flow/graph";
 import { nodeSize, placeNodes } from "../flow/layout";
 import { isListType, portColor } from "../flow/portTypes";
 
 type FlowNode = Node<{ view: NodeView; editable: boolean }, "flow">;
+
+// 从算子列表拖进画布时 dataTransfer 里放算子名用的类型。
+export const OPERATOR_DRAG_TYPE = "application/x-openinspect-operator";
 
 // 改流程的回调。来源键是 <节点ID>.<端口名> 或 input.<名称>。
 export interface CanvasEdit {
@@ -39,10 +43,17 @@ export interface CanvasEdit {
     onMove(positions: ReadonlyMap<string, XY>): void;
     // 按 Delete 删掉选中的。edges 是连线（目标节点和输入端口），删节点时连着它的线也在里面。
     onDelete(nodes: string[], edges: { target: string; port: string }[]): void;
+    // 从算子列表拖进来放下：鼠标所在的位置（流程坐标）。
+    onDropOperator(op: string, at: XY): void;
     // 点选、框选改了选中的节点（可能含已经删掉的，用的时候按现在的节点筛）。
     onSelect(nodes: string[]): void;
     // 拉线没连上、要删的里面有删不了的：给人看的原因。
     onReject(reason: string): void;
+}
+
+// 给外面用的：画布现在中间的位置（流程坐标），点算子列表加节点时放在这里。
+export interface CanvasHandle {
+    viewCenter(): XY;
 }
 
 const ARIA_LABELS: Partial<AriaLabelConfig> = {
@@ -146,10 +157,27 @@ function keepExisting(set: ReadonlySet<string>, exists: ReadonlySet<string>): Re
 interface Props {
     graph: FlowGraph;
     edit: CanvasEdit | null;
+    ref?: Ref<CanvasHandle>;
 }
 
-export function FlowCanvas({ graph, edit }: Props) {
+export function FlowCanvas({ graph, edit, ref }: Props) {
     const editable = edit !== null;
+    const instance = useRef<ReactFlowInstance<FlowNode> | null>(null);
+    const wrapper = useRef<HTMLDivElement>(null);
+    useImperativeHandle(
+        ref,
+        () => ({
+            viewCenter(): XY {
+                const box = wrapper.current?.getBoundingClientRect();
+                if (box === undefined || instance.current === null) return { x: 0, y: 0 };
+                return instance.current.screenToFlowPosition({
+                    x: box.left + box.width / 2,
+                    y: box.top + box.height / 2,
+                });
+            },
+        }),
+        [],
+    );
     // 拖动中的节点位置；拖完交给 edit.onMove，流程内容改好以后清掉。
     const [dragging, setDragging] = useState<ReadonlyMap<string, XY>>(new Map());
     // React Flow 量出来的节点大小。每次给的节点都是新对象，不带上 measured 的话 React Flow 会扔掉量好的
@@ -291,11 +319,31 @@ export function FlowCanvas({ graph, edit }: Props) {
         );
     }
 
+    function onDragOver(e: DragEvent) {
+        if (edit === null || !e.dataTransfer.types.includes(OPERATOR_DRAG_TYPE)) return;
+        e.preventDefault();
+        e.dataTransfer.dropEffect = "copy";
+    }
+
+    function onDrop(e: DragEvent) {
+        const op = e.dataTransfer.getData(OPERATOR_DRAG_TYPE);
+        if (edit === null || op === "" || instance.current === null) return;
+        e.preventDefault();
+        edit.onDropOperator(
+            op,
+            instance.current.screenToFlowPosition({ x: e.clientX, y: e.clientY }),
+        );
+    }
+
     return (
         <ReactFlow
+            ref={wrapper}
             nodes={nodes}
             edges={edges}
             nodeTypes={NODE_TYPES}
+            onInit={(i) => {
+                instance.current = i;
+            }}
             onNodesChange={onNodesChange}
             onEdgesChange={onEdgesChange}
             onNodeDragStop={onNodeDragStop}
@@ -304,6 +352,8 @@ export function FlowCanvas({ graph, edit }: Props) {
             onConnectEnd={onConnectEnd}
             onBeforeDelete={onBeforeDelete}
             onDelete={onDelete}
+            onDragOver={onDragOver}
+            onDrop={onDrop}
             fitView
             fitViewOptions={FIT_VIEW_OPTIONS}
             minZoom={0.1}
