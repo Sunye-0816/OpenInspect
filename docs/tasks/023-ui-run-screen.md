@@ -1,6 +1,6 @@
 # 023 界面骨架和运行画面
 
-- 负责人：claude（Max 2026-12-10 定：020 以后的画面都由 Claude 写）
+- 负责人：claude（Max 2026-12-10 定：020 以后的画面都由 Claude 写；2026-12-11 在本任务单 PR 的卡片上批准）
 - 分支：按顺序五个 PR，等上一个合并再开下一个：`claude/023-ui-contract`（[契约]）、`claude/023-test-camera`、
   `claude/023-ui-skeleton`、`claude/023-ui-run`、`claude/023-ui-overlay`
 - 依赖：任务 022（`oi_station` 和 `--ui-dir` 已合并）。界面方案见
@@ -110,7 +110,8 @@
 - 原生外壳程序。方案里写的是用 webview 库套 WebView2 的窗口，但编译它要用的 WebView2 SDK 是微软的“专有免费”
   许可（[LicenseRef-scancode-ms-edge-webview2](https://scancode-licensedb.aboutcode.org/ms-edge-webview2.html)，
   分发时有附加条件），不在白名单里。023 先用系统自带的 Edge 打开：`msedge --app=http://127.0.0.1:8640/`
-  是没有地址栏的窗口，操作工的电脑可以用 `--kiosk` 全屏。原生外壳和安装包一起再定。
+  是没有地址栏的窗口，操作工的电脑可以用 `--kiosk` 全屏。原生外壳和安装包一起再定（Max 2026-12-11 在本任务单
+  PR 的卡片上同意）。
 - 安装包、开机自启。
 
 ## 验收
@@ -125,4 +126,3 @@
 
 - 工控机上 Edge 的版本（地址栏输入 `edge://version` 看）：界面按 Edge 111 以上编译。工控机长期不联网、Edge
   比这个老时，要么更新 Edge，要么把编译目标调低。
-- 原生外壳先不做，先用 Edge 打开（见“不做”），请 Max 确认。
