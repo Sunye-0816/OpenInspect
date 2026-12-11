@@ -3,8 +3,9 @@
 //
 // 一个工位的流程：上面是编辑用的按钮和锁的状态，下面是流程图。点“编辑”锁定流程（别人在改时写明是谁、从什么
 // 时候开始），锁上以后能改：从左边的算子列表拖进画布加节点，从端口拉线，选中按 Delete 删，拖动节点，
-// 撤销、重做（Ctrl+Z、Ctrl+Y）。点“完成”解锁，有没保存的改动时先确认。锁丢了时变成只读，改动留着，
-// 重新锁上还能接着改。按工位和流程文件加 key：换工位就是换一个组件，锁跟着解开。
+// 勾流程输出，在右边的参数面板改参数和节点 ID，撤销、重做（Ctrl+Z、Ctrl+Y）。点“完成”解锁，有没保存的改动时
+// 先确认。锁丢了时变成只读，改动留着，重新锁上还能接着改。按工位和流程文件加 key：换工位就是换一个组件，
+// 锁跟着解开。
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { FlowFileInfo, LockInfo, OperatorInfo } from "../api/types";
@@ -14,8 +15,11 @@ import {
     connectionError,
     disconnect,
     editProblems,
+    flowOutputs,
     removeNodes,
+    renameNode,
     resetParam,
+    setFlowOutput,
     setParam,
     setPositions,
     suggestNodeId,
@@ -176,6 +180,12 @@ export function FlowEditor(props: Props) {
                   }),
               onDropOperator: (op, at) => add(op, at, false),
               onSelect: (nodes) => setSelected(new Set(nodes)),
+              onToggleOutput: (node, port) =>
+                  apply((c) => {
+                      const g = graphOf(c, operators);
+                      const key = `${node}.${port}`;
+                      return setFlowOutput(c, g, key, !flowOutputs(c, g).includes(key));
+                  }),
               onReject: setNotice,
           }
         : null;
@@ -310,6 +320,13 @@ export function FlowEditor(props: Props) {
                         }}
                         onReset={(name) => {
                             if (picked !== null) apply((c) => resetParam(c, picked.id, name));
+                        }}
+                        onRename={(to) => {
+                            if (picked === null) return;
+                            const from = picked.id;
+                            apply((c) => renameNode(c, from, to));
+                            // 改名后还选着它，参数面板接着显示它。
+                            setSelected(new Set([to]));
                         }}
                     />
                 )}

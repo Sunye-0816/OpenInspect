@@ -784,6 +784,10 @@ main {
     background: #fef2f2;
 }
 
+.param-id .param-input input[type="text"] {
+    font-family: ui-monospace, Consolas, monospace;
+}
+
 .param-row.problem .param-note {
     color: var(--ng);
 }
@@ -994,6 +998,27 @@ main {
     color: #1e40af;
     font-size: 11px;
     line-height: 16px;
+}
+
+/* 改流程时输出端口上的“输出”是按钮，点一下切换是不是流程输出；不是的画成灰色虚线框。 */
+.flow-node button.flow-output-mark {
+    min-height: 0;
+    border: 1px solid #93c5fd;
+}
+
+.flow-node button.flow-output-mark:hover {
+    border-color: #1e40af;
+}
+
+.flow-node button.flow-output-mark.off {
+    border-style: dashed;
+    border-color: var(--line);
+    background: transparent;
+    color: var(--muted);
+}
+
+.flow-node button.flow-output-mark.off:hover {
+    border-color: var(--muted);
 }
 
 .react-flow__edge-path {
