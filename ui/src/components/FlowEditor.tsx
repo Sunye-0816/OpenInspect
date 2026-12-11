@@ -39,6 +39,7 @@ import { ConfirmDialog } from "./ConfirmDialog";
 import { type CanvasEdit, type CanvasHandle, FlowCanvas } from "./FlowCanvas";
 import { OperatorPalette } from "./OperatorPalette";
 import { ParamPanel } from "./ParamPanel";
+import { TryPanel } from "./TryPanel";
 
 type Json = Record<string, unknown>;
 
@@ -107,6 +108,8 @@ export function FlowEditor(props: Props) {
     const [saveAsked, setSaveAsked] = useState<"check" | "force" | null>(null);
     // 点保存时查出了问题：列出来（改着的时候跟着更新），改好再保存。
     const [checked, setChecked] = useState(false);
+    // 开着试跑面板。
+    const [tryOpen, setTryOpen] = useState(false);
     const canvas = useRef<CanvasHandle>(null);
 
     const blockers = useMemo(() => editProblems(file.content), [file.content]);
@@ -157,6 +160,7 @@ export function FlowEditor(props: Props) {
         setSaved(null);
         setSavedRevision(null);
         setChecked(false);
+        setTryOpen(false);
         await finish();
     }
 
@@ -400,6 +404,15 @@ export function FlowEditor(props: Props) {
                         >
                             重做
                         </button>
+                        <button
+                            type="button"
+                            aria-pressed={tryOpen}
+                            title="选一张图，用正在改的流程跑一次看看"
+                            onClick={() => setTryOpen((open) => !open)}
+                            data-testid="flow-try-toggle"
+                        >
+                            试跑面板
+                        </button>
                     </>
                 )}
                 <span
@@ -485,9 +498,9 @@ export function FlowEditor(props: Props) {
                     />
                 )}
                 <div className="flow-canvas" data-testid="flow-canvas">
-                    {/* 文件变了、开始改或改完（多了、少了算子列表，画布变宽变窄）就重新挂载，适应窗口。 */}
+                    {/* 文件变了、开始改或改完（多了、少了算子列表）、开关试跑面板（画布变宽变窄）就重新挂载，适应窗口。 */}
                     <FlowCanvas
-                        key={`${file.revision}\n${session !== null}`}
+                        key={`${file.revision}\n${session !== null}\n${tryOpen}`}
                         ref={canvas}
                         graph={shown}
                         edit={canvasEdit}
@@ -495,6 +508,9 @@ export function FlowEditor(props: Props) {
                         failed={saveError?.node ?? null}
                     />
                 </div>
+                {session !== null && tryOpen && (
+                    <TryPanel station={station} running={runNote !== null} />
+                )}
                 {session !== null && content !== null && (
                     <ParamPanel
                         key={picked?.id ?? ""}
