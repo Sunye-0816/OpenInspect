@@ -14,15 +14,17 @@ public:
     oi::OperatorInfo info() const override {
         oi::OperatorInfo i;
         i.name = "example.threshold_count";
+        i.label = "亮点计数（示例）";
         i.version = "0.1.0";
         i.license = "Apache-2.0";
         i.summary = "Count pixels brighter than a threshold (reference plugin)";
-        i.inputs = {{"image", "Image"}};
-        i.outputs = {{"measurements", "std::vector<Measurement>"}};
+        i.inputs = {{"image", "Image", "图像"}};
+        i.outputs = {{"measurements", "std::vector<Measurement>", "测量值"}};
+        // 第六项起是界面用的中文名、单位等，见 oi/operator.h 的 ParamDef。
         i.params = {
-            {"threshold", "Gray level, 0-255", std::int64_t{128}, 0, 255},
-            {"min_count", "Lower limit for PASS", std::int64_t{0}, 0, 0},
-            {"max_count", "Upper limit for PASS", std::int64_t{1} << 40, 0, 0},
+            {"threshold", "Gray level, 0-255", std::int64_t{128}, 0, 255, "灰度阈值"},
+            {"min_count", "Lower limit for PASS", std::int64_t{0}, 0, 0, "个数下限"},
+            {"max_count", "Upper limit for PASS", std::int64_t{1} << 40, 0, 0, "个数上限"},
         };
         return i;
     }

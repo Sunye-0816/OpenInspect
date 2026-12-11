@@ -25,6 +25,7 @@ Json portsToJson(const std::vector<PortDef>& ports) {
         Json p;
         p["name"] = port.name;
         p["type"] = port.type;
+        p["label"] = port.label;
         out.push_back(std::move(p));
     }
     return out;
@@ -41,6 +42,7 @@ Json rangeValue(double v, bool integer_param) {
 Json paramToJson(const ParamDef& def) {
     Json p;
     p["name"] = def.name;
+    p["label"] = def.label;
     p["description"] = def.description;
     bool numeric = false;
     bool integer = false;
@@ -66,6 +68,16 @@ Json paramToJson(const ParamDef& def) {
         p["min"] = rangeValue(def.min, integer);
         p["max"] = rangeValue(def.max, integer);
     }
+    p["unit"] = def.unit;
+    Json choices = Json::array();
+    for (const auto& choice : def.choices) {
+        Json c;
+        c["value"] = choice.value;
+        c["label"] = choice.label;
+        choices.push_back(std::move(c));
+    }
+    p["choices"] = std::move(choices);
+    p["advanced"] = def.advanced;
     return p;
 }
 
@@ -140,9 +152,11 @@ Json registryToJson(const Registry& registry) {
     for (const auto& info : registry.list()) {  // list() 已按名字排序
         Json op;
         op["name"] = info.name;
+        op["label"] = info.label;
         op["version"] = info.version;
         op["license"] = info.license;
         op["summary"] = info.summary;
+        op["side_effects"] = info.side_effects;
         op["inputs"] = portsToJson(info.inputs);
         op["outputs"] = portsToJson(info.outputs);
         Json params = Json::array();

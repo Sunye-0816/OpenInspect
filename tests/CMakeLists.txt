@@ -235,6 +235,17 @@ if(TARGET oi_plugin_io_modbus_tcp AND TARGET oi_plugin_example_threshold)
   add_test(NAME oi_io_modbus_tcp_tests COMMAND oi_io_modbus_tcp_tests)
 endif()
 
+# 插件目录里每个算子给界面用的信息：中文名、side_effects、可选值和 init() 的检查一致。
+# 读整个 bin/plugins/，所以依赖 oi_plugins（本次构建的全部插件）。
+if(TARGET oi_plugin_example_threshold AND TARGET oi_plugins)
+  add_executable(oi_plugin_ui_info_tests plugins/test_plugin_ui_info.cpp)
+  target_link_libraries(oi_plugin_ui_info_tests PRIVATE oi::core)
+  add_dependencies(oi_plugin_ui_info_tests oi_plugins)
+  target_compile_definitions(oi_plugin_ui_info_tests PRIVATE
+    OI_TEST_PLUGIN_DIR="$<TARGET_FILE_DIR:oi_plugin_example_threshold>")
+  add_test(NAME oi_plugin_ui_info_tests COMMAND oi_plugin_ui_info_tests)
+endif()
+
 # 插件共用的稳健拟合代码（oi::geom_fit），不依赖 OpenCV。
 if(TARGET oi::geom_fit)
   add_executable(oi_geom_fit_tests common/test_geom_fit.cpp)
@@ -447,6 +458,17 @@ if(TARGET oi_cli AND TARGET oi_plugin_example_threshold)
     oi_add_cli_test(oi_cli_run_find_line_width ${oi_cli_data}/find_line_width.json
       ${oi_cli_data}/bar160.pgm 0
       "-DEXPECT_STDOUT=top_edge\\.lines: 1 line.*bottom_edge\\.lines: 1 line.*width = 40\\.(5[89]|6[012])[0-9]* px .40.3, 40.9. PASS.*verdict: PASS")
+  endif()
+
+  # 列算子时列出参数：类型、默认值、范围、单位、可选值、advanced 和中文名。io.modbus_tcp 不带 OpenCV 也编译。
+  if(TARGET oi_plugin_io_modbus_tcp)
+    add_test(NAME oi_cli_list_params COMMAND ${CMAKE_COMMAND}
+      "-DOI_CLI=$<TARGET_FILE:oi_cli>"
+      "-DMODE=list"
+      "-DPLUGINS=$<TARGET_FILE_DIR:oi_plugin_example_threshold>"
+      "-DEXPECT_RC=0"
+      "-DEXPECT_STDOUT=example\\.threshold_count  .*    label: .*    threshold: int = 128, range \\[0, 255\\]  .*io\\.modbus_tcp  .*    side effects: not run when trying a flow.*    value_type: string = .float32., one of float32\\|int32  .*    timeout_ms: int = 1000, range \\[1, 60000\\], unit ms, advanced  "
+      -P ${CMAKE_CURRENT_SOURCE_DIR}/cli/check_cli.cmake)
   endif()
 
   if(TARGET oi_plugin_infer_onnxruntime)

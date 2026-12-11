@@ -2,7 +2,8 @@
 // SPDX-License-Identifier: Apache-2.0
 //
 // 检测服务 oi_station 骨架的测试（docs/api/service-api.md）：
-// 1. 请求检查的纯函数：Host 头、本机地址、Content-Type、路径模板，以及时间的写法；
+// 1. 请求检查的纯函数：Host 头、本机地址、Content-Type、路径模板，时间的写法，以及注册表 JSON 里
+//    给界面用的字段（label、side_effects、unit、choices、advanced）；
 // 2. 在进程内起服务（端口 0，由系统分配），用 cpp-httplib 的客户端调接口：服务信息（工位文件名每次
 //    都重读）、注册表（示例插件）、相机列表（三个假相机驱动：正常、本机不能用、查找出错）；
 // 3. 错误的格式和 HTTP 状态码：未知资源 404、方法不对 405、Host 不对 403、正文太大 413、
@@ -130,6 +131,37 @@ std::unique_ptr<oi::ICameraDriver> makeTwoCamerasDriver() {
 }
 std::unique_ptr<oi::ICameraDriver> makeOffDriver() { return std::make_unique<OffDriver>(); }
 std::unique_ptr<oi::ICameraDriver> makeBrokenDriver() { return std::make_unique<BrokenDriver>(); }
+
+// 写了界面用的各个字段的算子，只用来看注册表 JSON。
+class UiFieldsOp final : public oi::IOperator {
+public:
+    oi::OperatorInfo info() const override {
+        oi::OperatorInfo i;
+        i.name = "test.ui_fields";
+        i.version = "1.0.0";
+        i.license = "Apache-2.0";
+        i.summary = "Operator with every UI field";
+        i.label = "界面字段";
+        i.side_effects = true;
+        i.inputs = {{"image", "Image", "图像"}};
+        i.outputs = {{"count", "std::int64_t"}};
+        const std::vector<oi::ParamChoice> mode_choices = {{"fast", "快"}, {"fine"}};
+        oi::ParamDef sigma{"sigma", "Smoothing", 1.5, 0.3, 20.0, "平滑", "px"};
+        sigma.advanced = true;
+        i.params = {
+            {"mode", "Mode", std::string("fast"), 0.0, 0.0, "模式", "", mode_choices},
+            sigma,
+        };
+        return i;
+    }
+    oi::Status init(const oi::Params&) override { return oi::Status::Ok(); }
+    oi::Status run(oi::Context&, const std::vector<std::string>&,
+                   const std::vector<std::string>&) override {
+        return oi::Status::Ok();
+    }
+};
+
+std::unique_ptr<oi::IOperator> makeUiFieldsOp() { return std::make_unique<UiFieldsOp>(); }
 
 // ---------------------------------------------------------------------------
 // 工具
@@ -306,6 +338,41 @@ void testTimeText() {
     CHECK(t.size() >= 23 && t.substr(19, 4) == ".123");
 }
 
+void testRegistryUiFields() {
+    oi::Registry registry;
+    CHECK(registry.add(&makeUiFieldsOp).ok());
+    Json j = oi::station::registryToJson(registry);
+    Json* op = findByName(j["operators"], "test.ui_fields");
+    CHECK(op != nullptr);
+    if (op == nullptr) return;
+    CHECK((*op)["label"] == "界面字段");
+    CHECK((*op)["side_effects"] == true);
+    CHECK((*op)["inputs"].size() == 1 && (*op)["inputs"][0]["label"] == "图像");
+    // 没写 label 时是空字符串，字段照样有。
+    CHECK((*op)["outputs"].size() == 1 && (*op)["outputs"][0].contains("label") &&
+          (*op)["outputs"][0]["label"] == "");
+
+    Json* mode = findByName((*op)["params"], "mode");
+    CHECK(mode != nullptr);
+    if (mode != nullptr) {
+        CHECK((*mode)["label"] == "模式");
+        CHECK((*mode)["type"] == "std::string" && (*mode)["default"] == "fast");
+        CHECK((*mode)["unit"] == "");
+        CHECK((*mode)["choices"] ==
+              Json::parse(R"([{"value": "fast", "label": "快"}, {"value": "fine", "label": ""}])"));
+        CHECK((*mode)["advanced"] == false);
+    }
+    Json* sigma = findByName((*op)["params"], "sigma");
+    CHECK(sigma != nullptr);
+    if (sigma != nullptr) {
+        CHECK((*sigma)["label"] == "平滑" && (*sigma)["unit"] == "px");
+        CHECK((*sigma)["min"] == 0.3 && (*sigma)["max"] == 20.0);
+        // 没有可选值时是空数组。
+        CHECK((*sigma)["choices"].is_array() && (*sigma)["choices"].empty());
+        CHECK((*sigma)["advanced"] == true);
+    }
+}
+
 // ---------------------------------------------------------------------------
 // 2~4. 在进程内起服务
 // ---------------------------------------------------------------------------
@@ -358,8 +425,9 @@ void testRegistry(httplib::Client& cli) {
     CHECK(op != nullptr);
     if (op != nullptr) {
         CHECK((*op)["license"] == "Apache-2.0");
+        CHECK((*op)["label"] == "亮点计数（示例）" && (*op)["side_effects"] == false);
         CHECK((*op)["inputs"].is_array() && (*op)["inputs"].size() == 1 &&
-              (*op)["inputs"][0]["type"] == "Image");
+              (*op)["inputs"][0]["type"] == "Image" && (*op)["inputs"][0]["label"] == "图像");
         CHECK((*op)["outputs"].is_array() && (*op)["outputs"].size() == 1 &&
               (*op)["outputs"][0]["type"] == "std::vector<Measurement>");
         Json* threshold = findByName((*op)["params"], "threshold");
@@ -367,6 +435,9 @@ void testRegistry(httplib::Client& cli) {
         if (threshold != nullptr) {
             CHECK((*threshold)["type"] == "std::int64_t");
             CHECK((*threshold)["default"] == 128);
+            CHECK((*threshold)["label"] == "灰度阈值" && (*threshold)["unit"] == "");
+            CHECK((*threshold)["choices"].is_array() && (*threshold)["choices"].empty());
+            CHECK((*threshold)["advanced"] == false);
             // 整数参数的范围写成整数。
             CHECK((*threshold)["min"].is_number_integer() && (*threshold)["min"] == 0);
             CHECK((*threshold)["max"].is_number_integer() && (*threshold)["max"] == 255);
@@ -863,6 +934,7 @@ void testLogin() {
 int main() {
     testHttpRules();
     testTimeText();
+    testRegistryUiFields();
     testServer();
     testLogin();
     if (g_failures == 0) std::cout << "all tests passed (0 failures)\n";

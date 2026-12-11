@@ -24,6 +24,12 @@
 
 namespace {
 
+// 不常改的参数：界面的参数面板里默认收起。
+oi::ParamDef advancedParam(oi::ParamDef def) {
+    def.advanced = true;
+    return def;
+}
+
 constexpr const char* kClassId = "template";
 constexpr double kPi = 3.14159265358979323846;
 constexpr int kPyramidLevel0T = 4;
@@ -106,6 +112,7 @@ public:
     oi::OperatorInfo info() const override {
         oi::OperatorInfo i;
         i.name = "locate.shape_match";
+        i.label = "形状匹配定位";
         i.version = "0.1.0";
         i.license =
             "Apache-2.0 AND BSD-2-Clause AND BSD-3-Clause AND MIT AND Zlib AND MPL-2.0 AND "
@@ -116,25 +123,32 @@ public:
             "angle_deg is CCW-positive in image coordinates (same as cv::getRotationMatrix2D); "
             "template point p maps to (x_px, y_px) + scale * R(angle_deg) * (p - (w/2, h/2)) "
             "where R is the rotation part of cv::getRotationMatrix2D";
-        i.inputs = {{"image", "Image"}};
-        i.outputs = {{"poses", "std::vector<Pose2D>"}};
+        i.inputs = {{"image", "Image", "图像"}};
+        i.outputs = {{"poses", "std::vector<Pose2D>", "位姿"}};
+        // 第六项起是界面用的中文名、单位等，见 oi/operator.h 的 ParamDef。
         i.params = {
             {"template_path", "Template image path (UTF-8; PNG/JPEG/BMP/PGM/PPM supported)",
-             std::string{}, 0.0, 0.0},
-            {"angle_min", "Minimum rotation angle in degrees (CCW positive)", 0.0, -360.0, 360.0},
-            {"angle_max", "Maximum rotation angle in degrees (CCW positive)", 0.0, -360.0, 360.0},
-            {"angle_step", "Coarse rotation step in degrees", 5.0, 0.1, 180.0},
-            {"scale_min", "Minimum scale factor", 1.0, 0.1, 10.0},
-            {"scale_max", "Maximum scale factor", 1.0, 0.1, 10.0},
-            {"scale_step", "Coarse scale step", 0.1, 0.01, 2.0},
-            {"min_score", "Minimum match similarity score (0-1)", 0.7, 0.0, 1.0},
+             std::string{}, 0.0, 0.0, "模板图"},
+            {"angle_min", "Minimum rotation angle in degrees (CCW positive)", 0.0, -360.0, 360.0,
+             "最小角度", "°"},
+            {"angle_max", "Maximum rotation angle in degrees (CCW positive)", 0.0, -360.0, 360.0,
+             "最大角度", "°"},
+            advancedParam({"angle_step", "Coarse rotation step in degrees", 5.0, 0.1, 180.0,
+                           "角度步长", "°"}),
+            {"scale_min", "Minimum scale factor", 1.0, 0.1, 10.0, "最小缩放"},
+            {"scale_max", "Maximum scale factor", 1.0, 0.1, 10.0, "最大缩放"},
+            advancedParam({"scale_step", "Coarse scale step", 0.1, 0.01, 2.0, "缩放步长"}),
+            {"min_score", "Minimum match similarity score (0-1)", 0.7, 0.0, 1.0, "最低分数"},
             {"max_matches", "Maximum number of matched poses to return", std::int64_t{1}, 1.0,
-             1000.0},
-            {"num_features", "Number of template gradient features", std::int64_t{128}, 16.0,
-             1024.0},
-            {"weak_threshold", "Weak gradient magnitude threshold", 30.0, 1.0, 255.0},
-            {"strong_threshold", "Strong gradient magnitude threshold", 60.0, 1.0, 255.0},
-            {"nms_iou", "IoU threshold for non-maximum suppression", 0.3, 0.0, 1.0},
+             1000.0, "最多个数"},
+            advancedParam({"num_features", "Number of template gradient features",
+                           std::int64_t{128}, 16.0, 1024.0, "特征点数"}),
+            advancedParam({"weak_threshold", "Weak gradient magnitude threshold", 30.0, 1.0, 255.0,
+                           "弱梯度阈值"}),
+            advancedParam({"strong_threshold", "Strong gradient magnitude threshold", 60.0, 1.0,
+                           255.0, "强梯度阈值"}),
+            advancedParam({"nms_iou", "IoU threshold for non-maximum suppression", 0.3, 0.0, 1.0,
+                           "重叠抑制阈值"}),
         };
         return i;
     }
