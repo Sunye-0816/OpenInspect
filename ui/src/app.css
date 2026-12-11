@@ -770,6 +770,7 @@ main {
 }
 
 .try-panel {
+    position: relative;
     display: flex;
     flex: 0 0 clamp(280px, 28vw, 560px);
     flex-direction: column;
@@ -780,6 +781,13 @@ main {
     border: 1px solid var(--line);
     border-radius: 8px;
     background: var(--panel);
+}
+
+.try-bar {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px;
 }
 
 .try-empty {
@@ -797,6 +805,7 @@ main {
 }
 
 .try-choices li {
+    position: relative;
     flex: 0 0 auto;
 }
 
@@ -830,6 +839,19 @@ main {
     white-space: nowrap;
 }
 
+.try-remove {
+    position: absolute;
+    top: 0;
+    right: 0;
+    min-width: 0;
+    min-height: 0;
+    width: 24px;
+    height: 24px;
+    padding: 0;
+    border-radius: 0 6px 0 6px;
+    line-height: 1;
+}
+
 .try-view {
     display: flex;
     flex: 1;
@@ -848,6 +870,20 @@ main {
 
 .try-image.empty {
     visibility: hidden;
+}
+
+.try-drop {
+    position: absolute;
+    inset: 0;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    border: 2px dashed var(--accent);
+    border-radius: 8px;
+    background: rgb(219 234 254 / 90%);
+    color: var(--accent);
+    font-weight: bold;
+    pointer-events: none;
 }
 
 /* 改流程时画布右边：选中节点的参数。 */

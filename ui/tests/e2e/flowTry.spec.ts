@@ -1,7 +1,8 @@
 // Copyright 2026 The OpenInspect Authors
 // SPDX-License-Identifier: Apache-2.0
 //
-// 试跑面板：列出留着的帧和样图（缩略图），选一张；开始、停止运行以后重新列，帧没了说明原因。用假服务。
+// 试跑面板：列出留着的帧和样图（缩略图），选一张；开始、停止运行以后重新列，帧没了说明原因；上传样图（选文件、
+// 拖进来），空文件不传，认不出的说明原因，传好的选上，拖到面板外面不打开文件；删样图。用假服务。
 
 import { expect, type Locator, type Page, test } from "@playwright/test";
 import type { FrameInfo, OperatorInfo, SampleInfo } from "../../src/api/types";
@@ -165,4 +166,79 @@ test("列出留着的帧和样图，先选最新的一帧；点一张换图；�
     await page.getByTestId("flow-try-toggle").click();
     await expect(page.getByTestId("try-panel")).toHaveCount(0);
     expect(violations).toEqual([]);
+});
+
+test("上传样图：选文件、拖进来；空文件不传，认不出的说明原因；传好的选上；能删", async ({
+    page,
+}) => {
+    await openTry(page);
+    await expect(page.getByTestId("try-empty")).toBeVisible();
+    const input = page.getByTestId("try-file");
+    const notice = page.getByTestId("try-notice");
+    const view = page.getByTestId("try-image");
+
+    await input.setInputFiles({
+        name: "零件.png",
+        mimeType: "image/png",
+        buffer: Buffer.from([1, 2, 3]),
+    });
+    await expect(choice(page, "零件.png")).toHaveAttribute("aria-pressed", "true");
+    expect(fake.uploads).toEqual([{ name: "零件.png", bytes: 3 }]);
+    await expect(view).toHaveJSProperty("width", 640);
+
+    await input.setInputFiles({ name: "空.png", mimeType: "image/png", buffer: Buffer.alloc(0) });
+    await expect(notice).toHaveText("空.png 是空文件");
+    expect(fake.uploads).toHaveLength(1);
+
+    fake.uploadReplies.push({
+        status: 400,
+        body: { error: { code: "InvalidArgument", reason: "bad_image", message: "cannot decode" } },
+    });
+    await input.setInputFiles({ name: "坏.png", mimeType: "image/png", buffer: Buffer.from([9]) });
+    await expect(notice).toHaveText(
+        "认不出 坏.png：要是 PNG、JPEG、BMP、PGM 或 PPM 图片，也可能文件坏了。",
+    );
+    await expect(choices(page)).toHaveText(["零件.png"]);
+
+    // 把文件拖到面板上。
+    fake.uploadImage = gradient(320, 240);
+    const panel = page.getByTestId("try-panel");
+    const dataTransfer = await page.evaluateHandle(() => {
+        const dt = new DataTransfer();
+        dt.items.add(
+            new File([new Uint8Array([1, 2, 3, 4])], "拖进来的.png", { type: "image/png" }),
+        );
+        return dt;
+    });
+    await panel.dispatchEvent("dragover", { dataTransfer });
+    await expect(panel.locator(".try-drop")).toHaveText("松开鼠标，把图片传成样图");
+    await panel.dispatchEvent("drop", { dataTransfer });
+    await expect(panel.locator(".try-drop")).toHaveCount(0);
+    await expect(choice(page, "拖进来的.png")).toHaveAttribute("aria-pressed", "true");
+    await expect(notice).toHaveCount(0);
+    expect(fake.uploads.at(-1)).toEqual({ name: "拖进来的.png", bytes: 4 });
+    await expect(view).toHaveJSProperty("width", 320);
+    await expect(choices(page)).toHaveText(["拖进来的.png", "零件.png"]);
+
+    // 拖到面板外面松开：挡掉浏览器打开文件的默认动作，不上传。
+    const outside = await page.getByTestId("flow-canvas").evaluate((el) => {
+        const dt = new DataTransfer();
+        dt.items.add(new File([new Uint8Array([1])], "外面.png", { type: "image/png" }));
+        const init = { dataTransfer: dt, bubbles: true, cancelable: true };
+        const over = new DragEvent("dragover", init);
+        el.dispatchEvent(over);
+        const effect = dt.dropEffect;
+        const drop = new DragEvent("drop", init);
+        el.dispatchEvent(drop);
+        return { over: over.defaultPrevented, effect, drop: drop.defaultPrevented };
+    });
+    expect(outside).toEqual({ over: true, effect: "none", drop: true });
+    expect(fake.uploads).toHaveLength(3);
+
+    // 删掉选着的那张，选剩下的。
+    await page.getByRole("button", { name: "删掉样图 拖进来的.png" }).click();
+    await expect(choices(page)).toHaveText(["零件.png"]);
+    await expect(choice(page, "零件.png")).toHaveAttribute("aria-pressed", "true");
+    await expect(view).toHaveJSProperty("width", 640);
+    expect(fake.samples.map((s) => s.info.name)).toEqual(["零件.png"]);
 });
