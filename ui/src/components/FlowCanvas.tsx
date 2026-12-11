@@ -1,27 +1,49 @@
 // Copyright 2026 The OpenInspect Authors
 // SPDX-License-Identifier: Apache-2.0
 //
-// 用 React Flow 画流程图（只看，不能改）：节点的宽高用 layout.ts 算的固定下来，左边输入端口、右边输出
-// 端口，端口按类型上色；连线按来源端口的类型上色，两端类型不一样的画成红色虚线。能缩放、平移、适应窗口。
+// 用 React Flow 画流程图：节点的宽高用 layout.ts 算的固定下来，左边输入端口、右边输出端口，端口按类型上色；
+// 连线按来源端口的类型上色，两端类型不一样的画成红色虚线。能缩放、平移、适应窗口。
+// 给了 edit 时能改：拖节点、从端口拉线、选中以后按 Delete 删。改动都交给 edit 的回调，由它改流程内容；
+// 这里只管拖动中的位置和选中了哪些。
 
 import "@xyflow/react/dist/style.css";
 import {
     type AriaLabelConfig,
     Background,
+    type Connection,
     Controls,
     type Edge,
+    type EdgeChangeset,
+    type FinalConnectionState,
     Handle,
     type Node,
+    type NodeChangeset,
     type NodeProps,
     Position,
     ReactFlow,
 } from "@xyflow/react";
-import { useMemo } from "react";
+import { useMemo, useRef, useState } from "react";
+import type { XY } from "../flow/flowFile";
 import type { FlowGraph, NodeView, PortView } from "../flow/graph";
 import { nodeSize, placeNodes } from "../flow/layout";
 import { isListType, portColor } from "../flow/portTypes";
 
-type FlowNode = Node<{ view: NodeView }, "flow">;
+type FlowNode = Node<{ view: NodeView; editable: boolean }, "flow">;
+
+// 改流程的回调。来源键是 <节点ID>.<端口名> 或 input.<名称>。
+export interface CanvasEdit {
+    // 连不上时说明原因，能连时为 null。
+    connectionError(sourceKey: string, target: string, port: string): string | null;
+    onConnect(sourceKey: string, target: string, port: string): void;
+    // 拖完了：这些节点的新位置（左上角）。
+    onMove(positions: ReadonlyMap<string, XY>): void;
+    // 按 Delete 删掉选中的。edges 是连线（目标节点和输入端口），删节点时连着它的线也在里面。
+    onDelete(nodes: string[], edges: { target: string; port: string }[]): void;
+    // 点选、框选改了选中的节点（可能含已经删掉的，用的时候按现在的节点筛）。
+    onSelect(nodes: string[]): void;
+    // 拉线没连上、要删的里面有删不了的：给人看的原因。
+    onReject(reason: string): void;
+}
 
 const ARIA_LABELS: Partial<AriaLabelConfig> = {
     "node.a11yDescription.default": "流程里的一个节点。",
@@ -38,6 +60,7 @@ const ARIA_LABELS: Partial<AriaLabelConfig> = {
 // 适应窗口时四周留 24 像素（React Flow 13 的 padding 写数字是像素），最多放大到原大：一两个节点的流程
 // 不放得很大。
 const FIT_VIEW_OPTIONS = { padding: 24, maxZoom: 1 };
+const DELETE_KEYS = ["Delete", "Backspace"];
 
 function portTitle(port: PortView): string {
     const lines = [port.label === port.name ? port.name : `${port.label}（${port.name}）`];
@@ -47,7 +70,7 @@ function portTitle(port: PortView): string {
     return lines.join("\n");
 }
 
-function Port({ port, side }: { port: PortView; side: "in" | "out" }) {
+function Port({ port, side, editable }: { port: PortView; side: "in" | "out"; editable: boolean }) {
     const classes = ["port", `port-${side}`];
     if (port.problem !== null) classes.push("port-problem");
     return (
@@ -56,7 +79,7 @@ function Port({ port, side }: { port: PortView; side: "in" | "out" }) {
                 type={side === "in" ? "target" : "source"}
                 position={side === "in" ? Position.Left : Position.Right}
                 id={port.name}
-                isConnectable={false}
+                isConnectable={editable}
                 className={isListType(port.type) ? "handle-list" : undefined}
                 style={{ background: portColor(port.type) }}
             />
@@ -66,10 +89,11 @@ function Port({ port, side }: { port: PortView; side: "in" | "out" }) {
     );
 }
 
-function FlowNodeView({ data }: NodeProps<FlowNode>) {
+function FlowNodeView({ data, selected }: NodeProps<FlowNode>) {
     const n = data.view;
     const classes = ["flow-node", `flow-node-${n.kind}`];
     if (n.missing) classes.push("missing");
+    if (selected) classes.push("selected");
     return (
         <div className={classes.join(" ")}>
             <div className="flow-node-head" title={n.tooltip}>
@@ -92,12 +116,12 @@ function FlowNodeView({ data }: NodeProps<FlowNode>) {
             <div className="flow-node-ports">
                 <ul className="ports-in">
                     {n.inputs.map((p) => (
-                        <Port key={p.name} port={p} side="in" />
+                        <Port key={p.name} port={p} side="in" editable={data.editable} />
                     ))}
                 </ul>
                 <ul className="ports-out">
                     {n.outputs.map((p) => (
-                        <Port key={p.name} port={p} side="out" />
+                        <Port key={p.name} port={p} side="out" editable={data.editable} />
                     ))}
                 </ul>
             </div>
@@ -108,20 +132,57 @@ function FlowNodeView({ data }: NodeProps<FlowNode>) {
 // 放在模块里：每次渲染新建对象的话，React Flow 会重新挂载全部节点。
 const NODE_TYPES = { flow: FlowNodeView };
 
-export function FlowCanvas({ graph }: { graph: FlowGraph }) {
-    const nodes = useMemo((): FlowNode[] => {
-        const positions = placeNodes(graph);
-        return graph.nodes.map((view) => ({
-            id: view.id,
-            type: "flow",
-            position: positions.get(view.id) ?? { x: 0, y: 0 },
-            data: { view },
-            ...nodeSize(view),
-            draggable: false,
-            selectable: false,
-            connectable: false,
-        }));
-    }, [graph]);
+// 连线起点的来源键：流程输入的节点 ID 就是来源键。
+function sourceKeyOf(node: string, port: string | null | undefined): string {
+    return node.startsWith("input.") ? node : `${node}.${port ?? ""}`;
+}
+
+// 只留还在的；没变时返回原来的集合（不触发重新渲染）。
+function keepExisting(set: ReadonlySet<string>, exists: ReadonlySet<string>): ReadonlySet<string> {
+    const kept = [...set].filter((id) => exists.has(id));
+    return kept.length === set.size ? set : new Set(kept);
+}
+
+interface Props {
+    graph: FlowGraph;
+    edit: CanvasEdit | null;
+}
+
+export function FlowCanvas({ graph, edit }: Props) {
+    const editable = edit !== null;
+    // 拖动中的节点位置；拖完交给 edit.onMove，流程内容改好以后清掉。
+    const [dragging, setDragging] = useState<ReadonlyMap<string, XY>>(new Map());
+    // React Flow 量出来的节点大小。每次给的节点都是新对象，不带上 measured 的话 React Flow 会扔掉量好的
+    // 端口位置重新量，量好之前连线画不出来（每改一下连线闪一下），拉线也找不到端口。
+    const measured = useRef(new Map<string, { width: number; height: number }>());
+    const [selectedNodes, setSelectedNodes] = useState<ReadonlySet<string>>(new Set());
+    const [selectedEdges, setSelectedEdges] = useState<ReadonlySet<string>>(new Set());
+
+    // 节点、连线删掉了，或者不能改了：选中的跟着去掉。
+    const nodeIds = useMemo(() => new Set(graph.nodes.map((n) => n.id)), [graph]);
+    const edgeIds = useMemo(() => new Set(graph.edges.map((e) => e.id)), [graph]);
+    const shownNodes = editable ? keepExisting(selectedNodes, nodeIds) : new Set<string>();
+    const shownEdges = editable ? keepExisting(selectedEdges, edgeIds) : new Set<string>();
+
+    const positions = useMemo(() => placeNodes(graph), [graph]);
+    const nodes = useMemo(
+        (): FlowNode[] =>
+            graph.nodes.map((view) => ({
+                id: view.id,
+                type: "flow",
+                position: dragging.get(view.id) ?? positions.get(view.id) ?? { x: 0, y: 0 },
+                data: { view, editable },
+                ...nodeSize(view),
+                measured: measured.current.get(view.id),
+                draggable: editable,
+                selectable: editable,
+                connectable: editable,
+                // 流程输入也算能删：这样按 Delete 时 onBeforeDelete 才看得到它，好说明为什么不删。
+                deletable: editable,
+                selected: shownNodes.has(view.id),
+            })),
+        [graph, positions, dragging, editable, shownNodes],
+    );
     const edges = useMemo(
         (): Edge[] =>
             graph.edges.map((e) => ({
@@ -132,26 +193,127 @@ export function FlowCanvas({ graph }: { graph: FlowGraph }) {
                 targetHandle: e.targetHandle,
                 className: e.mismatch ? "type-mismatch" : undefined,
                 style: e.mismatch ? undefined : { stroke: portColor(e.type) },
-                selectable: false,
+                selectable: editable,
                 focusable: false,
+                deletable: editable,
+                selected: shownEdges.has(e.id),
             })),
-        [graph],
+        [graph, editable, shownEdges],
     );
+
+    function onNodesChange(changes: NodeChangeset<FlowNode>) {
+        let moved: Map<string, XY> | null = null;
+        let selection: Set<string> | null = null;
+        for (const c of changes) {
+            if (c.type === "dimensions" && c.dimensions !== undefined) {
+                measured.current.set(c.id, c.dimensions);
+            } else if (c.type === "position" && c.position !== undefined) {
+                moved ??= new Map(dragging);
+                moved.set(c.id, c.position);
+            } else if (c.type === "select") {
+                selection ??= new Set(shownNodes);
+                if (c.selected) selection.add(c.id);
+                else selection.delete(c.id);
+            }
+        }
+        if (moved !== null) setDragging(moved);
+        if (selection !== null) {
+            setSelectedNodes(selection);
+            edit?.onSelect([...selection]);
+        }
+    }
+
+    function onEdgesChange(changes: EdgeChangeset<Edge>) {
+        let selection: Set<string> | null = null;
+        for (const c of changes) {
+            if (c.type !== "select") continue;
+            selection ??= new Set(shownEdges);
+            if (c.selected) selection.add(c.id);
+            else selection.delete(c.id);
+        }
+        if (selection !== null) setSelectedEdges(selection);
+    }
+
+    function onNodeDragStop() {
+        if (dragging.size > 0) edit?.onMove(dragging);
+        setDragging(new Map());
+    }
+
+    function isValidConnection(c: Edge | Connection): boolean {
+        if (edit === null || c.targetHandle == null) return false;
+        return (
+            edit.connectionError(
+                sourceKeyOf(c.source, c.sourceHandle),
+                c.target,
+                c.targetHandle,
+            ) === null
+        );
+    }
+
+    function onConnect(c: Connection) {
+        if (edit === null || c.targetHandle == null) return;
+        edit.onConnect(sourceKeyOf(c.source, c.sourceHandle), c.target, c.targetHandle);
+    }
+
+    // 拉到一个端口上但连不上：说明原因。
+    function onConnectEnd(_e: MouseEvent | TouchEvent, state: FinalConnectionState) {
+        if (edit === null || state.isValid !== false) return;
+        if (state.fromHandle === null || state.toHandle === null) return;
+        const [from, to] =
+            state.fromHandle.type === "source"
+                ? [state.fromHandle, state.toHandle]
+                : [state.toHandle, state.fromHandle];
+        if (from.type !== "source" || to.type !== "target" || to.id == null) {
+            edit.onReject("连不上：要从输出端口（右边）连到输入端口（左边）");
+            return;
+        }
+        const reason = edit.connectionError(sourceKeyOf(from.nodeId, from.id), to.nodeId, to.id);
+        if (reason !== null) edit.onReject(`连不上：${reason}`);
+    }
+
+    // 流程输入不删；React Flow 把连着要删的节点的线也放进来了，连着流程输入的线只删选中的。
+    async function onBeforeDelete({ nodes: n, edges: e }: { nodes: FlowNode[]; edges: Edge[] }) {
+        if (n.some((x) => x.data.view.kind === "input")) {
+            edit?.onReject("流程输入对应工位的相机，不能删");
+        }
+        const kept = n.filter((x) => x.data.view.kind === "operator");
+        const gone = new Set(kept.map((x) => x.id));
+        return {
+            nodes: kept,
+            edges: e.filter((x) => x.selected === true || gone.has(x.source) || gone.has(x.target)),
+        };
+    }
+
+    function onDelete({ nodes: n, edges: e }: { nodes: FlowNode[]; edges: Edge[] }) {
+        edit?.onDelete(
+            n.map((x) => x.id),
+            e.map((x) => ({ target: x.target, port: x.targetHandle ?? "" })),
+        );
+    }
+
     return (
         <ReactFlow
             nodes={nodes}
             edges={edges}
             nodeTypes={NODE_TYPES}
+            onNodesChange={onNodesChange}
+            onEdgesChange={onEdgesChange}
+            onNodeDragStop={onNodeDragStop}
+            isValidConnection={isValidConnection}
+            onConnect={onConnect}
+            onConnectEnd={onConnectEnd}
+            onBeforeDelete={onBeforeDelete}
+            onDelete={onDelete}
             fitView
             fitViewOptions={FIT_VIEW_OPTIONS}
             minZoom={0.1}
             maxZoom={2.5}
-            nodesDraggable={false}
-            nodesConnectable={false}
-            nodesFocusable={false}
+            nodesDraggable={editable}
+            nodesConnectable={editable}
+            nodesFocusable={editable}
             edgesFocusable={false}
-            elementsSelectable={false}
-            deleteKeyCode={null}
+            elementsSelectable={editable}
+            deleteKeyCode={editable ? DELETE_KEYS : null}
             forceColorMode="light"
             ariaLabelConfig={ARIA_LABELS}
         >
