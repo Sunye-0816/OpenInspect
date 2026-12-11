@@ -4,10 +4,16 @@
 // 试跑面板：列出留着的帧和样图（缩略图），选一张；开始、停止运行以后重新列，帧没了说明原因；上传样图（选文件、
 // 拖进来），空文件不传，认不出的说明原因，传好的选上，拖到面板外面不打开文件；删样图。试跑：发出去的流程去掉
 // ui，结果和出错的说明，重新加载；改了就试跑：停手半秒再跑，挪节点不跑，跑着又改了跑完再跑最新的，运行中不跑。
-// 用假服务。
+// 结果写在节点下面（出错的标红，没跑到、跳过的变灰），选中节点看全部输出。用假服务。
 
 import { expect, type Locator, type Page, test } from "@playwright/test";
-import type { FrameInfo, OperatorInfo, SampleInfo } from "../../src/api/types";
+import type {
+    FrameInfo,
+    OperatorInfo,
+    PortInfo,
+    SampleInfo,
+    TryNodeResult,
+} from "../../src/api/types";
 import { FakeStation, flowFile, gradient, tryResult } from "./fakeStation";
 import { watchPolicyViolations } from "./pages";
 
@@ -38,6 +44,45 @@ const OPERATORS: OperatorInfo[] = [
     },
 ];
 
+function operator(
+    name: string,
+    label: string,
+    inputs: PortInfo[],
+    outputs: PortInfo[],
+    sideEffects = false,
+): OperatorInfo {
+    return {
+        name,
+        label,
+        version: "1.0.0",
+        license: "Apache-2.0",
+        summary: `${name} for UI tests`,
+        side_effects: sideEffects,
+        inputs,
+        outputs,
+        params: [],
+    };
+}
+
+OPERATORS.push(
+    operator(
+        "measure.caliper",
+        "卡尺测量",
+        [
+            { name: "image", type: "Image", label: "图像" },
+            { name: "pose", type: "Pose2D", label: "参考位姿" },
+        ],
+        [{ name: "measurements", type: "std::vector<Measurement>", label: "测量值" }],
+    ),
+    operator(
+        "io.modbus_tcp",
+        "Modbus TCP 输出",
+        [{ name: "values", type: "std::vector<Measurement>", label: "测量值" }],
+        [],
+        true,
+    ),
+);
+
 const RUNNING = "正在运行：停止运行以后才能保存、试跑（试跑会和产线抢 CPU、显卡），可以先改着。";
 
 const FLOW = {
@@ -45,6 +90,20 @@ const FLOW = {
     version: 1,
     inputs: [{ name: "image", type: "Image" }],
     nodes: [{ id: "locate", op: "locate.shape_match", inputs: { image: "input.image" } }],
+};
+
+// 定位、卡尺测量、写 PLC（对外输出，试跑时跳过）。
+const LINE_FLOW = {
+    ...FLOW,
+    nodes: [
+        ...FLOW.nodes,
+        {
+            id: "caliper",
+            op: "measure.caliper",
+            inputs: { image: "input.image", pose: "locate.pose" },
+        },
+        { id: "plc", op: "io.modbus_tcp", inputs: { values: "caliper.measurements" } },
+    ],
 };
 
 let fake: FakeStation;
@@ -439,4 +498,93 @@ test("改了就试跑：打开就跑；改参数停手半秒再跑，挪节点�
     fake.setRunState("stopped");
     await expect.poll(() => fake.tryRequests.length).toBe(5);
     expect(sentNodes(4)[0]?.params).toEqual({ min_score: 0.4 });
+});
+
+test("试跑结果写在节点下面：耗时和输出简要，出错的标红，没跑到、跳过的变灰；选中节点看全部输出；关了面板就不写；窗口不宽时收起算子列表", async ({
+    page,
+}) => {
+    fake.flows.set("top", flowFile("top", LINE_FLOW));
+    keepFrames({ seq: 3, second: 3, width: 800, height: 600 });
+    const image = { width: 800, height: 600, channels: 1 };
+    const pose = {
+        type: "Pose2D",
+        value: { x_px: 400.5, y_px: 300.25, angle_deg: 1.5, scale: 1, score: 0.97 },
+    };
+    const widths = {
+        type: "std::vector<Measurement>",
+        value: [
+            { name: "宽", value: 12.034, unit: "mm", lower: 11.9, upper: 12.1, verdict: "pass" },
+        ],
+    };
+    const reply = (change: (n: TryNodeResult) => TryNodeResult, error: unknown = null) => {
+        fake.tryReply = (_station, body) => {
+            const r = tryResult(body, image, {
+                locate: { pose },
+                caliper: { measurements: widths },
+            });
+            return { status: 200, body: { ...r, error, nodes: r.nodes.map(change) } };
+        };
+    };
+    reply((n) => {
+        if (n.id === "locate") return { ...n, elapsed_ms: 12.3 };
+        if (n.id === "plc") return { ...n, state: "skipped", elapsed_ms: null };
+        return n;
+    });
+    await openTry(page);
+    await settled(page);
+    const result = (id: string) => page.getByTestId(`try-result-${id}`);
+    const card = (id: string) => node(page, id).locator(".flow-node");
+
+    await page.getByTestId("try-run").click();
+    await expect(result("locate")).toHaveText("12.3 ms · 1 个位姿");
+    await expect(result("caliper")).toHaveText("1.5 ms · 宽 12.034 mm 合格");
+    await expect(result("plc")).toHaveText("跳过：试跑不对外输出");
+    await expect(result("plc")).toHaveAttribute("title", /不运行对外输出的节点/);
+    await expect(card("plc")).toHaveClass(/try-skipped/);
+    await expect(card("caliper")).toHaveClass(/try-ok/);
+    await expect(result("input.image")).toHaveCount(0);
+
+    // 选中节点：参数下面列出它的全部输出，原始数据点开看。
+    await node(page, "caliper").locator(".flow-node-head").click();
+    const outputs = page.getByTestId("try-outputs");
+    await expect(outputs.locator(".try-state")).toHaveText("跑完了，用了 1.5 ms。");
+    const port = outputs.locator('[data-port="measurements"]');
+    await expect(port.locator(".try-output-label")).toHaveText("测量值");
+    await expect(port.locator(".try-output-brief")).toHaveText("宽 12.034 mm 合格");
+    await port.locator("summary").click();
+    await expect(port.locator("pre")).toContainText('"value": 12.034');
+
+    // 定位出错：它标红，后面的没跑到。
+    reply(
+        (n) => {
+            if (n.id === "locate") {
+                const error = { code: "NotFound", message: "no shape found" };
+                return { ...n, state: "error", error, outputs: {} };
+            }
+            const state = n.id === "plc" ? "skipped" : "not_run";
+            return { ...n, state, elapsed_ms: null, outputs: {} };
+        },
+        { code: "NotFound", message: "no shape found", node: "locate" },
+    );
+    await page.getByTestId("try-run").click();
+    await expect(result("locate")).toHaveText("出错：no shape found");
+    await expect(card("locate")).toHaveClass(/try-error/);
+    await expect(result("caliper")).toHaveText("没跑到：前面的节点出错了");
+    await expect(card("caliper")).toHaveClass(/try-not_run/);
+    await expect(outputs.locator(".try-state")).toHaveText("没跑到：前面的节点出错了。");
+    await expect(outputs.locator("li")).toHaveCount(0);
+
+    // 窗口不宽时开着试跑面板收起算子列表，给画布留地方；宽的窗口不收。
+    const palette = page.locator(".flow-palette");
+    await expect(palette).toBeHidden();
+    await page.setViewportSize({ width: 1920, height: 1080 });
+    await expect(palette).toBeVisible();
+    await page.setViewportSize({ width: 1280, height: 720 });
+    await expect(palette).toBeHidden();
+
+    // 关了试跑面板：节点下面、参数下面都不再写。
+    await page.getByTestId("flow-try-toggle").click();
+    await expect(result("locate")).toHaveCount(0);
+    await expect(outputs).toHaveCount(0);
+    await expect(palette).toBeVisible();
 });
