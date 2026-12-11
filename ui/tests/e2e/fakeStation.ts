@@ -3,7 +3,7 @@
 //
 // 假的检测服务：给出 ui/dist 和界面用到的几个 HTTP 接口，WebSocket 上发什么由测试决定。用来测真服务
 // 做不出来的画面：各种几何输出的叠加、指定的判定和计数（截图）、大量预览图（性能）、各种流程图
-// （注册表和流程文件由测试给）。
+// （注册表和流程文件由测试给）、流程的锁（别人锁着、锁过期、被管理员解开）。
 // 界面的 WebSocket 开在 Web Worker 里，Playwright 的 routeWebSocket 拦不到，所以自己当服务端。
 // WebSocket（RFC 6455）只实现到够用：发出的帧不分片、不加掩码；收到的帧带掩码，只认文本、关闭和 ping。
 
@@ -14,6 +14,7 @@ import type { AddressInfo, Socket } from "node:net";
 import path from "node:path";
 import type {
     FlowFileInfo,
+    LockInfo,
     Registry,
     Role,
     RunError,
@@ -220,11 +221,15 @@ export interface FlowReply {
     body: unknown;
 }
 
+export function flowPath(station: string): string {
+    return `D:/OpenInspect/一号线/flows/${station}.json`;
+}
+
 // 流程文件在：200，路径按工位 ID 编。
 export function flowFile(station: string, content: unknown, sharedWith: string[] = []): FlowReply {
     const file: FlowFileInfo = {
         station,
-        path: `D:/OpenInspect/一号线/flows/${station}.json`,
+        path: flowPath(station),
         shared_with: sharedWith,
         revision: "0123456789abcdef",
         content,
@@ -235,7 +240,7 @@ export function flowFile(station: string, content: unknown, sharedWith: string[]
 
 // 流程文件不在：404 file_not_found，error 之外带 path 和 shared_with。
 export function missingFlowFile(station: string): FlowReply {
-    const path = `D:/OpenInspect/一号线/flows/${station}.json`;
+    const path = flowPath(station);
     return {
         status: 404,
         body: {
@@ -259,6 +264,11 @@ export class FakeStation {
     readonly flows = new Map<string, FlowReply>();
     // GET /api/v1/station-file 的 problem（工位文件有错）。
     stationFileProblem: RunError | null = null;
+    // 流程的锁，按流程文件的路径。token 为 null 的是测试放的别人的锁。
+    readonly flowLocks = new Map<string, { lock: LockInfo; token: string | null }>();
+    // 收到的锁定、续期、解锁请求，例如 "POST top"、"DELETE top"。
+    readonly lockRequests: string[] = [];
+    private lockCount = 0;
     // 认得的令牌（页面放在 sessionStorage 里的），别的令牌按服务重启过处理（401）。
     readonly tokens = new Map<string, { user: string; role: Role }>();
     private readonly server: Server;
@@ -309,10 +319,102 @@ export class FakeStation {
                 role: who.role,
                 server_time: TIME,
                 run: this.run,
-                locks: [],
+                locks: [...this.flowLocks.values()].map((l) => l.lock),
             });
         }
         return { socket, hello };
+    }
+
+    // 别人锁上了一个工位的流程（推 lock 消息）。
+    lockFlowAsOther(station: string, user: string, client = "192.168.1.60"): LockInfo {
+        const lock = this.newLock(station, user, client);
+        this.flowLocks.set(lock.path, { lock, token: null });
+        this.broadcastLock(station, lock);
+        return lock;
+    }
+
+    // 锁过期了或者被管理员解开了（推 lock 消息）。
+    releaseFlowLock(station: string): void {
+        this.flowLocks.delete(flowPath(station));
+        this.broadcastLock(station, null);
+    }
+
+    private newLock(station: string, user: string, client: string): LockInfo {
+        const n = ++this.lockCount;
+        const second = String(n % 60).padStart(2, "0");
+        return {
+            target: "flow",
+            path: flowPath(station),
+            stations: [station],
+            user,
+            client,
+            acquired_at: `2026-12-11T09:30:${second}.000+08:00`,
+            expires_at: `2026-12-11T09:32:${second}.000+08:00`,
+        };
+    }
+
+    private broadcastLock(station: string, lock: LockInfo | null): void {
+        for (const s of this.sockets) {
+            s.sendJson({
+                type: "lock",
+                time: TIME,
+                target: "flow",
+                path: flowPath(station),
+                stations: [station],
+                lock,
+            });
+        }
+    }
+
+    // 3.7 锁定（续期）和解锁。
+    private onFlowLock(
+        method: string,
+        station: string,
+        token: string | null,
+        who: { user: string | null; role: Role },
+        json: (status: number, body: unknown) => void,
+        res: ServerResponse,
+    ): void {
+        this.lockRequests.push(`${method} ${station}`);
+        if (who.role === "viewer" || who.user === null) {
+            json(403, {
+                error: { code: "PermissionDenied", reason: "", message: "engineer required" },
+            });
+            return;
+        }
+        const path = flowPath(station);
+        const held = this.flowLocks.get(path);
+        const mine = held !== undefined && held.token === token;
+        if (method === "DELETE") {
+            if (held !== undefined && !mine) {
+                json(403, {
+                    error: { code: "PermissionDenied", reason: "", message: "not your lock" },
+                });
+                return;
+            }
+            if (held !== undefined) this.releaseFlowLock(station);
+            res.writeHead(204).end();
+            return;
+        }
+        if (held !== undefined && !mine) {
+            json(409, {
+                error: {
+                    code: "FailedPrecondition",
+                    reason: "locked",
+                    message: `${held.lock.user} is editing this flow`,
+                },
+                lock: held.lock,
+            });
+            return;
+        }
+        if (held !== undefined) {
+            json(200, { lock: held.lock });
+            return;
+        }
+        const lock = this.newLock(station, who.user, "127.0.0.1");
+        this.flowLocks.set(path, { lock, token });
+        this.broadcastLock(station, lock);
+        json(200, { lock });
     }
 
     // 关服务。浏览器会预先多开连接备用，这种连接一直不发请求，server.close() 要等到它超时（60 秒）
@@ -426,6 +528,12 @@ export class FakeStation {
                     res.writeHead(204).end();
                     return;
                 default: {
+                    const lock = /^\/api\/v1\/stations\/([^/]+)\/flow\/lock$/.exec(url.pathname);
+                    if (lock !== null) {
+                        const station = decodeURIComponent(lock[1] ?? "");
+                        this.onFlowLock(req.method ?? "", station, token, who, json, res);
+                        return;
+                    }
                     const flow = /^\/api\/v1\/stations\/([^/]+)\/flow$/.exec(url.pathname);
                     if (flow !== null) {
                         const station = decodeURIComponent(flow[1] ?? "");

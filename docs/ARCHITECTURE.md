@@ -823,7 +823,7 @@ React + TypeScript 写的网页（任务 023 起），用 Vite 编译成 `ui/dis
 |---|---|
 | `ui/src/api/` | HTTP 接口、出错的格式和中文说明（`errors.ts`）、登录令牌（`client.ts`） |
 | `ui/src/live/` | 实时连接：Web Worker（`liveWorker.ts`）里连 WebSocket、断线重连、把二进制图像解码成 `ImageBitmap`；`runState.ts` 按推送更新运行状态；`stationLive.ts`、`previewStore.ts` 攒着每个工位最近一件的结果和预览图，每一帧画一次；`overlay.ts` 把流程输出画在预览图上；`subscription.ts` 算订阅 |
-| `ui/src/components/` | 顶栏、登录、服务信息、运行画面（`RunView.tsx` 排格子，`StationTile.tsx` 一个工位）、流程页（`FlowView.tsx` 选工位、读流程，`FlowCanvas.tsx` 用 React Flow 画） |
+| `ui/src/components/` | 顶栏、登录、服务信息、运行画面（`RunView.tsx` 排格子，`StationTile.tsx` 一个工位）、流程页（`FlowView.tsx` 选工位、读流程，`FlowEditor.tsx` 编辑按钮和锁，`FlowCanvas.tsx` 用 React Flow 画） |
 | `ui/src/outputs.ts`、`ui/src/layout.ts` | 图旁边列哪些输出；格子怎么排 |
 | `ui/src/flow/` | 流程图：读流程文件（`flowFile.ts`），和注册表合成节点、端口和连线（`graph.ts`），没写位置的节点自动排（`layout.ts`），端口类型的颜色和中文名（`portTypes.ts`），改流程的操作（`edit.ts`），撤销和重做（`history.ts`） |
 | `ui/tests/unit/` | 单元测试，Playwright 跑，不开浏览器 |
@@ -857,6 +857,9 @@ React + TypeScript 写的网页（任务 023 起），用 Vite 编译成 `ui/dis
 - 改流程：每个操作拿流程文件的内容，返回改好的新内容，原来的不动，撤销、重做存的就是整份内容。只动改到的地方，
   文件里界面不认识的字段原样留着。节点 ID 和连线的规则同服务加载流程；连到已经接了线的输入时换掉原来那条。
   结构认不全的流程文件（节点没有 `id`、ID 重复、`inputs` 不是对象等）界面不让改，要先手工改好。
+- 改流程的锁（接口文档 3.7）：工程师点“编辑”先锁定，每 30 秒续期；点“完成”、换工位、离开流程页时解锁。
+  别人锁着时写明是谁、从什么时候开始。锁丢没丢看 WebSocket 推来的 `lock` 消息和续期的结果：服务在锁过期以后
+  的续期里会直接给一把新锁，拿到的不是原来那把也算丢过（期间别人可能改过文件）。锁丢了变成只读，可以重新锁上。
 - 编译出的 `index.html` 带内容安全策略：脚本、样式、连接都只允许本站（`vite.config.ts`）。编译目标是 Vite 8 的默认值：
   Chrome 和 Edge 111 以上、Safari 16.4 以上。
 - 不加路由、状态管理、组件库、图标库和字体文件，中文用系统字体。

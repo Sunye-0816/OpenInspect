@@ -1,16 +1,16 @@
 // Copyright 2026 The OpenInspect Authors
 // SPDX-License-Identifier: Apache-2.0
 //
-// 流程页：选工位，读工位文件（有哪些工位）、注册表和这个工位的流程，画成流程图。只看，不能改
-// （编辑在任务 024 的下一步）。流程和别的工位共用时写明；流程文件不在、不是合法的 JSON 时说明原因。
+// 流程页：选工位，读工位文件（有哪些工位）、注册表和这个工位的流程，画成流程图（FlowEditor）。流程和别的
+// 工位共用时写明；流程文件不在、不是合法的 JSON、工位文件有错时说明原因。
 
 import { useEffect, useMemo, useState } from "react";
 import { api } from "../api/client";
 import { ApiError, describeError } from "../api/errors";
-import type { FlowFileInfo, OperatorInfo } from "../api/types";
+import type { FlowFileInfo, LockInfo, OperatorInfo } from "../api/types";
 import { parseFlow, stationIds } from "../flow/flowFile";
 import { buildGraph } from "../flow/graph";
-import { FlowCanvas } from "./FlowCanvas";
+import { FlowEditor } from "./FlowEditor";
 
 interface Props {
     // 选中的工位；null 或者工位文件里没有时用第一个。
@@ -18,6 +18,10 @@ interface Props {
     onStation(id: string): void;
     // 变了就重新读工位文件和流程（收到 config_changed：别人改了文件）。
     reloadKey: number;
+    // 服务上现在的锁（WebSocket 推来的）。
+    locks: readonly LockInfo[];
+    // 工程师、管理员才能改。
+    canEdit: boolean;
 }
 
 // problem：工位文件有错（服务这时不给读流程）。
@@ -48,7 +52,7 @@ function fileName(path: string): string {
     return path.split(/[\\/]/).pop() ?? path;
 }
 
-export function FlowView({ station, onStation, reloadKey }: Props) {
+export function FlowView({ station, onStation, reloadKey, locks, canEdit }: Props) {
     const [operators, setOperators] = useState<ReadonlyMap<string, OperatorInfo> | null>(null);
     const [registryError, setRegistryError] = useState<string | null>(null);
     const [stations, setStations] = useState<Stations>({ state: "loading" });
@@ -199,11 +203,15 @@ export function FlowView({ station, onStation, reloadKey }: Props) {
                     {parsed.error}
                 </p>
             )}
-            {graph !== null && (
-                <div className="flow-canvas" data-testid="flow-canvas">
-                    {/* 换工位、文件变了就重新挂载，按新的流程适应窗口。 */}
-                    <FlowCanvas key={`${selected}\n${file?.revision ?? ""}`} graph={graph} />
-                </div>
+            {graph !== null && file !== null && (
+                <FlowEditor
+                    key={`${selected}\n${file.path}`}
+                    station={selected}
+                    file={file}
+                    graph={graph}
+                    locks={locks}
+                    canEdit={canEdit}
+                />
             )}
         </section>
     );
