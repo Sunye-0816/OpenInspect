@@ -129,6 +129,15 @@ export const api = {
             { content },
             { "If-Match": `"${revision}"` },
         ),
+    // 3.5：新建流程文件（文件不在时），要先锁定。If-None-Match: *：文件已经在了（别人刚建好）时 412 file_exists。
+    // 别的出错同 saveFlow。要 engineer。
+    createFlow: (station: string, content: unknown) =>
+        request<FlowSaved>(
+            "PUT",
+            `/stations/${encodeURIComponent(station)}/flow`,
+            { content },
+            { "If-None-Match": "*" },
+        ),
 
     // 3.6：开始、停止都等服务做完才返回（带模型的流程开始要几秒到几十秒），返回运行状态。要 engineer。
     startRun: () => request<RunState>("POST", "/run/start"),

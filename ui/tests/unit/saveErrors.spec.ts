@@ -11,12 +11,13 @@ function error(status: number, fields: Record<string, unknown>): ApiError {
     return toApiError(status, { error: { message: "detail", ...fields } }, null);
 }
 
-test("运行中、锁、版本：只给说明，不带服务的原文", () => {
+test("运行中、锁、版本、文件已经在了：只给说明，不带服务的原文", () => {
     for (const [status, reason, text] of [
         [409, "running", "正在运行，不能保存"],
         [409, "lock_required", "这个流程已经不在你手里"],
         [409, "locked", "别人锁上了这个流程"],
         [412, "revision_mismatch", "别人改过这个流程"],
+        [412, "file_exists", "别人刚建好了这个流程文件"],
     ] as const) {
         const e = saveErrorOf(error(status, { code: "FailedPrecondition", reason }));
         expect(e.text).toContain(text);

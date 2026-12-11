@@ -286,6 +286,8 @@ export class FakeStation {
     readonly flows = new Map<string, FlowReply>();
     // GET /api/v1/station-file 的 problem（工位文件有错）。
     stationFileProblem: RunError | null = null;
+    // 工位文件里相机的 input（取到的图放进流程的哪个输入）；没有的不写，按默认 image。
+    readonly cameraInputs = new Map<string, string>();
     // 流程的锁，按流程文件的路径。token 为 null 的是测试放的别人的锁。
     readonly flowLocks = new Map<string, { lock: LockInfo; token: string | null }>();
     // 收到的锁定、续期、解锁请求，例如 "POST top"、"DELETE top"。
@@ -668,7 +670,15 @@ export class FakeStation {
                             stations: this.run.stations.map((s) => ({
                                 id: s.id,
                                 flow: `flows/${s.id}.json`,
-                                cameras: [{ driver: "acquire.aravis", id: s.id }],
+                                cameras: [
+                                    {
+                                        ...(this.cameraInputs.has(s.id)
+                                            ? { input: this.cameraInputs.get(s.id) }
+                                            : {}),
+                                        driver: "acquire.aravis",
+                                        id: s.id,
+                                    },
+                                ],
                             })),
                         },
                         text: null,
