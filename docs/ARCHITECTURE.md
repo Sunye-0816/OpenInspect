@@ -782,7 +782,7 @@ React + TypeScript 写的网页（任务 023 起），用 Vite 编译成 `ui/dis
 | `ui/src/components/` | 顶栏、登录、服务信息、运行画面（`RunView.tsx` 排格子，`StationTile.tsx` 一个工位） |
 | `ui/src/outputs.ts`、`ui/src/layout.ts` | 图旁边列哪些输出；格子怎么排 |
 | `ui/tests/unit/` | 单元测试，Playwright 跑，不开浏览器 |
-| `ui/tests/e2e/` | 端到端测试：在临时目录里写工位文件、建账号，起 `build/dev` 里的 `oi_station`（插件目录 `bin/test_plugins`），用 Chromium 打开 `ui/dist`。真服务做不出来的画面（各种几何输出的叠加、指定的判定和计数、大量预览图）用 `fakeStation.ts`：假的服务，只给界面用到的接口，WebSocket 上发什么由测试定 |
+| `ui/tests/e2e/` | 端到端测试：在临时目录里写工位文件、建账号，起 `build/dev` 里的 `oi_station`（插件目录 `bin/test_plugins`），用 Chromium 打开 `ui/dist`。真服务做不出来的画面（各种几何输出的叠加、指定的判定和计数、大量预览图）用 `fakeStation.ts`：假的服务，只给界面用到的接口，WebSocket 上发什么由测试定；`parts.ts` 画合成的零件图 |
 
 - 登录：本机来的不登录按操作工看，点顶栏的“登录”换成工程师；别的电脑来的（`GET /api/v1/info` 的 `login_required`）
   先登录。令牌放在 `sessionStorage`：刷新页面不用重新登录，每个标签页各是一次登录。服务说令牌过期或者不认识
@@ -815,6 +815,9 @@ npm run dev    # 打开 http://localhost:5173/；服务不在 127.0.0.1:8640 时
 
 `npm run e2e` 先编译界面，再起 `build/dev` 里的 `oi_station`（编在别处时设 `OI_BUILD_DIR`）。第一次跑之前
 `npx playwright install chromium`；本机已经有 Chromium 时可以设 `OI_CHROMIUM_PATH` 指过去。
+其中还有运行画面的截图（1366×768 和 1920×1080 下 1、2、4、6 个工位，同时检查不出滚动条、数不被裁掉）和
+性能测试（4 个工位、每个每秒 10 张长边 1024 的预览图，跑 10 秒：每格画出的不少于收到的 80%，主线程没有超过
+200 毫秒的长任务），截图和 `performance.json` 都在 `ui/test-results/`，CI 上传为 `ui-test-results`。
 
 工控机上用 Edge 的应用模式打开（没有地址栏的窗口），操作工的电脑可以全屏：
 
