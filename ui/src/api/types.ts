@@ -3,6 +3,8 @@
 //
 // 检测服务接口（docs/api/service-api.md）里界面用到的 JSON。字段名照接口文档原样。
 
+import type { OutputValue } from "../live/messages";
+
 export type Role = "viewer" | "engineer" | "admin";
 
 // 3.1 服务信息
@@ -177,4 +179,72 @@ export interface RunState {
     started_by: string | null;
     last_error: RunError | null;
     stations: StationRun[];
+}
+
+// 3.8 工位留着的一帧（从新到旧列出）。停止运行以后还能取，直到下次开始运行。
+export interface FrameInfo {
+    seq: number;
+    frame_id: number;
+    time: string;
+    width: number;
+    height: number;
+    channels: number;
+    depth: string;
+}
+
+// 3.12 样图：只在服务的内存里，最多 16 张，服务重启就没了。
+export interface SampleInfo {
+    id: number;
+    name: string;
+    width: number;
+    height: number;
+    channels: number;
+    depth: string;
+    uploaded_by: string;
+    time: string;
+}
+
+// 3.11 试跑用哪张图：这个工位留着的一帧，或者一张样图。
+export type TryImageRef = { frame: number } | { sample: number };
+
+export interface TryRequest {
+    // 要试的流程（可以是还没保存的）；不带时跑磁盘上的流程文件。
+    content?: unknown;
+    image: TryImageRef;
+    // 不用服务留着的流程，重新加载（模板图、模型换过了）。
+    reload?: boolean;
+}
+
+// ok 跑完；error 这个节点出错；not_run 前面有节点出错，没跑到；skipped 试跑时不运行（对外输出的节点，
+// 或者要用到它们输出的节点）。
+export type TryNodeState = "ok" | "error" | "not_run" | "skipped";
+
+export interface TryNodeResult {
+    id: string;
+    op: string;
+    state: TryNodeState;
+    elapsed_ms: number | null;
+    error: RunError | null;
+    // 这个节点的全部输出端口，键是端口名。
+    outputs: Record<string, OutputValue>;
+}
+
+export interface TryResult {
+    // 请求里的 frame 或 sample，加上图的尺寸。
+    image: {
+        frame?: number;
+        sample?: number;
+        width: number;
+        height: number;
+        channels: number;
+        depth: string;
+    };
+    // 用的是服务留着的、加载好的流程。
+    reused: boolean;
+    load_ms: number;
+    total_ms: number;
+    // 跑的时候出错（照样返回 200）；node 是出错的节点，没有对应的节点时不写。
+    error: { code: string; message: string; node?: string } | null;
+    // 按流程里 nodes 的顺序。
+    nodes: TryNodeResult[];
 }

@@ -3,7 +3,8 @@
 //
 // 假的检测服务：给出 ui/dist 和界面用到的几个 HTTP 接口，WebSocket 上发什么由测试决定。用来测真服务
 // 做不出来的画面：各种几何输出的叠加、指定的判定和计数（截图）、大量预览图（性能）、各种流程图
-// （注册表和流程文件由测试给）、流程的锁（别人锁着、锁过期、被管理员解开）、保存流程（加载出错等由测试给）。
+// （注册表和流程文件由测试给）、流程的锁（别人锁着、锁过期、被管理员解开）、保存流程（加载出错等由测试给）、
+// 留着的帧、样图和试跑（图和结果由测试给）。
 // 界面的 WebSocket 开在 Web Worker 里，Playwright 的 routeWebSocket 拦不到，所以自己当服务端。
 // WebSocket（RFC 6455）只实现到够用：发出的帧不分片、不加掩码；收到的帧带掩码，只认文本、关闭和 ping。
 
@@ -14,16 +15,22 @@ import type { AddressInfo, Socket } from "node:net";
 import path from "node:path";
 import type {
     FlowFileInfo,
+    FrameInfo,
     LockInfo,
     Registry,
     Role,
     RunError,
     RunState,
+    SampleInfo,
     StationRun,
     StationStats,
+    TryNodeResult,
+    TryRequest,
+    TryResult,
 } from "../../src/api/types";
 import type { CycleMessage, OutputValue } from "../../src/live/messages";
 import type { ImageHeader } from "../../src/live/oiim";
+import { previewSize } from "./parts";
 
 const UI_DIST = path.resolve(import.meta.dirname, "..", "..", "dist");
 const WS_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11";
@@ -84,14 +91,14 @@ export function encodeImage(
     header: Omit<ImageHeader, "type" | "x" | "y" | "depth" | "frame_id">,
     pixels: Uint8Array,
 ): Buffer {
-    let json = JSON.stringify({
-        type: "preview",
-        frame_id: header.seq,
-        x: 0,
-        y: 0,
-        depth: "u8",
-        ...header,
-    });
+    return encodeOiim(
+        { type: "preview", frame_id: header.seq, x: 0, y: 0, depth: "u8", ...header },
+        pixels,
+    );
+}
+
+function encodeOiim(header: Record<string, unknown>, pixels: Uint8Array): Buffer {
+    let json = JSON.stringify(header);
     json += " ".repeat((8 - ((8 + Buffer.byteLength(json)) % 8)) % 8);
     const head = Buffer.from(json, "utf8");
     const out = Buffer.alloc(8 + head.length + pixels.byteLength);
@@ -221,6 +228,72 @@ export interface FlowReply {
     body: unknown;
 }
 
+// 留着的帧、样图的原图：取图时按 max_side 缩小（同服务的规则），像素由 render 按要的尺寸画（8 位，彩色为 BGR）。
+export interface FakeImage {
+    width: number;
+    height: number;
+    channels: 1 | 3;
+    render(width: number, height: number): Uint8Array;
+}
+
+// 灰度渐变图，左暗右亮。
+export function gradient(width: number, height: number): FakeImage {
+    return {
+        width,
+        height,
+        channels: 1,
+        render(w, h) {
+            const pixels = new Uint8Array(w * h);
+            for (let y = 0; y < h; y++) {
+                for (let x = 0; x < w; x++) pixels[y * w + x] = Math.round((x / w) * 200) + 30;
+            }
+            return pixels;
+        },
+    };
+}
+
+// 试跑请求带的流程里的节点 ID 和算子名。
+function triedNodes(body: TryRequest): { id: string; op: string }[] {
+    const content = body.content as { nodes?: unknown } | undefined;
+    if (!Array.isArray(content?.nodes)) return [];
+    return content.nodes.flatMap((n: unknown) => {
+        const node = n as { id?: unknown; op?: unknown };
+        return typeof node.id === "string" && typeof node.op === "string"
+            ? [{ id: node.id, op: node.op }]
+            : [];
+    });
+}
+
+// 试跑的回复：每个节点都跑完，输出由 outputs 按节点 ID 给（没给的没有输出）。
+export function tryResult(
+    body: TryRequest,
+    image: { width: number; height: number; channels: number },
+    outputs: Record<string, Record<string, OutputValue>> = {},
+): TryResult {
+    const nodes = triedNodes(body).map(({ id, op }): TryNodeResult => ({
+        id,
+        op,
+        state: "ok",
+        elapsed_ms: 1.5,
+        error: null,
+        outputs: outputs[id] ?? {},
+    }));
+    return {
+        image: { ...body.image, ...image, depth: "u8" },
+        reused: false,
+        load_ms: 12.5,
+        total_ms: nodes.length * 1.5,
+        error: null,
+        nodes,
+    };
+}
+
+async function readBytes(req: IncomingMessage): Promise<Buffer> {
+    const chunks: Buffer[] = [];
+    for await (const chunk of req) chunks.push(chunk as Buffer);
+    return Buffer.concat(chunks);
+}
+
 export function flowPath(station: string): string {
     return `D:/OpenInspect/一号线/flows/${station}.json`;
 }
@@ -302,6 +375,25 @@ export class FakeStation {
     // 读流程（GET）和运行状态的次数。
     flowReads = 0;
     runReads = 0;
+    // 3.8 每个工位留着的帧，从新到旧。
+    readonly frames = new Map<string, { info: FrameInfo; image: FakeImage }[]>();
+    // 3.12 样图，从新到旧。上传的文件不解码：图用 uploadImage 画。
+    readonly samples: { info: SampleInfo; image: FakeImage }[] = [];
+    uploadImage: FakeImage = gradient(640, 480);
+    // 收到的上传：名字和字节数。下一次上传的回复（坏图等）由测试放进来，用一个少一个。
+    readonly uploads: { name: string; bytes: number }[] = [];
+    readonly uploadReplies: FlowReply[] = [];
+    private sampleCount = 0;
+    // 收到的试跑请求。回复由 tryReply 给（测试可以换），没换时每个节点都跑完、没有输出；
+    // tryDelayMs 让试跑多等一会儿（测“正在试跑”）。
+    readonly tryRequests: { station: string; body: TryRequest }[] = [];
+    tryReply: (station: string, body: TryRequest) => FlowReply = (_station, body) => ({
+        status: 200,
+        body: tryResult(body, { width: 640, height: 480, channels: 1 }),
+    });
+    tryDelayMs = 0;
+    // 取过的图：例如 "frame top 3 160"、"sample 2 1024"（最后是 max_side）。
+    readonly imageReads: string[] = [];
     // 认得的令牌（页面放在 sessionStorage 里的），别的令牌按服务重启过处理（401）。
     readonly tokens = new Map<string, { user: string; role: Role }>();
     private readonly server: Server;
@@ -489,6 +581,152 @@ export class FakeStation {
             backup: file === null ? null : `backups/20261211_093000_${n}_flow_${station}.json`,
             shared_with: shared,
         });
+    }
+
+    // 帧、样图、试跑（3.8、3.11、3.12）。是这几个路径时处理完返回 true。
+    private async onTryRoutes(
+        req: IncomingMessage,
+        url: URL,
+        who: { user: string | null; role: Role },
+        json: (status: number, body: unknown) => void,
+        res: ServerResponse,
+    ): Promise<boolean> {
+        const method = req.method ?? "";
+        const engineer = who.role !== "viewer" && who.user !== null;
+        const forbidden = () => json(403, errorBody("PermissionDenied", "", "engineer required"));
+        const sendImage = (header: Record<string, unknown>, image: FakeImage) => {
+            const maxSide = Number(url.searchParams.get("max_side") ?? "1024");
+            const size = previewSize(image.width, image.height, maxSide);
+            const pixels = image.render(size.width, size.height);
+            res.writeHead(200, { "Content-Type": "application/octet-stream" });
+            res.end(
+                encodeOiim(
+                    {
+                        type: "image",
+                        ...header,
+                        x: 0,
+                        y: 0,
+                        width: size.width,
+                        height: size.height,
+                        channels: image.channels,
+                        depth: "u8",
+                        source_width: image.width,
+                        source_height: image.height,
+                    },
+                    pixels,
+                ),
+            );
+        };
+        let m = /^\/api\/v1\/stations\/([^/]+)\/frames$/.exec(url.pathname);
+        if (m !== null) {
+            const station = decodeURIComponent(m[1] ?? "");
+            json(200, { frames: (this.frames.get(station) ?? []).map((f) => f.info) });
+            return true;
+        }
+        m = /^\/api\/v1\/stations\/([^/]+)\/frames\/(\d+)\/image$/.exec(url.pathname);
+        if (m !== null) {
+            const station = decodeURIComponent(m[1] ?? "");
+            const seq = Number(m[2]);
+            const frame = this.frames.get(station)?.find((f) => f.info.seq === seq);
+            this.imageReads.push(`frame ${station} ${seq} ${url.searchParams.get("max_side")}`);
+            if (frame === undefined) {
+                json(404, errorBody("NotFound", "frame_gone", "the frame is gone"));
+                return true;
+            }
+            sendImage({ station, seq, frame_id: frame.info.frame_id }, frame.image);
+            return true;
+        }
+        if (url.pathname === "/api/v1/samples") {
+            if (method === "GET") {
+                json(200, { samples: this.samples.map((s) => s.info) });
+                return true;
+            }
+            if (!engineer) {
+                forbidden();
+                return true;
+            }
+            const bytes = await readBytes(req);
+            const name = url.searchParams.get("name") ?? "";
+            this.uploads.push({ name, bytes: bytes.length });
+            const injected = this.uploadReplies.shift();
+            if (injected !== undefined) {
+                json(injected.status, injected.body);
+                return true;
+            }
+            const image = this.uploadImage;
+            const info: SampleInfo = {
+                id: ++this.sampleCount,
+                name,
+                width: image.width,
+                height: image.height,
+                channels: image.channels,
+                depth: "u8",
+                uploaded_by: who.user ?? "",
+                time: TIME,
+            };
+            this.samples.unshift({ info, image });
+            this.samples.splice(16);
+            json(200, { sample: info });
+            return true;
+        }
+        m = /^\/api\/v1\/samples\/(\d+)(\/image)?$/.exec(url.pathname);
+        if (m !== null) {
+            const id = Number(m[1]);
+            const index = this.samples.findIndex((s) => s.info.id === id);
+            if (m[2] === undefined && method === "DELETE") {
+                if (!engineer) {
+                    forbidden();
+                    return true;
+                }
+                if (index >= 0) this.samples.splice(index, 1);
+                res.writeHead(204).end();
+                return true;
+            }
+            this.imageReads.push(`sample ${id} ${url.searchParams.get("max_side")}`);
+            const sample = this.samples[index];
+            if (m[2] === undefined || sample === undefined) {
+                json(404, errorBody("NotFound", "sample_not_found", "the sample is gone"));
+                return true;
+            }
+            sendImage({ sample: id }, sample.image);
+            return true;
+        }
+        m = /^\/api\/v1\/stations\/([^/]+)\/flow\/try$/.exec(url.pathname);
+        if (m !== null && method === "POST") {
+            const station = decodeURIComponent(m[1] ?? "");
+            const body = (await readJson(req)) as TryRequest;
+            this.tryRequests.push({ station, body });
+            if (!engineer) {
+                forbidden();
+                return true;
+            }
+            if (this.tryDelayMs > 0) {
+                await new Promise((resolve) => setTimeout(resolve, this.tryDelayMs));
+            }
+            if (this.run.state !== "stopped") {
+                json(409, errorBody("FailedPrecondition", "running", "stop the run first"));
+                return true;
+            }
+            const image = body.image as { frame?: number; sample?: number };
+            if (
+                image.frame !== undefined &&
+                !(this.frames.get(station) ?? []).some((f) => f.info.seq === image.frame)
+            ) {
+                json(404, errorBody("NotFound", "frame_gone", "the frame is gone"));
+                return true;
+            }
+            if (
+                image.sample !== undefined &&
+                !this.samples.some((s) => s.info.id === image.sample)
+            ) {
+                json(404, errorBody("NotFound", "sample_not_found", "the sample is gone"));
+                return true;
+            }
+            const reply = this.tryReply(station, body);
+            json(reply.status, reply.body);
+            return true;
+        }
+        return false;
     }
 
     private newLock(station: string, user: string, client: string): LockInfo {
@@ -695,6 +933,7 @@ export class FakeStation {
                         this.onFlowLock(req.method ?? "", station, token, who, json, res);
                         return;
                     }
+                    if (await this.onTryRoutes(req, url, who, json, res)) return;
                     const flow = /^\/api\/v1\/stations\/([^/]+)\/flow$/.exec(url.pathname);
                     if (flow !== null) {
                         const station = decodeURIComponent(flow[1] ?? "");

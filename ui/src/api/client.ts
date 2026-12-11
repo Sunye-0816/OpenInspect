@@ -6,17 +6,22 @@
 // 令牌放在 sessionStorage：刷新页面不用重新登录；每个标签页各是一次登录（接口文档：锁属于一次登录），
 // 关掉标签页就没了。服务说令牌过期或不认识时清掉令牌，通知 onTokenRejected 的监听者。
 
+import { type DecodedImage, decodeImage } from "../live/oiim";
 import { ApiError, isTokenRejected, toApiError } from "./errors";
 import type {
     FlowFileInfo,
     FlowSaved,
+    FrameInfo,
     LockInfo,
     LoginResult,
     Me,
     Registry,
     RunState,
+    SampleInfo,
     ServiceInfo,
     StationFileInfo,
+    TryRequest,
+    TryResult,
 } from "./types";
 
 const API_ROOT = "/api/v1";
@@ -61,37 +66,46 @@ export function onTokenRejected(listener: (e: ApiError) => void): () => void {
     return () => rejectListeners.delete(listener);
 }
 
-async function request<T>(
+// 正文：JSON，或者原样发的文件（上传样图）。
+type Body = { json: unknown } | { file: Blob } | null;
+
+function parseJson(text: string): unknown {
+    if (text === "") return null;
+    try {
+        return JSON.parse(text);
+    } catch {
+        return null;
+    }
+}
+
+// 发请求；不成功时按接口文档的出错格式抛 ApiError，服务说令牌不行时清掉令牌。
+async function send(
     method: "GET" | "POST" | "PUT" | "DELETE",
     path: string,
-    body?: unknown,
-    extraHeaders: Record<string, string> = {},
-): Promise<T> {
-    const headers: Record<string, string> = { Accept: "application/json", ...extraHeaders };
-    if (body !== undefined) headers["Content-Type"] = "application/json";
+    body: Body,
+    extraHeaders: Record<string, string>,
+    accept: string,
+): Promise<Response> {
+    const headers: Record<string, string> = { Accept: accept, ...extraHeaders };
+    let payload: string | Blob | null = null;
+    if (body !== null && "json" in body) {
+        headers["Content-Type"] = "application/json";
+        payload = JSON.stringify(body.json);
+    } else if (body !== null) {
+        // 浏览器按 Blob 的大小带 Content-Length，不会分块发（服务不收分块的正文，3.12）。
+        headers["Content-Type"] = "application/octet-stream";
+        payload = body.file;
+    }
     const sent = token;
     if (sent !== null) headers.Authorization = `Bearer ${sent}`;
     let res: Response;
     try {
-        res = await fetch(API_ROOT + path, {
-            method,
-            headers,
-            body: body === undefined ? null : JSON.stringify(body),
-            cache: "no-store",
-        });
+        res = await fetch(API_ROOT + path, { method, headers, body: payload, cache: "no-store" });
     } catch {
         throw new ApiError(0, "Unavailable", "", "cannot reach the service");
     }
-    const text = await res.text().catch(() => "");
-    let json: unknown = null;
-    if (text !== "") {
-        try {
-            json = JSON.parse(text);
-        } catch {
-            json = null;
-        }
-    }
     if (!res.ok) {
+        const json = parseJson(await res.text().catch(() => ""));
         const error = toApiError(res.status, json, res.headers.get("Retry-After"));
         // 只处理这次请求带的令牌：期间已经换了令牌（重新登录过）时不动新的。
         if (sent !== null && sent === token && isTokenRejected(error)) {
@@ -100,7 +114,35 @@ async function request<T>(
         }
         throw error;
     }
-    return json as T;
+    return res;
+}
+
+async function request<T>(
+    method: "GET" | "POST" | "PUT" | "DELETE",
+    path: string,
+    body?: unknown,
+    extraHeaders: Record<string, string> = {},
+): Promise<T> {
+    const res = await send(
+        method,
+        path,
+        body === undefined ? null : { json: body },
+        extraHeaders,
+        "application/json",
+    );
+    return parseJson(await res.text().catch(() => "")) as T;
+}
+
+// 取二进制的图（第 5 节）并解开。格式不对时抛 ImageFormatError。
+async function requestImage(path: string): Promise<DecodedImage> {
+    const res = await send("GET", path, null, {}, "application/octet-stream");
+    let buffer: ArrayBuffer;
+    try {
+        buffer = await res.arrayBuffer();
+    } catch {
+        throw new ApiError(0, "Unavailable", "", "the connection broke while reading the image");
+    }
+    return decodeImage(buffer);
 }
 
 export const api = {
@@ -138,6 +180,37 @@ export const api = {
             { content },
             { "If-None-Match": "*" },
         ),
+
+    // 3.11：试跑（只在停止运行时；别人正在试跑时 409 busy）。跑的时候出错照样返回 200，写在 error 里；
+    // 加载不了时多为 400，能对应到节点时 ApiError 的 body.error.node 是那个节点。要 engineer。
+    tryFlow: (station: string, body: TryRequest) =>
+        request<TryResult>("POST", `/stations/${encodeURIComponent(station)}/flow/try`, body),
+
+    // 3.8：工位留着的帧，从新到旧；整张图缩小到长边不超过 maxSide（16~4096），换成 8 位。
+    // 这一帧已经不在了时 404 frame_gone。
+    frames: (station: string) =>
+        request<{ frames: FrameInfo[] }>("GET", `/stations/${encodeURIComponent(station)}/frames`),
+    frameImage: (station: string, seq: number, maxSide: number) =>
+        requestImage(
+            `/stations/${encodeURIComponent(station)}/frames/${seq}/image?max_side=${maxSide}`,
+        ),
+
+    // 3.12：样图，从新到旧。上传的正文就是图片文件，最大 64 MiB（超过 413）；认不出来 400 bad_image，
+    // 解出来太大 400 image_too_large。上传、删除要 engineer；样图不在了 404 sample_not_found。
+    samples: () => request<{ samples: SampleInfo[] }>("GET", "/samples"),
+    async uploadSample(file: Blob, name: string): Promise<SampleInfo> {
+        const res = await send(
+            "POST",
+            `/samples?name=${encodeURIComponent(name)}`,
+            { file },
+            {},
+            "application/json",
+        );
+        return (parseJson(await res.text().catch(() => "")) as { sample: SampleInfo }).sample;
+    },
+    deleteSample: (id: number) => request<null>("DELETE", `/samples/${id}`),
+    sampleImage: (id: number, maxSide: number) =>
+        requestImage(`/samples/${id}/image?max_side=${maxSide}`),
 
     // 3.6：开始、停止都等服务做完才返回（带模型的流程开始要几秒到几十秒），返回运行状态。要 engineer。
     startRun: () => request<RunState>("POST", "/run/start"),
