@@ -626,6 +626,33 @@ main {
     color: var(--text);
 }
 
+.flow-saved {
+    padding: 6px 12px;
+    border-radius: 6px;
+    background: #dcfce7;
+    color: var(--ok);
+}
+
+/* 保存出错：说明，下面是服务给的原文。 */
+.flow-save-error {
+    padding: 8px 12px;
+    border-radius: 6px;
+    background: #fee2e2;
+    color: var(--ng);
+}
+
+.flow-save-error p {
+    margin: 0;
+}
+
+.flow-save-error code {
+    display: block;
+    margin-top: 4px;
+    color: var(--text);
+    font-size: 13px;
+    overflow-wrap: anywhere;
+}
+
 /* 改流程时左边是算子列表，右边是画布。 */
 .flow-work {
     display: flex;
@@ -863,6 +890,12 @@ main {
 .flow-node.missing {
     border-color: var(--ng);
     background: #fef2f2;
+}
+
+/* 保存时服务加载这个节点出错。 */
+.flow-node.failed {
+    border-color: var(--ng);
+    box-shadow: 0 0 0 3px #fca5a5;
 }
 
 .flow-node-head {
