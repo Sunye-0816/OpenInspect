@@ -1,0 +1,210 @@
+// Copyright 2026 The OpenInspect Authors
+// SPDX-License-Identifier: Apache-2.0
+//
+// 流程页：选工位，读工位文件（有哪些工位）、注册表和这个工位的流程，画成流程图。只看，不能改
+// （编辑在任务 024 的下一步）。流程和别的工位共用时写明；流程文件不在、不是合法的 JSON 时说明原因。
+
+import { useEffect, useMemo, useState } from "react";
+import { api } from "../api/client";
+import { ApiError, describeError } from "../api/errors";
+import type { FlowFileInfo, OperatorInfo } from "../api/types";
+import { parseFlow, stationIds } from "../flow/flowFile";
+import { buildGraph } from "../flow/graph";
+import { FlowCanvas } from "./FlowCanvas";
+
+interface Props {
+    // 选中的工位；null 或者工位文件里没有时用第一个。
+    station: string | null;
+    onStation(id: string): void;
+    // 变了就重新读工位文件和流程（收到 config_changed：别人改了文件）。
+    reloadKey: number;
+}
+
+// problem：工位文件有错（服务这时不给读流程）。
+type Stations =
+    | { state: "loading" }
+    | { state: "failed"; message: string }
+    | { state: "ready"; ids: string[]; problem: string | null };
+
+type FlowLoad =
+    | { state: "loading" }
+    | { state: "failed"; message: string; path: string | null }
+    | { state: "ready"; file: FlowFileInfo };
+
+function errorText(e: unknown): string {
+    return e instanceof ApiError ? describeError(e) : String(e);
+}
+
+// 流程文件不在时，404 的正文在 error 之外带 path。
+function missingPath(e: unknown): string | null {
+    if (!(e instanceof ApiError) || e.reason !== "file_not_found") return null;
+    const body = e.body;
+    if (typeof body !== "object" || body === null) return null;
+    const path = (body as { path?: unknown }).path;
+    return typeof path === "string" ? path : null;
+}
+
+function fileName(path: string): string {
+    return path.split(/[\\/]/).pop() ?? path;
+}
+
+export function FlowView({ station, onStation, reloadKey }: Props) {
+    const [operators, setOperators] = useState<ReadonlyMap<string, OperatorInfo> | null>(null);
+    const [registryError, setRegistryError] = useState<string | null>(null);
+    const [stations, setStations] = useState<Stations>({ state: "loading" });
+    const [flow, setFlow] = useState<FlowLoad>({ state: "loading" });
+
+    // 注册表在服务运行期间不变，读一次。
+    useEffect(() => {
+        let cancelled = false;
+        api.registry().then(
+            (r) => {
+                if (!cancelled) setOperators(new Map(r.operators.map((o) => [o.name, o])));
+            },
+            (e: unknown) => {
+                if (!cancelled) setRegistryError(errorText(e));
+            },
+        );
+        return () => {
+            cancelled = true;
+        };
+    }, []);
+
+    useEffect(() => {
+        let cancelled = false;
+        api.stationFile().then(
+            (f) => {
+                if (cancelled) return;
+                const problem = f.problem?.message ?? null;
+                setStations({
+                    state: "ready",
+                    ids: problem === null ? stationIds(f.content) : [],
+                    problem,
+                });
+            },
+            (e: unknown) => {
+                if (!cancelled) setStations({ state: "failed", message: errorText(e) });
+            },
+        );
+        return () => {
+            cancelled = true;
+        };
+    }, [reloadKey]);
+
+    const ids = stations.state === "ready" ? stations.ids : [];
+    const selected = station !== null && ids.includes(station) ? station : (ids[0] ?? null);
+
+    useEffect(() => {
+        if (selected === null) return;
+        let cancelled = false;
+        setFlow({ state: "loading" });
+        api.flow(selected).then(
+            (file) => {
+                if (!cancelled) setFlow({ state: "ready", file });
+            },
+            (e: unknown) => {
+                if (!cancelled) {
+                    setFlow({ state: "failed", message: errorText(e), path: missingPath(e) });
+                }
+            },
+        );
+        return () => {
+            cancelled = true;
+        };
+    }, [selected, reloadKey]);
+
+    const file = flow.state === "ready" ? flow.file : null;
+    const parsed = useMemo(() => (file?.content == null ? null : parseFlow(file.content)), [file]);
+    const graph = useMemo(
+        () =>
+            parsed?.ok === true && operators !== null ? buildGraph(parsed.flow, operators) : null,
+        [parsed, operators],
+    );
+
+    if (stations.state === "loading") return <p className="placeholder">正在读工位文件…</p>;
+    if (stations.state === "failed")
+        return <p className="error">读工位文件出错：{stations.message}</p>;
+    if (stations.problem !== null) {
+        return (
+            <p className="error" data-testid="flow-error">
+                工位文件有错，先把工位文件改好：{stations.problem}
+            </p>
+        );
+    }
+    if (selected === null) return <p className="placeholder">工位文件里没有工位。</p>;
+
+    const problems = [
+        ...(parsed?.ok === true ? parsed.flow.problems : []),
+        ...(graph?.problems ?? []),
+    ];
+    return (
+        <section className="flow-view">
+            <div className="flow-bar">
+                <label>
+                    工位
+                    <select
+                        value={selected}
+                        onChange={(e) => onStation(e.target.value)}
+                        data-testid="flow-station"
+                    >
+                        {ids.map((id) => (
+                            <option key={id} value={id}>
+                                {id}
+                            </option>
+                        ))}
+                    </select>
+                </label>
+                {file !== null && (
+                    <>
+                        {parsed?.ok === true && parsed.flow.name !== "" && (
+                            <span className="flow-name" data-testid="flow-name">
+                                {parsed.flow.name}
+                            </span>
+                        )}
+                        <span className="flow-path" title={file.path} data-testid="flow-path">
+                            {fileName(file.path)}
+                        </span>
+                    </>
+                )}
+            </div>
+            {file !== null && file.shared_with.length > 0 && (
+                <p className="flow-note" data-testid="flow-shared">
+                    工位 {file.shared_with.join("、")} 也用这个流程文件，改了会一起变。
+                </p>
+            )}
+            {problems.length > 0 && (
+                <ul className="flow-problems" data-testid="flow-problems">
+                    {problems.map((p, i) => (
+                        <li key={i}>{p}</li>
+                    ))}
+                </ul>
+            )}
+            {registryError !== null && <p className="error">读注册表出错：{registryError}</p>}
+            {flow.state === "loading" && <p className="placeholder">正在读流程…</p>}
+            {flow.state === "failed" && (
+                <p className="error" data-testid="flow-error">
+                    {flow.path === null
+                        ? `读流程出错：${flow.message}`
+                        : `这个工位的流程文件不存在：${flow.path}`}
+                </p>
+            )}
+            {file !== null && file.content == null && (
+                <div className="flow-text" data-testid="flow-text">
+                    <p className="error">流程文件不是合法的 JSON，下面是原文：</p>
+                    <pre>{file.text}</pre>
+                </div>
+            )}
+            {parsed?.ok === false && (
+                <p className="error" data-testid="flow-error">
+                    {parsed.error}
+                </p>
+            )}
+            {graph !== null && (
+                <div className="flow-canvas" data-testid="flow-canvas">
+                    {/* 换工位、文件变了就重新挂载，按新的流程适应窗口。 */}
+                    <FlowCanvas key={`${selected}\n${file?.revision ?? ""}`} graph={graph} />
+                </div>
+            )}
+        </section>
+    );
+}

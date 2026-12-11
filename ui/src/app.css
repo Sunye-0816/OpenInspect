@@ -517,3 +517,262 @@ main {
     border: 1px solid var(--line);
     text-align: left;
 }
+
+/* 流程页：上面一行选工位、写流程名和文件名，下面是画布，占满剩下的高度。 */
+.flow-view {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    height: 100%;
+}
+
+.flow-bar {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px 16px;
+}
+
+.flow-bar label {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+}
+
+.flow-bar select {
+    min-width: 8em;
+    min-height: 44px;
+    padding: 0 8px;
+    border: 1px solid var(--line);
+    border-radius: 6px;
+    background: var(--panel);
+    color: var(--text);
+    font: inherit;
+}
+
+.flow-name {
+    font-weight: bold;
+}
+
+.flow-path {
+    min-width: 0;
+    overflow: hidden;
+    color: var(--muted);
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.flow-note,
+.flow-problems {
+    margin: 0;
+    padding: 6px 12px;
+    border-radius: 6px;
+    background: #fef3c7;
+}
+
+.flow-problems {
+    padding-left: 32px;
+}
+
+.flow-text pre {
+    max-height: 60vh;
+    margin: 0;
+    padding: 8px;
+    overflow: auto;
+    border: 1px solid var(--line);
+    background: var(--panel);
+    white-space: pre-wrap;
+}
+
+.flow-canvas {
+    position: relative;
+    flex: 1;
+    min-height: 0;
+    overflow: hidden;
+    border: 1px solid var(--line);
+    border-radius: 8px;
+    background: var(--panel);
+}
+
+/* 缩放按钮：盖掉上面给全部按钮的样式，做成 40 像素见方，触摸屏好点。 */
+.flow-canvas .react-flow__controls-button {
+    width: 40px;
+    height: 40px;
+    min-height: 40px;
+    padding: 10px;
+    border: 0;
+    border-bottom: 1px solid var(--line);
+    border-radius: 0;
+}
+
+.flow-canvas .react-flow__controls-button svg {
+    max-width: 16px;
+    max-height: 16px;
+}
+
+/* 节点：宽高由 React Flow 按 flow/layout.ts 算好的固定下来，这里各部分的高度和那里的常量一致
+   （边框 2、标题 48、标记 24、端口区上下各 6、每个端口 26）。端口的圆点要伸出边框，节点不能裁剪。 */
+.flow-node {
+    display: flex;
+    flex-direction: column;
+    width: 100%;
+    height: 100%;
+    border: 2px solid #9ca3af;
+    border-radius: 8px;
+    background: var(--panel);
+    color: var(--text);
+    font-size: 13px;
+}
+
+.flow-node-input {
+    border-color: var(--accent);
+}
+
+.flow-node.missing {
+    border-color: var(--ng);
+    background: #fef2f2;
+}
+
+.flow-node-head {
+    display: flex;
+    flex: none;
+    flex-direction: column;
+    justify-content: center;
+    height: 48px;
+    padding: 0 10px;
+    border-bottom: 1px solid var(--line);
+}
+
+.flow-node-title {
+    overflow: hidden;
+    font-size: 15px;
+    font-weight: bold;
+    line-height: 22px;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.flow-node.missing .flow-node-title {
+    color: var(--ng);
+}
+
+.flow-node-id {
+    overflow: hidden;
+    color: var(--muted);
+    font-family: ui-monospace, Consolas, monospace;
+    font-size: 12px;
+    line-height: 18px;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.flow-node-badges {
+    display: flex;
+    flex: none;
+    align-items: center;
+    gap: 4px;
+    height: 24px;
+    padding: 0 10px;
+}
+
+.flow-badge {
+    padding: 0 6px;
+    border-radius: 4px;
+    color: #fff;
+    font-size: 12px;
+    line-height: 18px;
+}
+
+.flow-badge.missing {
+    background: var(--ng);
+}
+
+.flow-badge.side-effects {
+    background: var(--warn);
+}
+
+.flow-node-ports {
+    display: flex;
+    flex: 1;
+    gap: 8px;
+    padding: 6px 0;
+}
+
+.ports-in,
+.ports-out {
+    flex: 1;
+    min-width: 0;
+    margin: 0;
+    padding: 0;
+    list-style: none;
+}
+
+.port {
+    position: relative;
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    height: 26px;
+}
+
+.port-in {
+    padding-left: 12px;
+}
+
+.port-out {
+    justify-content: flex-end;
+    padding-right: 12px;
+}
+
+.port-label {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.port-problem .port-label {
+    color: var(--ng);
+}
+
+/* 端口的圆点压在节点边框上；列表类型（std::vector<…>）画成方的。 */
+.flow-node .react-flow__handle {
+    width: 12px;
+    height: 12px;
+    border: 2px solid #fff;
+}
+
+.flow-node .port-in .react-flow__handle {
+    left: -2px;
+}
+
+.flow-node .port-out .react-flow__handle {
+    right: -2px;
+}
+
+.flow-node .react-flow__handle.handle-list {
+    border-radius: 2px;
+}
+
+.flow-node .port-problem .react-flow__handle {
+    outline: 2px solid var(--ng);
+}
+
+.flow-output-mark {
+    flex: none;
+    padding: 0 4px;
+    border-radius: 4px;
+    background: #dbeafe;
+    color: #1e40af;
+    font-size: 11px;
+    line-height: 16px;
+}
+
+.react-flow__edge-path {
+    stroke-width: 2;
+}
+
+.react-flow__edge.type-mismatch .react-flow__edge-path {
+    stroke: var(--ng);
+    stroke-dasharray: 6 4;
+}
