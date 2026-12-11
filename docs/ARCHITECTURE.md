@@ -486,6 +486,19 @@ while (running) {
   - Windows 防火墙可能挡住相机发来的 UDP 图像包（GVSP），需要给程序放行；
   - 相机和对应网卡的 IP 要在同一网段。
 
+**`acquire.test_pattern`**（`tests/test_pattern/`，只给测试和演示用，不随发行版）：不接相机也能连续出图。
+编译测试时输出到 `bin/test_plugins/`，同一目录里还有一份 `example_threshold`，`oi_cli live` 和 `oi_station`
+可以直接用这个目录当插件目录：
+
+- 相机 ID 是 `pattern-1` ~ `pattern-64`（`enumerate()` 只列前 4 台）；特性有 `Width`、`Height`、
+  `PixelFormat`（`Mono8`、`Mono16`、`BGR8`）和 `AcquisitionFrameRate`（默认每秒 10 帧）。
+- 图是暗的渐变加网格线，中间一行有个亮块从左往右走。亮块每 4 帧有一帧变大，配合
+  `tests/data/cli/count_bright.json` 每 4 帧出一次 FAIL。示例工位文件：
+
+```sh
+./build/dev/bin/oi_cli live tests/data/cli/live_test_pattern.json --plugins build/dev/bin/test_plugins
+```
+
 ## 工位文件（格式版本 1）
 
 连续运行时，一台检测机上有几个工位、每个工位用哪台相机、跑哪条流程、存不存图，写在工位文件里（UTF-8 编码的 JSON），
