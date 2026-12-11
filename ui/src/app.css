@@ -50,6 +50,12 @@ button:disabled {
     opacity: 0.6;
 }
 
+button.danger {
+    border-color: var(--ng);
+    background: var(--ng);
+    color: #fff;
+}
+
 button.primary {
     border-color: var(--accent);
     background: var(--accent);
@@ -209,7 +215,8 @@ main {
 }
 
 .login-page,
-.login-dialog {
+.login-dialog,
+.confirm-dialog {
     max-width: 360px;
     padding: 24px;
     border: 1px solid var(--line);
@@ -241,7 +248,12 @@ main {
     font: inherit;
 }
 
-.login-form .actions {
+.confirm-dialog h2 {
+    margin-top: 0;
+}
+
+.login-form .actions,
+.confirm-dialog .actions {
     display: flex;
     justify-content: flex-end;
     gap: 8px;
@@ -600,6 +612,13 @@ main {
     display: none;
 }
 
+.flow-edit-notice {
+    padding: 6px 12px;
+    border-radius: 6px;
+    background: #fee2e2;
+    color: var(--ng);
+}
+
 .flow-lock-status.lost {
     padding: 6px 12px;
     border-radius: 6px;
@@ -645,6 +664,11 @@ main {
     background: var(--panel);
     color: var(--text);
     font-size: 13px;
+}
+
+.flow-node.selected {
+    border-color: var(--accent);
+    box-shadow: 0 0 0 3px #93c5fd;
 }
 
 .flow-node-input {
@@ -798,4 +822,9 @@ main {
 .react-flow__edge.type-mismatch .react-flow__edge-path {
     stroke: var(--ng);
     stroke-dasharray: 6 4;
+}
+
+/* 选中的连线加粗（颜色是写在连线上的，改不了）。 */
+.react-flow__edge.selected .react-flow__edge-path {
+    stroke-width: 5;
 }

@@ -203,12 +203,13 @@ export function FlowView({ station, onStation, reloadKey, locks, canEdit }: Prop
                     {parsed.error}
                 </p>
             )}
-            {graph !== null && file !== null && (
+            {graph !== null && file !== null && operators !== null && (
                 <FlowEditor
                     key={`${selected}\n${file.path}`}
                     station={selected}
                     file={file}
                     graph={graph}
+                    operators={operators}
                     locks={locks}
                     canEdit={canEdit}
                 />
