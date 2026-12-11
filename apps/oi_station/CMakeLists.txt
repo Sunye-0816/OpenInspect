@@ -36,6 +36,7 @@ add_library(oi_station_server STATIC
   file_write.cpp
   flow_try.cpp
   http_rules.cpp
+  image_decode.cpp
   image_file.cpp
   image_message.cpp
   lock_manager.cpp
@@ -49,16 +50,18 @@ add_library(oi_station_server STATIC
   users_file.cpp
   utf8_text.cpp)
 target_include_directories(oi_station_server PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
-# 工位的运行和存图用 oi_cli live 的 LiveRunner、LiveImageSaver（apps/oi_cli）。
+# 工位的运行和存图用 oi_cli live 的 LiveRunner、LiveImageSaver，样图的 PGM、PPM 用 oi_cli 读
+# PGM、PPM 的代码（都在 apps/oi_cli）。
 target_link_libraries(oi_station_server
-  PUBLIC oi::core oi_cli_live oi_station_third_party oi_monocypher)
+  PUBLIC oi::core oi_cli_live oi_station_third_party oi_monocypher
+  PRIVATE oi_cli_netpbm)
 target_compile_definitions(oi_station_server PUBLIC OI_STATION_VERSION="${PROJECT_VERSION}")
 if(WIN32)
   # 系统随机数 BCryptGenRandom（secure_random.cpp）。
   target_link_libraries(oi_station_server PRIVATE bcrypt)
 endif()
 if(TARGET oi::cv_imgio)
-  # 带 OpenCV 编译时能存图（image_file.cpp），同 oi_cli live。
+  # 带 OpenCV 编译时能存图（image_file.cpp），同 oi_cli live；样图认 PNG、JPEG、BMP（image_decode.cpp）。
   target_link_libraries(oi_station_server PRIVATE oi::cv_imgio)
   target_compile_definitions(oi_station_server PRIVATE OI_STATION_WITH_OPENCV=1)
 endif()
