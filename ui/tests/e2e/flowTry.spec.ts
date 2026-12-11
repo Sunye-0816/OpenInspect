@@ -4,7 +4,7 @@
 // 试跑面板：列出留着的帧和样图（缩略图），选一张；开始、停止运行以后重新列，帧没了说明原因；上传样图（选文件、
 // 拖进来），空文件不传，认不出的说明原因，传好的选上，拖到面板外面不打开文件；删样图。试跑：发出去的流程去掉
 // ui，结果和出错的说明，重新加载；改了就试跑：停手半秒再跑，挪节点不跑，跑着又改了跑完再跑最新的，运行中不跑。
-// 结果写在节点下面（出错的标红，没跑到、跳过的变灰），选中节点看全部输出。用假服务。
+// 结果写在节点下面（出错的标红，没跑到、跳过的变灰），选中节点看全部输出；画在图上，能按节点开关。用假服务。
 
 import { expect, type Locator, type Page, test } from "@playwright/test";
 import type {
@@ -14,7 +14,7 @@ import type {
     SampleInfo,
     TryNodeResult,
 } from "../../src/api/types";
-import { FakeStation, flowFile, gradient, tryResult } from "./fakeStation";
+import { type FakeImage, FakeStation, flowFile, gradient, tryResult } from "./fakeStation";
 import { watchPolicyViolations } from "./pages";
 
 const OPERATORS: OperatorInfo[] = [
@@ -124,8 +124,10 @@ function time(second: number): string {
     return `2026-12-11T09:00:${String(second).padStart(2, "0")}.000+08:00`;
 }
 
-// 工位留着的帧（从新到旧），换掉原来的。
-function keepFrames(...frames: { seq: number; second: number; width: number; height: number }[]) {
+// 工位留着的帧（从新到旧），换掉原来的。没给图的是灰度渐变图。
+function keepFrames(
+    ...frames: { seq: number; second: number; width: number; height: number; image?: FakeImage }[]
+) {
     fake.frames.set(
         "top",
         frames.map((f) => {
@@ -138,7 +140,7 @@ function keepFrames(...frames: { seq: number; second: number; width: number; hei
                 channels: 1,
                 depth: "u8",
             };
-            return { info, image: gradient(f.width, f.height) };
+            return { info, image: f.image ?? gradient(f.width, f.height) };
         }),
     );
 }
@@ -247,7 +249,7 @@ test("列出留着的帧和样图，先选最新的一帧；点一张换图；�
 
     await expect(choices(page)).toHaveText(["第 3 件", "第 2 件", "样图甲.png"]);
     await expect(choice(page, "第 3 件")).toHaveAttribute("aria-pressed", "true");
-    await expect(view).toHaveJSProperty("width", 800);
+    await expect(view).toHaveAttribute("data-image", "800x600");
     // 缩略图按长边不超过 160 取（服务按整数倍缩小）。
     await expect(choice(page, "第 3 件").locator("canvas")).toHaveJSProperty("width", 160);
     await expect(choice(page, "样图甲.png").locator("canvas")).toHaveJSProperty("width", 150);
@@ -256,11 +258,11 @@ test("列出留着的帧和样图，先选最新的一帧；点一张换图；�
     await choice(page, "样图甲.png").click();
     await expect(choice(page, "样图甲.png")).toHaveAttribute("aria-pressed", "true");
     await expect(choice(page, "第 3 件")).toHaveAttribute("aria-pressed", "false");
-    await expect(view).toHaveJSProperty("width", 300);
+    await expect(view).toHaveAttribute("data-image", "300x200");
 
     // 又运行了一次：留着的帧换了，检测序号又从 1 开始。选的第 3 件没了，选最新的一帧。
     await choice(page, "第 3 件").click();
-    await expect(view).toHaveJSProperty("width", 800);
+    await expect(view).toHaveAttribute("data-image", "800x600");
     await runAgain(page, () =>
         keepFrames(
             { seq: 3, second: 12, width: 1000, height: 500 },
@@ -270,7 +272,7 @@ test("列出留着的帧和样图，先选最新的一帧；点一张换图；�
     await expect(choices(page)).toHaveText(["第 3 件", "第 2 件", "样图甲.png"]);
     await expect(choice(page, "第 3 件")).toHaveAttribute("aria-pressed", "true");
     // 同样叫第 3 件，是新的一帧：大图、缩略图都重新取。
-    await expect(view).toHaveJSProperty("width", 1000);
+    await expect(view).toHaveAttribute("data-image", "1000x500");
     await expect(choice(page, "第 3 件").locator("canvas")).toHaveJSProperty("width", 143);
 
     // 列出来以后帧没了：说明原因，重新列。
@@ -303,7 +305,7 @@ test("上传样图：选文件、拖进来；空文件不传，认不出的说�
     });
     await expect(choice(page, "零件.png")).toHaveAttribute("aria-pressed", "true");
     expect(fake.uploads).toEqual([{ name: "零件.png", bytes: 3 }]);
-    await expect(view).toHaveJSProperty("width", 640);
+    await expect(view).toHaveAttribute("data-image", "640x480");
 
     await input.setInputFiles({ name: "空.png", mimeType: "image/png", buffer: Buffer.alloc(0) });
     await expect(notice).toHaveText("空.png 是空文件");
@@ -336,7 +338,7 @@ test("上传样图：选文件、拖进来；空文件不传，认不出的说�
     await expect(choice(page, "拖进来的.png")).toHaveAttribute("aria-pressed", "true");
     await expect(notice).toHaveCount(0);
     expect(fake.uploads.at(-1)).toEqual({ name: "拖进来的.png", bytes: 4 });
-    await expect(view).toHaveJSProperty("width", 320);
+    await expect(view).toHaveAttribute("data-image", "320x240");
     await expect(choices(page)).toHaveText(["拖进来的.png", "零件.png"]);
 
     // 拖到面板外面松开：挡掉浏览器打开文件的默认动作，不上传。
@@ -358,7 +360,7 @@ test("上传样图：选文件、拖进来；空文件不传，认不出的说�
     await page.getByRole("button", { name: "删掉样图 拖进来的.png" }).click();
     await expect(choices(page)).toHaveText(["零件.png"]);
     await expect(choice(page, "零件.png")).toHaveAttribute("aria-pressed", "true");
-    await expect(view).toHaveJSProperty("width", 640);
+    await expect(view).toHaveAttribute("data-image", "640x480");
     expect(fake.samples.map((s) => s.info.name)).toEqual(["零件.png"]);
 });
 
@@ -587,4 +589,150 @@ test("试跑结果写在节点下面：耗时和输出简要，出错的标红�
     await expect(result("locate")).toHaveCount(0);
     await expect(outputs).toHaveCount(0);
     await expect(palette).toBeVisible();
+});
+
+// 全黑的图：画上去的结果好认。
+function black(width: number, height: number): FakeImage {
+    return { width, height, channels: 1, render: (w, h) => new Uint8Array(w * h) };
+}
+
+const POSE_COLOR = [0x22, 0xd3, 0xee] as const;
+
+// 试跑的图上原图坐标 (x, y) 周围 5×5 个画布像素。和 drawPreview 一样算位置：图按比例缩放、居中，
+// 原图坐标乘 画出来的宽 / 原图的宽。
+function overlayPixels(
+    page: Page,
+    source: { width: number; height: number },
+    x: number,
+    y: number,
+) {
+    const args = { x, y, sw: source.width, sh: source.height };
+    return page.getByTestId("try-image").evaluate((canvas: HTMLCanvasElement, a) => {
+        const [width = 0, height = 0] = (canvas.dataset.image ?? "").split("x").map(Number);
+        const scale = Math.min(canvas.width / width, canvas.height / height);
+        const w = Math.round(width * scale);
+        const h = Math.round(height * scale);
+        const cx = Math.floor((canvas.width - w) / 2) + (a.x * w) / a.sw;
+        const cy = Math.floor((canvas.height - h) / 2) + (a.y * h) / a.sh;
+        const data = canvas
+            .getContext("2d")
+            ?.getImageData(Math.round(cx) - 2, Math.round(cy) - 2, 5, 5).data;
+        const out: number[][] = [];
+        for (let i = 0; data !== undefined && i < data.length; i += 4) {
+            out.push([data[i] ?? 0, data[i + 1] ?? 0, data[i + 2] ?? 0]);
+        }
+        return out;
+    }, args);
+}
+
+// 这一小块里离十字的颜色最近的像素，每个通道差多少（取差得最多的那个通道）。
+async function poseDistance(
+    page: Page,
+    source: { width: number; height: number },
+    x: number,
+    y: number,
+): Promise<number> {
+    const pixels = await overlayPixels(page, source, x, y);
+    return Math.min(
+        ...pixels.map((p) => Math.max(...p.map((v, i) => Math.abs(v - (POSE_COLOR[i] ?? 0))))),
+    );
+}
+
+// 这一小块里最亮的通道值：黑图上什么都没画的地方整块都接近 0。
+async function brightest(
+    page: Page,
+    source: { width: number; height: number },
+    x: number,
+    y: number,
+): Promise<number> {
+    return Math.max(...(await overlayPixels(page, source, x, y)).flat());
+}
+
+test("试跑结果画在图上：按原图坐标画；能按节点开关，再跑、窗口变大都照旧；出错了不画", async ({
+    page,
+}) => {
+    fake.flows.set("top", flowFile("top", LINE_FLOW));
+    // 原图 2448×2048，面板里的图长边不超过 1024：服务缩小 3 倍给，结果按原图坐标画。
+    const source = { width: 2448, height: 2048 };
+    keepFrames({ seq: 3, second: 3, ...source, image: black(source.width, source.height) });
+    const pose = (x: number, y: number) => ({
+        x_px: x,
+        y_px: y,
+        angle_deg: 0,
+        scale: 1,
+        score: 0.9,
+    });
+    fake.tryReply = (_station, body) => ({
+        status: 200,
+        body: tryResult(
+            body,
+            { ...source, channels: 1 },
+            {
+                locate: { pose: { type: "Pose2D", value: pose(1224, 1024) } },
+                caliper: {
+                    measurements: { type: "std::vector<Measurement>", value: [] },
+                    edges: {
+                        type: "std::vector<Pose2D>",
+                        value: [pose(612, 1536), pose(1836, 1536)],
+                    },
+                },
+            },
+        ),
+    });
+    await openTry(page);
+    const view = page.getByTestId("try-image");
+    const layers = page.getByTestId("try-layers");
+    const run = page.getByTestId("try-run");
+    await expect(view).toHaveAttribute("data-image", "816x683");
+    await expect(view).toHaveAttribute("data-shapes", "0");
+    await expect(layers).toHaveCount(0);
+
+    await run.click();
+    await expect(view).toHaveAttribute("data-shapes", "3");
+    // 没有东西可画的节点（写 PLC）不列。
+    await expect(layers.locator("label")).toHaveText(["locate", "caliper"]);
+    const near = 60; // 抗锯齿以后颜色差多少还算画上了
+    expect(await poseDistance(page, source, 1224, 1024)).toBeLessThan(near);
+    expect(await poseDistance(page, source, 612, 1536)).toBeLessThan(near);
+    expect(await poseDistance(page, source, 1836, 1536)).toBeLessThan(near);
+    expect(await brightest(page, source, 1224, 1536)).toBeLessThan(20);
+
+    // 关掉定位：它的十字不画了，卡尺的边缘点还在；再跑一次也不画。
+    const locate = layers.getByLabel("locate");
+    await locate.uncheck();
+    await expect(view).toHaveAttribute("data-shapes", "2");
+    expect(await brightest(page, source, 1224, 1024)).toBeLessThan(20);
+    expect(await poseDistance(page, source, 612, 1536)).toBeLessThan(near);
+    await run.click();
+    await expect.poll(() => fake.tryRequests.length).toBe(2);
+    await expect(page.getByTestId("try-status")).toContainText("跑完了");
+    await expect(locate).not.toBeChecked();
+    await expect(view).toHaveAttribute("data-shapes", "2");
+    expect(await brightest(page, source, 1224, 1024)).toBeLessThan(20);
+
+    // 窗口变大：画布跟着变大重画，结果还在原图的那个位置上。
+    const before = await view.evaluate((c: HTMLCanvasElement) => c.width);
+    await page.setViewportSize({ width: 1920, height: 1080 });
+    await expect
+        .poll(() => view.evaluate((c: HTMLCanvasElement) => c.width))
+        .toBeGreaterThan(before);
+    expect(await poseDistance(page, source, 612, 1536)).toBeLessThan(near);
+    expect(await poseDistance(page, source, 1836, 1536)).toBeLessThan(near);
+    expect(await brightest(page, source, 1224, 1024)).toBeLessThan(20);
+
+    await locate.check();
+    await expect(view).toHaveAttribute("data-shapes", "3");
+    expect(await poseDistance(page, source, 1224, 1024)).toBeLessThan(near);
+
+    // 跑出错了：没有结果，图上什么都不画，也不列节点。
+    fake.tryReply = () => ({
+        status: 400,
+        body: { error: { code: "InvalidArgument", reason: "", message: "bad flow" } },
+    });
+    await run.click();
+    await expect(page.getByTestId("try-error")).toBeVisible();
+    await expect(view).toHaveAttribute("data-shapes", "0");
+    await expect(layers).toHaveCount(0);
+    expect(await brightest(page, source, 1224, 1024)).toBeLessThan(20);
+    expect(await brightest(page, source, 612, 1536)).toBeLessThan(20);
 });

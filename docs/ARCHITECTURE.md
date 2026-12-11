@@ -823,8 +823,8 @@ React + TypeScript 写的网页（任务 023 起），用 Vite 编译成 `ui/dis
 |---|---|
 | `ui/src/api/` | HTTP 接口、出错的格式和中文说明（`errors.ts`）、登录令牌（`client.ts`）。帧和样图的图是二进制（接口文档第 5 节），取来用 `live/oiim.ts` 解开 |
 | `ui/src/live/` | 实时连接：Web Worker（`liveWorker.ts`）里连 WebSocket、断线重连、把二进制图像解码成 `ImageBitmap`；`runState.ts` 按推送更新运行状态；`stationLive.ts`、`previewStore.ts` 攒着每个工位最近一件的结果和预览图，每一帧画一次；`overlay.ts` 把流程输出画在预览图上；`subscription.ts` 算订阅 |
-| `ui/src/components/` | 顶栏、登录、服务信息、运行画面（`RunView.tsx` 排格子，`StationTile.tsx` 一个工位）、流程页（`FlowView.tsx` 选工位、读流程，`FlowEditor.tsx` 编辑按钮、锁和撤销记录，`FlowCanvas.tsx` 用 React Flow 画、在画布上改，`OperatorPalette.tsx` 算子列表，`ParamPanel.tsx` 参数面板，`TryPanel.tsx` 试跑面板，`TryOutputs.tsx` 选中节点的试跑输出）、确认框（`ConfirmDialog.tsx`） |
-| `ui/src/outputs.ts`、`ui/src/layout.ts` | 图旁边列哪些输出；格子怎么排 |
+| `ui/src/components/` | 顶栏、登录、服务信息、运行画面（`RunView.tsx` 排格子，`StationTile.tsx` 一个工位）、流程页（`FlowView.tsx` 选工位、读流程，`FlowEditor.tsx` 编辑按钮、锁和撤销记录，`FlowCanvas.tsx` 用 React Flow 画、在画布上改，`OperatorPalette.tsx` 算子列表，`ParamPanel.tsx` 参数面板，`TryPanel.tsx` 试跑面板，`TryImageView.tsx` 试跑的图和画在上面的结果，`TryOutputs.tsx` 选中节点的试跑输出）、确认框（`ConfirmDialog.tsx`） |
+| `ui/src/outputs.ts`、`ui/src/layout.ts`、`ui/src/deviceSize.ts` | 图旁边列哪些输出；格子怎么排；画布的分辨率跟着框的实际像素走 |
 | `ui/src/flow/` | 流程图：读流程文件（`flowFile.ts`），和注册表合成节点、端口和连线（`graph.ts`），没写位置的节点自动排（`layout.ts`），端口类型的颜色和中文名（`portTypes.ts`），改流程的操作（`edit.ts`），撤销和重做（`history.ts`），参数的值和问题（`params.ts`），保存前的检查（`check.ts`），保存出错的说明（`saveErrors.ts`），试跑结果和样图上传的说明（`tryRun.ts`） |
 | `ui/tests/unit/` | 单元测试，Playwright 跑，不开浏览器 |
 | `ui/tests/e2e/` | 端到端测试：在临时目录里写工位文件、建账号，起 `build/dev` 里的 `oi_station`（插件目录 `bin/test_plugins`），用 Chromium 打开 `ui/dist`。真服务做不出来的画面（各种几何输出的叠加、指定的判定和计数、大量预览图、各种流程图、指定的试跑结果）用 `fakeStation.ts`：假的服务，只给界面用到的接口，WebSocket 上发什么由测试定；`parts.ts` 画合成的零件图 |
@@ -894,7 +894,7 @@ React + TypeScript 写的网页（任务 023 起），用 Vite 编译成 `ui/dis
   `file_exists`，不覆盖），以后照常带 `If-Match`。没放节点不能保存（流程不能没有节点）。
 - 重新读：收到 `config_changed`、自己保存过以后，流程页重新读工位文件和流程；正在改（点了“编辑”到点“完成”）
   时先不读，改完再读，不然改到一半的东西没了。
-- 试跑面板（`TryPanel.tsx`，接口文档 3.8、3.12）：改流程时点“试跑”在画布右边打开。列出这个工位留着的帧和样图
+- 试跑面板（`TryPanel.tsx`，接口文档 3.8、3.12）：改流程时点“试跑面板”在画布右边打开。列出这个工位留着的帧和样图
   的缩略图（长边不超过 160），先选最新的一帧；选的图按长边不超过 1024 取来显示。打开时、开始和停止运行时重新列：
   每次运行检测序号都从 1 开始，所以按序号加时间认是不是同一帧。选的帧、样图没了（404）时说明原因再列一遍。
   点“上传样图”选文件，或者把文件拖到面板上，传成样图：浏览器不等服务的 `100 Continue`，所以先在界面上按大小挡
@@ -910,6 +910,8 @@ React + TypeScript 写的网页（任务 023 起），用 Vite 编译成 `ui/dis
   “1.5 ms · 宽 12.034 mm 合格”），写在节点外面，不改节点的大小；出错的标红，没跑到、跳过的变灰（跳过的悬停
   说明原因）。选中一个节点，参数下面列出它这次的结果和全部输出端口（简要，点开看原始数据）。关了试跑面板就
   不再写。窗口不宽（1600 像素以下）时开着试跑面板收起算子列表，给画布留地方。
+- 试跑的图上画全部节点的输出（`TryImageView.tsx`，和运行画面一样用 `drawPreview` 和 `overlay.ts`，按原图坐标画，
+  面板里的图是缩小过的也对得上）。图上面一行列出有东西可画的节点，勾掉的不画，再跑、换图都照旧，关了面板才忘掉。
 - 编译出的 `index.html` 带内容安全策略：脚本、样式、连接都只允许本站（`vite.config.ts`）。编译目标是 Vite 8 的默认值：
   Chrome 和 Edge 111 以上、Safari 16.4 以上。
 - 不加路由、状态管理、组件库、图标库和字体文件，中文用系统字体。
