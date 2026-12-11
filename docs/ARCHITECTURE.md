@@ -778,11 +778,11 @@ React + TypeScript 写的网页（任务 023 起），用 Vite 编译成 `ui/dis
 | 路径 | 内容 |
 |---|---|
 | `ui/src/api/` | HTTP 接口、出错的格式和中文说明（`errors.ts`）、登录令牌（`client.ts`） |
-| `ui/src/live/` | 实时连接：Web Worker（`liveWorker.ts`）里连 WebSocket、断线重连、把二进制图像解码成 `ImageBitmap`；`runState.ts` 按推送更新运行状态；`stationLive.ts`、`previewStore.ts` 攒着每个工位最近一件的结果和预览图，每一帧画一次；`subscription.ts` 算订阅 |
+| `ui/src/live/` | 实时连接：Web Worker（`liveWorker.ts`）里连 WebSocket、断线重连、把二进制图像解码成 `ImageBitmap`；`runState.ts` 按推送更新运行状态；`stationLive.ts`、`previewStore.ts` 攒着每个工位最近一件的结果和预览图，每一帧画一次；`overlay.ts` 把流程输出画在预览图上；`subscription.ts` 算订阅 |
 | `ui/src/components/` | 顶栏、登录、服务信息、运行画面（`RunView.tsx` 排格子，`StationTile.tsx` 一个工位） |
 | `ui/src/outputs.ts`、`ui/src/layout.ts` | 图旁边列哪些输出；格子怎么排 |
 | `ui/tests/unit/` | 单元测试，Playwright 跑，不开浏览器 |
-| `ui/tests/e2e/` | 端到端测试：在临时目录里写工位文件、建账号，起 `build/dev` 里的 `oi_station`（插件目录 `bin/test_plugins`），用 Chromium 打开 `ui/dist` |
+| `ui/tests/e2e/` | 端到端测试：在临时目录里写工位文件、建账号，起 `build/dev` 里的 `oi_station`（插件目录 `bin/test_plugins`），用 Chromium 打开 `ui/dist`。真服务做不出来的画面（各种几何输出的叠加、指定的判定和计数、大量预览图）用 `fakeStation.ts`：假的服务，只给界面用到的接口，WebSocket 上发什么由测试定 |
 
 - 登录：本机来的不登录按操作工看，点顶栏的“登录”换成工程师；别的电脑来的（`GET /api/v1/info` 的 `login_required`）
   先登录。令牌放在 `sessionStorage`：刷新页面不用重新登录，每个标签页各是一次登录。服务说令牌过期或者不认识
@@ -794,6 +794,10 @@ React + TypeScript 写的网页（任务 023 起），用 Vite 编译成 `ui/dis
   页面时才更新，一帧最多一次；画不过来时中间的直接扔掉，不排队，画面不会越来越落后。
 - 预览图的订阅：长边按格子里画布的实际像素（设备像素）往上取整到 64，本机最多 1024、每秒 10 张，别的电脑
   最多 640、每秒 4 张；不在运行画面、页面切到后台或者窗口最小化时不要预览图，工控机上不白白解码。
+- 结果叠加：预览图上画同一 `seq` 的结果（每个工位留最近 16 件的结果等图来）。`Pose2D` 画十字，朝向那边的线长；
+  `Detection` 画框，上边写类别和置信度；`Region` 画矩形、旋转矩形、多边形；`Line2D` 画线段；`Circle2D` 画圆；
+  掩膜和热力图版本 1 没有像素，不画。坐标乘 `width / source_width` 画到预览图上；线宽按屏幕像素固定为 2，外面
+  再描一圈深色的边，亮图暗图上都看得清。一件最多画 500 个形状。
 - 开始、停止按钮只给工程师和管理员，两个按钮分开（连点两下不会刚开始就停掉）。开始失败的原因服务记在
   `last_error` 里，显示在运行画面上面。
 - 编译出的 `index.html` 带内容安全策略：脚本、样式、连接都只允许本站（`vite.config.ts`）。编译目标是 Vite 8 的默认值：

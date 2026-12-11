@@ -1,0 +1,241 @@
+// Copyright 2026 The OpenInspect Authors
+// SPDX-License-Identifier: Apache-2.0
+//
+// 画在预览图上的流程输出（docs/api/service-api.md 第 6 节）：Pose2D 画十字和方向，Detection 画框和类别、
+// 置信度，Region 画矩形、旋转矩形、多边形，Line2D 画线段，Circle2D 画圆。坐标是原图的像素；掩膜和热力图
+// 版本 1 只有尺寸、没有像素，不画。线宽、十字、字按屏幕像素固定，不随图缩放。
+// 输出是服务发来的 JSON，形状不对的跳过，不报错。
+
+import type { OutputValue } from "./messages";
+
+export interface Point {
+    x: number;
+    y: number;
+}
+
+export type Shape =
+    | { kind: "pose"; at: Point; angleDeg: number }
+    | { kind: "polygon"; style: "detection" | "region"; points: Point[]; label: string | null }
+    | { kind: "line"; from: Point; to: Point }
+    | { kind: "circle"; center: Point; radius: number };
+
+// 一张图上最多画这么多个，再多的不画（画多了看不清，也拖慢页面）。
+export const MAX_SHAPES = 500;
+
+const COLOR = {
+    pose: "#22d3ee",
+    detection: "#facc15",
+    region: "#60a5fa",
+    fit: "#f472b6",
+} as const;
+
+function isRecord(v: unknown): v is Record<string, unknown> {
+    return typeof v === "object" && v !== null && !Array.isArray(v);
+}
+
+function finite(v: unknown): v is number {
+    return typeof v === "number" && Number.isFinite(v);
+}
+
+function point(v: unknown): Point | null {
+    return isRecord(v) && finite(v.x) && finite(v.y) ? { x: v.x, y: v.y } : null;
+}
+
+// 旋转矩形的四个角。角度在图像上看逆时针为正（y 轴朝下）：宽的方向是 (cos, -sin)，高的方向是 (sin, cos)。
+export function rectCorners(
+    cx: number,
+    cy: number,
+    width: number,
+    height: number,
+    angleDeg: number,
+): Point[] {
+    const t = (angleDeg * Math.PI) / 180;
+    const ux = Math.cos(t) * (width / 2);
+    const uy = -Math.sin(t) * (width / 2);
+    const vx = Math.sin(t) * (height / 2);
+    const vy = Math.cos(t) * (height / 2);
+    return [
+        { x: cx - ux - vx, y: cy - uy - vy },
+        { x: cx + ux - vx, y: cy + uy - vy },
+        { x: cx + ux + vx, y: cy + uy + vy },
+        { x: cx - ux + vx, y: cy - uy + vy },
+    ];
+}
+
+// Region 的轮廓；掩膜和看不懂的返回 null。
+function regionPoints(v: unknown): Point[] | null {
+    if (!isRecord(v)) return null;
+    if (v.kind === "rect" || v.kind === "rotated_rect") {
+        if (!finite(v.cx) || !finite(v.cy) || !finite(v.width) || !finite(v.height)) return null;
+        const angle = v.kind === "rotated_rect" && finite(v.angle_deg) ? v.angle_deg : 0;
+        return rectCorners(v.cx, v.cy, v.width, v.height, angle);
+    }
+    if (v.kind === "polygon" && Array.isArray(v.points)) {
+        const points = v.points.map(point);
+        if (points.length < 2 || points.some((p) => p === null)) return null;
+        return points as Point[];
+    }
+    return null;
+}
+
+function detectionLabel(d: Record<string, unknown>): string | null {
+    const name =
+        typeof d.class_name === "string" && d.class_name !== ""
+            ? d.class_name
+            : finite(d.class_id)
+              ? String(d.class_id)
+              : "";
+    const confidence = finite(d.confidence) ? d.confidence.toFixed(2) : "";
+    const label = `${name} ${confidence}`.trim();
+    return label === "" ? null : label;
+}
+
+function shapeOf(type: string, v: unknown): Shape | null {
+    if (!isRecord(v)) return null;
+    switch (type) {
+        case "Pose2D":
+            return finite(v.x_px) && finite(v.y_px)
+                ? {
+                      kind: "pose",
+                      at: { x: v.x_px, y: v.y_px },
+                      angleDeg: finite(v.angle_deg) ? v.angle_deg : 0,
+                  }
+                : null;
+        case "Detection": {
+            const points = regionPoints(v.box);
+            if (points === null) return null;
+            return { kind: "polygon", style: "detection", points, label: detectionLabel(v) };
+        }
+        case "Region": {
+            const points = regionPoints(v);
+            return points === null
+                ? null
+                : { kind: "polygon", style: "region", points, label: null };
+        }
+        case "Line2D": {
+            const from = point(v.p1_px);
+            const to = point(v.p2_px);
+            return from === null || to === null ? null : { kind: "line", from, to };
+        }
+        case "Circle2D": {
+            const center = point(v.center_px);
+            if (center === null || !finite(v.radius_px) || v.radius_px <= 0) return null;
+            return { kind: "circle", center, radius: v.radius_px };
+        }
+        default:
+            return null;
+    }
+}
+
+// 端口类型写作 T 或 std::vector<T>（同 PortDef::type），这里只认要画的几种。
+function elementType(portType: string): string {
+    const m = /^std::vector<(.+)>$/.exec(portType);
+    return m === null ? portType : (m[1] ?? "");
+}
+
+export function overlayShapes(outputs: Readonly<Record<string, OutputValue>>): Shape[] {
+    const shapes: Shape[] = [];
+    for (const out of Object.values(outputs)) {
+        if (!isRecord(out) || typeof out.type !== "string") continue;
+        const type = elementType(out.type);
+        const values = Array.isArray(out.value) ? out.value : [out.value];
+        for (const v of values) {
+            if (shapes.length >= MAX_SHAPES) return shapes;
+            const shape = shapeOf(type, v);
+            if (shape !== null) shapes.push(shape);
+        }
+    }
+    return shapes;
+}
+
+// 原图坐标怎么换到画布上：画布 = 原点 + 原图坐标 × 比例。
+export interface Placement {
+    x: number;
+    y: number;
+    scaleX: number;
+    scaleY: number;
+}
+
+// 先用深色描一遍宽一点的边，再用颜色描，亮的图和暗的图上都看得清。
+function strokeTwice(ctx: CanvasRenderingContext2D, color: string, width: number): void {
+    ctx.strokeStyle = "rgb(0 0 0 / 70%)";
+    ctx.lineWidth = width + 2;
+    ctx.stroke();
+    ctx.strokeStyle = color;
+    ctx.lineWidth = width;
+    ctx.stroke();
+}
+
+// ratio 是画布像素和屏幕像素（CSS 像素）之比，线宽、十字、字的大小按屏幕像素算。
+export function drawShapes(
+    ctx: CanvasRenderingContext2D,
+    shapes: readonly Shape[],
+    place: Placement,
+    ratio: number,
+): void {
+    if (shapes.length === 0) return;
+    const px = (p: Point) => ({ x: place.x + p.x * place.scaleX, y: place.y + p.y * place.scaleY });
+    const width = 2 * ratio;
+    ctx.save();
+    ctx.lineJoin = "round";
+    ctx.lineCap = "round";
+    ctx.font = `bold ${13 * ratio}px sans-serif`;
+    ctx.textBaseline = "bottom";
+    for (const shape of shapes) {
+        ctx.beginPath();
+        switch (shape.kind) {
+            case "pose": {
+                const c = px(shape.at);
+                const t = (shape.angleDeg * Math.PI) / 180;
+                const ux = Math.cos(t);
+                const uy = -Math.sin(t);
+                const arm = 10 * ratio;
+                // 十字跟着角度转，朝向那一边画长一点，看得出方向。
+                ctx.moveTo(c.x - ux * arm, c.y - uy * arm);
+                ctx.lineTo(c.x + ux * arm * 2.4, c.y + uy * arm * 2.4);
+                ctx.moveTo(c.x + uy * arm, c.y - ux * arm);
+                ctx.lineTo(c.x - uy * arm, c.y + ux * arm);
+                strokeTwice(ctx, COLOR.pose, width);
+                break;
+            }
+            case "polygon": {
+                const points = shape.points.map(px);
+                points.forEach((p, i) => (i === 0 ? ctx.moveTo(p.x, p.y) : ctx.lineTo(p.x, p.y)));
+                ctx.closePath();
+                const color = COLOR[shape.style];
+                strokeTwice(ctx, color, width);
+                if (shape.label !== null) {
+                    // 字写在框的最上面一个角的上方，带底色；贴着画布上边时写在角的下方，
+                    // 贴着右边时往左挪，不出画布。
+                    const top = points.reduce((a, b) => (b.y < a.y ? b : a));
+                    const w = ctx.measureText(shape.label).width + 6 * ratio;
+                    const h = 17 * ratio;
+                    const x = Math.max(0, Math.min(top.x, ctx.canvas.width - w));
+                    const y = top.y - h >= 0 ? top.y - h : Math.max(0, top.y);
+                    ctx.fillStyle = color;
+                    ctx.fillRect(x, y, w, h);
+                    ctx.fillStyle = "#111827";
+                    ctx.fillText(shape.label, x + 3 * ratio, y + h - 2 * ratio);
+                }
+                break;
+            }
+            case "line": {
+                const a = px(shape.from);
+                const b = px(shape.to);
+                ctx.moveTo(a.x, a.y);
+                ctx.lineTo(b.x, b.y);
+                strokeTwice(ctx, COLOR.fit, width);
+                break;
+            }
+            case "circle": {
+                const c = px(shape.center);
+                const rx = shape.radius * place.scaleX;
+                const ry = shape.radius * place.scaleY;
+                ctx.ellipse(c.x, c.y, rx, ry, 0, 0, 2 * Math.PI);
+                strokeTwice(ctx, COLOR.fit, width);
+                break;
+            }
+        }
+    }
+    ctx.restore();
+}

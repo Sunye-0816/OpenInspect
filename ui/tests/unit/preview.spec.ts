@@ -4,6 +4,7 @@
 // 预览图：订阅的计算，以及每一帧才画一次、只画最新一张的 PreviewStore。浏览器的“下一帧”换成手动的。
 
 import { expect, test } from "@playwright/test";
+import type { CycleMessage } from "../../src/live/messages";
 import type { ImageHeader } from "../../src/live/oiim";
 import { PreviewStore } from "../../src/live/previewStore";
 import { isLocalClient, liveSubscription } from "../../src/live/subscription";
@@ -41,7 +42,7 @@ test("订阅：预览图按格子的像素往上取整到 64，本机最多 1024
     expect(liveSubscription({ local: true, showPreview: true, previewSide: 0 })).toEqual(base);
 });
 
-// 测试用的画布和 ImageBitmap：只记下画了什么、哪些被释放了。
+// 测试用的画布和 ImageBitmap：只记下画了哪张图、描了几笔、哪些图被释放了。
 class FakeBitmap {
     readonly width = 4;
     readonly height = 3;
@@ -57,16 +58,37 @@ class FakeBitmap {
 
 function fakeCanvas() {
     const drawn: number[] = [];
+    const strokes = { count: 0 };
+    const noop = () => undefined;
+    const ctx = {
+        canvas: { width: 300, height: 150 },
+        clearRect: noop,
+        drawImage: (bitmap: FakeBitmap) => drawn.push(bitmap.seq),
+        save: noop,
+        restore: noop,
+        beginPath: noop,
+        moveTo: noop,
+        lineTo: noop,
+        closePath: noop,
+        ellipse: noop,
+        fillRect: noop,
+        fillText: noop,
+        measureText: () => ({ width: 10 }),
+        stroke: () => strokes.count++,
+    };
     const canvas = {
         width: 300,
         height: 150,
+        clientWidth: 300,
         dataset: {} as Record<string, string>,
-        getContext: () => ({
-            clearRect: () => undefined,
-            drawImage: (bitmap: FakeBitmap) => drawn.push(bitmap.seq),
-        }),
+        getContext: () => ctx,
     };
-    return { canvas: canvas as unknown as HTMLCanvasElement, drawn, dataset: canvas.dataset };
+    return {
+        canvas: canvas as unknown as HTMLCanvasElement,
+        drawn,
+        strokes,
+        dataset: canvas.dataset,
+    };
 }
 
 function header(station: string, seq: number): ImageHeader {
@@ -144,4 +166,40 @@ test("预览图：没有画布时攒着最新的一张，画布出现了再画�
     store.retain(["top"]);
     expect(early.closed).toBe(true);
     expect(store.counts("side")).toEqual({ received: 0, drawn: 0 });
+});
+
+test("预览图：按同一 seq 的结果画叠加，别的件的结果不画上去", () => {
+    const frames = manualFrames();
+    const store = new PreviewStore(frames.schedule);
+    const { canvas, strokes } = fakeCanvas();
+    store.attach("top", canvas);
+    const pose = { type: "Pose2D", value: { x_px: 2, y_px: 1, angle_deg: 0 } };
+    const cycle = (seq: number): CycleMessage => ({
+        type: "cycle",
+        time: "2026-12-11T09:00:00.000+08:00",
+        station: "top",
+        seq,
+        frame_id: seq,
+        outcome: "pass",
+        error: null,
+        flow_ms: 1,
+        latency_ms: 1,
+        outputs: { "locate.pose": pose },
+    });
+
+    store.addCycle(cycle(4));
+    store.push(header("top", 5), new FakeBitmap(5) as unknown as ImageBitmap);
+    frames.flush();
+    expect(strokes.count).toBe(0); // 第 5 件没有结果
+
+    store.addCycle(cycle(6));
+    store.push(header("top", 6), new FakeBitmap(6) as unknown as ImageBitmap);
+    frames.flush();
+    expect(strokes.count).toBe(2); // 十字描两遍：深色的底和颜色
+
+    // 只留最近 16 件的结果。
+    for (let seq = 7; seq <= 30; seq++) store.addCycle(cycle(seq));
+    store.push(header("top", 8), new FakeBitmap(8) as unknown as ImageBitmap);
+    frames.flush();
+    expect(strokes.count).toBe(2);
 });

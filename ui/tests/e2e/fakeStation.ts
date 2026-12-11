@@ -1,0 +1,378 @@
+// Copyright 2026 The OpenInspect Authors
+// SPDX-License-Identifier: Apache-2.0
+//
+// 假的检测服务：给出 ui/dist 和界面用到的几个 HTTP 接口，WebSocket 上发什么由测试决定。用来测真服务
+// 做不出来的画面：各种几何输出的叠加、指定的判定和计数（截图）、大量预览图（性能）。
+// 界面的 WebSocket 开在 Web Worker 里，Playwright 的 routeWebSocket 拦不到，所以自己当服务端。
+// WebSocket（RFC 6455）只实现到够用：发出的帧不分片、不加掩码；收到的帧带掩码，只认文本、关闭和 ping。
+
+import { createHash } from "node:crypto";
+import { readFile } from "node:fs/promises";
+import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
+import type { AddressInfo, Socket } from "node:net";
+import path from "node:path";
+import type { Role, RunState, StationRun, StationStats } from "../../src/api/types";
+import type { CycleMessage, OutputValue } from "../../src/live/messages";
+import type { ImageHeader } from "../../src/live/oiim";
+
+const UI_DIST = path.resolve(import.meta.dirname, "..", "..", "dist");
+const WS_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11";
+const TIME = "2026-12-11T09:00:00.000+08:00";
+
+const CONTENT_TYPES: Record<string, string> = {
+    ".html": "text/html; charset=utf-8",
+    ".js": "text/javascript; charset=utf-8",
+    ".css": "text/css; charset=utf-8",
+};
+
+// 全是 0 的统计，按需改几项。
+export function stats(fields: Partial<StationStats> = {}): StationStats {
+    const timing = { mean: 0, p50: 0, p95: 0, max: 0 };
+    return {
+        elapsed_sec: 0,
+        cycles: 0,
+        pass_count: 0,
+        fail_count: 0,
+        none_count: 0,
+        error_count: 0,
+        dropped_frames: 0,
+        reconnect_count: 0,
+        camera_error_count: 0,
+        timing_count: 0,
+        flow_ms: timing,
+        latency_ms: timing,
+        rate_per_sec: 0,
+        saved_images: 0,
+        save_dropped: 0,
+        ...fields,
+    };
+}
+
+export function cycle(
+    station: string,
+    seq: number,
+    outcome: CycleMessage["outcome"],
+    outputs: Record<string, OutputValue> = {},
+    errorMessage = "",
+): CycleMessage {
+    return {
+        type: "cycle",
+        time: TIME,
+        station,
+        seq,
+        frame_id: seq,
+        outcome,
+        error: outcome === "error" ? { code: "Internal", message: errorMessage } : null,
+        flow_ms: 35.2,
+        latency_ms: 48.1,
+        outputs,
+    };
+}
+
+// 二进制图像（接口文档第 5 节）：头 JSON 用空格补齐到 8 的倍数，再接紧排的像素。
+export function encodeImage(
+    header: Omit<ImageHeader, "type" | "x" | "y" | "depth" | "frame_id">,
+    pixels: Uint8Array,
+): Buffer {
+    let json = JSON.stringify({
+        type: "preview",
+        frame_id: header.seq,
+        x: 0,
+        y: 0,
+        depth: "u8",
+        ...header,
+    });
+    json += " ".repeat((8 - ((8 + Buffer.byteLength(json)) % 8)) % 8);
+    const head = Buffer.from(json, "utf8");
+    const out = Buffer.alloc(8 + head.length + pixels.byteLength);
+    out.write("OIIM", 0, "latin1");
+    out.writeUInt32LE(head.length, 4);
+    head.copy(out, 8);
+    out.set(pixels, 8 + head.length);
+    return out;
+}
+
+// 服务这边的一个 WebSocket 连接。
+export class FakeSocket {
+    private readonly socket: Socket;
+    private input = Buffer.alloc(0);
+    private readonly messages: unknown[] = []; // 浏览器发来、还没人取的 JSON
+    private readonly waiters: ((m: unknown) => void)[] = [];
+    closed = false;
+
+    constructor(socket: Socket) {
+        this.socket = socket;
+        socket.setNoDelay(true);
+        socket.on("data", (chunk: Buffer) => this.onData(chunk));
+        socket.on("close", () => {
+            this.closed = true;
+        });
+        socket.on("error", () => undefined);
+    }
+
+    // 浏览器发来的下一条 JSON。
+    next(): Promise<unknown> {
+        if (this.messages.length > 0) return Promise.resolve(this.messages.shift());
+        return new Promise((resolve) => this.waiters.push(resolve));
+    }
+
+    sendJson(message: unknown): void {
+        this.send(1, Buffer.from(JSON.stringify(message), "utf8"));
+    }
+
+    sendBinary(data: Buffer): void {
+        this.send(2, data);
+    }
+
+    close(code: number): void {
+        const payload = Buffer.alloc(2);
+        payload.writeUInt16BE(code);
+        this.send(8, payload);
+        this.closed = true;
+        this.socket.end();
+    }
+
+    // 还没发出去的字节数：发得比浏览器收得快时测试可以先等一等。
+    get pendingBytes(): number {
+        return this.socket.writableLength;
+    }
+
+    private send(opcode: number, payload: Buffer): void {
+        if (this.closed) return;
+        const length = payload.length;
+        let head: Buffer;
+        if (length < 126) {
+            head = Buffer.from([0x80 | opcode, length]);
+        } else if (length < 65536) {
+            head = Buffer.alloc(4);
+            head[1] = 126;
+            head.writeUInt16BE(length, 2);
+        } else {
+            head = Buffer.alloc(10);
+            head[1] = 127;
+            head.writeBigUInt64BE(BigInt(length), 2);
+        }
+        head[0] = 0x80 | opcode;
+        this.socket.write(head);
+        this.socket.write(payload);
+    }
+
+    private onData(chunk: Buffer): void {
+        this.input = Buffer.concat([this.input, chunk]);
+        for (;;) {
+            if (this.input.length < 2) return;
+            const opcode = (this.input[0] ?? 0) & 0x0f;
+            const second = this.input[1] ?? 0;
+            let length = second & 0x7f;
+            let offset = 2;
+            if (length === 126) {
+                if (this.input.length < 4) return;
+                length = this.input.readUInt16BE(2);
+                offset = 4;
+            } else if (length === 127) {
+                if (this.input.length < 10) return;
+                length = Number(this.input.readBigUInt64BE(2));
+                offset = 10;
+            }
+            const maskLength = (second & 0x80) !== 0 ? 4 : 0;
+            if (this.input.length < offset + maskLength + length) return;
+            const mask = this.input.subarray(offset, offset + maskLength);
+            const start = offset + maskLength;
+            const payload = Buffer.from(this.input.subarray(start, start + length));
+            for (let i = 0; maskLength > 0 && i < payload.length; i++) {
+                payload[i] = (payload[i] ?? 0) ^ (mask[i % 4] ?? 0);
+            }
+            this.input = this.input.subarray(start + length);
+            if (opcode === 1) {
+                const message: unknown = JSON.parse(payload.toString("utf8"));
+                const waiter = this.waiters.shift();
+                if (waiter !== undefined) waiter(message);
+                else this.messages.push(message);
+            } else if (opcode === 8) {
+                this.closed = true;
+                this.socket.end();
+                return;
+            } else if (opcode === 9) {
+                this.send(10, payload);
+            }
+        }
+    }
+}
+
+export interface Hello {
+    type: "hello";
+    token: string | null;
+    subscribe?: Record<string, unknown>;
+}
+
+export class FakeStation {
+    // GET /api/v1/run 和 welcome 给的运行状态，测试可以直接改。
+    run: RunState;
+    // 认得的令牌（页面放在 sessionStorage 里的），别的令牌按服务重启过处理（401）。
+    readonly tokens = new Map<string, { user: string; role: Role }>();
+    private readonly server: Server;
+    private readonly sockets: FakeSocket[] = [];
+    private readonly waiters: ((s: FakeSocket) => void)[] = [];
+
+    private constructor(server: Server, stations: string[]) {
+        this.server = server;
+        this.run = {
+            state: "running",
+            started_at: TIME,
+            started_by: "eng",
+            last_error: null,
+            stations: stations.map((id): StationRun => ({
+                id,
+                state: "running",
+                camera_message: "",
+                total: stats(),
+            })),
+        };
+    }
+
+    static async start(stations: string[]): Promise<FakeStation> {
+        const server = createServer();
+        const station = new FakeStation(server, stations);
+        server.on("request", (req, res) => void station.onRequest(req, res));
+        server.on("upgrade", (req: IncomingMessage, socket: Socket) =>
+            station.onUpgrade(req, socket),
+        );
+        await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+        return station;
+    }
+
+    url(): string {
+        return `http://127.0.0.1:${(this.server.address() as AddressInfo).port}/`;
+    }
+
+    // 等页面连上来、发来 hello，回 welcome。令牌不认识时不回，由测试决定怎么关。
+    async accept(): Promise<{ socket: FakeSocket; hello: Hello }> {
+        const socket = await this.nextSocket();
+        const hello = (await socket.next()) as Hello;
+        const who = this.who(hello.token);
+        if (who !== null) {
+            socket.sendJson({
+                type: "welcome",
+                api_version: 1,
+                user: who.user,
+                role: who.role,
+                server_time: TIME,
+                run: this.run,
+                locks: [],
+            });
+        }
+        return { socket, hello };
+    }
+
+    async dispose(): Promise<void> {
+        for (const s of this.sockets) if (!s.closed) s.close(1001);
+        await new Promise<void>((resolve) => this.server.close(() => resolve()));
+    }
+
+    private nextSocket(): Promise<FakeSocket> {
+        const waiting = this.sockets.find((s) => !s.closed && !this.taken.has(s));
+        if (waiting !== undefined) {
+            this.taken.add(waiting);
+            return Promise.resolve(waiting);
+        }
+        return new Promise((resolve) => this.waiters.push(resolve));
+    }
+
+    private readonly taken = new Set<FakeSocket>();
+
+    // 没带令牌按本机操作工；认得的令牌按登记的人；不认识的为 null。
+    private who(token: string | null | undefined): { user: string | null; role: Role } | null {
+        if (token === null || token === undefined) return { user: null, role: "viewer" };
+        return this.tokens.get(token) ?? null;
+    }
+
+    private onUpgrade(req: IncomingMessage, socket: Socket): void {
+        const key = req.headers["sec-websocket-key"];
+        if (req.url !== "/api/v1/events" || typeof key !== "string") {
+            socket.end("HTTP/1.1 404 Not Found\r\n\r\n");
+            return;
+        }
+        const accept = createHash("sha1")
+            .update(key + WS_GUID)
+            .digest("base64");
+        socket.write(
+            "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n" +
+                `Sec-WebSocket-Accept: ${accept}\r\n\r\n`,
+        );
+        const fake = new FakeSocket(socket);
+        this.sockets.push(fake);
+        const waiter = this.waiters.shift();
+        if (waiter !== undefined) {
+            this.taken.add(fake);
+            waiter(fake);
+        }
+    }
+
+    private async onRequest(req: IncomingMessage, res: ServerResponse): Promise<void> {
+        const url = new URL(req.url ?? "/", "http://localhost");
+        const json = (status: number, body: unknown) => {
+            res.writeHead(status, { "Content-Type": "application/json" });
+            res.end(JSON.stringify(body));
+        };
+        if (url.pathname.startsWith("/api/")) {
+            const auth = req.headers.authorization;
+            const token = auth?.startsWith("Bearer ") ? auth.slice(7) : null;
+            const who = this.who(token);
+            if (who === null) {
+                json(401, {
+                    error: {
+                        code: "Unauthenticated",
+                        reason: "token_invalid",
+                        message: "unknown token",
+                    },
+                });
+                return;
+            }
+            switch (url.pathname) {
+                case "/api/v1/info":
+                    json(200, {
+                        service: "oi_station",
+                        service_version: "0.1.0",
+                        api_version: 1,
+                        plugin_abi_version: 5,
+                        started_at: TIME,
+                        station_file_name: "一号线",
+                        login_required: false,
+                    });
+                    return;
+                case "/api/v1/auth/me":
+                    json(200, { ...who, expires_at: null, client: "127.0.0.1" });
+                    return;
+                case "/api/v1/run":
+                    json(200, this.run);
+                    return;
+                case "/api/v1/registry":
+                    json(200, { operators: [], backends: [], camera_drivers: [] });
+                    return;
+                case "/api/v1/auth/logout":
+                    res.writeHead(204).end();
+                    return;
+                default:
+                    json(404, {
+                        error: { code: "NotFound", reason: "", message: "no such resource" },
+                    });
+                    return;
+            }
+        }
+        // 界面的静态文件；没有扩展名的路径给 index.html（同 oi_station 的 --ui-dir）。
+        const name = path.extname(url.pathname) === "" ? "index.html" : url.pathname.slice(1);
+        const file = path.join(UI_DIST, path.normalize(name));
+        if (!file.startsWith(UI_DIST)) {
+            res.writeHead(404).end();
+            return;
+        }
+        try {
+            const body = await readFile(file);
+            const type = CONTENT_TYPES[path.extname(file)] ?? "application/octet-stream";
+            res.writeHead(200, { "Content-Type": type });
+            res.end(body);
+        } catch {
+            res.writeHead(404).end();
+        }
+    }
+}
