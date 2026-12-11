@@ -104,32 +104,37 @@ private:
     double factor_ = 1.0;
 };
 
-// 把字符串参数原样输出，用来检查 _path 参数的解析。
+// 把字符串参数原样输出，用来检查 _path 参数的解析和可选值。
 class StringsOp : public oi::IOperator {
 public:
     oi::OperatorInfo info() const override {
         auto i = baseInfo("test.strings");
-        i.outputs = {{"path", "std::string"}, {"label", "std::string"}};
-        i.params = {{"template_path", "", std::string{}, 0, 0},
-                    {"label", "", std::string{}, 0, 0},
-                    {"enabled", "", true, 0, 0}};
+        i.outputs = {{"path", "std::string"}, {"label", "std::string"}, {"mode", "std::string"}};
+        i.params = {
+            {"template_path", "", std::string{}, 0, 0},
+            {"label", "", std::string{}, 0, 0},
+            {"enabled", "", true, 0, 0},
+            {"mode", "", std::string("fast"), 0, 0, "模式", "", {{"fast", "快"}, {"fine"}}}};
         return i;
     }
     oi::Status init(const oi::Params& p) override {
         if (p.count("template_path")) path_ = std::get<std::string>(p.at("template_path"));
         if (p.count("label")) label_ = std::get<std::string>(p.at("label"));
+        if (p.count("mode")) mode_ = std::get<std::string>(p.at("mode"));
         return oi::Status::Ok();
     }
     oi::Status run(oi::Context& ctx, const std::vector<std::string>&,
                    const std::vector<std::string>& out) override {
         ctx.set(out[0], path_);
         ctx.set(out[1], label_);
+        ctx.set(out[2], mode_);
         return oi::Status::Ok();
     }
 
 private:
     std::string path_;
     std::string label_;
+    std::string mode_ = "fast";
 };
 
 class ImageMeanOp : public oi::IOperator {
@@ -377,6 +382,35 @@ void testFlowInputsAndParams() {
                     "has no parameter \"facter\"");
     expectLoadError(reg, flowJson(R"({"id": "t", "op": "test.strings", "params": {"enabled": 1}})"),
                     "must be true or false");
+}
+
+// 声明了可选值（ParamDef::choices）的字符串参数只能取其中之一。
+void testChoiceParams() {
+    const oi::Registry reg = makeRegistry();
+    std::unique_ptr<oi::Flow> flow;
+    CHECK(oi::Flow::fromJson(
+              flowJson(R"({"id": "t", "op": "test.strings", "params": {"mode": "fine"}})"), reg,
+              &flow)
+              .ok());
+    oi::Context ctx;
+    CHECK(flow && flow->run(ctx).ok());
+    CHECK(ctx.get<std::string>("t.mode") && *ctx.get<std::string>("t.mode") == "fine");
+
+    expectLoadError(reg,
+                    flowJson(R"({"id": "t", "op": "test.strings", "params": {"mode": "Fine"}})"),
+                    "node \"t\" parameter \"mode\" must be one of \"fast\", \"fine\"");
+    expectLoadError(reg, flowJson(R"({"id": "t", "op": "test.strings", "params": {"mode": 1}})"),
+                    "parameter \"mode\" must be a string");
+
+    // 注册表里能看到给界面用的信息。
+    for (const oi::OperatorInfo& info : reg.list()) {
+        if (info.name != "test.strings") continue;
+        const oi::ParamDef& mode = info.params.back();
+        CHECK(mode.label == "模式" && mode.unit.empty() && !mode.advanced);
+        CHECK(mode.choices.size() == 2 && mode.choices[0].label == "快" &&
+              mode.choices[1].value == "fine" && mode.choices[1].label.empty());
+        CHECK(info.label.empty() && !info.side_effects && info.outputs[0].label.empty());
+    }
 }
 
 void testPathParams() {
@@ -706,6 +740,7 @@ void testWithExamplePlugin() {
 int main() {
     testTopologicalOrderAndRun();
     testFlowInputsAndParams();
+    testChoiceParams();
     testPathParams();
     testLoadErrors();
     testRunErrors();

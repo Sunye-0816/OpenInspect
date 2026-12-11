@@ -17,7 +17,8 @@
 // 有不兼容的改动时加一。
 // 3：IOperator 加了 setHost()，推理后端接口改版并可以注册到 Registry。
 // 4：加了相机接口 camera.h，相机驱动可以注册到 Registry；StatusCode 加了 kDeadlineExceeded。
-#define OI_PLUGIN_ABI_VERSION 4
+// 5：OperatorInfo、PortDef、ParamDef 加了给界面用的 label 等成员（流程编辑器，任务 024）。
+#define OI_PLUGIN_ABI_VERSION 5
 
 // 插件内的写法：
 //   OI_PLUGIN_EXPORT int oi_plugin_abi_version() { return OI_PLUGIN_ABI_VERSION; }

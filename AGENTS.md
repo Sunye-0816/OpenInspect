@@ -252,7 +252,7 @@ Windows 上用 `windows-msvc-camera` 预设。
 cd ui
 npm ci                  # 按锁文件装依赖；ui/.npmrc 设了不运行依赖包的安装脚本
 npm run build           # 编译到 ui/dist/，用 oi_station <工位文件> --plugins <目录> --ui-dir ui/dist 打开
-npm run dev             # 开发：Vite 把 /api 转给本机的 oi_station，oi_station 要加 --allow-origin http://localhost:5173
+npm run dev             # 开发：Vite 把 /api（含 WebSocket）转给本机默认端口上的 oi_station
 npm run typecheck       # 类型检查
 npm run format          # Prettier 格式化（CI 跑 npm run format:check）
 npm run test:unit       # 单元测试（Playwright，不开浏览器）
@@ -302,6 +302,8 @@ npm run e2e             # 端到端测试：起 build/dev 里的 oi_station，�
 
 - 代码注释（含 Python 文档字符串）、`docs/` 下的文档、任务单、PR 描述用中文；标识符和提交信息用英文。
 - 例外：文件开头的版权和 SPDX 两行、clang-format 自动加的 `// namespace oi` 这类注释保持英文原样。
+- 插件给界面看的名字（`OperatorInfo`、`PortDef`、`ParamDef`、`ParamChoice` 的 `label`）用中文；`summary`、
+  `description` 和错误信息用英文。
 - 源文件 UTF-8、LF 换行（`.bat`/`.ps1` 除外）。
 - 新功能附带测试；修复 bug 先写一个能复现的测试。
 
