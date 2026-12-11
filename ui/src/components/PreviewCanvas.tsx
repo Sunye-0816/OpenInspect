@@ -5,6 +5,7 @@
 // （按设备像素），两者不会互相撑大。画什么、什么时候画由 PreviewStore 管。
 
 import { useEffect, useRef } from "react";
+import { observeDeviceSize } from "../deviceSize";
 import type { PreviewStore } from "../live/previewStore";
 
 interface Props {
@@ -21,23 +22,11 @@ export function PreviewCanvas({ station, store }: Props) {
         const canvas = canvasRef.current;
         if (box === null || canvas === null) return;
         const detach = store.attach(station, canvas);
-        const observer = new ResizeObserver((entries) => {
-            const entry = entries[entries.length - 1];
-            if (entry === undefined) return;
-            const device = entry.devicePixelContentBoxSize?.[0];
-            const width =
-                device?.inlineSize ?? Math.round(entry.contentRect.width * devicePixelRatio);
-            const height =
-                device?.blockSize ?? Math.round(entry.contentRect.height * devicePixelRatio);
-            store.resize(station, width, height);
-        });
-        try {
-            observer.observe(box, { box: "device-pixel-content-box" });
-        } catch {
-            observer.observe(box); // 不支持按设备像素观察的浏览器
-        }
+        const stop = observeDeviceSize(box, (width, height) =>
+            store.resize(station, width, height),
+        );
         return () => {
-            observer.disconnect();
+            stop();
             detach();
         };
     }, [station, store]);
