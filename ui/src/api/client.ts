@@ -7,7 +7,15 @@
 // 关掉标签页就没了。服务说令牌过期或不认识时清掉令牌，通知 onTokenRejected 的监听者。
 
 import { ApiError, isTokenRejected, toApiError } from "./errors";
-import type { LoginResult, Me, Registry, RunState, ServiceInfo } from "./types";
+import type {
+    FlowFileInfo,
+    LoginResult,
+    Me,
+    Registry,
+    RunState,
+    ServiceInfo,
+    StationFileInfo,
+} from "./types";
 
 const API_ROOT = "/api/v1";
 const TOKEN_KEY = "openinspect.token";
@@ -93,6 +101,10 @@ export const api = {
     me: () => request<Me>("GET", "/auth/me"),
     registry: () => request<Registry>("GET", "/registry"),
     run: () => request<RunState>("GET", "/run"),
+    stationFile: () => request<StationFileInfo>("GET", "/station-file"),
+    // 流程文件不在时是 404 file_not_found，ApiError 的 body 里有 path 和 shared_with。
+    flow: (station: string) =>
+        request<FlowFileInfo>("GET", `/stations/${encodeURIComponent(station)}/flow`),
 
     // 3.6：开始、停止都等服务做完才返回（带模型的流程开始要几秒到几十秒），返回运行状态。要 engineer。
     startRun: () => request<RunState>("POST", "/run/start"),

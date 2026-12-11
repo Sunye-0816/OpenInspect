@@ -12,6 +12,9 @@ export class ApiError extends Error {
     readonly reason: string;
     // 429 的 Retry-After（秒），没有时为 null。
     readonly retryAfterSec: number | null;
+    // 解析过的整个正文，没有或不是 JSON 时为 null。有的错误在 error 之外还带别的字段，
+    // 例如流程文件不在时的 path、shared_with。
+    readonly body: unknown;
 
     constructor(
         status: number,
@@ -19,6 +22,7 @@ export class ApiError extends Error {
         reason: string,
         message: string,
         retryAfterSec: number | null = null,
+        body: unknown = null,
     ) {
         super(message);
         this.name = "ApiError";
@@ -26,6 +30,7 @@ export class ApiError extends Error {
         this.code = code;
         this.reason = reason;
         this.retryAfterSec = retryAfterSec;
+        this.body = body;
     }
 }
 
@@ -72,7 +77,7 @@ export function toApiError(status: number, body: unknown, retryAfter: string | n
     if (retryAfter !== null && /^\d{1,6}$/.test(retryAfter.trim())) {
         retryAfterSec = Number(retryAfter.trim());
     }
-    return new ApiError(status, code, reason, message, retryAfterSec);
+    return new ApiError(status, code, reason, message, retryAfterSec, body);
 }
 
 // 令牌过期或者服务不认识（退出过、服务重启过）：要清掉令牌，重新登录。
@@ -94,6 +99,8 @@ const REASON_TEXT: Record<string, string> = {
     running: "正在运行，请先停止",
     starting: "正在开始运行，请稍候",
     station_not_found: "工位文件里没有这个工位",
+    station_file_invalid: "工位文件有错，先把工位文件改好",
+    file_not_found: "文件不存在",
 };
 
 const CODE_TEXT: Record<string, string> = {

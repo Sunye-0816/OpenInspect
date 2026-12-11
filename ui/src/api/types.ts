@@ -31,26 +31,39 @@ export interface Me {
     client: string;
 }
 
-// 3.2 注册表
+// 3.2 注册表。label 是界面上显示的中文名，插件没写时为空字符串（界面显示 name）；summary、description 是英文。
 export interface PortInfo {
     name: string;
     type: string;
+    label: string;
+}
+
+export interface ParamChoice {
+    value: string;
+    label: string;
 }
 
 export interface ParamInfo {
     name: string;
+    label: string;
     description: string;
     type: string;
     default: unknown;
     min?: number;
     max?: number;
+    unit: string;
+    choices: ParamChoice[];
+    advanced: boolean;
 }
 
 export interface OperatorInfo {
     name: string;
+    label: string;
     version: string;
     license: string;
     summary: string;
+    // 运行时会影响外部（写 PLC 等），试跑时不运行。
+    side_effects: boolean;
     inputs: PortInfo[];
     outputs: PortInfo[];
     params: ParamInfo[];
@@ -77,6 +90,25 @@ export interface Registry {
     operators: OperatorInfo[];
     backends: BackendInfo[];
     camera_drivers: CameraDriverInfo[];
+}
+
+// 3.4 工位文件。content 是文件内容（键的顺序同文件），不是合法的 JSON 时为 null、text 是原文。
+export interface StationFileInfo {
+    path: string;
+    revision: string;
+    content: unknown;
+    text: string | null;
+    problem: RunError | null;
+}
+
+// 3.5 工位的流程。shared_with：还有哪些工位用同一个流程文件。
+export interface FlowFileInfo {
+    station: string;
+    path: string;
+    shared_with: string[];
+    revision: string;
+    content: unknown;
+    text: string | null;
 }
 
 // 3.6 运行
