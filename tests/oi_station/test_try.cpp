@@ -602,6 +602,9 @@ void testTryServer() {
         CHECK(g_live_ops.load() == 0);  // 开始运行时放掉了留着的流程
         checkError(cli.Post(tryPath("top"), eng, frameBody(seq), json_type), 409,
                    "FailedPrecondition", "running", "running again");
+        // 等这次运行留下一帧再停：开始运行时帧从头留，工位线程还没取到图就停下的话一帧都没有，
+        // 下面就没有帧可用（机器忙时会这样）。
+        CHECK(waitUntil([&] { return newestFrame(cli, "top") > 0; }));
         res = cli.Post("/api/v1/run/stop", eng, "", json_type);
         CHECK(res && res->status == 200);
 
