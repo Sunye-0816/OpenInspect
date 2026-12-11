@@ -825,6 +825,7 @@ React + TypeScript 写的网页（任务 023 起），用 Vite 编译成 `ui/dis
 | `ui/src/live/` | 实时连接：Web Worker（`liveWorker.ts`）里连 WebSocket、断线重连、把二进制图像解码成 `ImageBitmap`；`runState.ts` 按推送更新运行状态；`stationLive.ts`、`previewStore.ts` 攒着每个工位最近一件的结果和预览图，每一帧画一次；`overlay.ts` 把流程输出画在预览图上；`subscription.ts` 算订阅 |
 | `ui/src/components/` | 顶栏、登录、服务信息、运行画面（`RunView.tsx` 排格子，`StationTile.tsx` 一个工位） |
 | `ui/src/outputs.ts`、`ui/src/layout.ts` | 图旁边列哪些输出；格子怎么排 |
+| `ui/src/flow/` | 流程图：读流程文件（`flowFile.ts`），和注册表合成节点、端口和连线（`graph.ts`），没写位置的节点自动排（`layout.ts`），端口类型的颜色和中文名（`portTypes.ts`） |
 | `ui/tests/unit/` | 单元测试，Playwright 跑，不开浏览器 |
 | `ui/tests/e2e/` | 端到端测试：在临时目录里写工位文件、建账号，起 `build/dev` 里的 `oi_station`（插件目录 `bin/test_plugins`），用 Chromium 打开 `ui/dist`。真服务做不出来的画面（各种几何输出的叠加、指定的判定和计数、大量预览图）用 `fakeStation.ts`：假的服务，只给界面用到的接口，WebSocket 上发什么由测试定；`parts.ts` 画合成的零件图 |
 
@@ -844,6 +845,12 @@ React + TypeScript 写的网页（任务 023 起），用 Vite 编译成 `ui/dis
   再描一圈深色的边，亮图暗图上都看得清。一件最多画 500 个形状。
 - 开始、停止按钮只给工程师和管理员，两个按钮分开（连点两下不会刚开始就停掉）。开始失败的原因服务记在
   `last_error` 里，显示在运行画面上面。
+- 流程图（任务 024）：流程文件宽松地读，认不出的地方（节点没有 `id`、ID 重复、输入不是字符串等）列出来，能画的
+  照画。流程输入画成节点（`Image` 类型的叫“相机图像”）；注册表里没有的算子（插件没加载）照样画、标红，输出端口
+  按别处的引用推出来。节点的位置存在节点的 `ui` 里（`{"x": ..., "y": ...}`），流程输入的位置存在顶层的
+  `ui.inputs.<名称>` 里。没写位置的节点自动排，不用布局库：列号是从流程输入出发的最长依赖路径（流程输入第 0 列，
+  算子至少第 1 列），同一列按文件里的顺序从上到下，各列竖直居中；只有一部分写了位置时，没写的那些按自动排好的
+  相对位置整块放到写了的下面。
 - 编译出的 `index.html` 带内容安全策略：脚本、样式、连接都只允许本站（`vite.config.ts`）。编译目标是 Vite 8 的默认值：
   Chrome 和 Edge 111 以上、Safari 16.4 以上。
 - 不加路由、状态管理、组件库、图标库和字体文件，中文用系统字体。
