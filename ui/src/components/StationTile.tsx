@@ -1,19 +1,22 @@
 // Copyright 2026 The OpenInspect Authors
 // SPDX-License-Identifier: Apache-2.0
 //
-// 运行画面上一个工位的格子：工位名、相机状态、这一件的判定，输出和计数，最下面是流程出错和相机事件的原因。
-// 预览图在下一个 PR 加上，放在输出和计数的左边。
+// 运行画面上一个工位的格子：工位名、相机状态、这一件的判定，预览图，图旁边的输出和计数，
+// 最下面是流程出错和相机事件的原因。
 
 import { memo } from "react";
 import type { StationRun, StationStats } from "../api/types";
+import type { PreviewStore } from "../live/previewStore";
 import type { StationLive } from "../live/stationLive";
 import { limitText, type OutputItem, summarizeOutputs } from "../outputs";
 import { formatFixed, formatNumber, OUTCOME_TEXT, STATION_STATE_TEXT } from "../text";
+import { PreviewCanvas } from "./PreviewCanvas";
 
 interface Props {
     station: StationRun;
     live: StationLive;
     running: boolean; // 整个运行在“运行中”：每秒的统计才有意义
+    previews: PreviewStore;
     maxOutputs: number;
 }
 
@@ -68,6 +71,7 @@ export const StationTile = memo(function StationTile({
     station,
     live,
     running,
+    previews,
     maxOutputs,
 }: Props) {
     const { cycle } = live;
@@ -96,6 +100,7 @@ export const StationTile = memo(function StationTile({
                 </span>
             </header>
             <div className="tile-body">
+                <PreviewCanvas station={station.id} store={previews} />
                 <div className="tile-side">
                     {summary !== null && summary.items.length > 0 && (
                         <ul className="outputs" data-testid="outputs">

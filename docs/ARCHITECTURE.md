@@ -778,7 +778,7 @@ React + TypeScript 写的网页（任务 023 起），用 Vite 编译成 `ui/dis
 | 路径 | 内容 |
 |---|---|
 | `ui/src/api/` | HTTP 接口、出错的格式和中文说明（`errors.ts`）、登录令牌（`client.ts`） |
-| `ui/src/live/` | 实时连接：Web Worker（`liveWorker.ts`）里连 WebSocket、断线重连、把二进制图像解码成 `ImageBitmap`；`runState.ts` 按推送更新运行状态；`stationLive.ts` 攒着每个工位最近一件的结果和每秒的统计，每一帧更新一次 |
+| `ui/src/live/` | 实时连接：Web Worker（`liveWorker.ts`）里连 WebSocket、断线重连、把二进制图像解码成 `ImageBitmap`；`runState.ts` 按推送更新运行状态；`stationLive.ts`、`previewStore.ts` 攒着每个工位最近一件的结果和预览图，每一帧画一次；`subscription.ts` 算订阅 |
 | `ui/src/components/` | 顶栏、登录、服务信息、运行画面（`RunView.tsx` 排格子，`StationTile.tsx` 一个工位） |
 | `ui/src/outputs.ts`、`ui/src/layout.ts` | 图旁边列哪些输出；格子怎么排 |
 | `ui/tests/unit/` | 单元测试，Playwright 跑，不开浏览器 |
@@ -790,8 +790,10 @@ React + TypeScript 写的网页（任务 023 起），用 Vite 编译成 `ui/dis
 - WebSocket 和图像解码都在 Worker 里，页面的主线程只管画。断线自动重连，等 1 秒起、每次加倍、最多 10 秒。
   断开期间整页盖一层“和检测服务断开，正在重连”，最后的画面不清空。
 - 运行画面每个工位一格，列数取工位数的平方根向上取整（1、2、2×2、3×2、3×3……），整屏放下不滚动。
-  每件的结果（`cycle`）来得快，不直接放进 React 的状态：先攒着，每个工位只留最新的一份，浏览器下一次画
+  每件的结果（`cycle`）和预览图来得快，不放进 React 的状态：先攒着，每个工位只留最新的一份，浏览器下一次画
   页面时才更新，一帧最多一次；画不过来时中间的直接扔掉，不排队，画面不会越来越落后。
+- 预览图的订阅：长边按格子里画布的实际像素（设备像素）往上取整到 64，本机最多 1024、每秒 10 张，别的电脑
+  最多 640、每秒 4 张；不在运行画面、页面切到后台或者窗口最小化时不要预览图，工控机上不白白解码。
 - 开始、停止按钮只给工程师和管理员，两个按钮分开（连点两下不会刚开始就停掉）。开始失败的原因服务记在
   `last_error` 里，显示在运行画面上面。
 - 编译出的 `index.html` 带内容安全策略：脚本、样式、连接都只允许本站（`vite.config.ts`）。编译目标是 Vite 8 的默认值：

@@ -46,7 +46,7 @@ export class LiveStore {
                 }
                 break;
             case "run_state":
-                // 新的一次运行从头算：上一次的判定和每秒统计不再显示。
+                // 新的一次运行从头算：上一次的判定和每秒统计不再显示（预览图留着，等新的来了再换）。
                 if (m.state === "starting" && this.working.size > 0) {
                     this.working.clear();
                     this.changed();
