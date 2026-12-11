@@ -12,8 +12,10 @@
 #include <exception>
 #include <filesystem>
 #include <iostream>
+#include <memory>
 #include <mutex>
 #include <optional>
+#include <set>
 #include <string>
 #include <system_error>
 #include <thread>
@@ -26,6 +28,7 @@
 #include "config_files.h"
 #include "event_hub.h"
 #include "file_write.h"
+#include "flow_try.h"
 #include "http_rules.h"
 #include "image_message.h"
 #include "live_runner.h"
@@ -387,9 +390,19 @@ struct StationServer::Impl {
     bool sweeper_stop = false;
     // 进到插件里的查询（创建推理后端和相机驱动、查找相机）一次只做一个，插件不用考虑并发。
     std::mutex plugin_mutex;
-    // 替换工位文件、流程（3.4、3.5）和开始运行一次只做一个：替换要在停止的时候做完，开始运行读到的
-    // 是替换前或者替换后的完整文件。
+    // 替换工位文件、流程（3.4、3.5）、试跑（3.11）和开始运行一次只做一个：替换要在停止的时候做完，
+    // 开始运行读到的是替换前或者替换后的完整文件，试跑跑完了才开始运行。
     std::mutex edit_mutex;
+    // 试跑同一时间只跑一个（3.11）：拿不到这个锁就是别人正在试跑。在 edit_mutex 之前拿。
+    std::mutex try_mutex;
+    // 最近一次试跑加载好的流程（3.11）。在 edit_mutex 里读写，在 plugin_mutex 里放掉。
+    struct TriedFlow {
+        std::string station;
+        std::string path;  // 流程文件的路径，相对路径参数按它的目录解析
+        std::string text;  // 加载的原文（去掉不运行的节点以后）
+        std::unique_ptr<Flow> flow;
+    };
+    TriedFlow tried;
     std::string started_at;
     int port = 0;
     bool started = false;
@@ -437,6 +450,9 @@ struct StationServer::Impl {
     void deleteFlowLock(const Request& req, Response& res, const Identity& who);
     void putStationFile(const Request& req, Response& res, const Identity& who);
     void putFlow(const Request& req, Response& res, const Identity& who);
+    void postFlowTry(const Request& req, Response& res, const Identity& who);
+    // 放掉试跑留着的流程（算子在插件的锁里放掉）。拿着 edit_mutex 调用。
+    void releaseTriedFlow();
     // 3.9：界面目录里的文件（GET、HEAD，不用登录）。
     void serveUiFile(const Request& req, Response& res);
     // WebSocket 的握手前检查（3.10、第 4 节）：Origin、连接数。通过时返回 true。
@@ -491,6 +507,7 @@ void StationServer::Impl::setup() {
              &Impl::deleteStationFileLock);
     addRoute("GET", "/api/v1/stations/:id/flow", Access::kViewer, &Impl::getFlow);
     addRoute("PUT", "/api/v1/stations/:id/flow", Access::kEngineer, &Impl::putFlow);
+    addRoute("POST", "/api/v1/stations/:id/flow/try", Access::kEngineer, &Impl::postFlowTry);
     addRoute("POST", "/api/v1/stations/:id/flow/lock", Access::kEngineer, &Impl::postFlowLock);
     addRoute("DELETE", "/api/v1/stations/:id/flow/lock", Access::kEngineer, &Impl::deleteFlowLock);
     addRoute("GET", "/api/v1/locks", Access::kViewer, &Impl::getLocks);
@@ -882,7 +899,9 @@ void StationServer::Impl::getCameras(const Request&, Response& res, const Identi
 }
 
 Status StationServer::Impl::startRun(const Identity& who, bool auto_start, bool* conflict) {
-    std::lock_guard<std::mutex> edit(edit_mutex);  // 等正在做的替换做完
+    std::lock_guard<std::mutex> edit(edit_mutex);  // 等正在做的替换、试跑做完
+    // 3.11：开始运行时放掉试跑留着的流程，带模型的流程不用在内存里放两份。
+    releaseTriedFlow();
     const Status st = run.start(who.authenticated ? who.user : "", conflict);
     if (*conflict) return st;
     AuditRecord record = auditRecord(who, "run.start", "");
@@ -1452,6 +1471,163 @@ void StationServer::Impl::putFlow(const Request& req, Response& res, const Ident
     sendJson(res, 200, j);
 }
 
+void StationServer::Impl::releaseTriedFlow() {
+    std::lock_guard<std::mutex> plugins(plugin_mutex);
+    tried.flow.reset();
+    tried.station.clear();
+    tried.path.clear();
+    tried.text.clear();
+}
+
+void StationServer::Impl::postFlowTry(const Request& req, Response& res, const Identity&) {
+    // 1. 正在运行（包括正在开始、正在停止）不试跑，免得和产线抢 CPU、显卡。
+    const ApiError running{409, "FailedPrecondition", "running",
+                           "stop the run before trying a flow (format version 1)"};
+    if (run.state() != RunState::kStopped) {
+        sendError(res, running);
+        return;
+    }
+    // 2. 同一时间只跑一个。
+    std::unique_lock<std::mutex> trying(try_mutex, std::try_to_lock);
+    if (!trying.owns_lock()) {
+        sendError(res, {409, "FailedPrecondition", "busy",
+                        "another flow try is running; try again when it finishes"});
+        return;
+    }
+    // 等正在做的替换、开始运行做完；试跑没跑完时开始运行要等着（3.6）。
+    std::lock_guard<std::mutex> edit(edit_mutex);
+    if (run.state() != RunState::kStopped) {
+        sendError(res, running);
+        return;
+    }
+    TryRequest request;
+    Status st = parseTryRequest(req.body, &request);
+    if (!st.ok()) {
+        sendStatus(res, st);
+        return;
+    }
+    // 3. 找流程和图。
+    const std::string station = req.path_params.at("id");
+    FlowRef flow;
+    StationFile station_file;
+    ApiError error;
+    if (!findFlow(station, &flow, &station_file, &error)) {
+        sendError(res, error);
+        return;
+    }
+    Json content;
+    std::string text;  // 流程的原文：请求里的内容按服务写成文本，不带时是磁盘上的文件
+    if (request.has_content) {
+        content = std::move(request.content);
+        text = configFileText(content);
+        if (text.size() > kMaxConfigFileBytes) {
+            sendError(res,
+                      {400, "InvalidArgument", "", "the flow file would be larger than 8 MiB"});
+            return;
+        }
+    } else {
+        ConfigText file;
+        st = readConfigText(flow.path, &file);
+        if (!st.ok()) {
+            sendStatus(res, st, st.code() == StatusCode::kNotFound ? "file_not_found" : "");
+            return;
+        }
+        text = std::move(file.bytes);
+        // 不是合法的 JSON 时 content 为 discarded，什么都不去掉，加载时报行号列号。
+        content = Json::parse(text, nullptr, false);
+    }
+    KeptFrame frame;
+    Json image_json;
+    if (!request.use_frame) {
+        // 样图（3.12）还没有。
+        sendError(res, {404, "NotFound", "sample_not_found",
+                        "sample " + std::to_string(request.sample) + " is not kept"});
+        return;
+    }
+    if (run.findFrame(station, request.frame, &frame) != FrameLookup::kFound) {
+        sendError(res, {404, "NotFound", "frame_gone",
+                        "frame " + std::to_string(request.frame) + " of station '" + station +
+                            "' is no longer kept"});
+        return;
+    }
+    image_json["frame"] = request.frame;
+    const Json image_size = imageSizeJson(frame.image);
+    for (const auto& item : image_size.items()) image_json[item.key()] = item.value();
+
+    // 4. 去掉试跑时不运行的节点，加载（同一个工位、同样的原文时用留着的），检查输入。
+    const OperatorIndex ops = operatorIndex(registry);
+    const std::set<std::string> skipped = skippedNodes(content, ops);
+    std::string load_text = text;
+    if (!skipped.empty()) {
+        const Json kept = withoutNodes(content, skipped);
+        if (kept.at("nodes").empty()) {
+            // 全部节点都跳过：什么都不跑。
+            Json body;
+            body["image"] = std::move(image_json);
+            body["reused"] = false;
+            body["load_ms"] = 0.0;
+            body["total_ms"] = 0.0;
+            body["error"] = nullptr;
+            body["nodes"] = tryNodesJson(content, skipped, FlowRunReport{}, Context{}, ops);
+            sendJson(res, 200, body);
+            return;
+        }
+        load_text = configFileText(kept);
+    }
+    const bool reused = !request.reload && tried.flow != nullptr && tried.station == station &&
+                        tried.path == flow.path && tried.text == load_text;
+    double load_ms = 0.0;
+    if (!reused) {
+        releaseTriedFlow();  // 先放掉旧的，带模型的流程不用在内存里放两份
+        std::unique_ptr<Flow> loaded;
+        {
+            std::lock_guard<std::mutex> plugins(plugin_mutex);
+            const auto load_start = std::chrono::steady_clock::now();
+            st = Flow::fromJson(load_text, registry, &loaded,
+                                std::filesystem::u8path(flow.path).parent_path().u8string());
+            load_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() -
+                                                                load_start)
+                          .count();
+        }
+        if (!st.ok()) {
+            ApiError e = errorFor(st);
+            e.node = flowErrorNode(st.message());
+            sendError(res, e);
+            return;
+        }
+        tried.station = station;
+        tried.path = flow.path;
+        tried.text = load_text;
+        tried.flow = std::move(loaded);
+    }
+    std::string input;  // 这个工位的相机放图的流程输入
+    for (const auto& cfg : station_file.stations) {
+        if (std::find(flow.stations.begin(), flow.stations.end(), cfg.id) == flow.stations.end()) {
+            continue;
+        }
+        st = cli::checkStationInputs(cfg, tried.flow->inputs());
+        if (!st.ok()) {
+            sendStatus(res, st, "inputs_mismatch");
+            return;
+        }
+        if (cfg.id == station) input = cfg.cameras.front().input;
+    }
+
+    // 5. 把图放进流程唯一的输入，跑一次。
+    Context ctx;
+    ctx.set(std::string("input.") + input, Value(frame.image));
+    FlowRunReport report;
+    const Status run_status = tried.flow->run(ctx, &report);
+    Json body;
+    body["image"] = std::move(image_json);
+    body["reused"] = reused;
+    body["load_ms"] = load_ms;
+    body["total_ms"] = report.total_ms;
+    body["error"] = tryErrorJson(run_status, report);
+    body["nodes"] = tryNodesJson(content, skipped, report, ctx, ops);
+    sendJson(res, 200, body);
+}
+
 void StationServer::Impl::sweepLocks() {
     std::unique_lock<std::mutex> lock(sweeper_mutex);
     while (!sweeper_stop) {
@@ -1597,6 +1773,10 @@ void StationServer::stop() {
     // HTTP 库停下时，WebSocket 连接都用 1001 断开；等处理请求的线程都退出了才返回。
     impl_->http.stop();
     if (impl_->thread.joinable()) impl_->thread.join();
+    {
+        std::lock_guard<std::mutex> edit(impl_->edit_mutex);
+        impl_->releaseTriedFlow();
+    }
     if (impl_->started && !impl_->stopped) {
         impl_->stopped = true;
         // 3.6：服务退出时先停止运行，等工位停下、存图队列写完。

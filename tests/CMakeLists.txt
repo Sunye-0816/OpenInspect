@@ -803,7 +803,8 @@ if(TARGET oi_station_server)
     add_test(NAME oi_station_replace_tests COMMAND oi_station_replace_tests)
     set_tests_properties(oi_station_replace_tests PROPERTIES TIMEOUT 300)
 
-    # 试跑流程（接口文档 3.11）：读正文、去掉有副作用的节点、返回的 JSON（纯函数）。
+    # 试跑流程（接口文档 3.11）：读正文、去掉有副作用的节点、返回的 JSON（纯函数），再起服务调接口
+    # （测试算子）。
     add_executable(oi_station_try_tests oi_station/test_try.cpp)
     target_link_libraries(oi_station_try_tests PRIVATE oi_station_server)
     add_dependencies(oi_station_try_tests oi_plugin_example_threshold)
