@@ -1,17 +1,24 @@
 // Copyright 2026 The OpenInspect Authors
 // SPDX-License-Identifier: Apache-2.0
 //
-// 每个工位的预览图：Worker 解码好的 ImageBitmap 先放着，浏览器下一次画页面时画到格子的画布上。
-// 每个工位只留最新的一张：画不过来时还没画的那张直接释放（close），不排队，画面不会越来越落后。
+// 每个工位的预览图：Worker 解码好的 ImageBitmap 先放着，浏览器下一次画页面时画到格子的画布上，
+// 同一 seq 的结果（cycle 消息在预览图之前到）画在图上面。每个工位只留最新的一张：画不过来时还没画的那张
+// 直接释放（close），不排队，画面不会越来越落后。
 // 画布的分辨率按格子的实际像素（设备像素）定，所有格子里最长的边告诉订阅（预览图的 max_side）。
 
+import type { CycleMessage, OutputValue } from "./messages";
 import type { ImageHeader } from "./oiim";
+import { drawShapes, overlayShapes, type Shape } from "./overlay";
 import { type FrameScheduler, nextFrame } from "./stationLive";
 
 export interface PreviewFrame {
     header: ImageHeader;
     bitmap: ImageBitmap;
+    shapes?: Shape[]; // 画上去的结果，第一次画时按同一 seq 的输出算好
 }
+
+// 每个工位留最近几件的输出，等它们的预览图来了按 seq 找。预览图降帧时中间几件没有图，留多一点。
+const KEEP_CYCLES = 16;
 
 interface Slot {
     pending: PreviewFrame | null; // 收到了、还没画的
@@ -20,9 +27,11 @@ interface Slot {
     side: number; // 画布的长边（设备像素），没有画布时为 0
     received: number;
     drawn: number;
+    outputs: Map<number, Readonly<Record<string, OutputValue>>>; // 按 seq，最近 KEEP_CYCLES 件
 }
 
-// 按比例缩放、居中画满画布（contain），四周留出的地方透明，露出画布的底色。
+// 按比例缩放、居中画满画布（contain），四周留出的地方透明，露出画布的底色。再把结果画在上面：
+// 原图坐标乘 w / source_width（预览图缩小的比例 width / source_width，再乘画到画布上的比例）。
 export function drawPreview(canvas: HTMLCanvasElement, frame: PreviewFrame | null): void {
     const ctx = canvas.getContext("2d");
     if (ctx === null) return;
@@ -33,13 +42,14 @@ export function drawPreview(canvas: HTMLCanvasElement, frame: PreviewFrame | nul
     const scale = Math.min(canvas.width / width, canvas.height / height);
     const w = Math.round(width * scale);
     const h = Math.round(height * scale);
-    ctx.drawImage(
-        frame.bitmap,
-        Math.floor((canvas.width - w) / 2),
-        Math.floor((canvas.height - h) / 2),
-        w,
-        h,
-    );
+    const x = Math.floor((canvas.width - w) / 2);
+    const y = Math.floor((canvas.height - h) / 2);
+    ctx.drawImage(frame.bitmap, x, y, w, h);
+    const { source_width: sw, source_height: sh } = frame.header;
+    if (frame.shapes === undefined || sw <= 0 || sh <= 0) return;
+    // 画布像素和屏幕像素之比：线宽、字的大小按屏幕像素定。
+    const ratio = canvas.clientWidth > 0 ? canvas.width / canvas.clientWidth : 1;
+    drawShapes(ctx, frame.shapes, { x, y, scaleX: w / sw, scaleY: h / sh }, ratio);
 }
 
 export class PreviewStore {
@@ -60,6 +70,16 @@ export class PreviewStore {
         slot.pending = { header, bitmap };
         slot.received += 1;
         this.requestFrame();
+    }
+
+    // 一件的结果。它的预览图（如果有）随后才到。
+    addCycle(m: CycleMessage): void {
+        const outputs = this.slot(m.station).outputs;
+        outputs.set(m.seq, m.outputs);
+        for (const seq of outputs.keys()) {
+            if (outputs.size <= KEEP_CYCLES) break;
+            outputs.delete(seq);
+        }
     }
 
     // 格子的画布出现了（切回运行画面时也是）。返回的函数在画布不用了时调。
@@ -121,7 +141,15 @@ export class PreviewStore {
     private slot(station: string): Slot {
         let slot = this.slots.get(station);
         if (slot === undefined) {
-            slot = { pending: null, shown: null, canvas: null, side: 0, received: 0, drawn: 0 };
+            slot = {
+                pending: null,
+                shown: null,
+                canvas: null,
+                side: 0,
+                received: 0,
+                drawn: 0,
+                outputs: new Map(),
+            };
             this.slots.set(station, slot);
         }
         return slot;
@@ -142,6 +170,7 @@ export class PreviewStore {
             slot.shown?.bitmap.close();
             slot.shown = frame;
             slot.drawn += 1;
+            frame.shapes = overlayShapes(slot.outputs.get(frame.header.seq) ?? {});
             drawPreview(slot.canvas, frame);
             this.markCounts(slot);
         }

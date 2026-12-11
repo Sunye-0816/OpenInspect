@@ -112,6 +112,7 @@ export function App() {
         (m: ServerMessage) => {
             setRun((r) => applyMessage(r, m));
             liveStore.apply(m);
+            if (m.type === "cycle") previewStore.addCycle(m);
             if (m.type === "run_state" || m.type === "config_changed") {
                 // 工位可能变了（换了工位文件、开始了新的一次运行），以服务为准再读一次。
                 api.run().then(setRun, () => undefined);
@@ -120,7 +121,7 @@ export function App() {
                 api.info().then(setInfo, () => undefined);
             }
         },
-        [liveStore],
+        [liveStore, previewStore],
     );
 
     // 要订阅什么：预览图的大小按格子的实际像素，本机和别的电脑上限不同；不在运行画面、页面看不见时不要图。

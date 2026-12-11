@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 //
 // 运行画面上一个工位的格子：工位名、相机状态、这一件的判定，预览图，图旁边的输出和计数，
-// 最下面是流程出错和相机事件的原因。
+// 最下面是流程出错和相机事件的原因。放不下的名字和原因用省略号截断，鼠标停上去看全文。
 
 import { memo } from "react";
 import type { StationRun, StationStats } from "../api/types";
@@ -26,7 +26,9 @@ function OutputRow({ item }: { item: OutputItem }) {
             const unit = item.unit === "" ? "" : ` ${item.unit}`;
             return (
                 <li className={`output verdict-${item.verdict}`} data-verdict={item.verdict}>
-                    <span className="name">{item.name}</span>
+                    <span className="name" title={item.name}>
+                        {item.name}
+                    </span>
                     <span className="value">
                         {formatNumber(item.value)}
                         {unit}
@@ -38,14 +40,18 @@ function OutputRow({ item }: { item: OutputItem }) {
         case "anomaly":
             return (
                 <li className="output">
-                    <span className="name">{item.key} 异常分数</span>
+                    <span className="name" title={`${item.key} 异常分数`}>
+                        {item.key} 异常分数
+                    </span>
                     <span className="value">{formatFixed(item.score, 3)}</span>
                 </li>
             );
         case "value":
             return (
                 <li className="output">
-                    <span className="name">{item.key}</span>
+                    <span className="name" title={item.key}>
+                        {item.key}
+                    </span>
                     <span className="value">{item.text}</span>
                 </li>
             );

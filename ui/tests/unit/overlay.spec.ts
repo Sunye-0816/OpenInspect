@@ -1,0 +1,158 @@
+// Copyright 2026 The OpenInspect Authors
+// SPDX-License-Identifier: Apache-2.0
+//
+// 画在预览图上的形状：从流程输出（接口文档第 6 节）里取出来，坐标是原图像素。
+
+import { expect, test } from "@playwright/test";
+import type { OutputValue } from "../../src/live/messages";
+import { drawShapes, MAX_SHAPES, overlayShapes, rectCorners } from "../../src/live/overlay";
+
+function near(points: { x: number; y: number }[]): { x: number; y: number }[] {
+    return points.map((p) => ({
+        x: Math.round(p.x * 1000) / 1000,
+        y: Math.round(p.y * 1000) / 1000,
+    }));
+}
+
+test("旋转矩形的角：角度在图像上看逆时针为正（y 轴朝下）", () => {
+    expect(near(rectCorners(10, 20, 4, 2, 0))).toEqual([
+        { x: 8, y: 19 },
+        { x: 12, y: 19 },
+        { x: 12, y: 21 },
+        { x: 8, y: 21 },
+    ]);
+    // 转 90°：宽的方向朝上（y 变小）。
+    expect(near(rectCorners(10, 20, 4, 2, 90))).toEqual([
+        { x: 9, y: 22 },
+        { x: 9, y: 18 },
+        { x: 11, y: 18 },
+        { x: 11, y: 22 },
+    ]);
+});
+
+test("每种几何输出取出要画的形状；单个和数组都认", () => {
+    const outputs: Record<string, OutputValue> = {
+        "locate.pose": {
+            type: "Pose2D",
+            value: { x_px: 100.5, y_px: 50.25, angle_deg: -0.452, scale: 1, score: 0.97 },
+        },
+        "locate.poses": { type: "std::vector<Pose2D>", value: [{ x_px: 1, y_px: 2 }] },
+        "detect.boxes": {
+            type: "std::vector<Detection>",
+            value: [
+                {
+                    class_id: 2,
+                    class_name: "scratch",
+                    confidence: 0.9100000262260437,
+                    box: { kind: "rect", cx: 300, cy: 220, width: 40, height: 18, angle_deg: 0 },
+                    mask: null,
+                },
+                { class_id: 3, confidence: 0.5, box: { kind: "mask", mask: { width: 1 } } },
+            ],
+        },
+        "roi.region": {
+            type: "Region",
+            value: {
+                kind: "polygon",
+                points: [
+                    { x: 10, y: 20 },
+                    { x: 110, y: 20 },
+                    { x: 60, y: 95.5 },
+                ],
+            },
+        },
+        "fit.lines": {
+            type: "std::vector<Line2D>",
+            value: [{ p1_px: { x: 100, y: 200.5 }, p2_px: { x: 900, y: 210.25 }, rms: 0.01 }],
+        },
+        "fit.circles": {
+            type: "std::vector<Circle2D>",
+            value: [{ center_px: { x: 640.2, y: 480.7 }, radius_px: 120.33 }],
+        },
+    };
+    expect(overlayShapes(outputs)).toEqual([
+        { kind: "pose", at: { x: 100.5, y: 50.25 }, angleDeg: -0.452 },
+        { kind: "pose", at: { x: 1, y: 2 }, angleDeg: 0 },
+        {
+            kind: "polygon",
+            style: "detection",
+            points: rectCorners(300, 220, 40, 18, 0),
+            label: "scratch 0.91",
+        },
+        {
+            kind: "polygon",
+            style: "region",
+            points: [
+                { x: 10, y: 20 },
+                { x: 110, y: 20 },
+                { x: 60, y: 95.5 },
+            ],
+            label: null,
+        },
+        { kind: "line", from: { x: 100, y: 200.5 }, to: { x: 900, y: 210.25 } },
+        { kind: "circle", center: { x: 640.2, y: 480.7 }, radius: 120.33 },
+    ]);
+});
+
+test("掩膜、测量值、形状不对的不画；最多画 MAX_SHAPES 个", () => {
+    const outputs: Record<string, OutputValue> = {
+        "seg.region": { type: "Region", value: { kind: "mask", mask: { width: 2, height: 2 } } },
+        "gauge.m": { type: "std::vector<Measurement>", value: [{ name: "w", value: 1 }] },
+        "bad.pose": { type: "Pose2D", value: { x_px: null, y_px: 1 } },
+        "bad.circle": {
+            type: "std::vector<Circle2D>",
+            value: [{ center_px: { x: 1, y: 1 }, radius_px: 0 }],
+        },
+        "bad.polygon": { type: "Region", value: { kind: "polygon", points: [{ x: 1 }] } },
+    };
+    expect(overlayShapes(outputs)).toEqual([]);
+
+    const many = Array.from({ length: MAX_SHAPES + 10 }, (_, i) => ({ x_px: i, y_px: i }));
+    const poses: Record<string, OutputValue> = {
+        "locate.poses": { type: "std::vector<Pose2D>", value: many },
+    };
+    expect(overlayShapes(poses)).toHaveLength(MAX_SHAPES);
+});
+
+test("类别和置信度的底色不出画布：贴着上边时写在角的下方，贴着右边时往左挪", () => {
+    const labels: number[][] = [];
+    const noop = () => undefined;
+    const ctx = {
+        canvas: { width: 200, height: 100 },
+        save: noop,
+        restore: noop,
+        beginPath: noop,
+        moveTo: noop,
+        lineTo: noop,
+        closePath: noop,
+        stroke: noop,
+        fillText: noop,
+        measureText: () => ({ width: 60 }),
+        fillRect: (x: number, y: number, w: number, h: number) => labels.push([x, y, w, h]),
+    };
+    const box = (cx: number, cy: number) => ({
+        class_id: 0,
+        class_name: "scratch",
+        confidence: 0.9,
+        box: { kind: "rect", cx, cy, width: 40, height: 20, angle_deg: 0 },
+        mask: null,
+    });
+    const shapes = overlayShapes({
+        "detect.boxes": {
+            type: "std::vector<Detection>",
+            value: [box(30, 12), box(185, 60), box(100, 60)],
+        },
+    });
+    drawShapes(
+        ctx as unknown as CanvasRenderingContext2D,
+        shapes,
+        { x: 0, y: 0, scaleX: 1, scaleY: 1 },
+        1,
+    );
+    // 底色宽 = 字宽 60 + 6，高 17；框的左上角分别在 (10, 2)、(165, 50)、(80, 50)。
+    expect(labels).toEqual([
+        [10, 2, 66, 17], // 上面放不下：写在角的下方
+        [134, 33, 66, 17], // 右边放不下：往左挪到贴着右边
+        [80, 33, 66, 17], // 都放得下：写在角的上方
+    ]);
+});
