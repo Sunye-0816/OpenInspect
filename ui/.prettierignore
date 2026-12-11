@@ -1,0 +1,5 @@
+# 编译输出、测试输出和 npm 生成的锁文件不格式化。
+dist/
+test-results/
+playwright-report/
+package-lock.json
