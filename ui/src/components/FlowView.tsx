@@ -3,9 +3,9 @@
 //
 // 流程页：选工位，读工位文件（有哪些工位）、注册表和这个工位的流程，画成流程图（FlowEditor，在那里改）。
 // 流程和别的工位共用时写明；流程文件不在、不是合法的 JSON、工位文件有错时说明原因。有没保存的改动时换工位
-// 先确认。
+// 先确认。别人改了工位文件或流程（config_changed）、自己保存过时重新读；正在改时先不读，改完再读。
 
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { api } from "../api/client";
 import { ApiError, describeError } from "../api/errors";
 import type { FlowFileInfo, LockInfo, OperatorInfo } from "../api/types";
@@ -18,7 +18,7 @@ interface Props {
     // 选中的工位；null 或者工位文件里没有时用第一个。
     station: string | null;
     onStation(id: string): void;
-    // 变了就重新读工位文件和流程（收到 config_changed：别人改了文件）。
+    // 变了就重新读工位文件和流程（收到 config_changed：有人改了文件）；正在改时等改完再读。
     reloadKey: number;
     // 服务上现在的锁（WebSocket 推来的）。
     locks: readonly LockInfo[];
@@ -68,6 +68,22 @@ export function FlowView(props: Props) {
         },
         [onDirtyChange],
     );
+    // 正在改（FlowEditor 报的）；要重新读但正在改，先记着。loads 加一就重新读工位文件和流程。
+    const [editing, setEditing] = useState(false);
+    const [stale, setStale] = useState(false);
+    const [loads, setLoads] = useState(0);
+    const seenReloadKey = useRef(reloadKey);
+    useEffect(() => {
+        if (reloadKey === seenReloadKey.current) return;
+        seenReloadKey.current = reloadKey;
+        setStale(true);
+    }, [reloadKey]);
+    useEffect(() => {
+        if (!stale || editing) return;
+        setStale(false);
+        setLoads((n) => n + 1);
+    }, [stale, editing]);
+    const markStale = useCallback(() => setStale(true), []);
     const [operators, setOperators] = useState<ReadonlyMap<string, OperatorInfo> | null>(null);
     const [registryError, setRegistryError] = useState<string | null>(null);
     const [stations, setStations] = useState<Stations>({ state: "loading" });
@@ -108,7 +124,7 @@ export function FlowView(props: Props) {
         return () => {
             cancelled = true;
         };
-    }, [reloadKey]);
+    }, [loads]);
 
     const ids = stations.state === "ready" ? stations.ids : [];
     const selected = station !== null && ids.includes(station) ? station : (ids[0] ?? null);
@@ -130,7 +146,7 @@ export function FlowView(props: Props) {
         return () => {
             cancelled = true;
         };
-    }, [selected, reloadKey]);
+    }, [selected, loads]);
 
     const file = flow.state === "ready" ? flow.file : null;
     const parsed = useMemo(() => (file?.content == null ? null : parseFlow(file.content)), [file]);
@@ -230,6 +246,8 @@ export function FlowView(props: Props) {
                     locks={locks}
                     canEdit={canEdit}
                     onDirtyChange={reportDirty}
+                    onEditingChange={setEditing}
+                    onSaved={markStale}
                 />
             )}
             {switchTo !== null && (

@@ -3,11 +3,12 @@
 //
 // 一个工位的流程：上面是编辑用的按钮和锁的状态，下面是流程图。点“编辑”锁定流程（别人在改时写明是谁、从什么
 // 时候开始），锁上以后能改：从左边的算子列表拖进画布加节点，从端口拉线，选中按 Delete 删，拖动节点，
-// 勾流程输出，在右边的参数面板改参数和节点 ID，撤销、重做（Ctrl+Z、Ctrl+Y）。点“完成”解锁，有没保存的改动时
-// 先确认。锁丢了时变成只读，改动留着，重新锁上还能接着改。按工位和流程文件加 key：换工位就是换一个组件，
-// 锁跟着解开。
+// 勾流程输出，在右边的参数面板改参数和节点 ID，撤销、重做（Ctrl+Z、Ctrl+Y）。点“保存”（Ctrl+S）写回服务，
+// 出错时说明原因，能对应到节点的把节点标红、选中。点“完成”解锁，有没保存的改动时先确认。锁丢了时变成只读，
+// 改动留着，重新锁上还能接着改。按工位和流程文件加 key：换工位就是换一个组件，锁跟着解开。
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { api } from "../api/client";
 import type { FlowFileInfo, LockInfo, OperatorInfo } from "../api/types";
 import {
     addNode,
@@ -29,6 +30,7 @@ import { buildGraph, type FlowGraph } from "../flow/graph";
 import { type History, record, redo, startHistory, undo } from "../flow/history";
 import { freeSpot, HEAD_HEIGHT, NODE_WIDTH, nodeSize, placeNodes } from "../flow/layout";
 import { flowLockOf, lockHolderText } from "../flow/locks";
+import { type SaveError, saveErrorOf } from "../flow/saveErrors";
 import { useFlowLock } from "../flow/useFlowLock";
 import { ConfirmDialog } from "./ConfirmDialog";
 import { type CanvasEdit, type CanvasHandle, FlowCanvas } from "./FlowCanvas";
@@ -48,6 +50,10 @@ interface Props {
     canEdit: boolean;
     // 有没有没保存的改动（换工位、离开流程页时要确认）。
     onDirtyChange(dirty: boolean): void;
+    // 是不是正在改（点了“编辑”到点“完成”）：正在改时流程页先不重新读流程，免得改到一半的东西没了。
+    onEditingChange(editing: boolean): void;
+    // 保存好了：文件变了，改完以后流程页要重新读一遍。
+    onSaved(): void;
 }
 
 // 一次编辑：original 是开始改时的内容（自动排的位置已经写进去），history 里是每一步改完的内容。
@@ -72,7 +78,7 @@ function useLeaveWarning(active: boolean) {
 }
 
 export function FlowEditor(props: Props) {
-    const { station, file, graph, operators, locks, canEdit, onDirtyChange } = props;
+    const { station, file, graph, operators, locks, canEdit } = props;
     const current = flowLockOf(locks, file.path);
     const { edit, error, start, finish } = useFlowLock(station, current);
     const [session, setSession] = useState<Session | null>(null);
@@ -80,6 +86,15 @@ export function FlowEditor(props: Props) {
     const [confirmFinish, setConfirmFinish] = useState(false);
     // 画布上选中的节点，参数面板显示只选了一个时的那个。
     const [selected, setSelected] = useState<ReadonlySet<string>>(new Set());
+    // 这次编辑里保存过以后文件的版本，下次保存的 If-Match 用它；没保存过时用读到的 file.revision。
+    const [savedRevision, setSavedRevision] = useState<string | null>(null);
+    const [saving, setSaving] = useState(false);
+    const [saveError, setSaveError] = useState<SaveError | null>(null);
+    const [saved, setSaved] = useState<string | null>(null);
+    // 共用的流程：保存前确认。
+    const [confirmSave, setConfirmSave] = useState(false);
+    // 点了保存（按钮或 Ctrl+S）：先让输入框里填的写进流程，下一次渲染再保存。
+    const [saveAsked, setSaveAsked] = useState(false);
     const canvas = useRef<CanvasHandle>(null);
 
     const blockers = useMemo(() => editProblems(file.content), [file.content]);
@@ -92,11 +107,21 @@ export function FlowEditor(props: Props) {
     const dirty = session !== null && session.history.present !== session.original;
     const otherHolder = edit.state === "off" || edit.state === "acquiring" ? current : null;
 
-    // 回调可能每次渲染都是新的：放在 ref 里，只在 dirty 变了、离开时通知。
-    const reportDirty = useRef(onDirtyChange);
-    reportDirty.current = onDirtyChange;
-    useEffect(() => reportDirty.current(dirty), [dirty]);
-    useEffect(() => () => reportDirty.current(false), []);
+    const editing = session !== null;
+    const canSave = editable && dirty && !saving;
+
+    // 回调可能每次渲染都是新的：放在 ref 里，只在变了、离开时通知。
+    const report = useRef(props);
+    report.current = props;
+    useEffect(() => report.current.onDirtyChange(dirty), [dirty]);
+    useEffect(() => report.current.onEditingChange(editing), [editing]);
+    useEffect(
+        () => () => {
+            report.current.onDirtyChange(false);
+            report.current.onEditingChange(false);
+        },
+        [],
+    );
     useLeaveWarning(dirty);
 
     async function begin() {
@@ -111,26 +136,75 @@ export function FlowEditor(props: Props) {
         setSession(null);
         setNotice(null);
         setSelected(new Set());
+        setSaveError(null);
+        setSaved(null);
+        setSavedRevision(null);
         await finish();
     }
 
+    async function save() {
+        setConfirmSave(false);
+        if (!canSave || content === null) return;
+        const sending = content;
+        setSaving(true);
+        setSaveError(null);
+        setSaved(null);
+        setNotice(null);
+        try {
+            const r = await api.saveFlow(station, sending, savedRevision ?? file.revision);
+            setSavedRevision(r.revision);
+            // 存进去的就是没改动时的样子；保存期间又改了的还算没保存。
+            setSession((s) => s && { ...s, original: sending });
+            setSaved(r.backup === null ? "保存好了。" : `保存好了，原来的文件备份在 ${r.backup}。`);
+            report.current.onSaved();
+        } catch (e) {
+            const error = saveErrorOf(e);
+            setSaveError(error);
+            if (error.node !== null) setSelected(new Set([error.node]));
+        } finally {
+            setSaving(false);
+        }
+    }
+
+    // 输入框里填了还没写进流程的，离开输入框时写进去（ParamPanel 在 blur 时写），下一次渲染再保存。
+    function askSave() {
+        if (document.activeElement instanceof HTMLElement) document.activeElement.blur();
+        setSaveAsked(true);
+    }
+
+    useEffect(() => {
+        if (!saveAsked) return;
+        setSaveAsked(false);
+        if (!canSave) return;
+        if (file.shared_with.length > 0) setConfirmSave(true);
+        else void save();
+        // save 每次渲染都是新的；只在点了保存以后的这次渲染里调用。
+    }, [saveAsked]);
+
     const apply = useCallback((change: (content: Json) => Json) => {
         setNotice(null);
+        setSaved(null);
         setSession((s) => s && { ...s, history: record(s.history, change(s.history.present)) });
     }, []);
     const step = useCallback((f: (h: History<Json>) => History<Json>) => {
         setNotice(null);
+        setSaved(null);
         setSession((s) => s && { ...s, history: f(s.history) });
     }, []);
 
-    // 撤销、重做的快捷键；在输入框里时留给输入框。
+    // 快捷键：Ctrl+S 保存（不让浏览器存网页）；撤销、重做在输入框里时留给输入框。
     useEffect(() => {
         if (!editable) return;
         function onKey(e: KeyboardEvent) {
             if (!(e.ctrlKey || e.metaKey) || e.altKey) return;
+            const key = e.key.toLowerCase();
+            if (key === "s" && !e.shiftKey) {
+                e.preventDefault();
+                askSave();
+                return;
+            }
             const target = e.target instanceof Element ? e.target : null;
             if (target?.closest("input, textarea, select, [contenteditable]")) return;
-            const key = e.key.toLowerCase();
             if (key === "z" && !e.shiftKey) {
                 e.preventDefault();
                 step(undo);
@@ -244,6 +318,17 @@ export function FlowEditor(props: Props) {
                     <>
                         <button
                             type="button"
+                            className="primary"
+                            disabled={!canSave}
+                            title="Ctrl+S"
+                            onClick={askSave}
+                            data-testid="flow-save"
+                        >
+                            {saving ? "正在保存…" : "保存"}
+                        </button>
+                        <button
+                            type="button"
+                            disabled={saving}
                             onClick={() => (dirty ? setConfirmFinish(true) : void end())}
                             data-testid="flow-finish"
                         >
@@ -286,7 +371,18 @@ export function FlowEditor(props: Props) {
                         {notice}
                     </span>
                 )}
+                {saved !== null && (
+                    <span className="flow-saved" role="status" data-testid="flow-saved">
+                        {saved}
+                    </span>
+                )}
             </div>
+            {saveError !== null && (
+                <div className="flow-save-error" role="alert" data-testid="flow-save-error">
+                    <p>{saveError.text}</p>
+                    {saveError.detail !== null && <code>{saveError.detail}</code>}
+                </div>
+            )}
             <div className="flow-work">
                 {session !== null && (
                     <OperatorPalette
@@ -305,6 +401,7 @@ export function FlowEditor(props: Props) {
                         graph={shown}
                         edit={canvasEdit}
                         selected={selected}
+                        failed={saveError?.node ?? null}
                     />
                 </div>
                 {session !== null && content !== null && (
@@ -331,6 +428,17 @@ export function FlowEditor(props: Props) {
                     />
                 )}
             </div>
+            {confirmSave && (
+                <ConfirmDialog
+                    title="保存共用的流程"
+                    message={`工位 ${file.shared_with.join("、")} 也用这个流程文件，保存以后${
+                        file.shared_with.length > 1 ? "这些工位" : "这个工位"
+                    }的流程也跟着变。`}
+                    confirmText="保存"
+                    onConfirm={() => void save()}
+                    onCancel={() => setConfirmSave(false)}
+                />
+            )}
             {confirmFinish && (
                 <ConfirmDialog
                     title="放弃改动"
