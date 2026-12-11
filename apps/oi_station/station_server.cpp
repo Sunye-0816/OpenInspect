@@ -30,6 +30,7 @@
 #include "file_write.h"
 #include "flow_try.h"
 #include "http_rules.h"
+#include "image_decode.h"
 #include "image_message.h"
 #include "live_runner.h"
 #include "lock_manager.h"
@@ -39,7 +40,9 @@
 #include "output_json.h"
 #include "password_hash.h"
 #include "run_manager.h"
+#include "sample_store.h"
 #include "time_text.h"
+#include "utf8_text.h"
 
 #ifndef OI_STATION_VERSION
 #error "OI_STATION_VERSION must be defined by CMake"
@@ -56,6 +59,10 @@ using HandlerResponse = httplib::Server::HandlerResponse;
 
 constexpr int kApiVersion = 1;
 constexpr std::size_t kMaxBodyBytes = std::size_t{8} * 1024 * 1024;  // 第 1 节：正文最大 8 MiB
+// 3.12：上传样图的正文最大 64 MiB，解码以后最大 256 MiB，名字最长 255 字节。
+constexpr std::size_t kMaxSampleBodyBytes = std::size_t{64} * 1024 * 1024;
+constexpr std::size_t kMaxSampleImageBytes = std::size_t{256} * 1024 * 1024;
+constexpr std::size_t kMaxSampleNameBytes = 255;
 // 审计日志里登录用的名字最多记这么多字节：合规的名字（最多 32 个字符）都放得下，乱填的长名字截断。
 constexpr std::size_t kMaxAuditNameBytes = 128;
 // 审计日志 GET /api/v1/audit 的 limit（第 2 节）。
@@ -218,7 +225,7 @@ bool parseQueryInt(const std::string& text, int* out) {
     return true;
 }
 
-// 路径里的检测序号：1~20 位十进制数字，不超过 uint64。
+// 路径里的检测序号、样图编号：1~20 位十进制数字，不超过 uint64。
 bool parseSeq(const std::string& text, std::uint64_t* out) {
     if (text.empty() || text.size() > 20) return false;
     std::uint64_t value = 0;
@@ -276,6 +283,20 @@ Json imageHeader(const char* type, const std::string& station, const KeptFrame& 
     return imageMessageHeader(type, station, frame.seq, frame.frame_id, x, y, pixels, frame.image);
 }
 
+// 3.12 的 sample 对象。
+Json sampleJson(const Sample& sample) {
+    Json j;
+    j["id"] = sample.id;
+    j["name"] = sample.name;
+    j["width"] = sample.image.width;
+    j["height"] = sample.image.height;
+    j["channels"] = sample.image.channels;
+    j["depth"] = depthName(sample.image.depth);
+    j["uploaded_by"] = sample.uploaded_by;
+    j["time"] = sample.time;
+    return j;
+}
+
 // 推送中心用的 WebSocket 连接（cpp-httplib）。
 class HttplibEventSocket : public EventSocket {
 public:
@@ -316,6 +337,8 @@ struct StationServer::Impl {
         std::string pattern;  // 例如 "/api/v1/info"，":名字" 段匹配一段路径
         Access access;
         Handler handler;
+        // 正文是图片文件（application/octet-stream，最大 64 MiB，3.12），不是 JSON（最大 8 MiB）。
+        bool image_body = false;
     };
 
     Impl(const Registry& r, StationServerOptions o)
@@ -403,6 +426,9 @@ struct StationServer::Impl {
         std::unique_ptr<Flow> flow;
     };
     TriedFlow tried;
+    // 样图（3.12）。上传的同一时间只解码一张：解码时内存里会多出一张最大 256 MiB 的图。
+    SampleStore samples;
+    std::mutex sample_decode_mutex;
     std::string started_at;
     int port = 0;
     bool started = false;
@@ -414,7 +440,7 @@ struct StationServer::Impl {
 
     void setup();
     void addRoute(const std::string& method, const std::string& pattern, Access access,
-                  Handler handler);
+                  Handler handler, bool image_body = false);
     const Route* findRoute(const Request& req) const;
     std::vector<std::string> methodsForPath(const std::string& path) const;
     Identity identify(const Request& req);
@@ -451,6 +477,9 @@ struct StationServer::Impl {
     void putStationFile(const Request& req, Response& res, const Identity& who);
     void putFlow(const Request& req, Response& res, const Identity& who);
     void postFlowTry(const Request& req, Response& res, const Identity& who);
+    void getSamples(const Request& req, Response& res, const Identity& who);
+    void postSample(const Request& req, Response& res, const Identity& who);
+    void deleteSample(const Request& req, Response& res, const Identity& who);
     // 放掉试跑留着的流程（算子在插件的锁里放掉）。拿着 edit_mutex 调用。
     void releaseTriedFlow();
     // 3.9：界面目录里的文件（GET、HEAD，不用登录）。
@@ -516,6 +545,9 @@ void StationServer::Impl::setup() {
              &Impl::getFrameImage);
     addRoute("GET", "/api/v1/stations/:id/frames/:seq/region", Access::kViewer,
              &Impl::getFrameRegion);
+    addRoute("GET", "/api/v1/samples", Access::kViewer, &Impl::getSamples);
+    addRoute("POST", "/api/v1/samples", Access::kEngineer, &Impl::postSample, true);
+    addRoute("DELETE", "/api/v1/samples/:sample", Access::kEngineer, &Impl::deleteSample);
     // WebSocket 在 hello 里查令牌（浏览器的 WebSocket 不能带 Authorization 头），握手本身不用登录。
     // 不升级的 GET 返回 400。
     addRoute("GET", kEventsPath, Access::kPublic, &Impl::getEvents);
@@ -526,7 +558,8 @@ void StationServer::Impl::setup() {
     http.set_websocket_max_missed_pongs(kMaxMissedPongs);
     http.set_websocket_max_message_length(kMaxClientMessageBytes);
 
-    http.set_payload_max_length(kMaxBodyBytes);
+    // 正文的上限按资源在 authorize 里先查 Content-Length（样图 64 MiB，别的 8 MiB），这里只是兜底。
+    http.set_payload_max_length(kMaxSampleBodyBytes);
 
     // 同一个端口不能被第二个进程绑上：macOS、Linux 上 cpp-httplib 默认用的 SO_REUSEPORT
     // 允许两个进程 同时监听（Linux 还会把连接分给两边），Windows 上的 SO_REUSEADDR
@@ -608,8 +641,8 @@ void StationServer::Impl::setup() {
 }
 
 void StationServer::Impl::addRoute(const std::string& method, const std::string& pattern,
-                                   Access access, Handler handler) {
-    routes.push_back({method, pattern, access, handler});
+                                   Access access, Handler handler, bool image_body) {
+    routes.push_back({method, pattern, access, handler, image_body});
     const std::size_t index = routes.size() - 1;
     auto fn = [this, index](const Request& req, Response& res) { dispatch(index, req, res); };
     if (method == "GET") {
@@ -701,9 +734,27 @@ bool StationServer::Impl::authorize(const Route& route, const Request& req, Resp
             return false;
         }
     }
-    if (hasBody(req) && !isJsonContentType(req.get_header_value("Content-Type"))) {
-        sendError(res, {415, "InvalidArgument", "", "the request body must be application/json"});
-        return false;
+    if (hasBody(req)) {
+        const std::string media =
+            route.image_body ? "application/octet-stream" : "application/json";
+        if (!isMediaType(req.get_header_value("Content-Type"), media)) {
+            sendError(res, {415, "InvalidArgument", "", "the request body must be " + media});
+            return false;
+        }
+        // 收正文以前就按 Content-Length 查上限，太大的不用先收下。分块传输的正文不收：收下来才
+        // 知道有多大。浏览器发的请求都带 Content-Length。
+        if (req.has_header("Transfer-Encoding")) {
+            sendError(res, {411, "InvalidArgument", "",
+                            "the request body must be sent with a Content-Length header"});
+            return false;
+        }
+        const std::size_t limit = route.image_body ? kMaxSampleBodyBytes : kMaxBodyBytes;
+        if (req.get_header_value_u64("Content-Length") > limit) {
+            sendError(res,
+                      {413, "InvalidArgument", "",
+                       "the request body is larger than " + std::to_string(limit >> 20) + " MiB"});
+            return false;
+        }
     }
     return true;
 }
@@ -1536,22 +1587,29 @@ void StationServer::Impl::postFlowTry(const Request& req, Response& res, const I
         // 不是合法的 JSON 时 content 为 discarded，什么都不去掉，加载时报行号列号。
         content = Json::parse(text, nullptr, false);
     }
-    KeptFrame frame;
+    Image image;  // 和留着的帧、样图共享缓冲区
     Json image_json;
-    if (!request.use_frame) {
-        // 样图（3.12）还没有。
-        sendError(res, {404, "NotFound", "sample_not_found",
-                        "sample " + std::to_string(request.sample) + " is not kept"});
-        return;
+    if (request.use_frame) {
+        KeptFrame frame;
+        if (run.findFrame(station, request.frame, &frame) != FrameLookup::kFound) {
+            sendError(res, {404, "NotFound", "frame_gone",
+                            "frame " + std::to_string(request.frame) + " of station '" + station +
+                                "' is no longer kept"});
+            return;
+        }
+        image = frame.image;
+        image_json["frame"] = request.frame;
+    } else {
+        Sample sample;
+        if (!samples.find(request.sample, &sample)) {
+            sendError(res, {404, "NotFound", "sample_not_found",
+                            "sample " + std::to_string(request.sample) + " is not kept"});
+            return;
+        }
+        image = sample.image;
+        image_json["sample"] = request.sample;
     }
-    if (run.findFrame(station, request.frame, &frame) != FrameLookup::kFound) {
-        sendError(res, {404, "NotFound", "frame_gone",
-                        "frame " + std::to_string(request.frame) + " of station '" + station +
-                            "' is no longer kept"});
-        return;
-    }
-    image_json["frame"] = request.frame;
-    const Json image_size = imageSizeJson(frame.image);
+    const Json image_size = imageSizeJson(image);
     for (const auto& item : image_size.items()) image_json[item.key()] = item.value();
 
     // 4. 去掉试跑时不运行的节点，加载（同一个工位、同样的原文时用留着的），检查输入。
@@ -1615,7 +1673,7 @@ void StationServer::Impl::postFlowTry(const Request& req, Response& res, const I
 
     // 5. 把图放进流程唯一的输入，跑一次。
     Context ctx;
-    ctx.set(std::string("input.") + input, Value(frame.image));
+    ctx.set(std::string("input.") + input, Value(image));
     FlowRunReport report;
     const Status run_status = tried.flow->run(ctx, &report);
     Json body;
@@ -1626,6 +1684,53 @@ void StationServer::Impl::postFlowTry(const Request& req, Response& res, const I
     body["error"] = tryErrorJson(run_status, report);
     body["nodes"] = tryNodesJson(content, skipped, report, ctx, ops);
     sendJson(res, 200, body);
+}
+
+void StationServer::Impl::getSamples(const Request&, Response& res, const Identity&) {
+    Json list = Json::array();
+    for (const auto& sample : samples.list()) list.push_back(sampleJson(sample));
+    Json body;
+    body["samples"] = std::move(list);
+    sendJson(res, 200, body);
+}
+
+void StationServer::Impl::postSample(const Request& req, Response& res, const Identity& who) {
+    std::string name;
+    if (req.has_param("name")) {
+        name = req.get_param_value("name");
+        if (name.size() > kMaxSampleNameBytes || !isValidUtf8(name)) {
+            sendError(res, {400, "InvalidArgument", "",
+                            "name must be UTF-8 text of at most " +
+                                std::to_string(kMaxSampleNameBytes) + " bytes"});
+            return;
+        }
+    }
+    Sample sample;
+    {
+        std::lock_guard<std::mutex> decoding(sample_decode_mutex);
+        std::string reason;
+        const Status st = decodeImageFile(req.body, kMaxSampleImageBytes, &sample.image, &reason);
+        if (!st.ok()) {
+            sendStatus(res, st, reason);
+            return;
+        }
+    }
+    sample.name = std::move(name);
+    sample.uploaded_by = who.user;
+    sample.time = formatLocalTime(now());
+    Json body;
+    body["sample"] = sampleJson(samples.add(std::move(sample)));
+    sendJson(res, 200, body);
+}
+
+void StationServer::Impl::deleteSample(const Request& req, Response& res, const Identity&) {
+    std::uint64_t id = 0;
+    if (!parseSeq(req.path_params.at("sample"), &id) || id == 0) {
+        sendError(res, {400, "InvalidArgument", "", "the sample id must be a positive integer"});
+        return;
+    }
+    samples.remove(id);  // 本来就不在也返回 204
+    res.status = 204;
 }
 
 void StationServer::Impl::sweepLocks() {

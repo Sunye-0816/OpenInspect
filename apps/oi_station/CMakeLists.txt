@@ -43,6 +43,7 @@ add_library(oi_station_server STATIC
   output_json.cpp
   password_hash.cpp
   run_manager.cpp
+  sample_store.cpp
   secure_random.cpp
   self_check.cpp
   station_server.cpp

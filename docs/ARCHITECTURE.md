@@ -793,8 +793,8 @@ oi_station D:/line1/station.json --plugins plugins --ui-dir ui --listen 0.0.0.0 
   （接口文档 3.5 的 `If-None-Match: *`）没有旧文件，不备份。
 - 写不了审计日志时服务不启动：之后的登录和改动都记不下来。
 
-**试跑**（接口文档 3.11，`POST /api/v1/stations/{id}/flow/try`）：工程师改流程时用工位留着的一帧把流程跑一次，看每个
-节点的输出。
+**试跑**（接口文档 3.11，`POST /api/v1/stations/{id}/flow/try`）：工程师改流程时用工位留着的一帧或一张样图把流程跑
+一次，看每个节点的输出。
 
 - 只在停止运行时试跑，同一时间只跑一个；开始运行要等正在跑的试跑跑完。不改文件，不用锁定，不写审计日志。
 - 算子声明了 `side_effects` 的节点（例如 `io.modbus_tcp`），以及直接、间接用到它们输出的节点，先从流程里去掉，
@@ -802,6 +802,15 @@ oi_station D:/line1/station.json --plugins plugins --ui-dir ui --listen 0.0.0.0 
   写出的文本里的，可能和保存的文件对不上；界面按 `error.node` 标出节点。
 - 服务留着最近一次试跑加载好的流程（同一个工位、同样的原文时直接用，带模型的流程不用再等），所以带模型时内存里
   会多一份模型；开始运行和服务退出时放掉。
+
+**样图**（接口文档 3.12，`/api/v1/samples`）：工程师从自己电脑上传来试跑的图片，只放在内存里。
+
+- 按文件内容认格式（`apps/oi_station/image_decode.h`）：PGM、PPM 都用 `oi_cli` 读 PGM、PPM 的代码，带不带 OpenCV
+  结果一样；PNG、JPEG、BMP 要带 OpenCV 编译。先按文件头算出解码要多大内存，超过 256 MiB 的不解码。
+- 同一时间只解码一张，解码时内存里多出一张图；放不下时（16 张，像素一共 1 GiB）丢掉最早传的，正在用它试跑的照样
+  跑完。上传、删除不写审计日志，服务重启就没了。
+- 请求正文的上限按资源先查 `Content-Length`：上传样图 64 MiB，别的 8 MiB，超过的不收正文就返回 413。分块传输
+  （`Transfer-Encoding`）的正文不收，返回 411：收下来才知道有多大。浏览器发的请求都带 `Content-Length`。
 
 ## 界面（`ui/`）
 
