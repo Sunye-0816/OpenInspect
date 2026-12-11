@@ -101,6 +101,7 @@ const REASON_TEXT: Record<string, string> = {
     station_not_found: "工位文件里没有这个工位",
     station_file_invalid: "工位文件有错，先把工位文件改好",
     file_not_found: "文件不存在",
+    locked: "别人正在改",
 };
 
 const CODE_TEXT: Record<string, string> = {

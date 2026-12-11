@@ -111,6 +111,17 @@ export interface FlowFileInfo {
     text: string | null;
 }
 
+// 3.7 锁。锁属于一次登录：同一个人在两个页面上登录也算两个人。
+export interface LockInfo {
+    target: "flow" | "station_file";
+    path: string;
+    stations: string[];
+    user: string;
+    client: string;
+    acquired_at: string;
+    expires_at: string;
+}
+
 // 3.6 运行
 export type RunStateName = "stopped" | "starting" | "running" | "stopping";
 export type StationStateName = "stopped" | "waiting_camera" | "running" | "reconnecting";
