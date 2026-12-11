@@ -4,7 +4,16 @@
 // 页面框架：先读服务信息和当前身份；别的电脑来的先登录；能看了以后连 WebSocket，按推送更新运行状态、
 // 每个工位这一件的结果、每秒的统计和预览图。
 
-import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import {
+    lazy,
+    Suspense,
+    useCallback,
+    useEffect,
+    useMemo,
+    useRef,
+    useState,
+    useSyncExternalStore,
+} from "react";
 import { api, getToken, onTokenRejected, setToken, subscribeToken } from "./api/client";
 import { ApiError, describeError } from "./api/errors";
 import type { Me, RunState, ServiceInfo } from "./api/types";
@@ -18,6 +27,9 @@ import { PreviewStore } from "./live/previewStore";
 import { applyMessage } from "./live/runState";
 import { LiveStore } from "./live/stationLive";
 import { isLocalClient, liveSubscription } from "./live/subscription";
+
+// 流程页带着 React Flow，单独打包，打开流程页时才下载：只看运行画面的电脑不用加载它。
+const FlowView = lazy(() => import("./components/FlowView").then((m) => ({ default: m.FlowView })));
 
 // loading：正在读；login：别的电脑来的，要先登录；ready：能看了；offline：连不上服务，过一会儿再试。
 type Phase = "loading" | "login" | "ready" | "offline";
@@ -59,6 +71,10 @@ export function App() {
     const [notice, setNotice] = useState<string | null>(null);
     const [pending, setPending] = useState<RunAction | null>(null);
     const [loads, setLoads] = useState(0); // 加一就重新读服务信息和身份
+    // 流程页选中的工位，切换页面后还记着。
+    const [flowStation, setFlowStation] = useState<string | null>(null);
+    // 收到 config_changed（别人改了工位文件或流程）就加一，流程页重新读。
+    const [configChanges, setConfigChanges] = useState(0);
     // 每件的结果和预览图来得快，不放进 React 的状态，由这两个对象攒着、每一帧画一次。
     const [liveStore] = useState(() => new LiveStore());
     const [previewStore] = useState(() => new PreviewStore());
@@ -117,8 +133,9 @@ export function App() {
                 // 工位可能变了（换了工位文件、开始了新的一次运行），以服务为准再读一次。
                 api.run().then(setRun, () => undefined);
             }
-            if (m.type === "config_changed" && m.what === "station_file") {
-                api.info().then(setInfo, () => undefined);
+            if (m.type === "config_changed") {
+                setConfigChanges((n) => n + 1);
+                if (m.what === "station_file") api.info().then(setInfo, () => undefined);
             }
         },
         [liveStore, previewStore],
@@ -225,13 +242,21 @@ export function App() {
                         <p className="error">连不上检测服务，过几秒自动再试。</p>
                     )}
                     {phase === "login" && <LoginPage onDone={() => setNotice(null)} />}
-                    {ready &&
-                        (view === "run" ? (
-                            <RunView run={run} live={liveStore} previews={previewStore} />
-                        ) : (
-                            // 令牌变了（登录、退出、被拒绝）就重新读注册表。
-                            <InfoView key={token ?? ""} info={info} />
-                        ))}
+                    {ready && view === "run" && (
+                        <RunView run={run} live={liveStore} previews={previewStore} />
+                    )}
+                    {/* 令牌变了（登录、退出、被拒绝）就重新读。 */}
+                    {ready && view === "flow" && (
+                        <Suspense fallback={<p className="placeholder">正在加载流程页…</p>}>
+                            <FlowView
+                                key={token ?? ""}
+                                station={flowStation}
+                                onStation={setFlowStation}
+                                reloadKey={configChanges}
+                            />
+                        </Suspense>
+                    )}
+                    {ready && view === "info" && <InfoView key={token ?? ""} info={info} />}
                 </main>
                 {disconnected && (
                     <div className="disconnected" role="alert" data-testid="disconnected">

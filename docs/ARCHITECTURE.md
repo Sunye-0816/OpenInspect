@@ -823,11 +823,11 @@ React + TypeScript 写的网页（任务 023 起），用 Vite 编译成 `ui/dis
 |---|---|
 | `ui/src/api/` | HTTP 接口、出错的格式和中文说明（`errors.ts`）、登录令牌（`client.ts`） |
 | `ui/src/live/` | 实时连接：Web Worker（`liveWorker.ts`）里连 WebSocket、断线重连、把二进制图像解码成 `ImageBitmap`；`runState.ts` 按推送更新运行状态；`stationLive.ts`、`previewStore.ts` 攒着每个工位最近一件的结果和预览图，每一帧画一次；`overlay.ts` 把流程输出画在预览图上；`subscription.ts` 算订阅 |
-| `ui/src/components/` | 顶栏、登录、服务信息、运行画面（`RunView.tsx` 排格子，`StationTile.tsx` 一个工位） |
+| `ui/src/components/` | 顶栏、登录、服务信息、运行画面（`RunView.tsx` 排格子，`StationTile.tsx` 一个工位）、流程页（`FlowView.tsx` 选工位、读流程，`FlowCanvas.tsx` 用 React Flow 画） |
 | `ui/src/outputs.ts`、`ui/src/layout.ts` | 图旁边列哪些输出；格子怎么排 |
 | `ui/src/flow/` | 流程图：读流程文件（`flowFile.ts`），和注册表合成节点、端口和连线（`graph.ts`），没写位置的节点自动排（`layout.ts`），端口类型的颜色和中文名（`portTypes.ts`） |
 | `ui/tests/unit/` | 单元测试，Playwright 跑，不开浏览器 |
-| `ui/tests/e2e/` | 端到端测试：在临时目录里写工位文件、建账号，起 `build/dev` 里的 `oi_station`（插件目录 `bin/test_plugins`），用 Chromium 打开 `ui/dist`。真服务做不出来的画面（各种几何输出的叠加、指定的判定和计数、大量预览图）用 `fakeStation.ts`：假的服务，只给界面用到的接口，WebSocket 上发什么由测试定；`parts.ts` 画合成的零件图 |
+| `ui/tests/e2e/` | 端到端测试：在临时目录里写工位文件、建账号，起 `build/dev` 里的 `oi_station`（插件目录 `bin/test_plugins`），用 Chromium 打开 `ui/dist`。真服务做不出来的画面（各种几何输出的叠加、指定的判定和计数、大量预览图、各种流程图）用 `fakeStation.ts`：假的服务，只给界面用到的接口，WebSocket 上发什么由测试定；`parts.ts` 画合成的零件图 |
 
 - 登录：本机来的不登录按操作工看，点顶栏的“登录”换成工程师；别的电脑来的（`GET /api/v1/info` 的 `login_required`）
   先登录。令牌放在 `sessionStorage`：刷新页面不用重新登录，每个标签页各是一次登录。服务说令牌过期或者不认识
@@ -851,6 +851,9 @@ React + TypeScript 写的网页（任务 023 起），用 Vite 编译成 `ui/dis
   `ui.inputs.<名称>` 里。没写位置的节点自动排，不用布局库：列号是从流程输入出发的最长依赖路径（流程输入第 0 列，
   算子至少第 1 列），同一列按文件里的顺序从上到下，各列竖直居中；只有一部分写了位置时，没写的那些按自动排好的
   相对位置整块放到写了的下面。
+- 流程页：React Flow 和流程页单独打成一个包，打开流程页时才加载，只看运行画面的电脑不用下载。适应窗口时最多
+  放大到原大。收到 `config_changed`（别人改了工位文件或流程）时重新读工位文件和流程。流程和别的工位共用时写明；
+  流程文件不在、不是合法的 JSON、工位文件有错时说明原因。
 - 编译出的 `index.html` 带内容安全策略：脚本、样式、连接都只允许本站（`vite.config.ts`）。编译目标是 Vite 8 的默认值：
   Chrome 和 Edge 111 以上、Safari 16.4 以上。
 - 不加路由、状态管理、组件库、图标库和字体文件，中文用系统字体。
