@@ -1,13 +1,14 @@
 // Copyright 2026 The OpenInspect Authors
 // SPDX-License-Identifier: Apache-2.0
 //
-// 试跑面板（接口文档 3.8、3.12）：列出这个工位留着的帧和样图（缩略图），选一张，大一点显示在下面。
+// 试跑面板（接口文档 3.8、3.12）：列出这个工位留着的帧和样图（缩略图），选一张，大一点显示在下面；把图片文件
+// 拖进来（或者点“上传样图”选文件）传成样图，样图能删。
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { api } from "../api/client";
 import { ApiError, describeError } from "../api/errors";
 import type { FrameInfo, SampleInfo, TryImageRef } from "../api/types";
-import { imageKey, tryErrorOf } from "../flow/tryRun";
+import { imageKey, sampleFileProblem, sampleName, tryErrorOf, uploadErrorOf } from "../flow/tryRun";
 import { type DecodedImage, toRgba } from "../live/oiim";
 import { timeText } from "../text";
 
@@ -27,6 +28,7 @@ interface Choice {
     key: string;
     title: string;
     tooltip: string;
+    sample: SampleInfo | null;
 }
 
 function choicesOf(frames: readonly FrameInfo[], samples: readonly SampleInfo[]): Choice[] {
@@ -38,6 +40,7 @@ function choicesOf(frames: readonly FrameInfo[], samples: readonly SampleInfo[])
                 key: `${imageKey(ref)}@${f.time}`,
                 title: `第 ${f.seq} 件`,
                 tooltip: `留着的帧：第 ${f.seq} 件，${timeText(f.time)}，${f.width}×${f.height}`,
+                sample: null,
             };
         }),
         ...samples.map((s): Choice => {
@@ -47,6 +50,7 @@ function choicesOf(frames: readonly FrameInfo[], samples: readonly SampleInfo[])
                 key: sampleKey(s),
                 title: s.name === "" ? `样图 ${s.id}` : s.name,
                 tooltip: `样图 ${s.name}，${s.width}×${s.height}，${s.uploaded_by} ${timeText(s.time)} 传的`,
+                sample: s,
             };
         }),
     ];
@@ -101,11 +105,14 @@ export function TryPanel({ station, running }: Props) {
     const [view, setView] = useState<DecodedImage | null>(null);
     const [viewError, setViewError] = useState<string | null>(null);
     const [notice, setNotice] = useState<string | null>(null);
+    const [uploading, setUploading] = useState(false);
+    const [dropping, setDropping] = useState(false);
+    const fileInput = useRef<HTMLInputElement>(null);
 
     const choices = useMemo(() => choicesOf(frames, samples), [frames, samples]);
     const chosen = choices.find((c) => c.key === chosenKey) ?? null;
 
-    // 打开时、开始和停止运行时读一遍。只用最后一次读到的。
+    // 打开时、开始和停止运行时读一遍；上传、删除以后也读。只用最后一次读到的。
     const reads = useRef(0);
     const refresh = useCallback(async () => {
         const n = ++reads.current;
@@ -180,11 +187,105 @@ export function TryPanel({ station, running }: Props) {
         // chosenRef 每次渲染都是新对象，按键比较。
     }, [chosenKey, station, refresh]);
 
+    // 文件拖到面板外面松开时，浏览器会打开这个文件（离开界面）：没人接的挡掉。
+    useEffect(() => {
+        function block(e: DragEvent) {
+            const data = e.dataTransfer;
+            if (e.defaultPrevented || data === null || !data.types.includes("Files")) return;
+            e.preventDefault();
+            data.dropEffect = "none";
+        }
+        window.addEventListener("dragover", block);
+        window.addEventListener("drop", block);
+        return () => {
+            window.removeEventListener("dragover", block);
+            window.removeEventListener("drop", block);
+        };
+    }, []);
+
+    async function upload(files: readonly File[]) {
+        setNotice(null);
+        for (const file of files) {
+            const problem = sampleFileProblem(file);
+            if (problem !== null) {
+                setNotice(problem);
+                continue;
+            }
+            setUploading(true);
+            try {
+                const sample = await api.uploadSample(file, sampleName(file.name));
+                setSamples((list) => [sample, ...list.filter((s) => s.id !== sample.id)]);
+                setChosenKey(sampleKey(sample));
+            } catch (e) {
+                setNotice(uploadErrorOf(e, file.name));
+            } finally {
+                setUploading(false);
+            }
+        }
+        // 样图多了服务会丢掉最早的，重新读一遍。
+        void refresh();
+    }
+
+    async function remove(sample: SampleInfo, title: string) {
+        setNotice(null);
+        try {
+            await api.deleteSample(sample.id);
+            setSamples((list) => list.filter((s) => s.id !== sample.id));
+        } catch (e) {
+            setNotice(`删样图 ${title} 出错：${errorText(e)}`);
+        }
+    }
+
+    const hasFiles = (e: React.DragEvent) => e.dataTransfer.types.includes("Files");
+
     return (
-        <section className="try-panel" aria-label="试跑" data-testid="try-panel">
+        <section
+            className={dropping ? "try-panel dropping" : "try-panel"}
+            aria-label="试跑"
+            data-testid="try-panel"
+            onDragOver={(e) => {
+                if (!hasFiles(e)) return;
+                e.preventDefault();
+                e.dataTransfer.dropEffect = "copy";
+                setDropping(true);
+            }}
+            onDragLeave={(e) => {
+                if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setDropping(false);
+            }}
+            onDrop={(e) => {
+                if (!hasFiles(e)) return;
+                e.preventDefault();
+                setDropping(false);
+                void upload([...e.dataTransfer.files]);
+            }}
+        >
+            <div className="try-bar">
+                <button
+                    type="button"
+                    disabled={uploading}
+                    title="也可以把图片文件拖到这个面板上"
+                    onClick={() => fileInput.current?.click()}
+                    data-testid="try-upload"
+                >
+                    {uploading ? "正在上传…" : "上传样图…"}
+                </button>
+                <input
+                    ref={fileInput}
+                    type="file"
+                    accept=".png,.jpg,.jpeg,.bmp,.pgm,.ppm,image/png,image/jpeg,image/bmp"
+                    multiple
+                    hidden
+                    onChange={(e) => {
+                        const files = [...(e.target.files ?? [])];
+                        e.target.value = "";
+                        void upload(files);
+                    }}
+                    data-testid="try-file"
+                />
+            </div>
             {choices.length === 0 ? (
                 <p className="try-empty" data-testid="try-empty">
-                    还没有能试跑的图：运行几件留下帧。
+                    还没有能试跑的图：运行几件留下帧，或者把图片文件拖到这里传成样图。
                 </p>
             ) : (
                 <ul className="try-choices" data-testid="try-choices">
@@ -207,6 +308,19 @@ export function TryPanel({ station, running }: Props) {
                                 />
                                 <span className="try-choice-name">{c.title}</span>
                             </button>
+                            {c.sample !== null && (
+                                <button
+                                    type="button"
+                                    className="try-remove"
+                                    aria-label={`删掉样图 ${c.title}`}
+                                    title={`删掉样图 ${c.title}`}
+                                    onClick={() => {
+                                        if (c.sample !== null) void remove(c.sample, c.title);
+                                    }}
+                                >
+                                    ×
+                                </button>
+                            )}
                         </li>
                     ))}
                 </ul>
@@ -229,6 +343,7 @@ export function TryPanel({ station, running }: Props) {
             <div className="try-view">
                 <ImageCanvas image={view} className="try-image" testId="try-image" />
             </div>
+            {dropping && <div className="try-drop">松开鼠标，把图片传成样图</div>}
         </section>
     );
 }
