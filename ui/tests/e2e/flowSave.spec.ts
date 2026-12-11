@@ -113,7 +113,7 @@ const COMPLETE = {
 };
 
 const UNSAVED = "正在改：有改动还没保存。这个流程锁在你手里，别人这时不能改。";
-const RUNNING = "正在运行：停止运行以后才能保存，可以先改着。";
+const RUNNING = "正在运行：停止运行以后才能保存、试跑（试跑会和产线抢 CPU、显卡），可以先改着。";
 const CLEAN = "正在改：这个流程锁在你手里，别人这时不能改。";
 
 let fake: FakeStation;

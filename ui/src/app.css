@@ -644,18 +644,21 @@ main {
 }
 
 /* 保存出错：说明，下面是服务给的原文。 */
-.flow-save-error {
+.flow-save-error,
+.try-error {
     padding: 8px 12px;
     border-radius: 6px;
     background: #fee2e2;
     color: var(--ng);
 }
 
-.flow-save-error p {
+.flow-save-error p,
+.try-error p {
     margin: 0;
 }
 
-.flow-save-error code {
+.flow-save-error code,
+.try-error code {
     display: block;
     margin-top: 4px;
     color: var(--text);
@@ -790,9 +793,40 @@ main {
     gap: 8px;
 }
 
-.try-empty {
+.try-auto {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    min-height: 44px;
+    cursor: pointer;
+}
+
+.try-auto input {
+    width: 20px;
+    height: 20px;
+}
+
+.try-empty,
+.try-status {
     margin: 0;
     color: var(--muted);
+}
+
+.try-panel p.error {
+    margin: 0;
+}
+
+.try-panel button.link {
+    min-height: 0;
+    padding: 0;
+    border: none;
+    background: none;
+    color: inherit;
+    text-decoration: underline;
+}
+
+.try-panel button.link:hover {
+    color: var(--accent);
 }
 
 .try-choices {

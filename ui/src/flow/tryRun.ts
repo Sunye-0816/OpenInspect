@@ -174,6 +174,21 @@ export function uploadErrorOf(e: unknown, fileName: string): string {
     return `上传 ${fileName} 出错：${describeError(e)}`;
 }
 
+// 试跑发出去的流程：去掉顶层和节点的 ui（只是画图的位置）。服务按内容决定用不用留着的、加载好的流程，
+// 挪一下节点不用重新加载；“改了就试跑”也只看去掉 ui 以后变没变。
+export function tryContent(content: Readonly<Record<string, unknown>>): Record<string, unknown> {
+    const { ui: _ui, ...rest } = content;
+    if (!Array.isArray(rest.nodes)) return rest;
+    return {
+        ...rest,
+        nodes: rest.nodes.map((n: unknown) => {
+            if (!isRecord(n)) return n;
+            const { ui: _nodeUi, ...node } = n;
+            return node;
+        }),
+    };
+}
+
 // 试跑用的图在列表里的键，比较两次选的是不是同一张。
 export function imageKey(ref: TryImageRef): string {
     return "frame" in ref ? `frame:${ref.frame}` : `sample:${ref.sample}`;
