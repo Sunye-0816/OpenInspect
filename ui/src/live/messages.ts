@@ -4,6 +4,7 @@
 // WebSocket 消息（docs/api/service-api.md 第 4 节），以及页面和 Worker 之间的消息。
 
 import type {
+    LockInfo,
     Role,
     RunError,
     RunState,
@@ -28,7 +29,7 @@ export interface WelcomeMessage {
     role: Role;
     server_time: string;
     run: RunState;
-    locks: unknown[];
+    locks: LockInfo[];
 }
 
 export interface RunStateMessage {
@@ -94,6 +95,16 @@ export interface DroppedMessage {
     cycles: number;
 }
 
+// 锁的变化：锁定、解锁、过期、被管理员解开。lock 为 null 表示解开了；续期不推。
+export interface LockMessage {
+    type: "lock";
+    time: string;
+    target: LockInfo["target"];
+    path: string;
+    stations: string[];
+    lock: LockInfo | null;
+}
+
 // 服务看不懂客户端发的消息时回的，连接不断。
 export interface ServerErrorMessage {
     type: "error";
@@ -101,7 +112,6 @@ export interface ServerErrorMessage {
     message: string;
 }
 
-// lock 消息到工程师画面（任务 024）再用。
 export type ServerMessage =
     | WelcomeMessage
     | RunStateMessage
@@ -109,6 +119,7 @@ export type ServerMessage =
     | CycleMessage
     | StatsMessage
     | ConfigChangedMessage
+    | LockMessage
     | DroppedMessage
     | ServerErrorMessage;
 

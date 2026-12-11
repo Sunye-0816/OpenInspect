@@ -16,7 +16,7 @@ import {
 } from "react";
 import { api, getToken, onTokenRejected, setToken, subscribeToken } from "./api/client";
 import { ApiError, describeError } from "./api/errors";
-import type { Me, RunState, ServiceInfo } from "./api/types";
+import type { LockInfo, Me, RunState, ServiceInfo } from "./api/types";
 import { InfoView } from "./components/InfoView";
 import { LoginDialog, LoginPage } from "./components/LoginForm";
 import { RunView } from "./components/RunView";
@@ -24,6 +24,7 @@ import { type RunAction, TopBar, type View } from "./components/TopBar";
 import { type ConnectionStatus, LiveClient } from "./live/liveClient";
 import type { ServerMessage } from "./live/messages";
 import { PreviewStore } from "./live/previewStore";
+import { applyLockMessage } from "./flow/locks";
 import { applyMessage } from "./live/runState";
 import { LiveStore } from "./live/stationLive";
 import { isLocalClient, liveSubscription } from "./live/subscription";
@@ -75,6 +76,8 @@ export function App() {
     const [flowStation, setFlowStation] = useState<string | null>(null);
     // 收到 config_changed（别人改了工位文件或流程）就加一，流程页重新读。
     const [configChanges, setConfigChanges] = useState(0);
+    // 服务上现在的锁：welcome 给全部，之后按 lock 消息改。
+    const [locks, setLocks] = useState<readonly LockInfo[]>([]);
     // 每件的结果和预览图来得快，不放进 React 的状态，由这两个对象攒着、每一帧画一次。
     const [liveStore] = useState(() => new LiveStore());
     const [previewStore] = useState(() => new PreviewStore());
@@ -127,6 +130,7 @@ export function App() {
     const onMessage = useCallback(
         (m: ServerMessage) => {
             setRun((r) => applyMessage(r, m));
+            setLocks((l) => applyLockMessage(l, m));
             liveStore.apply(m);
             if (m.type === "cycle") previewStore.addCycle(m);
             if (m.type === "run_state" || m.type === "config_changed") {
@@ -253,6 +257,8 @@ export function App() {
                                 station={flowStation}
                                 onStation={setFlowStation}
                                 reloadKey={configChanges}
+                                locks={locks}
+                                canEdit={me.role !== "viewer"}
                             />
                         </Suspense>
                     )}

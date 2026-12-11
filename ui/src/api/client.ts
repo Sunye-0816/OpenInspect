@@ -9,6 +9,7 @@
 import { ApiError, isTokenRejected, toApiError } from "./errors";
 import type {
     FlowFileInfo,
+    LockInfo,
     LoginResult,
     Me,
     Registry,
@@ -59,7 +60,11 @@ export function onTokenRejected(listener: (e: ApiError) => void): () => void {
     return () => rejectListeners.delete(listener);
 }
 
-async function request<T>(method: "GET" | "POST", path: string, body?: unknown): Promise<T> {
+async function request<T>(
+    method: "GET" | "POST" | "DELETE",
+    path: string,
+    body?: unknown,
+): Promise<T> {
     const headers: Record<string, string> = { Accept: "application/json" };
     if (body !== undefined) headers["Content-Type"] = "application/json";
     const sent = token;
@@ -105,6 +110,13 @@ export const api = {
     // 流程文件不在时是 404 file_not_found，ApiError 的 body 里有 path 和 shared_with。
     flow: (station: string) =>
         request<FlowFileInfo>("GET", `/stations/${encodeURIComponent(station)}/flow`),
+
+    // 3.7：锁定和续期一样，每 30 秒续一次；别人锁着时是 409 locked，ApiError 的 body 里有 lock。
+    // 解锁时本来没锁也算成功。要 engineer。
+    lockFlow: (station: string) =>
+        request<{ lock: LockInfo }>("POST", `/stations/${encodeURIComponent(station)}/flow/lock`),
+    unlockFlow: (station: string) =>
+        request<null>("DELETE", `/stations/${encodeURIComponent(station)}/flow/lock`),
 
     // 3.6：开始、停止都等服务做完才返回（带模型的流程开始要几秒到几十秒），返回运行状态。要 engineer。
     startRun: () => request<RunState>("POST", "/run/start"),

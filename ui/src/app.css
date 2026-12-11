@@ -584,6 +584,29 @@ main {
     white-space: pre-wrap;
 }
 
+/* 编辑按钮和锁的状态。 */
+.flow-edit-bar {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px 12px;
+}
+
+.flow-lock-status {
+    color: var(--muted);
+}
+
+.flow-lock-status:empty {
+    display: none;
+}
+
+.flow-lock-status.lost {
+    padding: 6px 12px;
+    border-radius: 6px;
+    background: #fef3c7;
+    color: var(--text);
+}
+
 .flow-canvas {
     position: relative;
     flex: 1;
