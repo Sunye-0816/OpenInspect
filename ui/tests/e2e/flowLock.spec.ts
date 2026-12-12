@@ -173,6 +173,27 @@ test("锁丢了变成只读，可以重新锁上；换工位、离开流程页�
     expect(fake.flowLocks.size).toBe(0);
 });
 
+test("管理员丢锁后点完成或切换工位，不发送会强制解开别人锁的请求", async ({ page }) => {
+    fake.tokens.set("tok-eng", { user: "admin", role: "admin" });
+    await openAsEngineer(page);
+    for (const station of ["top", "side"]) {
+        await page.getByTestId("flow-edit").click();
+        await expect(page.getByTestId("flow-lock-status")).toHaveText(HELD);
+        fake.flowLocks.delete(flowPath(station));
+        fake.lockFlowAsOther(station, "lin");
+        await expect(page.getByTestId("flow-relock")).toBeVisible();
+        if (station === "top") {
+            await page.getByTestId("flow-finish").click();
+            await expect(page.getByTestId("flow-edit")).toBeDisabled();
+            await page.getByTestId("flow-station").selectOption("side");
+        } else {
+            await page.getByTestId("flow-station").selectOption("top");
+            await expect(page.getByTestId("flow-lock-status")).toContainText("lin 正在改");
+        }
+    }
+    expect(fake.lockRequests).toEqual(["POST top", "POST side"]);
+});
+
 test("真的检测服务：锁定、解锁", async ({ page }) => {
     const station = await TestStation.start();
     try {
