@@ -503,6 +503,87 @@ test("改了就试跑：打开就跑；改参数停手半秒再跑，挪节点�
     expect(sentNodes(4)[0]?.params).toEqual({ min_score: 0.4 });
 });
 
+// 在服务已经处理完、浏览器还没收到回复时操作面板。放行后等浏览器处理完这次回复再断言。
+async function holdTry(page: Page) {
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => (release = resolve));
+    const url = "**/flow/try";
+    await page.route(
+        url,
+        async (route) => {
+            const response = await route.fetch();
+            await gate;
+            await route.fulfill({ response });
+        },
+        { times: 1 },
+    );
+    return async () => {
+        const response = page.waitForResponse(url);
+        release();
+        await (await response).finished();
+        await page.evaluate(
+            () =>
+                new Promise<void>((resolve) =>
+                    requestAnimationFrame(() => requestAnimationFrame(() => resolve())),
+                ),
+        );
+    };
+}
+
+test("关掉试跑面板再打开，迟到的旧结果不能写回画布", async ({ page }) => {
+    keepFrames({ seq: 3, second: 3, width: 800, height: 600 });
+    await openTry(page);
+    const release = await holdTry(page);
+    await page.getByTestId("try-run").click();
+    await expect.poll(() => fake.tryRequests.length).toBe(1);
+    const toggle = page.getByTestId("flow-try-toggle");
+    await toggle.click();
+    await toggle.click();
+    await expect(page.getByTestId("try-run")).toBeEnabled();
+    await release();
+    const result = page.getByTestId("try-result-locate");
+    await expect(result).toHaveCount(0);
+    await page.getByTestId("try-run").click();
+    await expect(result).toBeVisible();
+});
+
+test("试跑中换图：旧图报错也不能选节点或提示新图出错", async ({ page }) => {
+    keepFrames({ seq: 3, second: 3, width: 800, height: 600 });
+    fake.samples.push(sample(9, "样图甲.png", 300, 200));
+    fake.tryReply = () => ({
+        status: 400,
+        body: {
+            error: { code: "InvalidArgument", reason: "", message: "bad node", node: "locate" },
+        },
+    });
+    await openTry(page);
+    const release = await holdTry(page);
+    await page.getByTestId("try-run").click();
+    await expect.poll(() => fake.tryRequests.length).toBe(1);
+    await choice(page, "样图甲.png").click();
+    await expect(page.getByTestId("try-image")).toHaveAttribute("data-image", "300x200");
+    await release();
+    await expect(page.getByTestId("try-run")).toBeEnabled();
+    await expect(page.getByTestId("try-error")).toHaveCount(0);
+    await expect(page.getByTestId("param-panel").getByLabel("节点 ID")).toHaveCount(0);
+});
+
+test("关闭自动试跑时取消已排队的下一次请求", async ({ page }) => {
+    keepFrames({ seq: 3, second: 3, width: 800, height: 600 });
+    await openTry(page);
+    const release = await holdTry(page);
+    await page.getByTestId("try-auto").check();
+    await expect.poll(() => fake.tryRequests.length).toBe(1);
+    await setMinScore(page, "0.7");
+    // 越过自动试跑的 500 ms，第二次请求正在等第一份回复。
+    await page.waitForTimeout(650);
+    await page.getByTestId("try-auto").uncheck();
+    await release();
+    await expect(page.getByTestId("try-run")).toBeEnabled();
+    expect(fake.tryRequests).toHaveLength(1);
+    await expect(page.getByTestId("try-result-locate")).toHaveCount(0);
+});
+
 test("试跑结果写在节点下面：耗时和输出简要，出错的标红，没跑到、跳过的变灰；选中节点看全部输出；关了面板就不写；窗口不宽时收起算子列表", async ({
     page,
 }) => {

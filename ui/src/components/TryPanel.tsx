@@ -6,7 +6,7 @@
 // 用正在改的流程在选的图上跑一次。运行中不能试跑。同一时间只发一个试跑请求：跑着的时候又改了，这次的结果不用，
 // 跑完再跑最新的。结果画在图上，能按节点开关，能铺满窗口放大看（TryZoom）。
 
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { api } from "../api/client";
 import { ApiError, describeError } from "../api/errors";
 import type { FrameInfo, SampleInfo, TryImageRef, TryResult } from "../api/types";
@@ -176,8 +176,10 @@ export function TryPanel({ station, content, runNote, onResult, onSelectNode }: 
     );
 
     // 跑的时候取最新的流程、图和回调。
-    const latest = useRef({ sent, chosen, onResult, onSelectNode });
-    latest.current = { sent, chosen, onResult, onSelectNode };
+    const latest = useRef({ sent, chosen, onResult, onSelectNode, running, auto });
+    useLayoutEffect(() => {
+        latest.current = { sent, chosen, onResult, onSelectNode, running, auto };
+    });
 
     // 打开时、开始和停止运行时读一遍；上传、删除以后也读。只用最后一次读到的。
     const reads = useRef(0);
@@ -271,38 +273,53 @@ export function TryPanel({ station, content, runNote, onResult, onSelectNode }: 
 
     const busy = useRef(false);
     const again = useRef(false);
+    const revision = useRef(0);
+    const timer = useRef<number | undefined>(undefined);
+    // 关面板、换图、改流程或开始运行后，旧回复（包括错误）不能再改画布。
+    // 即使又选回同一张图，旧回复也不能当作新一次试跑的结果。
+    useLayoutEffect(() => {
+        return () => {
+            revision.current++;
+        };
+    }, [station, chosen?.key, sent, running]);
+
     // 试跑（manual：点按钮跑的，加载出错能对应到节点时选中它；reload：不用服务留着的流程，重新加载）。
     const run = useCallback(
         async (manual: boolean, reload = false) => {
+            if (manual) clearTimeout(timer.current);
             if (busy.current) {
-                again.current = true;
+                if (!manual) again.current = true;
                 return;
             }
             busy.current = true;
             setTrying(true);
+            let first = true;
             try {
                 do {
                     again.current = false;
-                    const { sent, chosen } = latest.current;
-                    if (chosen === null) break;
+                    const { sent, chosen, running, auto } = latest.current;
+                    // 排队的都是自动试跑，不能沿用上一次手动请求的选中、重新加载选项。
+                    const byHand = first && manual;
+                    if (chosen === null || running || (!byHand && !auto)) break;
+                    const version = revision.current;
+                    first = false;
                     try {
                         const r = await api.tryFlow(station, {
                             content: JSON.parse(sent) as unknown,
                             image: chosen.ref,
-                            ...(reload ? { reload: true } : {}),
+                            ...(byHand && reload ? { reload: true } : {}),
                         });
-                        // 跑的时候又改了、换了图：这次的结果不用，接着跑最新的。
-                        if (again.current || latest.current.chosen?.key !== chosen.key) continue;
+                        if (version !== revision.current || again.current) continue;
                         setResult({ result: r, sent });
                         setError(null);
                         latest.current.onResult?.(r);
                     } catch (e) {
-                        if (again.current) continue;
+                        if (version !== revision.current || again.current) continue;
                         const failure = tryErrorOf(e);
                         setResult(null);
                         setError(failure);
                         latest.current.onResult?.(null);
-                        if (manual && failure.node !== null)
+                        if (byHand && failure.node !== null)
                             latest.current.onSelectNode(failure.node);
                     }
                 } while (again.current);
@@ -315,11 +332,14 @@ export function TryPanel({ station, content, runNote, onResult, onSelectNode }: 
     );
 
     // 改了就试跑：流程（去掉 ui）或者图变了，停手半秒以后跑；刚打开、停止运行时也跑一次。
-    useEffect(() => {
-        if (!auto || running || chosenKey === null) return;
-        const timer = setTimeout(() => void run(false), AUTO_DELAY_MS);
-        return () => clearTimeout(timer);
-    }, [auto, running, chosenKey, sent, run]);
+    useLayoutEffect(() => {
+        if (!auto || running || chosen === null) return;
+        timer.current = window.setTimeout(() => void run(false), AUTO_DELAY_MS);
+        return () => {
+            clearTimeout(timer.current);
+            again.current = false;
+        };
+    }, [auto, running, chosen?.key, sent, run]);
 
     // 文件拖到面板外面松开时，浏览器会打开这个文件（离开界面）：没人接的挡掉。
     useEffect(() => {
