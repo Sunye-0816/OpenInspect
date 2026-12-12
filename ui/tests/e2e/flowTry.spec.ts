@@ -4,7 +4,8 @@
 // 试跑面板：列出留着的帧和样图（缩略图），选一张；开始、停止运行以后重新列，帧没了说明原因；上传样图（选文件、
 // 拖进来），空文件不传，认不出的说明原因，传好的选上，拖到面板外面不打开文件；删样图。试跑：发出去的流程去掉
 // ui，结果和出错的说明，重新加载；改了就试跑：停手半秒再跑，挪节点不跑，跑着又改了跑完再跑最新的，运行中不跑。
-// 结果写在节点下面（出错的标红，没跑到、跳过的变灰），选中节点看全部输出；画在图上，能按节点开关。用假服务。
+// 结果写在节点下面（出错的标红，没跑到、跳过的变灰），选中节点看全部输出；画在图上，能按节点开关；铺满窗口
+// 放大看（取原图、按光标缩放、拖动，拖到上面的文件不传）。用假服务。
 
 import { expect, type Locator, type Page, test } from "@playwright/test";
 import type {
@@ -626,16 +627,19 @@ function overlayPixels(
 }
 
 // 这一小块里离十字的颜色最近的像素，每个通道差多少（取差得最多的那个通道）。
+function poseDistanceOf(pixels: number[][]): number {
+    return Math.min(
+        ...pixels.map((p) => Math.max(...p.map((v, i) => Math.abs(v - (POSE_COLOR[i] ?? 0))))),
+    );
+}
+
 async function poseDistance(
     page: Page,
     source: { width: number; height: number },
     x: number,
     y: number,
 ): Promise<number> {
-    const pixels = await overlayPixels(page, source, x, y);
-    return Math.min(
-        ...pixels.map((p) => Math.max(...p.map((v, i) => Math.abs(v - (POSE_COLOR[i] ?? 0))))),
-    );
+    return poseDistanceOf(await overlayPixels(page, source, x, y));
 }
 
 // 这一小块里最亮的通道值：黑图上什么都没画的地方整块都接近 0。
@@ -648,13 +652,12 @@ async function brightest(
     return Math.max(...(await overlayPixels(page, source, x, y)).flat());
 }
 
-test("试跑结果画在图上：按原图坐标画；能按节点开关，再跑、窗口变大都照旧；出错了不画", async ({
-    page,
-}) => {
+// 原图 2448×2048 的黑图留着一帧；试跑结果：定位的十字在中间，卡尺的两个边缘点在左下、右下。
+const BIG = { width: 2448, height: 2048 };
+
+function keepBigFrameWithResults() {
     fake.flows.set("top", flowFile("top", LINE_FLOW));
-    // 原图 2448×2048，面板里的图长边不超过 1024：服务缩小 3 倍给，结果按原图坐标画。
-    const source = { width: 2448, height: 2048 };
-    keepFrames({ seq: 3, second: 3, ...source, image: black(source.width, source.height) });
+    keepFrames({ seq: 3, second: 3, ...BIG, image: black(BIG.width, BIG.height) });
     const pose = (x: number, y: number) => ({
         x_px: x,
         y_px: y,
@@ -666,7 +669,7 @@ test("试跑结果画在图上：按原图坐标画；能按节点开关，再�
         status: 200,
         body: tryResult(
             body,
-            { ...source, channels: 1 },
+            { ...BIG, channels: 1 },
             {
                 locate: { pose: { type: "Pose2D", value: pose(1224, 1024) } },
                 caliper: {
@@ -679,6 +682,14 @@ test("试跑结果画在图上：按原图坐标画；能按节点开关，再�
             },
         ),
     });
+}
+
+test("试跑结果画在图上：按原图坐标画；能按节点开关，再跑、窗口变大都照旧；出错了不画", async ({
+    page,
+}) => {
+    // 面板里的图长边不超过 1024：服务缩小 3 倍给，结果按原图坐标画。
+    const source = BIG;
+    keepBigFrameWithResults();
     await openTry(page);
     const view = page.getByTestId("try-image");
     const layers = page.getByTestId("try-layers");
@@ -735,4 +746,130 @@ test("试跑结果画在图上：按原图坐标画；能按节点开关，再�
     await expect(layers).toHaveCount(0);
     expect(await brightest(page, source, 1224, 1024)).toBeLessThan(20);
     expect(await brightest(page, source, 612, 1536)).toBeLessThan(20);
+});
+
+// 放大看的画布上，原图坐标 (x, y) 周围 5×5 个画布像素。和 TryZoom 一样算：框中心对着原图的 (cx, cy)，
+// 一个原图像素占 zoom 个屏幕像素。
+function zoomPixels(page: Page, x: number, y: number) {
+    return page.getByTestId("try-zoom-image").evaluate(
+        (canvas: HTMLCanvasElement, a) => {
+            const k = Number(canvas.dataset.zoom) * (canvas.width / canvas.clientWidth);
+            const px = canvas.width / 2 + (a.x - Number(canvas.dataset.cx)) * k;
+            const py = canvas.height / 2 + (a.y - Number(canvas.dataset.cy)) * k;
+            const data = canvas
+                .getContext("2d")
+                ?.getImageData(Math.round(px) - 2, Math.round(py) - 2, 5, 5).data;
+            const out: number[][] = [];
+            for (let i = 0; data !== undefined && i < data.length; i += 4) {
+                out.push([data[i] ?? 0, data[i + 1] ?? 0, data[i + 2] ?? 0]);
+            }
+            return out;
+        },
+        { x, y },
+    );
+}
+
+// 放大看的画布上，原图坐标 (x, y) 在页面上的位置（CSS 像素）。
+async function zoomPoint(page: Page, x: number, y: number): Promise<{ x: number; y: number }> {
+    const canvas = page.getByTestId("try-zoom-image");
+    const box = await canvas.boundingBox();
+    if (box === null) throw new Error("not visible");
+    const zoom = Number(await canvas.getAttribute("data-zoom"));
+    const cx = Number(await canvas.getAttribute("data-cx"));
+    const cy = Number(await canvas.getAttribute("data-cy"));
+    return {
+        x: box.x + box.width / 2 + (x - cx) * zoom,
+        y: box.y + box.height / 2 + (y - cy) * zoom,
+    };
+}
+
+test("放大看图：取原图；滚轮按光标缩放，拖动挪图；适应窗口、原图大小；能按节点开关；Esc 回到面板", async ({
+    page,
+}) => {
+    keepBigFrameWithResults();
+    await openTry(page);
+    await page.getByTestId("try-run").click();
+    await expect(page.getByTestId("try-image")).toHaveAttribute("data-shapes", "3");
+
+    await page.getByTestId("try-zoom-open").click();
+    const dialog = page.getByTestId("try-zoom");
+    const zoomed = page.getByTestId("try-zoom-image");
+    await expect(dialog).toBeVisible();
+    // 取原图：长边 2448 不超过 4096，不缩小。
+    await expect(zoomed).toHaveAttribute("data-image", "2448x2048");
+    expect(fake.imageReads).toContain("frame top 3 2448");
+    await expect(dialog.getByTestId("try-zoom-loading")).toHaveCount(0);
+    await expect(zoomed).toHaveAttribute("data-shapes", "3");
+    const near = 60;
+    expect(poseDistanceOf(await zoomPixels(page, 1224, 1024))).toBeLessThan(near);
+    expect(poseDistanceOf(await zoomPixels(page, 612, 1536))).toBeLessThan(near);
+    const fit = Number(await zoomed.getAttribute("data-zoom"));
+    // 适应窗口：整张图放得下（1280×720 的窗口，高度先顶到）。
+    const box = await zoomed.boundingBox();
+    expect(fit).toBeCloseTo(Math.min((box?.width ?? 0) / 2448, (box?.height ?? 0) / 2048), 2);
+
+    // 滚轮在左下的边缘点上放大：放大了，光标下面还是它。
+    const at = await zoomPoint(page, 612, 1536);
+    await page.mouse.move(at.x, at.y);
+    await page.mouse.wheel(0, -400);
+    await expect
+        .poll(async () => Number(await zoomed.getAttribute("data-zoom")))
+        .toBeGreaterThan(fit * 1.5);
+    const after = await zoomPoint(page, 612, 1536);
+    expect(Math.abs(after.x - at.x)).toBeLessThan(1.5);
+    expect(Math.abs(after.y - at.y)).toBeLessThan(1.5);
+    expect(poseDistanceOf(await zoomPixels(page, 612, 1536))).toBeLessThan(near);
+
+    // 按住拖动：图跟着鼠标走。
+    await page.mouse.down();
+    await page.mouse.move(at.x + 120, at.y - 80, { steps: 4 });
+    await page.mouse.up();
+    const moved = await zoomPoint(page, 612, 1536);
+    expect(Math.abs(moved.x - (at.x + 120))).toBeLessThan(1.5);
+    expect(Math.abs(moved.y - (at.y - 80))).toBeLessThan(1.5);
+    expect(poseDistanceOf(await zoomPixels(page, 612, 1536))).toBeLessThan(near);
+
+    // 原图大小：一个原图像素占一个屏幕像素；再适应窗口。
+    await dialog.getByRole("button", { name: "原图大小" }).click();
+    await expect(zoomed).toHaveAttribute("data-zoom", "1");
+    await expect(dialog.getByTestId("try-zoom-level")).toHaveText("100%");
+    await dialog.getByRole("button", { name: "放大" }).click();
+    await expect(zoomed).toHaveAttribute("data-zoom", "1.5");
+    await dialog.getByRole("button", { name: "适应窗口" }).click();
+    await expect(zoomed).toHaveAttribute("data-zoom", String(fit));
+
+    // 在放大的窗口里关掉定位：十字不画了；回到面板也是关着的。
+    await dialog.getByTestId("try-layers").getByLabel("locate").uncheck();
+    await expect(zoomed).toHaveAttribute("data-shapes", "2");
+    expect(Math.max(...(await zoomPixels(page, 1224, 1024)).flat())).toBeLessThan(20);
+
+    // 拖到放大的窗口上的文件不传成样图（传了会选上新样图、关掉窗口），也不让浏览器打开。
+    const dropped = await zoomed.evaluate((el) => {
+        const dt = new DataTransfer();
+        dt.items.add(new File([new Uint8Array([1])], "放大时拖的.png", { type: "image/png" }));
+        const init = { dataTransfer: dt, bubbles: true, cancelable: true };
+        const over = new DragEvent("dragover", init);
+        el.dispatchEvent(over);
+        const drop = new DragEvent("drop", init);
+        el.dispatchEvent(drop);
+        return { over: over.defaultPrevented, drop: drop.defaultPrevented };
+    });
+    expect(dropped).toEqual({ over: true, drop: true });
+
+    await page.keyboard.press("Escape");
+    await expect(dialog).toHaveCount(0);
+    await expect(page.getByTestId("try-zoom-open")).toBeFocused();
+    expect(fake.uploads).toEqual([]);
+    await expect(page.getByTestId("try-layers").getByLabel("locate")).not.toBeChecked();
+    await expect(page.getByTestId("try-image")).toHaveAttribute("data-shapes", "2");
+
+    // 双击面板里的图也能打开；原图取不来时说明，先看小图。
+    fake.frames.get("top")?.splice(0);
+    await page.getByTestId("try-image").dblclick();
+    await expect(dialog.getByTestId("try-zoom-error")).toHaveText(
+        /^取原图出错：.+，先看面板里的小图。$/,
+    );
+    await expect(zoomed).toHaveAttribute("data-image", "816x683");
+    await dialog.getByRole("button", { name: "关闭" }).click();
+    await expect(dialog).toHaveCount(0);
 });
