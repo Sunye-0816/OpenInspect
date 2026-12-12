@@ -4,7 +4,7 @@
 // 保存流程：写回去的内容（位置写进节点的 ui，界面不认识的字段原样留着，参数只写本来有的和改过的）、If-Match
 // 带的版本；出错时说明原因（运行中、锁丢了、别人改过、相机对不上、节点加载出错时把节点标红、选中）；共用的
 // 流程先确认；别人保存了（config_changed）时没在改就重新读，正在改就等改完再读；保存前在界面上查一遍，有问题
-// 列出来（点一项选中那个节点）。用假服务。
+// 列出来（点一项选中那个节点）；流程文件不在时新建。用假服务。
 
 import { expect, type Locator, type Page, test } from "@playwright/test";
 import type { OperatorInfo, ParamInfo, PortInfo } from "../../src/api/types";
@@ -167,11 +167,11 @@ async function drawLink(page: Page, from: Locator, to: Locator) {
 }
 
 // 开始改、改完时画布重新挂载、适应窗口：等节点画出来、不再动。
-async function settled(page: Page) {
-    await expect(node(page, "locate")).toBeVisible();
+async function settled(page: Page, id = "locate") {
+    await expect(node(page, id)).toBeVisible();
     let last = "";
     await expect(async () => {
-        const now = JSON.stringify(await node(page, "locate").boundingBox());
+        const now = JSON.stringify(await node(page, id).boundingBox());
         const same = now === last;
         last = now;
         expect(same).toBe(true);
@@ -483,5 +483,89 @@ test("保存前在界面上查一遍：有问题列出来不保存，点一项�
     await expect.poll(() => fake.flowSaves.length).toBe(2);
     await expect(page.getByTestId("flow-saved")).toBeVisible();
     expect(savedNode(fake.flowSaves[1]?.content, "caliper").params).toEqual({ length: 5 });
+    expect(violations).toEqual([]);
+});
+
+test("流程文件不在：新建流程，输入按工位的相机，放了节点才能保存；第一次保存建文件，以后照常保存", async ({
+    page,
+}) => {
+    const violations = watchPolicyViolations(page);
+    fake.flows.delete("side");
+    fake.cameraInputs.set("side", "cam");
+    await open(page);
+    await page.getByTestId("flow-station").selectOption("side");
+    await expect(page.getByTestId("flow-lock-status")).toHaveText(
+        "这个工位的流程文件还不存在。点“新建流程”从空流程开始改，保存时才建文件。",
+    );
+    await expect(page.getByTestId("flow-error")).toHaveCount(0);
+    await expect(page.getByTestId("flow-path")).toHaveText("side.json");
+    await expect(page.getByTestId("flow-path")).toHaveAttribute(
+        "title",
+        "D:/OpenInspect/一号线/flows/side.json",
+    );
+    await expect(node(page, "input.cam")).toBeVisible();
+    await page.getByRole("button", { name: "新建流程" }).click();
+    await expect(page.getByTestId("flow-lock-status")).toHaveText(CLEAN);
+    expect(fake.lockRequests).toContain("POST side");
+    const save = page.getByTestId("flow-save");
+    await expect(save).toBeDisabled();
+
+    // 加一个节点又删掉：有改动，但流程里没有节点，不能保存。
+    await page.getByTestId("flow-palette").locator('[data-op="locate.shape_match"]').click();
+    await node(page, "shape_match").locator(".flow-node-head").click();
+    await page.keyboard.press("Delete");
+    await expect(node(page, "shape_match")).toHaveCount(0);
+    await save.click();
+    await expect(page.getByTestId("flow-check").locator("li")).toHaveText([
+        "流程里至少要有一个节点",
+    ]);
+    await page.getByTestId("flow-undo").click();
+    await expect(page.getByTestId("flow-check").locator("li")).toHaveText([
+        "节点 shape_match 的输入“图像”：没接",
+    ]);
+    // 列出问题以后画布变矮了，新加的节点可能出了画布：先适应窗口再连线。
+    await page.getByRole("button", { name: "适应窗口" }).click();
+    await settled(page, "shape_match");
+    await drawLink(page, handle(page, "input.cam", "cam"), handle(page, "shape_match", "image"));
+    await expect(page.getByTestId("flow-check")).toHaveCount(0);
+
+    // 别人刚建好了这个文件：不覆盖。
+    fake.flows.set("side", flowFile("side", COMPLETE));
+    await save.click();
+    await expect(page.getByTestId("flow-save-error")).toContainText("别人刚建好了这个流程文件");
+    fake.flows.delete("side");
+
+    await save.click();
+    await expect(page.getByTestId("flow-saved")).toHaveText("保存好了，流程文件建好了。");
+    await expect(page.getByTestId("flow-save-error")).toHaveCount(0);
+    expect(fake.flowSaves.map((s) => [s.ifNoneMatch, s.ifMatch])).toEqual([
+        ["*", null],
+        ["*", null],
+    ]);
+    const created = fake.flowSaves[1]?.content as Json;
+    expect(created.format).toBe("openinspect.flow");
+    expect(created.inputs).toEqual([{ name: "cam", type: "Image" }]);
+    expect("outputs" in created).toBe(false);
+    expect((created.nodes as Json[]).map((n) => n.id)).toEqual(["shape_match"]);
+    expect(savedNode(created, "shape_match").inputs).toEqual({ image: "input.cam" });
+    expect(Object.keys((created.ui as { inputs: Json }).inputs)).toEqual(["cam"]);
+
+    // 建好以后照常保存：If-Match 带建文件时回来的版本。
+    await setParam(page, "shape_match", "min_score", "0.8");
+    await page.keyboard.press("Control+s");
+    await expect(page.getByTestId("flow-saved")).toContainText("原来的文件备份在");
+    expect(fake.flowSaves.map((s) => [s.ifNoneMatch, s.ifMatch])).toEqual([
+        ["*", null],
+        ["*", null],
+        [null, "0000000000000001"],
+    ]);
+
+    // 改完：重新读，看到的是建好的文件。
+    const reads = fake.flowReads;
+    await page.getByTestId("flow-finish").click();
+    await expect.poll(() => fake.flowReads).toBe(reads + 1);
+    await expect(page.getByTestId("flow-edit")).toHaveText("编辑");
+    await expect(node(page, "shape_match")).toBeVisible();
+    await expect(edge(page, "input.cam->shape_match.image")).toHaveCount(1);
     expect(violations).toEqual([]);
 });

@@ -54,6 +54,12 @@ export function saveErrorOf(e: unknown): SaveError {
                 detail: null,
                 node: null,
             };
+        case "file_exists":
+            return {
+                text: "别人刚建好了这个流程文件，没有保存，免得覆盖别人的。点“完成”丢掉改动，重新读一遍再改。",
+                detail: null,
+                node: null,
+            };
         case "inputs_mismatch":
             return {
                 text:

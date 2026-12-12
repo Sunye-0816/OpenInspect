@@ -2,14 +2,15 @@
 // SPDX-License-Identifier: Apache-2.0
 //
 // 流程页：选工位，读工位文件（有哪些工位）、注册表和这个工位的流程，画成流程图（FlowEditor，在那里改）。
-// 流程和别的工位共用时写明；流程文件不在、不是合法的 JSON、工位文件有错时说明原因。有没保存的改动时换工位
-// 先确认。别人改了工位文件或流程（config_changed）、自己保存过时重新读；正在改时先不读，改完再读。
+// 流程和别的工位共用时写明；流程文件不在、不是合法的 JSON、工位文件有错时说明原因。流程文件不在时工程师
+// 可以新建：给一个空流程（输入按工位的相机），第一次保存时建文件。有没保存的改动时换工位先确认。别人改了
+// 工位文件或流程（config_changed）、自己保存过时重新读；正在改时先不读，改完再读。
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { api } from "../api/client";
 import { ApiError, describeError } from "../api/errors";
 import type { FlowFileInfo, LockInfo, OperatorInfo } from "../api/types";
-import { parseFlow, stationIds } from "../flow/flowFile";
+import { cameraInputs, newFlowContent, parseFlow, stationIds } from "../flow/flowFile";
 import { buildGraph } from "../flow/graph";
 import { ConfirmDialog } from "./ConfirmDialog";
 import { FlowEditor } from "./FlowEditor";
@@ -28,28 +29,37 @@ interface Props {
     onDirtyChange(dirty: boolean): void;
 }
 
-// problem：工位文件有错（服务这时不给读流程）。
+// problem：工位文件有错（服务这时不给读流程）。content：工位文件的内容，新建流程时按它找相机。
 type Stations =
     | { state: "loading" }
     | { state: "failed"; message: string }
-    | { state: "ready"; ids: string[]; problem: string | null };
+    | { state: "ready"; ids: string[]; problem: string | null; content: unknown };
+
+// 流程文件不在：404 的正文在 error 之外带的 path 和 shared_with。
+interface Missing {
+    path: string;
+    shared_with: string[];
+}
 
 type FlowLoad =
     | { state: "loading" }
-    | { state: "failed"; message: string; path: string | null }
+    | { state: "failed"; message: string; missing: Missing | null }
     | { state: "ready"; file: FlowFileInfo };
 
 function errorText(e: unknown): string {
     return e instanceof ApiError ? describeError(e) : String(e);
 }
 
-// 流程文件不在时，404 的正文在 error 之外带 path。
-function missingPath(e: unknown): string | null {
+function missingFile(e: unknown): Missing | null {
     if (!(e instanceof ApiError) || e.reason !== "file_not_found") return null;
     const body = e.body;
     if (typeof body !== "object" || body === null) return null;
-    const path = (body as { path?: unknown }).path;
-    return typeof path === "string" ? path : null;
+    const { path, shared_with } = body as { path?: unknown; shared_with?: unknown };
+    if (typeof path !== "string") return null;
+    const shared = Array.isArray(shared_with)
+        ? shared_with.filter((s): s is string => typeof s === "string")
+        : [];
+    return { path, shared_with: shared };
 }
 
 function fileName(path: string): string {
@@ -115,6 +125,7 @@ export function FlowView(props: Props) {
                     state: "ready",
                     ids: problem === null ? stationIds(f.content) : [],
                     problem,
+                    content: f.content,
                 });
             },
             (e: unknown) => {
@@ -139,7 +150,7 @@ export function FlowView(props: Props) {
             },
             (e: unknown) => {
                 if (!cancelled) {
-                    setFlow({ state: "failed", message: errorText(e), path: missingPath(e) });
+                    setFlow({ state: "failed", message: errorText(e), missing: missingFile(e) });
                 }
             },
         );
@@ -148,7 +159,24 @@ export function FlowView(props: Props) {
         };
     }, [selected, loads]);
 
-    const file = flow.state === "ready" ? flow.file : null;
+    const missing = flow.state === "failed" ? flow.missing : null;
+    const stationContent = stations.state === "ready" ? stations.content : null;
+    // 流程文件不在时给工程师的空流程（输入按工位的相机），revision 为空：FlowEditor 第一次保存时新建文件。
+    const blank = useMemo<FlowFileInfo | null>(
+        () =>
+            missing === null || selected === null || !canEdit
+                ? null
+                : {
+                      station: selected,
+                      path: missing.path,
+                      shared_with: missing.shared_with,
+                      revision: "",
+                      content: newFlowContent(cameraInputs(stationContent, selected)),
+                      text: null,
+                  },
+        [missing, selected, canEdit, stationContent],
+    );
+    const file = flow.state === "ready" ? flow.file : blank;
     const parsed = useMemo(() => (file?.content == null ? null : parseFlow(file.content)), [file]);
     const graph = useMemo(
         () =>
@@ -218,11 +246,12 @@ export function FlowView(props: Props) {
             )}
             {registryError !== null && <p className="error">读注册表出错：{registryError}</p>}
             {flow.state === "loading" && <p className="placeholder">正在读流程…</p>}
-            {flow.state === "failed" && (
+            {/* 工程师看到的是空流程和“新建流程”，在 FlowEditor 里说明。 */}
+            {flow.state === "failed" && blank === null && (
                 <p className="error" data-testid="flow-error">
-                    {flow.path === null
+                    {flow.missing === null
                         ? `读流程出错：${flow.message}`
-                        : `这个工位的流程文件不存在：${flow.path}`}
+                        : `这个工位的流程文件不存在：${flow.missing.path}`}
                 </p>
             )}
             {file !== null && file.content == null && (
@@ -248,6 +277,7 @@ export function FlowView(props: Props) {
                     onDirtyChange={reportDirty}
                     onEditingChange={setEditing}
                     onSaved={markStale}
+                    creating={file === blank}
                 />
             )}
             {switchTo !== null && (
