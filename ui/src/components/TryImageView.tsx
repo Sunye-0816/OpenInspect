@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 //
 // 试跑用的图，试跑结果画在上面（和运行画面一样的叠加：drawPreview）。画布绝对定位铺满外面的框，分辨率跟着框走
-// （按设备像素）；图按比例缩放、居中，结果按原图坐标换算到画布上。
+// （按设备像素）；图按比例缩放、居中，结果按原图坐标换算到画布上。右上角的“放大”（或者双击）铺满窗口看。
 
 import { useEffect, useMemo, useRef } from "react";
 import { observeDeviceSize } from "../deviceSize";
@@ -13,10 +13,12 @@ import { drawPreview, type PreviewImage } from "../live/previewStore";
 interface Props {
     image: DecodedImage | null;
     shapes: readonly Shape[];
+    // 点“放大”或者双击图时调。
+    onZoom(): void;
 }
 
 // 图的像素先放进一张和它一样大的画布，画的时候再缩放。
-function sourceOf(image: DecodedImage): HTMLCanvasElement {
+export function imageCanvas(image: DecodedImage): HTMLCanvasElement {
     const { width, height } = image.header;
     const canvas = document.createElement("canvas");
     canvas.width = width;
@@ -32,10 +34,10 @@ function draw(canvas: HTMLCanvasElement, frame: PreviewImage | null): void {
     canvas.dataset.shapes = String(frame?.shapes?.length ?? 0);
 }
 
-export function TryImageView({ image, shapes }: Props) {
+export function TryImageView({ image, shapes, onZoom }: Props) {
     const boxRef = useRef<HTMLDivElement>(null);
     const canvasRef = useRef<HTMLCanvasElement>(null);
-    const source = useMemo(() => (image === null ? null : sourceOf(image)), [image]);
+    const source = useMemo(() => (image === null ? null : imageCanvas(image)), [image]);
     const frame = useMemo(
         (): PreviewImage | null =>
             image === null || source === null
@@ -65,8 +67,19 @@ export function TryImageView({ image, shapes }: Props) {
     }, [frame]);
 
     return (
-        <div className="try-view" ref={boxRef}>
+        <div className="try-view" ref={boxRef} onDoubleClick={image === null ? undefined : onZoom}>
             <canvas ref={canvasRef} data-testid="try-image" />
+            {image !== null && (
+                <button
+                    type="button"
+                    className="try-zoom-open"
+                    title="铺满窗口看，能放大（也可以双击图）"
+                    onClick={onZoom}
+                    data-testid="try-zoom-open"
+                >
+                    放大
+                </button>
+            )}
         </div>
     );
 }
