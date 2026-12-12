@@ -90,6 +90,8 @@ const ARIA_LABELS: Partial<AriaLabelConfig> = {
 // 不放得很大。
 const FIT_VIEW_OPTIONS = { padding: 24, maxZoom: 1 };
 const DELETE_KEYS = ["Delete", "Backspace"];
+// 和保存、撤销一样同时认 Ctrl 和 Command，不依赖浏览器报告的平台。
+const MULTI_SELECT_KEYS = ["Control", "Meta"];
 
 function portTitle(port: PortView): string {
     const lines = [port.label === port.name ? port.name : `${port.label}（${port.name}）`];
@@ -453,6 +455,7 @@ export function FlowCanvas({ graph, edit, selected, failed = null, results = nul
             nodesFocusable={editable}
             edgesFocusable={false}
             elementsSelectable={editable}
+            multiSelectionKeyCode={MULTI_SELECT_KEYS}
             deleteKeyCode={editable ? DELETE_KEYS : null}
             forceColorMode="light"
             ariaLabelConfig={ARIA_LABELS}
