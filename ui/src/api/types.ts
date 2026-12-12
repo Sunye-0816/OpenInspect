@@ -111,6 +111,13 @@ export interface FlowFileInfo {
     text: string | null;
 }
 
+// 3.5 保存（替换、新建）流程的回复。backup：旧文件的备份（相对数据目录），新建时为 null。
+export interface FlowSaved {
+    revision: string;
+    backup: string | null;
+    shared_with: string[];
+}
+
 // 3.7 锁。锁属于一次登录：同一个人在两个页面上登录也算两个人。
 export interface LockInfo {
     target: "flow" | "station_file";
