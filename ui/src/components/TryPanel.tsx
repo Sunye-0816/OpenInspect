@@ -38,9 +38,9 @@ interface Props {
     station: string;
     // 正在改的流程。
     content: Json;
-    // 正在运行（包括正在开始、正在停止）时不能试跑的原因，没在运行时为 null。开始运行以后留着的帧会换，
-    // 开始、停止时重新列。
+    // 不能试跑的原因。只有工位启停会换帧，改错参数时不必重读图片列表。
     runNote: string | null;
+    running: boolean;
     // 新的试跑结果；换了图、没跑起来时为 null。
     onResult?(result: TryResult | null): void;
     // 点了出错说明里的节点：选中它。
@@ -129,7 +129,7 @@ function NodeLink(props: { node: string; onSelect(node: string): void; text?: st
     );
 }
 
-export function TryPanel({ station, content, runNote, onResult, onSelectNode }: Props) {
+export function TryPanel({ station, content, runNote, running, onResult, onSelectNode }: Props) {
     const [frames, setFrames] = useState<FrameInfo[]>([]);
     const [samples, setSamples] = useState<SampleInfo[]>([]);
     const [listError, setListError] = useState<string | null>(null);
@@ -149,7 +149,7 @@ export function TryPanel({ station, content, runNote, onResult, onSelectNode }: 
     // 图上不画哪些节点的结果（按节点 ID，换图、再跑都留着）。
     const [hidden, setHidden] = useState<ReadonlySet<string>>(new Set());
     const [zoomOpen, setZoomOpen] = useState(false);
-    const running = runNote !== null;
+    const blocked = runNote !== null;
 
     const choices = useMemo(() => choicesOf(frames, samples), [frames, samples]);
     const chosen = choices.find((c) => c.key === chosenKey) ?? null;
@@ -176,9 +176,9 @@ export function TryPanel({ station, content, runNote, onResult, onSelectNode }: 
     );
 
     // 跑的时候取最新的流程、图和回调。
-    const latest = useRef({ sent, chosen, onResult, onSelectNode, running, auto });
+    const latest = useRef({ sent, chosen, onResult, onSelectNode, blocked, auto });
     useLayoutEffect(() => {
-        latest.current = { sent, chosen, onResult, onSelectNode, running, auto };
+        latest.current = { sent, chosen, onResult, onSelectNode, blocked, auto };
     });
 
     // 打开时、开始和停止运行时读一遍；上传、删除以后也读。只用最后一次读到的。
@@ -281,7 +281,7 @@ export function TryPanel({ station, content, runNote, onResult, onSelectNode }: 
         return () => {
             revision.current++;
         };
-    }, [station, chosen?.key, sent, running]);
+    }, [station, chosen?.key, sent, blocked]);
 
     // 试跑（manual：点按钮跑的，加载出错能对应到节点时选中它；reload：不用服务留着的流程，重新加载）。
     const run = useCallback(
@@ -297,10 +297,10 @@ export function TryPanel({ station, content, runNote, onResult, onSelectNode }: 
             try {
                 do {
                     again.current = false;
-                    const { sent, chosen, running, auto } = latest.current;
+                    const { sent, chosen, blocked, auto } = latest.current;
                     // 排队的都是自动试跑，不能沿用上一次手动请求的选中、重新加载选项。
                     const byHand = first && manual;
-                    if (chosen === null || running || (!byHand && !auto)) break;
+                    if (chosen === null || blocked || (!byHand && !auto)) break;
                     const version = revision.current;
                     first = false;
                     try {
@@ -333,13 +333,13 @@ export function TryPanel({ station, content, runNote, onResult, onSelectNode }: 
 
     // 改了就试跑：流程（去掉 ui）或者图变了，停手半秒以后跑；刚打开、停止运行时也跑一次。
     useLayoutEffect(() => {
-        if (!auto || running || chosen === null) return;
+        if (!auto || blocked || chosen === null) return;
         timer.current = window.setTimeout(() => void run(false), AUTO_DELAY_MS);
         return () => {
             clearTimeout(timer.current);
             again.current = false;
         };
-    }, [auto, running, chosen?.key, sent, run]);
+    }, [auto, blocked, chosen?.key, sent, run]);
 
     // 文件拖到面板外面松开时，浏览器会打开这个文件（离开界面）：没人接的挡掉。
     useEffect(() => {
@@ -411,7 +411,7 @@ export function TryPanel({ station, content, runNote, onResult, onSelectNode }: 
                         <button
                             type="button"
                             className="link"
-                            disabled={running}
+                            disabled={blocked}
                             onClick={() => void run(true, true)}
                             data-testid="try-reload"
                         >
@@ -483,7 +483,7 @@ export function TryPanel({ station, content, runNote, onResult, onSelectNode }: 
                 <button
                     type="button"
                     className="primary"
-                    disabled={running || chosen === null || trying}
+                    disabled={blocked || chosen === null || trying}
                     title={runNote ?? (chosen === null ? "先选一张图" : undefined)}
                     onClick={() => void run(true)}
                     data-testid="try-run"

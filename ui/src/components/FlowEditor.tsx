@@ -126,7 +126,14 @@ export function FlowEditor(props: Props) {
     const otherHolder = edit.state === "off" || edit.state === "acquiring" ? current : null;
 
     const editing = session !== null;
-    const runNote = runState !== null && runState !== "stopped" ? RUNNING_NOTE : null;
+    const [invalidDrafts, setInvalidDrafts] = useState(0);
+    const onInvalidChange = useCallback((delta: 1 | -1) => setInvalidDrafts((n) => n + delta), []);
+    const running = runState !== null && runState !== "stopped";
+    const runNote = running
+        ? RUNNING_NOTE
+        : invalidDrafts > 0
+          ? "节点 ID 或参数填写有误。请改正或按 Esc 还原，再保存或试跑。"
+          : null;
     const canSave = editable && dirty && !saving && runNote === null;
     const problems = useMemo(
         () => (content === null ? [] : flowProblems(content, shown, operators)),
@@ -526,6 +533,7 @@ export function FlowEditor(props: Props) {
                         station={station}
                         content={content}
                         runNote={runNote}
+                        running={running}
                         onResult={setTryResult}
                         onSelectNode={reveal}
                     />
@@ -535,6 +543,7 @@ export function FlowEditor(props: Props) {
                         key={picked?.id ?? ""}
                         node={picked}
                         count={pickedCount}
+                        onInvalidChange={onInvalidChange}
                         info={picked === null ? undefined : operators.get(picked.op)}
                         content={content}
                         editable={editable}
