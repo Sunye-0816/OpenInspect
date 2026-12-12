@@ -653,6 +653,38 @@ main {
     overflow-wrap: anywhere;
 }
 
+/* 保存前查出的问题：一项一行，点了选中那个节点。 */
+.flow-check {
+    max-height: 30vh;
+    padding: 8px 12px;
+    overflow-y: auto;
+    border-radius: 6px;
+    background: #fef3c7;
+}
+
+.flow-check p {
+    margin: 0;
+}
+
+.flow-check ul {
+    margin: 4px 0 8px;
+    padding-left: 20px;
+}
+
+.flow-check button.link {
+    min-height: 0;
+    padding: 0;
+    border: none;
+    background: none;
+    color: var(--text);
+    text-align: left;
+    text-decoration: underline;
+}
+
+.flow-check button.link:hover {
+    color: var(--accent);
+}
+
 /* 改流程时左边是算子列表，右边是画布。 */
 .flow-work {
     display: flex;

@@ -825,7 +825,7 @@ React + TypeScript 写的网页（任务 023 起），用 Vite 编译成 `ui/dis
 | `ui/src/live/` | 实时连接：Web Worker（`liveWorker.ts`）里连 WebSocket、断线重连、把二进制图像解码成 `ImageBitmap`；`runState.ts` 按推送更新运行状态；`stationLive.ts`、`previewStore.ts` 攒着每个工位最近一件的结果和预览图，每一帧画一次；`overlay.ts` 把流程输出画在预览图上；`subscription.ts` 算订阅 |
 | `ui/src/components/` | 顶栏、登录、服务信息、运行画面（`RunView.tsx` 排格子，`StationTile.tsx` 一个工位）、流程页（`FlowView.tsx` 选工位、读流程，`FlowEditor.tsx` 编辑按钮、锁和撤销记录，`FlowCanvas.tsx` 用 React Flow 画、在画布上改，`OperatorPalette.tsx` 算子列表，`ParamPanel.tsx` 参数面板）、确认框（`ConfirmDialog.tsx`） |
 | `ui/src/outputs.ts`、`ui/src/layout.ts` | 图旁边列哪些输出；格子怎么排 |
-| `ui/src/flow/` | 流程图：读流程文件（`flowFile.ts`），和注册表合成节点、端口和连线（`graph.ts`），没写位置的节点自动排（`layout.ts`），端口类型的颜色和中文名（`portTypes.ts`），改流程的操作（`edit.ts`），撤销和重做（`history.ts`），参数的值和问题（`params.ts`），保存出错的说明（`saveErrors.ts`） |
+| `ui/src/flow/` | 流程图：读流程文件（`flowFile.ts`），和注册表合成节点、端口和连线（`graph.ts`），没写位置的节点自动排（`layout.ts`），端口类型的颜色和中文名（`portTypes.ts`），改流程的操作（`edit.ts`），撤销和重做（`history.ts`），参数的值和问题（`params.ts`），保存前的检查（`check.ts`），保存出错的说明（`saveErrors.ts`） |
 | `ui/tests/unit/` | 单元测试，Playwright 跑，不开浏览器 |
 | `ui/tests/e2e/` | 端到端测试：在临时目录里写工位文件、建账号，起 `build/dev` 里的 `oi_station`（插件目录 `bin/test_plugins`），用 Chromium 打开 `ui/dist`。真服务做不出来的画面（各种几何输出的叠加、指定的判定和计数、大量预览图、各种流程图）用 `fakeStation.ts`：假的服务，只给界面用到的接口，WebSocket 上发什么由测试定；`parts.ts` 画合成的零件图 |
 
@@ -882,6 +882,10 @@ React + TypeScript 写的网页（任务 023 起），用 Vite 编译成 `ui/dis
   的字段和键的顺序照原样、参数只有文件里本来有的和改过的（恢复默认值的已经删掉）。输入框里填了还没写进流程的，
   先离开输入框写进去再保存。共用的流程先确认。出错时说明原因（`saveErrors.ts`）：运行中、锁丢了、别人改过
   （不覆盖，要丢掉改动重新读）、相机对不上；加载出错能对应到节点的（`error.node`）把节点标红、选中。
+- 保存前检查（`check.ts`）：点保存先在界面上按服务加载流程的规则查一遍：至少一个节点、节点 ID 不重复、算子在
+  注册表里、输入都接了线、两端类型相同、不成环、参数的类型和范围对、没有算子没有的参数、流程输出都在。有问题就
+  列出来，不保存；点一项选中那个节点，挪到画布中间；改着的时候列表跟着变，都改好了就收起。界面查的和服务查的
+  可能有出入，所以留了“仍然保存”，交给服务查，加载不了的服务照样不保存。流程的输入和相机对不对得上只由服务查。
 - 重新读：收到 `config_changed`、自己保存过以后，流程页重新读工位文件和流程；正在改（点了“编辑”到点“完成”）
   时先不读，改完再读，不然改到一半的东西没了。
 - 编译出的 `index.html` 带内容安全策略：脚本、样式、连接都只允许本站（`vite.config.ts`）。编译目标是 Vite 8 的默认值：
