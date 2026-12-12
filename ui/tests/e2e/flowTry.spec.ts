@@ -681,7 +681,7 @@ function black(width: number, height: number): FakeImage {
 const POSE_COLOR = [0x22, 0xd3, 0xee] as const;
 
 // 试跑的图上原图坐标 (x, y) 周围 5×5 个画布像素。和 drawPreview 一样算位置：图按比例缩放、居中，
-// 原图坐标乘 画出来的宽 / 原图的宽。
+// 原图坐标从像素中心起算，加半个像素再乘画出来的宽 / 原图的宽。
 function overlayPixels(
     page: Page,
     source: { width: number; height: number },
@@ -694,8 +694,8 @@ function overlayPixels(
         const scale = Math.min(canvas.width / width, canvas.height / height);
         const w = Math.round(width * scale);
         const h = Math.round(height * scale);
-        const cx = Math.floor((canvas.width - w) / 2) + (a.x * w) / a.sw;
-        const cy = Math.floor((canvas.height - h) / 2) + (a.y * h) / a.sh;
+        const cx = Math.floor((canvas.width - w) / 2) + ((a.x + 0.5) * w) / a.sw;
+        const cy = Math.floor((canvas.height - h) / 2) + ((a.y + 0.5) * h) / a.sh;
         const data = canvas
             .getContext("2d")
             ?.getImageData(Math.round(cx) - 2, Math.round(cy) - 2, 5, 5).data;
@@ -835,8 +835,8 @@ function zoomPixels(page: Page, x: number, y: number) {
     return page.getByTestId("try-zoom-image").evaluate(
         (canvas: HTMLCanvasElement, a) => {
             const k = Number(canvas.dataset.zoom) * (canvas.width / canvas.clientWidth);
-            const px = canvas.width / 2 + (a.x - Number(canvas.dataset.cx)) * k;
-            const py = canvas.height / 2 + (a.y - Number(canvas.dataset.cy)) * k;
+            const px = canvas.width / 2 + (a.x + 0.5 - Number(canvas.dataset.cx)) * k;
+            const py = canvas.height / 2 + (a.y + 0.5 - Number(canvas.dataset.cy)) * k;
             const data = canvas
                 .getContext("2d")
                 ?.getImageData(Math.round(px) - 2, Math.round(py) - 2, 5, 5).data;
@@ -859,10 +859,47 @@ async function zoomPoint(page: Page, x: number, y: number): Promise<{ x: number;
     const cx = Number(await canvas.getAttribute("data-cx"));
     const cy = Number(await canvas.getAttribute("data-cy"));
     return {
-        x: box.x + box.width / 2 + (x - cx) * zoom,
-        y: box.y + box.height / 2 + (y - cy) * zoom,
+        x: box.x + box.width / 2 + (x + 0.5 - cx) * zoom,
+        y: box.y + box.height / 2 + (y + 0.5 - cy) * zoom,
     };
 }
+
+test("放大看图：定位十字对准白色像素的中心", async ({ page }) => {
+    // 奇数宽高的图只有正中心一颗白点，适应窗口时它正对画布中心。直接取画布中央的像素，
+    // 不用叠加代码里的坐标换算，半个原图像素的偏移在放大后就能看出来。
+    const image: FakeImage = {
+        width: 33,
+        height: 33,
+        channels: 1,
+        render(w, h) {
+            const pixels = new Uint8Array(w * h);
+            pixels[16 * w + 16] = 255;
+            return pixels;
+        },
+    };
+    keepFrames({ seq: 3, second: 3, width: 33, height: 33, image });
+    fake.tryReply = (_station, body) => ({
+        status: 200,
+        body: tryResult(body, image, {
+            locate: { pose: { type: "Pose2D", value: { x_px: 16, y_px: 16, angle_deg: 0 } } },
+        }),
+    });
+    await openTry(page);
+    await page.getByTestId("try-run").click();
+    await expect(page.getByTestId("try-image")).toHaveAttribute("data-shapes", "1");
+    await page.getByTestId("try-zoom-open").click();
+    const canvas = page.getByTestId("try-zoom-image");
+    const center = () =>
+        canvas.evaluate((c: HTMLCanvasElement) =>
+            Array.from(c.getContext("2d")!.getImageData(c.width / 2, c.height / 2, 1, 1).data),
+        );
+    await expect(canvas).toHaveAttribute("data-shapes", "1");
+    expect(Number(await canvas.getAttribute("data-zoom"))).toBeGreaterThan(10);
+    expect(await center()).toEqual([...POSE_COLOR, 255]);
+    await page.getByTestId("try-zoom").getByLabel("locate").uncheck();
+    await expect(canvas).toHaveAttribute("data-shapes", "0");
+    expect(await center()).toEqual([255, 255, 255, 255]);
+});
 
 test("放大看图：取原图；滚轮按光标缩放，拖动挪图；适应窗口、原图大小；能按节点开关；Esc 回到面板", async ({
     page,

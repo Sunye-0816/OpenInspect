@@ -148,7 +148,7 @@ export function overlayShapes(outputs: Readonly<Record<string, OutputValue>>): S
     return shapes;
 }
 
-// 原图坐标怎么换到画布上：画布 = 原点 + 原图坐标 × 比例。
+// (x, y) 是画布上图像的左上边界。scaleX、scaleY 是一个原图像素占多少个画布像素。
 export interface Placement {
     x: number;
     y: number;
@@ -174,7 +174,11 @@ export function drawShapes(
     ratio: number,
 ): void {
     if (shapes.length === 0) return;
-    const px = (p: Point) => ({ x: place.x + p.x * place.scaleX, y: place.y + p.y * place.scaleY });
+    // oi/types.h 以左上角像素的中心为 (0, 0)。画布从图像边界开始，缩放前先补半个原图像素。
+    const px = (p: Point) => ({
+        x: place.x + (p.x + 0.5) * place.scaleX,
+        y: place.y + (p.y + 0.5) * place.scaleY,
+    });
     const width = 2 * ratio;
     ctx.save();
     ctx.lineJoin = "round";
