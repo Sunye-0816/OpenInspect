@@ -67,6 +67,18 @@ export function App() {
     const [info, setInfo] = useState<ServiceInfo | null>(null);
     const [me, setMe] = useState<Me | null>(null);
     const [run, setRun] = useState<RunState | null>(null);
+    // 读运行状态、启停请求和重新连接时的 welcome 共用一个序号。只用最新的回复，
+    // 免得“正在停止”的旧快照迟到，盖掉已经推来的“已停止”。
+    const runVersion = useRef(0);
+    const refreshRun = useCallback(() => {
+        const version = ++runVersion.current;
+        api.run().then(
+            (snapshot) => {
+                if (version === runVersion.current) setRun(snapshot);
+            },
+            () => undefined,
+        );
+    }, []);
     const [connection, setConnection] = useState<ConnectionStatus | null>(null);
     const [view, setView] = useState<View>("run");
     const [loginOpen, setLoginOpen] = useState(false);
@@ -133,20 +145,21 @@ export function App() {
 
     const onMessage = useCallback(
         (m: ServerMessage) => {
+            if (m.type === "welcome") ++runVersion.current;
             setRun((r) => applyMessage(r, m));
             setLocks((l) => applyLockMessage(l, m));
             liveStore.apply(m);
             if (m.type === "cycle") previewStore.addCycle(m);
             if (m.type === "run_state" || m.type === "config_changed") {
                 // 工位可能变了（换了工位文件、开始了新的一次运行），以服务为准再读一次。
-                api.run().then(setRun, () => undefined);
+                refreshRun();
             }
             if (m.type === "config_changed") {
                 setConfigChanges((n) => n + 1);
                 if (m.what === "station_file") api.info().then(setInfo, () => undefined);
             }
         },
-        [liveStore, previewStore],
+        [liveStore, previewStore, refreshRun],
     );
 
     // 要订阅什么：预览图的大小按格子的实际像素，本机和别的电脑上限不同；不在运行画面、页面看不见时不要图。
@@ -190,6 +203,7 @@ export function App() {
         clientRef.current = client;
         client.connect(token, subscriptionRef.current);
         return () => {
+            ++runVersion.current;
             clientRef.current = null;
             client.close();
             setConnection(null);
@@ -206,13 +220,15 @@ export function App() {
 
     // 开始、停止都等服务做完才返回，期间按钮变灰；状态的变化 WebSocket 也会推。
     async function control(action: RunAction) {
+        const version = ++runVersion.current;
         setPending(action);
         try {
-            setRun(await (action === "start" ? api.startRun() : api.stopRun()));
+            const snapshot = await (action === "start" ? api.startRun() : api.stopRun());
+            if (version === runVersion.current) setRun(snapshot);
         } catch (e) {
             const text = runFailureNotice(e, action);
             if (text !== null) setNotice(text);
-            api.run().then(setRun, () => undefined);
+            if (version === runVersion.current) refreshRun();
         } finally {
             setPending(null);
         }

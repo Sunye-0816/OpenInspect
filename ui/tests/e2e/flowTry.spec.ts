@@ -1,0 +1,1054 @@
+// Copyright 2026 The OpenInspect Authors
+// SPDX-License-Identifier: Apache-2.0
+//
+// 试跑面板：列出留着的帧和样图（缩略图），选一张；开始、停止运行以后重新列，帧没了说明原因；上传样图（选文件、
+// 拖进来），空文件不传，认不出的说明原因，传好的选上，拖到面板外面不打开文件；删样图。试跑：发出去的流程去掉
+// ui，结果和出错的说明，重新加载；改了就试跑：停手半秒再跑，挪节点不跑，跑着又改了跑完再跑最新的，运行中不跑。
+// 结果写在节点下面（出错的标红，没跑到、跳过的变灰），选中节点看全部输出；画在图上，能按节点开关；铺满窗口
+// 放大看（取原图、按光标缩放、拖动，拖到上面的文件不传）。用假服务。
+
+import { expect, type Locator, type Page, test } from "@playwright/test";
+import type {
+    FrameInfo,
+    OperatorInfo,
+    PortInfo,
+    SampleInfo,
+    TryNodeResult,
+} from "../../src/api/types";
+import { type FakeImage, FakeStation, flowFile, gradient, tryResult } from "./fakeStation";
+import { watchPolicyViolations } from "./pages";
+
+const OPERATORS: OperatorInfo[] = [
+    {
+        name: "locate.shape_match",
+        label: "形状匹配",
+        version: "1.0.0",
+        license: "Apache-2.0",
+        summary: "locate.shape_match for UI tests",
+        side_effects: false,
+        inputs: [{ name: "image", type: "Image", label: "图像" }],
+        outputs: [{ name: "pose", type: "Pose2D", label: "位姿" }],
+        params: [
+            {
+                name: "min_score",
+                label: "最低分",
+                description: "min_score for UI tests",
+                type: "double",
+                default: 0.5,
+                min: 0,
+                max: 1,
+                unit: "",
+                choices: [],
+                advanced: false,
+            },
+        ],
+    },
+];
+
+function operator(
+    name: string,
+    label: string,
+    inputs: PortInfo[],
+    outputs: PortInfo[],
+    sideEffects = false,
+): OperatorInfo {
+    return {
+        name,
+        label,
+        version: "1.0.0",
+        license: "Apache-2.0",
+        summary: `${name} for UI tests`,
+        side_effects: sideEffects,
+        inputs,
+        outputs,
+        params: [],
+    };
+}
+
+OPERATORS.push(
+    operator(
+        "measure.caliper",
+        "卡尺测量",
+        [
+            { name: "image", type: "Image", label: "图像" },
+            { name: "pose", type: "Pose2D", label: "参考位姿" },
+        ],
+        [{ name: "measurements", type: "std::vector<Measurement>", label: "测量值" }],
+    ),
+    operator(
+        "io.modbus_tcp",
+        "Modbus TCP 输出",
+        [{ name: "values", type: "std::vector<Measurement>", label: "测量值" }],
+        [],
+        true,
+    ),
+);
+
+const RUNNING = "正在运行：停止运行以后才能保存、试跑（试跑会和产线抢 CPU、显卡），可以先改着。";
+
+const FLOW = {
+    format: "openinspect.flow",
+    version: 1,
+    inputs: [{ name: "image", type: "Image" }],
+    nodes: [{ id: "locate", op: "locate.shape_match", inputs: { image: "input.image" } }],
+};
+
+// 定位、卡尺测量、写 PLC（对外输出，试跑时跳过）。
+const LINE_FLOW = {
+    ...FLOW,
+    nodes: [
+        ...FLOW.nodes,
+        {
+            id: "caliper",
+            op: "measure.caliper",
+            inputs: { image: "input.image", pose: "locate.pose" },
+        },
+        { id: "plc", op: "io.modbus_tcp", inputs: { values: "caliper.measurements" } },
+    ],
+};
+
+let fake: FakeStation;
+
+test.beforeEach(async () => {
+    fake = await FakeStation.start(["top"]);
+    fake.registry = { operators: OPERATORS, backends: [], camera_drivers: [] };
+    fake.flows.set("top", flowFile("top", FLOW));
+    fake.tokens.set("tok-eng", { user: "eng", role: "engineer" });
+    fake.setRunState("stopped");
+});
+
+test.afterEach(async () => {
+    await fake.dispose();
+});
+
+function time(second: number): string {
+    return `2026-12-11T09:00:${String(second).padStart(2, "0")}.000+08:00`;
+}
+
+// 工位留着的帧（从新到旧），换掉原来的。没给图的是灰度渐变图。
+function keepFrames(
+    ...frames: { seq: number; second: number; width: number; height: number; image?: FakeImage }[]
+) {
+    fake.frames.set(
+        "top",
+        frames.map((f) => {
+            const info: FrameInfo = {
+                seq: f.seq,
+                frame_id: f.seq + 100,
+                time: time(f.second),
+                width: f.width,
+                height: f.height,
+                channels: 1,
+                depth: "u8",
+            };
+            return { info, image: f.image ?? gradient(f.width, f.height) };
+        }),
+    );
+}
+
+function sample(id: number, name: string, width: number, height: number) {
+    const info: SampleInfo = {
+        id,
+        name,
+        width,
+        height,
+        channels: 1,
+        depth: "u8",
+        uploaded_by: "eng",
+        time: time(0),
+    };
+    return { info, image: gradient(width, height) };
+}
+
+async function openTry(page: Page) {
+    await page.addInitScript(() => sessionStorage.setItem("openinspect.token", "tok-eng"));
+    await page.goto(fake.url());
+    await fake.accept();
+    await page.getByRole("button", { name: "流程", exact: true }).click();
+    await page.getByTestId("flow-edit").click();
+    await expect(page.getByTestId("flow-lock-status")).toHaveText(
+        "正在改：这个流程锁在你手里，别人这时不能改。",
+    );
+    const toggle = page.getByTestId("flow-try-toggle");
+    await toggle.click();
+    await expect(toggle).toHaveAttribute("aria-pressed", "true");
+    await expect(page.getByTestId("try-panel")).toBeVisible();
+}
+
+function choices(page: Page): Locator {
+    return page.getByTestId("try-panel").locator(".try-choice");
+}
+
+function choice(page: Page, title: string): Locator {
+    return page.getByTestId("try-panel").getByRole("button", { name: title, exact: true });
+}
+
+function node(page: Page, id: string): Locator {
+    return page.getByTestId(`rf__node-${id}`);
+}
+
+// 开关试跑面板时画布重新挂载、适应窗口：等节点不再动。
+async function settled(page: Page) {
+    await expect(node(page, "locate")).toBeVisible();
+    let last = "";
+    await expect(async () => {
+        const now = JSON.stringify(await node(page, "locate").boundingBox());
+        const same = now === last;
+        last = now;
+        expect(same).toBe(true);
+    }).toPass({ intervals: [100] });
+}
+
+async function setMinScore(page: Page, value: string) {
+    await node(page, "locate").locator(".flow-node-head").click();
+    const input = page.getByTestId("param-panel").locator('[data-param="min_score"] input');
+    await input.fill(value);
+    await input.press("Enter");
+}
+
+// 拖动节点（移动超过 1 像素才开始拖）。
+async function moveNode(page: Page, id: string) {
+    const box = await node(page, id).locator(".flow-node-head").boundingBox();
+    if (box === null) throw new Error("not visible");
+    const x = box.x + box.width / 2;
+    const y = box.y + box.height / 2;
+    await page.mouse.move(x, y);
+    await page.mouse.down();
+    await page.mouse.move(x + 2, y);
+    await page.mouse.move(x + 42, y + 30, { steps: 5 });
+    await page.mouse.up();
+}
+
+type Json = Record<string, unknown>;
+
+function sentNodes(i: number): Json[] {
+    const content = fake.tryRequests[i]?.body.content as { nodes: Json[] };
+    return content.nodes;
+}
+
+// 开始运行，换掉留着的帧，再停止：等界面看到了运行中再停，面板停止时重新列。
+async function runAgain(page: Page, keep: () => void) {
+    const note = page.getByTestId("flow-run-note");
+    fake.setRunState("running");
+    await expect(note).toBeVisible();
+    keep();
+    fake.setRunState("stopped");
+    await expect(note).toHaveCount(0);
+}
+
+test("列出留着的帧和样图，先选最新的一帧；点一张换图；开始、停止运行以后重新列；帧没了说明原因", async ({
+    page,
+}) => {
+    const violations = watchPolicyViolations(page);
+    keepFrames(
+        { seq: 3, second: 3, width: 800, height: 600 },
+        { seq: 2, second: 2, width: 640, height: 480 },
+    );
+    fake.samples.push(sample(9, "样图甲.png", 300, 200));
+    await openTry(page);
+    const view = page.getByTestId("try-image");
+
+    await expect(choices(page)).toHaveText(["第 3 件", "第 2 件", "样图甲.png"]);
+    await expect(choice(page, "第 3 件")).toHaveAttribute("aria-pressed", "true");
+    await expect(view).toHaveAttribute("data-image", "800x600");
+    // 缩略图按长边不超过 160 取（服务按整数倍缩小）。
+    await expect(choice(page, "第 3 件").locator("canvas")).toHaveJSProperty("width", 160);
+    await expect(choice(page, "样图甲.png").locator("canvas")).toHaveJSProperty("width", 150);
+    expect(fake.imageReads).toContain("frame top 3 1024");
+
+    await choice(page, "样图甲.png").click();
+    await expect(choice(page, "样图甲.png")).toHaveAttribute("aria-pressed", "true");
+    await expect(choice(page, "第 3 件")).toHaveAttribute("aria-pressed", "false");
+    await expect(view).toHaveAttribute("data-image", "300x200");
+
+    // 又运行了一次：留着的帧换了，检测序号又从 1 开始。选的第 3 件没了，选最新的一帧。
+    await choice(page, "第 3 件").click();
+    await expect(view).toHaveAttribute("data-image", "800x600");
+    await runAgain(page, () =>
+        keepFrames(
+            { seq: 3, second: 12, width: 1000, height: 500 },
+            { seq: 2, second: 11, width: 500, height: 400 },
+        ),
+    );
+    await expect(choices(page)).toHaveText(["第 3 件", "第 2 件", "样图甲.png"]);
+    await expect(choice(page, "第 3 件")).toHaveAttribute("aria-pressed", "true");
+    // 同样叫第 3 件，是新的一帧：大图、缩略图都重新取。
+    await expect(view).toHaveAttribute("data-image", "1000x500");
+    await expect(choice(page, "第 3 件").locator("canvas")).toHaveJSProperty("width", 143);
+
+    // 列出来以后帧没了：说明原因，重新列。
+    keepFrames({ seq: 3, second: 12, width: 1000, height: 500 });
+    await choice(page, "第 2 件").click();
+    await expect(page.getByTestId("try-notice")).toHaveText(
+        "这一帧已经不在了（开始运行以后留着的帧会换掉），换一帧或者一张样图。",
+    );
+    await expect(choices(page)).toHaveText(["第 3 件", "样图甲.png"]);
+    await expect(choice(page, "第 3 件")).toHaveAttribute("aria-pressed", "true");
+
+    await page.getByTestId("flow-try-toggle").click();
+    await expect(page.getByTestId("try-panel")).toHaveCount(0);
+    expect(violations).toEqual([]);
+});
+
+test("上传样图：选文件、拖进来；空文件不传，认不出的说明原因；传好的选上；能删", async ({
+    page,
+}) => {
+    await openTry(page);
+    await expect(page.getByTestId("try-empty")).toBeVisible();
+    const input = page.getByTestId("try-file");
+    const notice = page.getByTestId("try-notice");
+    const view = page.getByTestId("try-image");
+
+    await input.setInputFiles({
+        name: "零件.png",
+        mimeType: "image/png",
+        buffer: Buffer.from([1, 2, 3]),
+    });
+    await expect(choice(page, "零件.png")).toHaveAttribute("aria-pressed", "true");
+    expect(fake.uploads).toEqual([{ name: "零件.png", bytes: 3 }]);
+    await expect(view).toHaveAttribute("data-image", "640x480");
+
+    await input.setInputFiles({ name: "空.png", mimeType: "image/png", buffer: Buffer.alloc(0) });
+    await expect(notice).toHaveText("空.png 是空文件");
+    expect(fake.uploads).toHaveLength(1);
+
+    fake.uploadReplies.push({
+        status: 400,
+        body: { error: { code: "InvalidArgument", reason: "bad_image", message: "cannot decode" } },
+    });
+    await input.setInputFiles({ name: "坏.png", mimeType: "image/png", buffer: Buffer.from([9]) });
+    await expect(notice).toHaveText(
+        "认不出 坏.png：要是 PNG、JPEG、BMP、PGM 或 PPM 图片，也可能文件坏了。",
+    );
+    await expect(choices(page)).toHaveText(["零件.png"]);
+
+    // 把文件拖到面板上。
+    fake.uploadImage = gradient(320, 240);
+    const panel = page.getByTestId("try-panel");
+    const dataTransfer = await page.evaluateHandle(() => {
+        const dt = new DataTransfer();
+        dt.items.add(
+            new File([new Uint8Array([1, 2, 3, 4])], "拖进来的.png", { type: "image/png" }),
+        );
+        return dt;
+    });
+    await panel.dispatchEvent("dragover", { dataTransfer });
+    await expect(panel.locator(".try-drop")).toHaveText("松开鼠标，把图片传成样图");
+    await panel.dispatchEvent("drop", { dataTransfer });
+    await expect(panel.locator(".try-drop")).toHaveCount(0);
+    await expect(choice(page, "拖进来的.png")).toHaveAttribute("aria-pressed", "true");
+    await expect(notice).toHaveCount(0);
+    expect(fake.uploads.at(-1)).toEqual({ name: "拖进来的.png", bytes: 4 });
+    await expect(view).toHaveAttribute("data-image", "320x240");
+    await expect(choices(page)).toHaveText(["拖进来的.png", "零件.png"]);
+
+    // 拖到面板外面松开：挡掉浏览器打开文件的默认动作，不上传。
+    const outside = await page.getByTestId("flow-canvas").evaluate((el) => {
+        const dt = new DataTransfer();
+        dt.items.add(new File([new Uint8Array([1])], "外面.png", { type: "image/png" }));
+        const init = { dataTransfer: dt, bubbles: true, cancelable: true };
+        const over = new DragEvent("dragover", init);
+        el.dispatchEvent(over);
+        const effect = dt.dropEffect;
+        const drop = new DragEvent("drop", init);
+        el.dispatchEvent(drop);
+        return { over: over.defaultPrevented, effect, drop: drop.defaultPrevented };
+    });
+    expect(outside).toEqual({ over: true, effect: "none", drop: true });
+    expect(fake.uploads).toHaveLength(3);
+
+    // 删掉选着的那张，选剩下的。
+    await page.getByRole("button", { name: "删掉样图 拖进来的.png" }).click();
+    await expect(choices(page)).toHaveText(["零件.png"]);
+    await expect(choice(page, "零件.png")).toHaveAttribute("aria-pressed", "true");
+    await expect(view).toHaveAttribute("data-image", "640x480");
+    expect(fake.samples.map((s) => s.info.name)).toEqual(["零件.png"]);
+});
+
+test("试跑：发出去的流程去掉 ui；说明结果和出错，加载出错点按钮选中节点；改了说明是改之前的结果；能重新加载；运行中变灰", async ({
+    page,
+}) => {
+    keepFrames({ seq: 3, second: 3, width: 800, height: 600 });
+    await openTry(page);
+    await settled(page);
+    const run = page.getByTestId("try-run");
+    const status = page.getByTestId("try-status");
+
+    await run.click();
+    await expect(status).toHaveText("跑完了：流程跑了 1.5 ms，加载流程用了 12.5 ms。");
+    expect(fake.tryRequests).toHaveLength(1);
+    const first = fake.tryRequests[0]?.body;
+    expect(first?.image).toEqual({ frame: 3 });
+    // 位置写在 ui 里（开始改时已经写进内容），发出去的去掉了。
+    expect(JSON.stringify(first?.content)).not.toContain('"ui"');
+    expect(sentNodes(0)).toEqual([
+        { id: "locate", op: "locate.shape_match", inputs: { image: "input.image" } },
+    ]);
+
+    // 挪节点不算改了流程；改参数算。
+    await moveNode(page, "locate");
+    await expect(page.getByTestId("flow-undo")).toBeEnabled();
+    await expect(status).toHaveText("跑完了：流程跑了 1.5 ms，加载流程用了 12.5 ms。");
+    await setMinScore(page, "0.8");
+    await expect(status).toContainText("流程改过了，这是改之前的结果。");
+    await run.click();
+    await expect(status).toHaveText("跑完了：流程跑了 1.5 ms，加载流程用了 12.5 ms。");
+    expect(sentNodes(1)[0]?.params).toEqual({ min_score: 0.8 });
+
+    // 服务用的是留着的流程：能重新加载再跑。
+    fake.tryReply = (_station, body) => ({
+        status: 200,
+        body: { ...tryResult(body, { width: 800, height: 600, channels: 1 }), reused: true },
+    });
+    await run.click();
+    await expect(status).toHaveText(
+        "跑完了：流程跑了 1.5 ms，用的是上次加载好的流程（模板图、模型换过了就 重新加载再跑）。",
+    );
+    await page.getByTestId("try-reload").click();
+    await expect.poll(() => fake.tryRequests.length).toBe(4);
+    expect(fake.tryRequests[3]?.body.reload).toBe(true);
+    expect(fake.tryRequests[2]?.body.reload).toBeUndefined();
+
+    // 跑的时候节点出错（照样 200）：说明，点节点 ID 选中它。
+    fake.tryReply = (_station, body) => ({
+        status: 200,
+        body: {
+            ...tryResult(body, { width: 800, height: 600, channels: 1 }),
+            error: { code: "NotFound", message: "no shape found", node: "locate" },
+        },
+    });
+    await page.getByTestId("flow-canvas").click({ position: { x: 5, y: 5 } });
+    await expect(page.getByTestId("param-panel").getByLabel("节点 ID")).toHaveCount(0);
+    await run.click();
+    const failed = page.getByTestId("try-failed");
+    await expect(failed).toHaveText("节点 locate 出错：no shape found");
+    await failed.getByRole("button", { name: "locate" }).click();
+    await expect(page.getByTestId("param-panel").getByLabel("节点 ID")).toHaveValue("locate");
+
+    // 加载不了（400 带 node）：说明，点“试跑”跑的直接选中那个节点。
+    fake.tryReply = () => ({
+        status: 400,
+        body: {
+            error: {
+                code: "InvalidArgument",
+                reason: "",
+                message: 'node "locate": min_score out of range',
+                node: "locate",
+            },
+        },
+    });
+    await page.getByTestId("flow-canvas").click({ position: { x: 5, y: 5 } });
+    await run.click();
+    const error = page.getByTestId("try-error");
+    await expect(error.locator("p")).toHaveText(
+        "节点 locate 有问题，服务加载不了这个流程。 选中它",
+    );
+    await expect(error.locator("code")).toHaveText('node "locate": min_score out of range');
+    await expect(failed).toHaveCount(0);
+    await expect(page.getByTestId("param-panel").getByLabel("节点 ID")).toHaveValue("locate");
+
+    // 运行中：“试跑”是灰的，说明原因。
+    fake.setRunState("running");
+    await expect(run).toBeDisabled();
+    await expect(run).toHaveAttribute("title", RUNNING);
+    await expect(page.getByTestId("flow-run-note")).toHaveText(RUNNING);
+    fake.setRunState("stopped");
+    await expect(run).toBeEnabled();
+});
+
+test("改了就试跑：打开就跑；改参数停手半秒再跑，挪节点不跑；跑着又改了，跑完再跑最新的；运行中不跑，停止以后跑", async ({
+    page,
+}) => {
+    keepFrames({ seq: 3, second: 3, width: 800, height: 600 });
+    await openTry(page);
+    await settled(page);
+    const status = page.getByTestId("try-status");
+
+    await page.getByTestId("try-auto").check();
+    await expect.poll(() => fake.tryRequests.length).toBe(1);
+    await expect(status).toHaveText("跑完了：流程跑了 1.5 ms，加载流程用了 12.5 ms。");
+
+    await setMinScore(page, "0.6");
+    await expect.poll(() => fake.tryRequests.length).toBe(2);
+    expect(sentNodes(1)[0]?.params).toEqual({ min_score: 0.6 });
+
+    await moveNode(page, "locate");
+    await expect(page.getByTestId("flow-undo")).toBeEnabled();
+    await page.waitForTimeout(1000);
+    expect(fake.tryRequests).toHaveLength(2);
+
+    // 跑得慢：跑着的时候又改了，这次的结果不用，跑完马上跑最新的；同一时间只发一个请求。
+    fake.tryDelayMs = 1500;
+    await setMinScore(page, "0.7");
+    await expect.poll(() => fake.tryRequests.length).toBe(3);
+    await expect(status).toHaveText("正在试跑…");
+    await expect(page.getByTestId("try-run")).toBeDisabled();
+    await setMinScore(page, "0.9");
+    await expect.poll(() => fake.tryRequests.length, { timeout: 5000 }).toBe(4);
+    expect(sentNodes(3)[0]?.params).toEqual({ min_score: 0.9 });
+    await expect(status).toHaveText("正在试跑…");
+    await expect(status).toHaveText("跑完了：流程跑了 1.5 ms，加载流程用了 12.5 ms。");
+    expect(fake.tryRequests).toHaveLength(4);
+    expect(fake.tryMostAtOnce).toBe(1);
+    fake.tryDelayMs = 0;
+
+    // 运行中不跑；停止以后跑最新的。
+    fake.setRunState("running");
+    await expect(page.getByTestId("flow-run-note")).toBeVisible();
+    await setMinScore(page, "0.4");
+    await page.waitForTimeout(1000);
+    expect(fake.tryRequests).toHaveLength(4);
+    fake.setRunState("stopped");
+    await expect.poll(() => fake.tryRequests.length).toBe(5);
+    expect(sentNodes(4)[0]?.params).toEqual({ min_score: 0.4 });
+});
+
+// 在服务已经处理完、浏览器还没收到回复时操作面板。放行后等浏览器处理完这次回复再断言。
+async function holdTry(page: Page) {
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => (release = resolve));
+    const url = "**/flow/try";
+    await page.route(
+        url,
+        async (route) => {
+            const response = await route.fetch();
+            await gate;
+            await route.fulfill({ response });
+        },
+        { times: 1 },
+    );
+    return async () => {
+        const response = page.waitForResponse(url);
+        release();
+        await (await response).finished();
+        await page.evaluate(
+            () =>
+                new Promise<void>((resolve) =>
+                    requestAnimationFrame(() => requestAnimationFrame(() => resolve())),
+                ),
+        );
+    };
+}
+
+test("关掉试跑面板再打开，迟到的旧结果不能写回画布", async ({ page }) => {
+    keepFrames({ seq: 3, second: 3, width: 800, height: 600 });
+    await openTry(page);
+    const release = await holdTry(page);
+    await page.getByTestId("try-run").click();
+    await expect.poll(() => fake.tryRequests.length).toBe(1);
+    const toggle = page.getByTestId("flow-try-toggle");
+    await toggle.click();
+    await toggle.click();
+    await expect(page.getByTestId("try-run")).toBeEnabled();
+    await release();
+    const result = page.getByTestId("try-result-locate");
+    await expect(result).toHaveCount(0);
+    await page.getByTestId("try-run").click();
+    await expect(result).toBeVisible();
+});
+
+test("试跑中换图：旧图报错也不能选节点或提示新图出错", async ({ page }) => {
+    keepFrames({ seq: 3, second: 3, width: 800, height: 600 });
+    fake.samples.push(sample(9, "样图甲.png", 300, 200));
+    fake.tryReply = () => ({
+        status: 400,
+        body: {
+            error: { code: "InvalidArgument", reason: "", message: "bad node", node: "locate" },
+        },
+    });
+    await openTry(page);
+    const release = await holdTry(page);
+    await page.getByTestId("try-run").click();
+    await expect.poll(() => fake.tryRequests.length).toBe(1);
+    await choice(page, "样图甲.png").click();
+    await expect(page.getByTestId("try-image")).toHaveAttribute("data-image", "300x200");
+    await release();
+    await expect(page.getByTestId("try-run")).toBeEnabled();
+    await expect(page.getByTestId("try-error")).toHaveCount(0);
+    await expect(page.getByTestId("param-panel").getByLabel("节点 ID")).toHaveCount(0);
+});
+
+test("关闭自动试跑时取消已排队的下一次请求", async ({ page }) => {
+    keepFrames({ seq: 3, second: 3, width: 800, height: 600 });
+    await openTry(page);
+    const release = await holdTry(page);
+    await page.getByTestId("try-auto").check();
+    await expect.poll(() => fake.tryRequests.length).toBe(1);
+    await setMinScore(page, "0.7");
+    // 越过自动试跑的 500 ms，第二次请求正在等第一份回复。
+    await page.waitForTimeout(650);
+    await page.getByTestId("try-auto").uncheck();
+    await release();
+    await expect(page.getByTestId("try-run")).toBeEnabled();
+    expect(fake.tryRequests).toHaveLength(1);
+    await expect(page.getByTestId("try-result-locate")).toHaveCount(0);
+});
+
+test("试跑结果写在节点下面：耗时和输出简要，出错的标红，没跑到、跳过的变灰；选中节点看全部输出；关了面板就不写；窗口不宽时收起算子列表", async ({
+    page,
+}) => {
+    fake.flows.set("top", flowFile("top", LINE_FLOW));
+    keepFrames({ seq: 3, second: 3, width: 800, height: 600 });
+    const image = { width: 800, height: 600, channels: 1 };
+    const pose = {
+        type: "Pose2D",
+        value: { x_px: 400.5, y_px: 300.25, angle_deg: 1.5, scale: 1, score: 0.97 },
+    };
+    const widths = {
+        type: "std::vector<Measurement>",
+        value: [
+            { name: "宽", value: 12.034, unit: "mm", lower: 11.9, upper: 12.1, verdict: "pass" },
+        ],
+    };
+    const reply = (change: (n: TryNodeResult) => TryNodeResult, error: unknown = null) => {
+        fake.tryReply = (_station, body) => {
+            const r = tryResult(body, image, {
+                locate: { pose },
+                caliper: { measurements: widths },
+            });
+            return { status: 200, body: { ...r, error, nodes: r.nodes.map(change) } };
+        };
+    };
+    reply((n) => {
+        if (n.id === "locate") return { ...n, elapsed_ms: 12.3 };
+        if (n.id === "plc") return { ...n, state: "skipped", elapsed_ms: null };
+        return n;
+    });
+    await openTry(page);
+    await settled(page);
+    const result = (id: string) => page.getByTestId(`try-result-${id}`);
+    const card = (id: string) => node(page, id).locator(".flow-node");
+
+    await page.getByTestId("try-run").click();
+    await expect(result("locate")).toHaveText("12.3 ms · 1 个位姿");
+    await expect(result("caliper")).toHaveText("1.5 ms · 宽 12.034 mm 合格");
+    await expect(result("plc")).toHaveText("跳过：试跑不对外输出");
+    await expect(result("plc")).toHaveAttribute("title", /不运行对外输出的节点/);
+    await expect(card("plc")).toHaveClass(/try-skipped/);
+    await expect(card("caliper")).toHaveClass(/try-ok/);
+    await expect(result("input.image")).toHaveCount(0);
+
+    // 选中节点：参数下面列出它的全部输出，原始数据点开看。
+    await node(page, "caliper").locator(".flow-node-head").click();
+    const outputs = page.getByTestId("try-outputs");
+    await expect(outputs.locator(".try-state")).toHaveText("跑完了，用了 1.5 ms。");
+    const port = outputs.locator('[data-port="measurements"]');
+    await expect(port.locator(".try-output-label")).toHaveText("测量值");
+    await expect(port.locator(".try-output-brief")).toHaveText("宽 12.034 mm 合格");
+    await port.locator("summary").click();
+    await expect(port.locator("pre")).toContainText('"value": 12.034');
+
+    // 定位出错：它标红，后面的没跑到。
+    reply(
+        (n) => {
+            if (n.id === "locate") {
+                const error = { code: "NotFound", message: "no shape found" };
+                return { ...n, state: "error", error, outputs: {} };
+            }
+            const state = n.id === "plc" ? "skipped" : "not_run";
+            return { ...n, state, elapsed_ms: null, outputs: {} };
+        },
+        { code: "NotFound", message: "no shape found", node: "locate" },
+    );
+    await page.getByTestId("try-run").click();
+    await expect(result("locate")).toHaveText("出错：no shape found");
+    await expect(card("locate")).toHaveClass(/try-error/);
+    await expect(result("caliper")).toHaveText("没跑到：前面的节点出错了");
+    await expect(card("caliper")).toHaveClass(/try-not_run/);
+    await expect(outputs.locator(".try-state")).toHaveText("没跑到：前面的节点出错了。");
+    await expect(outputs.locator("li")).toHaveCount(0);
+
+    // 窗口不宽时开着试跑面板收起算子列表，给画布留地方；宽的窗口不收。
+    const palette = page.locator(".flow-palette");
+    await expect(palette).toBeHidden();
+    await page.setViewportSize({ width: 1920, height: 1080 });
+    await expect(palette).toBeVisible();
+    await page.setViewportSize({ width: 1280, height: 720 });
+    await expect(palette).toBeHidden();
+
+    // 关了试跑面板：节点下面、参数下面都不再写。
+    await page.getByTestId("flow-try-toggle").click();
+    await expect(result("locate")).toHaveCount(0);
+    await expect(outputs).toHaveCount(0);
+    await expect(palette).toBeVisible();
+});
+
+test("无效的参数和节点 ID 不能让试跑或保存悄悄使用旧值", async ({ page }) => {
+    keepFrames({ seq: 3, second: 3, width: 800, height: 600 });
+    await openTry(page);
+    await settled(page);
+    await setMinScore(page, "0.7");
+    const panel = page.getByTestId("param-panel");
+    const score = panel.locator('[data-param="min_score"] input');
+    const id = panel.getByLabel("节点 ID");
+    const run = page.getByTestId("try-run");
+    const save = page.getByTestId("flow-save");
+    await expect(save).toBeEnabled();
+    await score.fill("abc");
+    await score.press("Control+s");
+    await expect(score).toHaveAttribute("aria-invalid", "true");
+    await expect(run).toBeDisabled();
+    await expect(save).toBeDisabled();
+    await page.getByTestId("try-auto").check();
+    await page.waitForTimeout(650);
+    expect(fake.tryRequests).toHaveLength(0);
+    expect(fake.flowSaves).toHaveLength(0);
+    await page.getByTestId("try-auto").uncheck();
+    await id.fill("1bad");
+    await id.press("Enter");
+    await score.press("Escape");
+    await expect(save).toBeDisabled();
+    await id.press("Escape");
+    await expect(save).toBeEnabled();
+    await score.fill("0.9");
+    await run.click();
+    await expect.poll(() => fake.tryRequests.length).toBe(1);
+    expect(sentNodes(0)[0]?.params).toEqual({ min_score: 0.9 });
+});
+
+test("长输出可按需看完整原始数据，叠加达到上限时明确提示", async ({ page }) => {
+    keepFrames({ seq: 3, second: 3, width: 800, height: 600 });
+    const value = Array.from({ length: 501 }, (_, i) => ({ x_px: i, y_px: 25, angle_deg: 0 }));
+    fake.tryReply = (_station, body) => ({
+        status: 200,
+        body: tryResult(
+            body,
+            { width: 800, height: 600, channels: 1 },
+            {
+                locate: { pose: { type: "std::vector<Pose2D>", value } },
+            },
+        ),
+    });
+    await openTry(page);
+    await settled(page);
+    await page.getByTestId("try-run").click();
+    await expect(page.getByTestId("try-image")).toHaveAttribute("data-shapes", "500");
+    await node(page, "locate").locator(".flow-node-head").click();
+    const port = page.getByTestId("try-outputs").locator('[data-port="pose"]');
+    await port.locator("summary").click();
+    await expect(port.locator("pre")).toContainText('"x_px": 500');
+    expect(JSON.parse((await port.locator("pre").textContent()) ?? "")).toEqual(value);
+    const layers = page.getByTestId("try-layers");
+    await expect(layers).toContainText("仅显示前 500 个图形");
+    await layers.getByLabel("locate").uncheck();
+    await expect(layers).not.toContainText("仅显示前 500 个图形");
+});
+
+// 全黑的图：画上去的结果好认。
+function black(width: number, height: number): FakeImage {
+    return { width, height, channels: 1, render: (w, h) => new Uint8Array(w * h) };
+}
+
+const POSE_COLOR = [0x22, 0xd3, 0xee] as const;
+
+// 试跑的图上原图坐标 (x, y) 周围 5×5 个画布像素。和 drawPreview 一样算位置：图按比例缩放、居中，
+// 原图坐标从像素中心起算，加半个像素再乘画出来的宽 / 原图的宽。
+function overlayPixels(
+    page: Page,
+    source: { width: number; height: number },
+    x: number,
+    y: number,
+) {
+    const args = { x, y, sw: source.width, sh: source.height };
+    return page.getByTestId("try-image").evaluate((canvas: HTMLCanvasElement, a) => {
+        const [width = 0, height = 0] = (canvas.dataset.image ?? "").split("x").map(Number);
+        const scale = Math.min(canvas.width / width, canvas.height / height);
+        const w = Math.round(width * scale);
+        const h = Math.round(height * scale);
+        const cx = Math.floor((canvas.width - w) / 2) + ((a.x + 0.5) * w) / a.sw;
+        const cy = Math.floor((canvas.height - h) / 2) + ((a.y + 0.5) * h) / a.sh;
+        const data = canvas
+            .getContext("2d")
+            ?.getImageData(Math.round(cx) - 2, Math.round(cy) - 2, 5, 5).data;
+        const out: number[][] = [];
+        for (let i = 0; data !== undefined && i < data.length; i += 4) {
+            out.push([data[i] ?? 0, data[i + 1] ?? 0, data[i + 2] ?? 0]);
+        }
+        return out;
+    }, args);
+}
+
+// 这一小块里离十字的颜色最近的像素，每个通道差多少（取差得最多的那个通道）。
+function poseDistanceOf(pixels: number[][]): number {
+    return Math.min(
+        ...pixels.map((p) => Math.max(...p.map((v, i) => Math.abs(v - (POSE_COLOR[i] ?? 0))))),
+    );
+}
+
+async function poseDistance(
+    page: Page,
+    source: { width: number; height: number },
+    x: number,
+    y: number,
+): Promise<number> {
+    return poseDistanceOf(await overlayPixels(page, source, x, y));
+}
+
+// 这一小块里最亮的通道值：黑图上什么都没画的地方整块都接近 0。
+async function brightest(
+    page: Page,
+    source: { width: number; height: number },
+    x: number,
+    y: number,
+): Promise<number> {
+    return Math.max(...(await overlayPixels(page, source, x, y)).flat());
+}
+
+// 原图 2448×2048 的黑图留着一帧；试跑结果：定位的十字在中间，卡尺的两个边缘点在左下、右下。
+const BIG = { width: 2448, height: 2048 };
+
+function keepBigFrameWithResults() {
+    fake.flows.set("top", flowFile("top", LINE_FLOW));
+    keepFrames({ seq: 3, second: 3, ...BIG, image: black(BIG.width, BIG.height) });
+    const pose = (x: number, y: number) => ({
+        x_px: x,
+        y_px: y,
+        angle_deg: 0,
+        scale: 1,
+        score: 0.9,
+    });
+    fake.tryReply = (_station, body) => ({
+        status: 200,
+        body: tryResult(
+            body,
+            { ...BIG, channels: 1 },
+            {
+                locate: { pose: { type: "Pose2D", value: pose(1224, 1024) } },
+                caliper: {
+                    measurements: { type: "std::vector<Measurement>", value: [] },
+                    edges: {
+                        type: "std::vector<Pose2D>",
+                        value: [pose(612, 1536), pose(1836, 1536)],
+                    },
+                },
+            },
+        ),
+    });
+}
+
+test("试跑结果画在图上：按原图坐标画；能按节点开关，再跑、窗口变大都照旧；出错了不画", async ({
+    page,
+}) => {
+    // 面板里的图长边不超过 1024：服务缩小 3 倍给，结果按原图坐标画。
+    const source = BIG;
+    keepBigFrameWithResults();
+    await openTry(page);
+    const view = page.getByTestId("try-image");
+    const layers = page.getByTestId("try-layers");
+    const run = page.getByTestId("try-run");
+    await expect(view).toHaveAttribute("data-image", "816x683");
+    await expect(view).toHaveAttribute("data-shapes", "0");
+    await expect(layers).toHaveCount(0);
+
+    await run.click();
+    await expect(view).toHaveAttribute("data-shapes", "3");
+    // 没有东西可画的节点（写 PLC）不列。
+    await expect(layers.locator("label")).toHaveText(["locate", "caliper"]);
+    const near = 60; // 抗锯齿以后颜色差多少还算画上了
+    expect(await poseDistance(page, source, 1224, 1024)).toBeLessThan(near);
+    expect(await poseDistance(page, source, 612, 1536)).toBeLessThan(near);
+    expect(await poseDistance(page, source, 1836, 1536)).toBeLessThan(near);
+    expect(await brightest(page, source, 1224, 1536)).toBeLessThan(20);
+
+    // 关掉定位：它的十字不画了，卡尺的边缘点还在；再跑一次也不画。
+    const locate = layers.getByLabel("locate");
+    await locate.uncheck();
+    await expect(view).toHaveAttribute("data-shapes", "2");
+    expect(await brightest(page, source, 1224, 1024)).toBeLessThan(20);
+    expect(await poseDistance(page, source, 612, 1536)).toBeLessThan(near);
+    await run.click();
+    await expect.poll(() => fake.tryRequests.length).toBe(2);
+    await expect(page.getByTestId("try-status")).toContainText("跑完了");
+    await expect(locate).not.toBeChecked();
+    await expect(view).toHaveAttribute("data-shapes", "2");
+    expect(await brightest(page, source, 1224, 1024)).toBeLessThan(20);
+
+    // 窗口变大：画布跟着变大重画，结果还在原图的那个位置上。
+    const before = await view.evaluate((c: HTMLCanvasElement) => c.width);
+    await page.setViewportSize({ width: 1920, height: 1080 });
+    await expect
+        .poll(() => view.evaluate((c: HTMLCanvasElement) => c.width))
+        .toBeGreaterThan(before);
+    expect(await poseDistance(page, source, 612, 1536)).toBeLessThan(near);
+    expect(await poseDistance(page, source, 1836, 1536)).toBeLessThan(near);
+    expect(await brightest(page, source, 1224, 1024)).toBeLessThan(20);
+
+    await locate.check();
+    await expect(view).toHaveAttribute("data-shapes", "3");
+    expect(await poseDistance(page, source, 1224, 1024)).toBeLessThan(near);
+
+    // 跑出错了：没有结果，图上什么都不画，也不列节点。
+    fake.tryReply = () => ({
+        status: 400,
+        body: { error: { code: "InvalidArgument", reason: "", message: "bad flow" } },
+    });
+    await run.click();
+    await expect(page.getByTestId("try-error")).toBeVisible();
+    await expect(view).toHaveAttribute("data-shapes", "0");
+    await expect(layers).toHaveCount(0);
+    expect(await brightest(page, source, 1224, 1024)).toBeLessThan(20);
+    expect(await brightest(page, source, 612, 1536)).toBeLessThan(20);
+});
+
+// 放大看的画布上，原图坐标 (x, y) 周围 5×5 个画布像素。和 TryZoom 一样算：框中心对着原图的 (cx, cy)，
+// 一个原图像素占 zoom 个屏幕像素。
+function zoomPixels(page: Page, x: number, y: number) {
+    return page.getByTestId("try-zoom-image").evaluate(
+        (canvas: HTMLCanvasElement, a) => {
+            const k = Number(canvas.dataset.zoom) * (canvas.width / canvas.clientWidth);
+            const px = canvas.width / 2 + (a.x + 0.5 - Number(canvas.dataset.cx)) * k;
+            const py = canvas.height / 2 + (a.y + 0.5 - Number(canvas.dataset.cy)) * k;
+            const data = canvas
+                .getContext("2d")
+                ?.getImageData(Math.round(px) - 2, Math.round(py) - 2, 5, 5).data;
+            const out: number[][] = [];
+            for (let i = 0; data !== undefined && i < data.length; i += 4) {
+                out.push([data[i] ?? 0, data[i + 1] ?? 0, data[i + 2] ?? 0]);
+            }
+            return out;
+        },
+        { x, y },
+    );
+}
+
+// 放大看的画布上，原图坐标 (x, y) 在页面上的位置（CSS 像素）。
+async function zoomPoint(page: Page, x: number, y: number): Promise<{ x: number; y: number }> {
+    const canvas = page.getByTestId("try-zoom-image");
+    const box = await canvas.boundingBox();
+    if (box === null) throw new Error("not visible");
+    const zoom = Number(await canvas.getAttribute("data-zoom"));
+    const cx = Number(await canvas.getAttribute("data-cx"));
+    const cy = Number(await canvas.getAttribute("data-cy"));
+    return {
+        x: box.x + box.width / 2 + (x + 0.5 - cx) * zoom,
+        y: box.y + box.height / 2 + (y + 0.5 - cy) * zoom,
+    };
+}
+
+test("放大看图：定位十字对准白色像素的中心", async ({ page }) => {
+    // 奇数宽高的图只有正中心一颗白点，适应窗口时它正对画布中心。直接取画布中央的像素，
+    // 不用叠加代码里的坐标换算，半个原图像素的偏移在放大后就能看出来。
+    const image: FakeImage = {
+        width: 33,
+        height: 33,
+        channels: 1,
+        render(w, h) {
+            const pixels = new Uint8Array(w * h);
+            pixels[16 * w + 16] = 255;
+            return pixels;
+        },
+    };
+    keepFrames({ seq: 3, second: 3, width: 33, height: 33, image });
+    fake.tryReply = (_station, body) => ({
+        status: 200,
+        body: tryResult(body, image, {
+            locate: { pose: { type: "Pose2D", value: { x_px: 16, y_px: 16, angle_deg: 0 } } },
+        }),
+    });
+    await openTry(page);
+    await page.getByTestId("try-run").click();
+    await expect(page.getByTestId("try-image")).toHaveAttribute("data-shapes", "1");
+    await page.getByTestId("try-zoom-open").click();
+    const canvas = page.getByTestId("try-zoom-image");
+    const center = () =>
+        canvas.evaluate((c: HTMLCanvasElement) =>
+            Array.from(c.getContext("2d")!.getImageData(c.width / 2, c.height / 2, 1, 1).data),
+        );
+    await expect(canvas).toHaveAttribute("data-shapes", "1");
+    expect(Number(await canvas.getAttribute("data-zoom"))).toBeGreaterThan(10);
+    expect(await center()).toEqual([...POSE_COLOR, 255]);
+    await page.getByTestId("try-zoom").getByLabel("locate").uncheck();
+    await expect(canvas).toHaveAttribute("data-shapes", "0");
+    expect(await center()).toEqual([255, 255, 255, 255]);
+});
+
+test("放大看图：取原图；滚轮按光标缩放，拖动挪图；适应窗口、原图大小；能按节点开关；Esc 回到面板", async ({
+    page,
+}) => {
+    keepBigFrameWithResults();
+    await openTry(page);
+    await page.getByTestId("try-run").click();
+    await expect(page.getByTestId("try-image")).toHaveAttribute("data-shapes", "3");
+
+    await page.getByTestId("try-zoom-open").click();
+    const dialog = page.getByTestId("try-zoom");
+    const zoomed = page.getByTestId("try-zoom-image");
+    await expect(dialog).toBeVisible();
+    // 取原图：长边 2448 不超过 4096，不缩小。
+    await expect(zoomed).toHaveAttribute("data-image", "2448x2048");
+    expect(fake.imageReads).toContain("frame top 3 2448");
+    await expect(dialog.getByTestId("try-zoom-loading")).toHaveCount(0);
+    await expect(zoomed).toHaveAttribute("data-shapes", "3");
+    const near = 60;
+    expect(poseDistanceOf(await zoomPixels(page, 1224, 1024))).toBeLessThan(near);
+    expect(poseDistanceOf(await zoomPixels(page, 612, 1536))).toBeLessThan(near);
+    const fit = Number(await zoomed.getAttribute("data-zoom"));
+    // 适应窗口：整张图放得下（1280×720 的窗口，高度先顶到）。
+    const box = await zoomed.boundingBox();
+    expect(fit).toBeCloseTo(Math.min((box?.width ?? 0) / 2448, (box?.height ?? 0) / 2048), 2);
+
+    // 滚轮在左下的边缘点上放大：放大了，光标下面还是它。
+    const at = await zoomPoint(page, 612, 1536);
+    await page.mouse.move(at.x, at.y);
+    await page.mouse.wheel(0, -400);
+    await expect
+        .poll(async () => Number(await zoomed.getAttribute("data-zoom")))
+        .toBeGreaterThan(fit * 1.5);
+    const after = await zoomPoint(page, 612, 1536);
+    expect(Math.abs(after.x - at.x)).toBeLessThan(1.5);
+    expect(Math.abs(after.y - at.y)).toBeLessThan(1.5);
+    expect(poseDistanceOf(await zoomPixels(page, 612, 1536))).toBeLessThan(near);
+
+    // 按住拖动：图跟着鼠标走。
+    await page.mouse.down();
+    await page.mouse.move(at.x + 120, at.y - 80, { steps: 4 });
+    await page.mouse.up();
+    const moved = await zoomPoint(page, 612, 1536);
+    expect(Math.abs(moved.x - (at.x + 120))).toBeLessThan(1.5);
+    expect(Math.abs(moved.y - (at.y - 80))).toBeLessThan(1.5);
+    expect(poseDistanceOf(await zoomPixels(page, 612, 1536))).toBeLessThan(near);
+
+    // 原图大小：一个原图像素占一个屏幕像素；再适应窗口。
+    await dialog.getByRole("button", { name: "原图大小" }).click();
+    await expect(zoomed).toHaveAttribute("data-zoom", "1");
+    await expect(dialog.getByTestId("try-zoom-level")).toHaveText("100%");
+    await dialog.getByRole("button", { name: "放大" }).click();
+    await expect(zoomed).toHaveAttribute("data-zoom", "1.5");
+    await dialog.getByRole("button", { name: "适应窗口" }).click();
+    await expect(zoomed).toHaveAttribute("data-zoom", String(fit));
+
+    // 在放大的窗口里关掉定位：十字不画了；回到面板也是关着的。
+    await dialog.getByTestId("try-layers").getByLabel("locate").uncheck();
+    await expect(zoomed).toHaveAttribute("data-shapes", "2");
+    expect(Math.max(...(await zoomPixels(page, 1224, 1024)).flat())).toBeLessThan(20);
+
+    // 拖到放大的窗口上的文件不传成样图（传了会选上新样图、关掉窗口），也不让浏览器打开。
+    const dropped = await zoomed.evaluate((el) => {
+        const dt = new DataTransfer();
+        dt.items.add(new File([new Uint8Array([1])], "放大时拖的.png", { type: "image/png" }));
+        const init = { dataTransfer: dt, bubbles: true, cancelable: true };
+        const over = new DragEvent("dragover", init);
+        el.dispatchEvent(over);
+        const drop = new DragEvent("drop", init);
+        el.dispatchEvent(drop);
+        return { over: over.defaultPrevented, drop: drop.defaultPrevented };
+    });
+    expect(dropped).toEqual({ over: true, drop: true });
+
+    await page.keyboard.press("Escape");
+    await expect(dialog).toHaveCount(0);
+    await expect(page.getByTestId("try-zoom-open")).toBeFocused();
+    expect(fake.uploads).toEqual([]);
+    await expect(page.getByTestId("try-layers").getByLabel("locate")).not.toBeChecked();
+    await expect(page.getByTestId("try-image")).toHaveAttribute("data-shapes", "2");
+
+    // 双击面板里的图也能打开；原图取不来时说明，先看小图。
+    fake.frames.get("top")?.splice(0);
+    await page.getByTestId("try-image").dblclick();
+    await expect(dialog.getByTestId("try-zoom-error")).toHaveText(
+        /^取原图出错：.+，先看面板里的小图。$/,
+    );
+    await expect(zoomed).toHaveAttribute("data-image", "816x683");
+    await dialog.getByRole("button", { name: "关闭" }).click();
+    await expect(dialog).toHaveCount(0);
+});

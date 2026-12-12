@@ -13,6 +13,7 @@ import {
     outputBrief,
     sampleFileProblem,
     sampleName,
+    tryContent,
     tryErrorOf,
     uploadErrorOf,
 } from "../../src/flow/tryRun";
@@ -148,4 +149,28 @@ test("上传样图：先按大小挡，名字截到 255 字节，出错的说明
     );
     expect(imageKey({ frame: 7 })).toBe("frame:7");
     expect(imageKey({ sample: 7 })).toBe("sample:7");
+});
+
+test("试跑发出去的流程去掉 ui，别的照原样", () => {
+    const content = {
+        format: "openinspect.flow",
+        version: 1,
+        inputs: [{ name: "image", type: "Image" }],
+        nodes: [
+            { id: "a", op: "locate", params: { x: 1 }, ui: { x: 10, y: 20 } },
+            { id: "b", op: "caliper" },
+            "bad",
+        ],
+        outputs: ["a.pose"],
+        ui: { inputs: { image: { x: 0, y: 0 } } },
+    };
+    expect(tryContent(content)).toEqual({
+        format: "openinspect.flow",
+        version: 1,
+        inputs: [{ name: "image", type: "Image" }],
+        nodes: [{ id: "a", op: "locate", params: { x: 1 } }, { id: "b", op: "caliper" }, "bad"],
+        outputs: ["a.pose"],
+    });
+    expect(content.ui).toBeDefined();
+    expect(tryContent({ nodes: "x" })).toEqual({ nodes: "x" });
 });

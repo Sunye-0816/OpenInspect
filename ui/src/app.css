@@ -644,18 +644,21 @@ main {
 }
 
 /* 保存出错：说明，下面是服务给的原文。 */
-.flow-save-error {
+.flow-save-error,
+.try-error {
     padding: 8px 12px;
     border-radius: 6px;
     background: #fee2e2;
     color: var(--ng);
 }
 
-.flow-save-error p {
+.flow-save-error p,
+.try-error p {
     margin: 0;
 }
 
-.flow-save-error code {
+.flow-save-error code,
+.try-error code {
     display: block;
     margin-top: 4px;
     color: var(--text);
@@ -701,6 +704,13 @@ main {
     flex: 1;
     gap: 8px;
     min-height: 0;
+}
+
+/* 窗口不宽时（比如 1366×768），开着试跑面板就收起算子列表，给画布留地方；关了试跑面板再加节点。 */
+@media (max-width: 1599px) {
+    .flow-work.trying .flow-palette {
+        display: none;
+    }
 }
 
 .flow-palette {
@@ -760,6 +770,311 @@ main {
 .palette-name {
     color: var(--muted);
     font-family: ui-monospace, Consolas, monospace;
+    font-size: 12px;
+}
+
+/* 改流程时打开的试跑面板：上面是帧和样图的缩略图，下面是选的图。 */
+.flow-edit-bar button[aria-pressed="true"] {
+    border-color: var(--accent);
+    background: #dbeafe;
+}
+
+.try-panel {
+    position: relative;
+    display: flex;
+    flex: 0 0 clamp(280px, 28vw, 560px);
+    flex-direction: column;
+    gap: 8px;
+    min-height: 0;
+    padding: 8px;
+    overflow-y: auto;
+    border: 1px solid var(--line);
+    border-radius: 8px;
+    background: var(--panel);
+}
+
+.try-bar {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px;
+}
+
+.try-auto {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    min-height: 44px;
+    cursor: pointer;
+}
+
+.try-auto input {
+    width: 20px;
+    height: 20px;
+}
+
+.try-empty,
+.try-status {
+    margin: 0;
+    color: var(--muted);
+}
+
+.try-panel p.error {
+    margin: 0;
+}
+
+.try-panel button.link {
+    min-height: 0;
+    padding: 0;
+    border: none;
+    background: none;
+    color: inherit;
+    text-decoration: underline;
+}
+
+.try-panel button.link:hover {
+    color: var(--accent);
+}
+
+.try-choices {
+    display: flex;
+    gap: 6px;
+    margin: 0;
+    padding: 0 0 4px;
+    overflow-x: auto;
+    list-style: none;
+}
+
+.try-choices li {
+    position: relative;
+    flex: 0 0 auto;
+}
+
+.try-choice {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 2px;
+    width: 104px;
+    min-height: 0;
+    padding: 4px;
+}
+
+.try-choice[aria-pressed="true"] {
+    border-color: var(--accent);
+    box-shadow: 0 0 0 2px var(--accent);
+}
+
+.try-thumb {
+    width: 94px;
+    height: 70px;
+    object-fit: contain;
+    background: #111827;
+}
+
+.try-choice-name {
+    max-width: 94px;
+    overflow: hidden;
+    font-size: 12px;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.try-remove {
+    position: absolute;
+    top: 0;
+    right: 0;
+    min-width: 0;
+    min-height: 0;
+    width: 24px;
+    height: 24px;
+    padding: 0;
+    border-radius: 0 6px 0 6px;
+    line-height: 1;
+}
+
+.try-layers {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 4px 12px;
+}
+
+.try-layers label {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    min-height: 32px;
+    cursor: pointer;
+}
+
+.try-layers input {
+    width: 18px;
+    height: 18px;
+}
+
+/* 画布绝对定位铺满框，框的大小只由面板决定（同运行画面的 .preview）。 */
+.try-view {
+    position: relative;
+    flex: 1;
+    min-height: 200px;
+    overflow: hidden;
+    background: #111827;
+    border-radius: 6px;
+}
+
+.try-view canvas {
+    position: absolute;
+    inset: 0;
+    display: block;
+    width: 100%;
+    height: 100%;
+}
+
+.try-view .try-zoom-open {
+    position: absolute;
+    top: 6px;
+    right: 6px;
+    min-height: 32px;
+    padding: 0 10px;
+    border-color: transparent;
+    background: rgb(255 255 255 / 85%);
+}
+
+/* 放大看：铺满窗口，上面一行按钮，下面是图。 */
+.try-zoom {
+    width: 100vw;
+    max-width: none;
+    height: 100vh;
+    max-height: none;
+    margin: 0;
+    padding: 0;
+    border: none;
+    background: #111827;
+}
+
+.try-zoom[open] {
+    display: flex;
+    flex-direction: column;
+}
+
+.try-zoom-bar {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px 12px;
+    padding: 8px 12px;
+    background: var(--panel);
+}
+
+.try-zoom-level {
+    min-width: 4em;
+    text-align: center;
+    font-variant-numeric: tabular-nums;
+}
+
+.try-zoom-note {
+    color: var(--muted);
+}
+
+.try-zoom-note.error {
+    color: var(--ng);
+}
+
+.try-zoom-close {
+    margin-left: auto;
+}
+
+.try-zoom-view {
+    position: relative;
+    flex: 1;
+    min-height: 0;
+    overflow: hidden;
+    cursor: grab;
+    touch-action: none;
+    user-select: none;
+}
+
+.try-zoom-view.dragging {
+    cursor: grabbing;
+}
+
+.try-zoom-view canvas {
+    position: absolute;
+    inset: 0;
+    display: block;
+    width: 100%;
+    height: 100%;
+}
+
+.try-drop {
+    position: absolute;
+    inset: 0;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    border: 2px dashed var(--accent);
+    border-radius: 8px;
+    background: rgb(219 234 254 / 90%);
+    color: var(--accent);
+    font-weight: bold;
+    pointer-events: none;
+}
+
+/* 参数下面：选中节点的试跑结果。 */
+.try-outputs {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    padding-top: 10px;
+    border-top: 1px solid var(--line);
+}
+
+.try-outputs h4,
+.try-outputs p {
+    margin: 0;
+}
+
+.try-state.try-error {
+    color: var(--ng);
+}
+
+.try-state.try-not_run,
+.try-state.try-skipped {
+    color: var(--muted);
+}
+
+.try-outputs ul {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    margin: 0;
+    padding: 0;
+    list-style: none;
+}
+
+.try-output-head {
+    display: flex;
+    gap: 8px;
+    align-items: baseline;
+}
+
+.try-output-label {
+    font-weight: bold;
+}
+
+.try-output-head code {
+    color: var(--muted);
+    font-size: 12px;
+}
+
+.try-outputs pre {
+    max-height: 240px;
+    margin: 4px 0 0;
+    padding: 6px;
+    overflow: auto;
+    border-radius: 4px;
+    background: #f3f4f6;
     font-size: 12px;
 }
 
@@ -909,6 +1224,7 @@ main {
 /* 节点：宽高由 React Flow 按 flow/layout.ts 算好的固定下来，这里各部分的高度和那里的常量一致
    （边框 2、标题 48、标记 24、端口区上下各 6、每个端口 26）。端口的圆点要伸出边框，节点不能裁剪。 */
 .flow-node {
+    position: relative;
     display: flex;
     flex-direction: column;
     width: 100%;
@@ -938,6 +1254,44 @@ main {
 .flow-node.failed {
     border-color: var(--ng);
     box-shadow: 0 0 0 3px #fca5a5;
+}
+
+/* 试跑的结果：写在节点下面一行；出错的标红，没跑到、跳过的变灰。 */
+.flow-node-result {
+    position: absolute;
+    top: calc(100% + 4px);
+    left: 0;
+    max-width: 100%;
+    padding: 1px 8px;
+    overflow: hidden;
+    border-radius: 999px;
+    background: #dcfce7;
+    color: var(--ok);
+    font-size: 12px;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.flow-node.try-error {
+    border-color: var(--ng);
+}
+
+.flow-node.try-error .flow-node-result {
+    background: #fee2e2;
+    color: var(--ng);
+}
+
+.flow-node.try-not_run,
+.flow-node.try-skipped {
+    border-style: dashed;
+    background: #f3f4f6;
+    color: var(--muted);
+}
+
+.flow-node.try-not_run .flow-node-result,
+.flow-node.try-skipped .flow-node-result {
+    background: #e5e7eb;
+    color: var(--muted);
 }
 
 .flow-node-head {

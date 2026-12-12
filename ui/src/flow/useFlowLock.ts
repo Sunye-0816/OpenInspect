@@ -44,9 +44,9 @@ export function useFlowLock(station: string, current: LockInfo | null) {
     const held = edit.state === "held" ? edit.lock : null;
     const heldRef = useRef<LockInfo | null>(null);
     heldRef.current = held;
-    // 锁着或者锁丢了（服务上可能还有一把续期时新给的锁）：完成、离开时都要解锁。
-    const lockedRef = useRef(false);
-    lockedRef.current = edit.state === "held" || edit.state === "lost";
+    // 接口 3.7 的管理员 DELETE 能强制解锁。只在仍持有原锁时自动释放，丢锁后不能再发。
+    const canRelease = useRef(false);
+    canRelease.current = held !== null && (current === null || sameLock(current, held));
 
     // 锁上了返回 true。
     const start = useCallback(async (): Promise<boolean> => {
@@ -65,12 +65,12 @@ export function useFlowLock(station: string, current: LockInfo | null) {
         }
     }, [station, edit]);
 
-    // 别人的锁解不开（403），不用管。
     const finish = useCallback(async () => {
-        const wasLocked = lockedRef.current;
+        const release = canRelease.current;
+        canRelease.current = false;
         setEdit({ state: "off" });
         setError(null);
-        if (wasLocked) await api.unlockFlow(station).catch(() => undefined);
+        if (release) await api.unlockFlow(station).catch(() => undefined);
     }, [station]);
 
     // 续期。拿到的不是原来那把锁，或者别人锁着，都算锁丢了；连不上时等下一次再续。
@@ -113,7 +113,7 @@ export function useFlowLock(station: string, current: LockInfo | null) {
     // 离开流程页、换工位时解开自己的锁。
     useEffect(() => {
         return () => {
-            if (lockedRef.current) api.unlockFlow(station).catch(() => undefined);
+            if (canRelease.current) api.unlockFlow(station).catch(() => undefined);
         };
     }, [station]);
 

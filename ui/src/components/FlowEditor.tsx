@@ -11,7 +11,7 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { api } from "../api/client";
-import type { FlowFileInfo, LockInfo, OperatorInfo, RunStateName } from "../api/types";
+import type { FlowFileInfo, LockInfo, OperatorInfo, RunStateName, TryResult } from "../api/types";
 import { flowProblems } from "../flow/check";
 import {
     addNode,
@@ -39,10 +39,12 @@ import { ConfirmDialog } from "./ConfirmDialog";
 import { type CanvasEdit, type CanvasHandle, FlowCanvas } from "./FlowCanvas";
 import { OperatorPalette } from "./OperatorPalette";
 import { ParamPanel } from "./ParamPanel";
+import { TryPanel } from "./TryPanel";
 
 type Json = Record<string, unknown>;
 
-const RUNNING_NOTE = "正在运行：停止运行以后才能保存，可以先改着。";
+const RUNNING_NOTE =
+    "正在运行：停止运行以后才能保存、试跑（试跑会和产线抢 CPU、显卡），可以先改着。";
 
 interface Props {
     station: string;
@@ -51,7 +53,8 @@ interface Props {
     graph: FlowGraph;
     operators: ReadonlyMap<string, OperatorInfo>;
     locks: readonly LockInfo[];
-    // 运行状态；还不知道时为 null。正在运行（包括正在开始、正在停止）时不能保存（接口文档 3.5），可以接着改。
+    // 运行状态；还不知道时为 null。正在运行（包括正在开始、正在停止）时不能保存、试跑（接口文档 3.5、3.11），
+    // 可以接着改。
     runState: RunStateName | null;
     // 工程师、管理员才能改。
     canEdit: boolean;
@@ -107,6 +110,9 @@ export function FlowEditor(props: Props) {
     const [saveAsked, setSaveAsked] = useState<"check" | "force" | null>(null);
     // 点保存时查出了问题：列出来（改着的时候跟着更新），改好再保存。
     const [checked, setChecked] = useState(false);
+    // 开着试跑面板；最近一次试跑的结果（换了图、没跑起来、关了面板时为 null），写在画布的节点下面。
+    const [tryOpen, setTryOpen] = useState(false);
+    const [tryResult, setTryResult] = useState<TryResult | null>(null);
     const canvas = useRef<CanvasHandle>(null);
 
     const blockers = useMemo(() => editProblems(file.content), [file.content]);
@@ -120,7 +126,14 @@ export function FlowEditor(props: Props) {
     const otherHolder = edit.state === "off" || edit.state === "acquiring" ? current : null;
 
     const editing = session !== null;
-    const runNote = runState !== null && runState !== "stopped" ? RUNNING_NOTE : null;
+    const [invalidDrafts, setInvalidDrafts] = useState(0);
+    const onInvalidChange = useCallback((delta: 1 | -1) => setInvalidDrafts((n) => n + delta), []);
+    const running = runState !== null && runState !== "stopped";
+    const runNote = running
+        ? RUNNING_NOTE
+        : invalidDrafts > 0
+          ? "节点 ID 或参数填写有误。请改正或按 Esc 还原，再保存或试跑。"
+          : null;
     const canSave = editable && dirty && !saving && runNote === null;
     const problems = useMemo(
         () => (content === null ? [] : flowProblems(content, shown, operators)),
@@ -157,6 +170,8 @@ export function FlowEditor(props: Props) {
         setSaved(null);
         setSavedRevision(null);
         setChecked(false);
+        setTryOpen(false);
+        setTryResult(null);
         await finish();
     }
 
@@ -310,6 +325,11 @@ export function FlowEditor(props: Props) {
           }
         : null;
 
+    const nodeResults = useMemo(
+        () => (tryResult === null ? null : new Map(tryResult.nodes.map((n) => [n.id, n]))),
+        [tryResult],
+    );
+
     // 参数面板显示的节点：选中的里面还在的只有一个时是它。
     const selectedViews = shown.nodes.filter((n) => selected.has(n.id));
     const pickedCount = selectedViews.length;
@@ -400,6 +420,18 @@ export function FlowEditor(props: Props) {
                         >
                             重做
                         </button>
+                        <button
+                            type="button"
+                            aria-pressed={tryOpen}
+                            title="选一张图，用正在改的流程跑一次看看"
+                            onClick={() => {
+                                if (tryOpen) setTryResult(null);
+                                setTryOpen(!tryOpen);
+                            }}
+                            data-testid="flow-try-toggle"
+                        >
+                            试跑面板
+                        </button>
                     </>
                 )}
                 <span
@@ -474,7 +506,7 @@ export function FlowEditor(props: Props) {
                     </button>
                 </div>
             )}
-            <div className="flow-work">
+            <div className={tryOpen ? "flow-work trying" : "flow-work"}>
                 {session !== null && (
                     <OperatorPalette
                         operators={[...operators.values()]}
@@ -485,21 +517,33 @@ export function FlowEditor(props: Props) {
                     />
                 )}
                 <div className="flow-canvas" data-testid="flow-canvas">
-                    {/* 文件变了、开始改或改完（多了、少了算子列表，画布变宽变窄）就重新挂载，适应窗口。 */}
+                    {/* 文件变了、开始改或改完（多了、少了算子列表）、开关试跑面板（画布变宽变窄）就重新挂载，适应窗口。 */}
                     <FlowCanvas
-                        key={`${file.revision}\n${session !== null}`}
+                        key={`${file.revision}\n${session !== null}\n${tryOpen}`}
                         ref={canvas}
                         graph={shown}
                         edit={canvasEdit}
                         selected={selected}
                         failed={saveError?.node ?? null}
+                        results={nodeResults}
                     />
                 </div>
+                {content !== null && tryOpen && (
+                    <TryPanel
+                        station={station}
+                        content={content}
+                        runNote={runNote}
+                        running={running}
+                        onResult={setTryResult}
+                        onSelectNode={reveal}
+                    />
+                )}
                 {session !== null && content !== null && (
                     <ParamPanel
                         key={picked?.id ?? ""}
                         node={picked}
                         count={pickedCount}
+                        onInvalidChange={onInvalidChange}
                         info={picked === null ? undefined : operators.get(picked.op)}
                         content={content}
                         editable={editable}
@@ -509,6 +553,7 @@ export function FlowEditor(props: Props) {
                         onReset={(name) => {
                             if (picked !== null) apply((c) => resetParam(c, picked.id, name));
                         }}
+                        result={picked === null ? null : (nodeResults?.get(picked.id) ?? null)}
                         onRename={(to) => {
                             if (picked === null) return;
                             const from = picked.id;

@@ -24,18 +24,22 @@ import {
     type ReactFlowInstance,
 } from "@xyflow/react";
 import { type DragEvent, type Ref, useImperativeHandle, useMemo, useRef, useState } from "react";
+import type { TryNodeResult } from "../api/types";
 import type { XY } from "../flow/flowFile";
 import type { FlowGraph, NodeView, PortView } from "../flow/graph";
 import { nodeSize, placeNodes } from "../flow/layout";
 import { isListType, portColor } from "../flow/portTypes";
+import { nodeResultText, SKIPPED_TITLE } from "../flow/tryRun";
 
 // toggleOutput：改流程时点输出端口上的“输出”，切换它是不是流程输出；只看时为 null。插件没加载的算子不给切换：
 // 它的输出端口是按引用推出来的，去掉流程输出可能连端口一起不见了。failed：保存时服务加载这个节点出错。
+// result：试跑时这个节点的结果，写在节点下面；没试跑过、不在结果里时为 null。
 type FlowNode = Node<
     {
         view: NodeView;
         editable: boolean;
         failed: boolean;
+        result: TryNodeResult | null;
         toggleOutput: ((port: string) => void) | null;
     },
     "flow"
@@ -86,6 +90,8 @@ const ARIA_LABELS: Partial<AriaLabelConfig> = {
 // 不放得很大。
 const FIT_VIEW_OPTIONS = { padding: 24, maxZoom: 1 };
 const DELETE_KEYS = ["Delete", "Backspace"];
+// 和保存、撤销一样同时认 Ctrl 和 Command，不依赖浏览器报告的平台。
+const MULTI_SELECT_KEYS = ["Control", "Meta"];
 
 function portTitle(port: PortView): string {
     const lines = [port.label === port.name ? port.name : `${port.label}（${port.name}）`];
@@ -144,8 +150,20 @@ function FlowNodeView({ data, selected }: NodeProps<FlowNode>) {
     if (n.missing) classes.push("missing");
     if (data.failed) classes.push("failed");
     if (selected) classes.push("selected");
+    const result = data.result;
+    if (result !== null) classes.push(`try-${result.state}`);
     return (
         <div className={classes.join(" ")}>
+            {/* 试跑结果写在节点下面（节点之间留着空），不改节点的大小。 */}
+            {result !== null && (
+                <div
+                    className="flow-node-result"
+                    title={result.state === "skipped" ? SKIPPED_TITLE : nodeResultText(result)}
+                    data-testid={`try-result-${n.id}`}
+                >
+                    {nodeResultText(result)}
+                </div>
+            )}
             <div className="flow-node-head" title={n.tooltip}>
                 <span className="flow-node-title">{n.title}</span>
                 <span className="flow-node-id">{n.subtitle}</span>
@@ -214,10 +232,12 @@ interface Props {
     selected: ReadonlySet<string>;
     // 保存时服务加载出错的节点，标红；没有时为 null。
     failed?: string | null;
+    // 试跑结果，按节点 ID；没试跑时为 null。
+    results?: ReadonlyMap<string, TryNodeResult> | null;
     ref?: Ref<CanvasHandle>;
 }
 
-export function FlowCanvas({ graph, edit, selected, failed = null, ref }: Props) {
+export function FlowCanvas({ graph, edit, selected, failed = null, results = null, ref }: Props) {
     const editable = edit !== null;
     // 节点里的按钮用最新的回调，免得每次渲染都重建全部节点。
     const latestEdit = useRef(edit);
@@ -270,6 +290,7 @@ export function FlowCanvas({ graph, edit, selected, failed = null, ref }: Props)
                     view,
                     editable,
                     failed: view.id === failed,
+                    result: results?.get(view.id) ?? null,
                     toggleOutput: editable
                         ? (port: string) => latestEdit.current?.onToggleOutput(view.id, port)
                         : null,
@@ -283,7 +304,7 @@ export function FlowCanvas({ graph, edit, selected, failed = null, ref }: Props)
                 deletable: editable,
                 selected: shownNodes.has(view.id),
             })),
-        [graph, positions, dragging, editable, shownNodes, failed],
+        [graph, positions, dragging, editable, shownNodes, failed, results],
     );
     const edges = useMemo(
         (): Edge[] =>
@@ -434,6 +455,7 @@ export function FlowCanvas({ graph, edit, selected, failed = null, ref }: Props)
             nodesFocusable={editable}
             edgesFocusable={false}
             elementsSelectable={editable}
+            multiSelectionKeyCode={MULTI_SELECT_KEYS}
             deleteKeyCode={editable ? DELETE_KEYS : null}
             forceColorMode="light"
             ariaLabelConfig={ARIA_LABELS}

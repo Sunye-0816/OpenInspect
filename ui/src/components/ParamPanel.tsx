@@ -6,8 +6,8 @@
 // 类型不对时标红。每项能恢复默认值（从文件里删掉这一项）；advanced 的收在“更多参数”里；英文说明放在悬停
 // 提示里。文字、数字和节点 ID 改完（按回车或者离开输入框）才写进流程，Esc 放弃；开关、下拉框一改就写。
 
-import { type KeyboardEvent, useState } from "react";
-import type { OperatorInfo, ParamInfo } from "../api/types";
+import { type KeyboardEvent, useLayoutEffect, useState } from "react";
+import type { OperatorInfo, ParamInfo, TryNodeResult } from "../api/types";
 import { nodeIdError } from "../flow/edit";
 import type { NodeView } from "../flow/graph";
 import {
@@ -18,10 +18,24 @@ import {
     rangeText,
     unknownParams,
 } from "../flow/params";
+import { TryOutputs } from "./TryOutputs";
 
 type Json = Record<string, unknown>;
 
-interface RowProps {
+interface DraftProps {
+    onInvalidChange(delta: 1 | -1): void;
+}
+
+// 不可解析的输入不会写进流程。每个出错的输入框独立挡住保存、试跑，改好、按 Esc 或换节点时清除。
+function useInvalidDraft(invalid: boolean, report: DraftProps["onInvalidChange"]) {
+    useLayoutEffect(() => {
+        if (!invalid) return;
+        report(1);
+        return () => report(-1);
+    }, [invalid, report]);
+}
+
+interface RowProps extends DraftProps {
     def: ParamInfo;
     nodeId: string;
     content: Json;
@@ -30,7 +44,7 @@ interface RowProps {
     onReset(name: string): void;
 }
 
-function ParamRow({ def, nodeId, content, editable, onSet, onReset }: RowProps) {
+function ParamRow({ def, nodeId, content, editable, onSet, onReset, onInvalidChange }: RowProps) {
     const kind = paramKind(def);
     const state = paramState(content, nodeId, def);
     // 输入框里还没写进流程的文字，和它的问题（不是数字之类）。
@@ -39,6 +53,7 @@ function ParamRow({ def, nodeId, content, editable, onSet, onReset }: RowProps) 
     const problem = error ?? state.problem;
     const range = rangeText(def);
     const id = `param-${nodeId}-${def.name}`;
+    useInvalidDraft(draft !== null && !parseParamText(def, draft).ok, onInvalidChange);
 
     function commit() {
         if (draft === null) return;
@@ -148,7 +163,7 @@ function ParamRow({ def, nodeId, content, editable, onSet, onReset }: RowProps) 
     );
 }
 
-interface IdProps {
+interface IdProps extends DraftProps {
     id: string;
     content: Json;
     editable: boolean;
@@ -156,14 +171,16 @@ interface IdProps {
 }
 
 // 节点 ID：规则同服务加载流程，不能用时标红、不改。改了以后连线、流程输出跟着改（edit.renameNode）。
-function NodeIdField({ id, content, editable, onRename }: IdProps) {
+function NodeIdField({ id, content, editable, onRename, onInvalidChange }: IdProps) {
     const [draft, setDraft] = useState<string | null>(null);
     const [error, setError] = useState<string | null>(null);
 
+    const to = draft?.trim() ?? id;
+    const problem = to === id ? null : nodeIdError(content, to, id);
+    useInvalidDraft(problem !== null, onInvalidChange);
+
     function commit() {
         if (draft === null) return;
-        const to = draft.trim();
-        const problem = to === id ? null : nodeIdError(content, to, id);
         if (problem !== null) {
             setError(problem);
             return;
@@ -210,7 +227,7 @@ function NodeIdField({ id, content, editable, onRename }: IdProps) {
     );
 }
 
-interface Props {
+interface Props extends DraftProps {
     // 选中的节点：只选了一个时是它，没选、选了多个时为 null；count 是选了几个。
     node: NodeView | null;
     count: number;
@@ -221,10 +238,12 @@ interface Props {
     onReset(name: string): void;
     // 节点改名（新 ID 已经查过能用）。
     onRename(to: string): void;
+    // 这个节点这次试跑的结果，写在参数下面；没试跑过时为 null。
+    result?: TryNodeResult | null;
 }
 
 export function ParamPanel(props: Props) {
-    const { node, count, info, content, editable, onSet, onReset, onRename } = props;
+    const { node, count, info, content, editable, onSet, onReset, onRename, result = null } = props;
     const advanced = info?.params.filter((p) => p.advanced) ?? [];
     // 收起的参数里有问题时先展开，免得看不见。
     const [more, setMore] = useState(
@@ -254,6 +273,7 @@ export function ParamPanel(props: Props) {
                 editable={editable}
                 onSet={onSet}
                 onReset={onReset}
+                onInvalidChange={props.onInvalidChange}
             />
         );
         const unknown = unknownParams(content, node.id, info);
@@ -307,9 +327,11 @@ export function ParamPanel(props: Props) {
                     content={content}
                     editable={editable}
                     onRename={onRename}
+                    onInvalidChange={props.onInvalidChange}
                 />
             )}
             {body}
+            {node !== null && result !== null && <TryOutputs result={result} info={info} />}
         </aside>
     );
 }

@@ -11,8 +11,14 @@ import type { ImageHeader } from "./oiim";
 import { drawShapes, overlayShapes, type Shape } from "./overlay";
 import { type FrameScheduler, nextFrame } from "./stationLive";
 
-export interface PreviewFrame {
+// 画在画布上的一张图和图上的结果。图是解码好的 ImageBitmap，或者放着像素的画布（试跑面板）。
+export interface PreviewImage {
     header: ImageHeader;
+    bitmap: CanvasImageSource & { width: number; height: number };
+    shapes?: readonly Shape[];
+}
+
+export interface PreviewFrame extends PreviewImage {
     bitmap: ImageBitmap;
     shapes?: Shape[]; // 画上去的结果，第一次画时按同一 seq 的输出算好
 }
@@ -32,7 +38,7 @@ interface Slot {
 
 // 按比例缩放、居中画满画布（contain），四周留出的地方透明，露出画布的底色。再把结果画在上面：
 // 原图坐标乘 w / source_width（预览图缩小的比例 width / source_width，再乘画到画布上的比例）。
-export function drawPreview(canvas: HTMLCanvasElement, frame: PreviewFrame | null): void {
+export function drawPreview(canvas: HTMLCanvasElement, frame: PreviewImage | null): void {
     const ctx = canvas.getContext("2d");
     if (ctx === null) return;
     ctx.clearRect(0, 0, canvas.width, canvas.height);
