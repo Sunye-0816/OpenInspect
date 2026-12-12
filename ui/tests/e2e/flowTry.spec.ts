@@ -673,6 +673,39 @@ test("试跑结果写在节点下面：耗时和输出简要，出错的标红�
     await expect(palette).toBeVisible();
 });
 
+test("无效的参数和节点 ID 不能让试跑或保存悄悄使用旧值", async ({ page }) => {
+    keepFrames({ seq: 3, second: 3, width: 800, height: 600 });
+    await openTry(page);
+    await settled(page);
+    await setMinScore(page, "0.7");
+    const panel = page.getByTestId("param-panel");
+    const score = panel.locator('[data-param="min_score"] input');
+    const id = panel.getByLabel("节点 ID");
+    const run = page.getByTestId("try-run");
+    const save = page.getByTestId("flow-save");
+    await expect(save).toBeEnabled();
+    await score.fill("abc");
+    await score.press("Control+s");
+    await expect(score).toHaveAttribute("aria-invalid", "true");
+    await expect(run).toBeDisabled();
+    await expect(save).toBeDisabled();
+    await page.getByTestId("try-auto").check();
+    await page.waitForTimeout(650);
+    expect(fake.tryRequests).toHaveLength(0);
+    expect(fake.flowSaves).toHaveLength(0);
+    await page.getByTestId("try-auto").uncheck();
+    await id.fill("1bad");
+    await id.press("Enter");
+    await score.press("Escape");
+    await expect(save).toBeDisabled();
+    await id.press("Escape");
+    await expect(save).toBeEnabled();
+    await score.fill("0.9");
+    await run.click();
+    await expect.poll(() => fake.tryRequests.length).toBe(1);
+    expect(sentNodes(0)[0]?.params).toEqual({ min_score: 0.9 });
+});
+
 // 全黑的图：画上去的结果好认。
 function black(width: number, height: number): FakeImage {
     return { width, height, channels: 1, render: (w, h) => new Uint8Array(w * h) };
