@@ -91,6 +91,19 @@ test("像素从 8 的倍数开始，可以直接建 Uint16Array", () => {
     expect(image.pixels[0]).toBe(0x1234);
 });
 
+test("样图的图：头里没有工位、序号，换成样图编号", () => {
+    const h = header({ type: "image", sample: 3 });
+    delete h.station;
+    delete h.seq;
+    delete h.frame_id;
+    const image = decodeImage(encode(h, new Uint8Array(4)));
+    expect(image.header.sample).toBe(3);
+    expect(image.header.station).toBe("");
+    expect(image.header.seq).toBe(0);
+    expect(image.header.frame_id).toBe(0);
+    expect(decodeImage(encode(header(), new Uint8Array(4))).header.sample).toBeUndefined();
+});
+
 test("坏数据报 ImageFormatError", () => {
     const good = encode(header(), new Uint8Array(4));
     const bad: [string, ArrayBuffer][] = [
@@ -117,6 +130,8 @@ test("坏数据报 ImageFormatError", () => {
         ["位深不认识", encode(header({ depth: "u32" }), new Uint8Array(16))],
         ["宽为 0", encode(header({ width: 0 }), new Uint8Array(0))],
         ["seq 是负数", encode(header({ seq: -1 }), new Uint8Array(4))],
+        ["样图编号是 0", encode(header({ type: "image", sample: 0 }), new Uint8Array(4))],
+        ["预览图带样图编号", encode(header({ sample: 1 }), new Uint8Array(4))],
         ["像素少一个字节", encode(header(), new Uint8Array(3))],
         ["像素多一个字节", encode(header(), new Uint8Array(5))],
     ];
