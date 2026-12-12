@@ -4,7 +4,7 @@
 // 试跑面板（接口文档 3.8、3.11、3.12）：列出这个工位留着的帧和样图（缩略图），选一张，大一点显示在下面；把图片
 // 文件拖进来（或者点“上传样图”选文件）传成样图，样图能删。点“试跑”，或者打开“改了就试跑”（停手半秒以后自动跑），
 // 用正在改的流程在选的图上跑一次。运行中不能试跑。同一时间只发一个试跑请求：跑着的时候又改了，这次的结果不用，
-// 跑完再跑最新的。结果画在图上，能按节点开关。
+// 跑完再跑最新的。结果画在图上，能按节点开关，能铺满窗口放大看（TryZoom）。
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { api } from "../api/client";
@@ -24,6 +24,7 @@ import { type DecodedImage, toRgba } from "../live/oiim";
 import { MAX_SHAPES, overlayShapes, type Shape } from "../live/overlay";
 import { formatFixed, timeText } from "../text";
 import { TryImageView } from "./TryImageView";
+import { TryZoom } from "./TryZoom";
 
 type Json = Record<string, unknown>;
 
@@ -147,6 +148,7 @@ export function TryPanel({ station, content, runNote, onResult, onSelectNode }: 
     const [error, setError] = useState<TryError | null>(null);
     // 图上不画哪些节点的结果（按节点 ID，换图、再跑都留着）。
     const [hidden, setHidden] = useState<ReadonlySet<string>>(new Set());
+    const [zoomOpen, setZoomOpen] = useState(false);
     const running = runNote !== null;
 
     const choices = useMemo(() => choicesOf(frames, samples), [frames, samples]);
@@ -224,13 +226,14 @@ export function TryPanel({ station, content, runNote, onResult, onSelectNode }: 
         }
     }, [choices, station]);
 
-    // 选的图：取大一点的显示，换了图结果就不算了。
+    // 选的图：取大一点的显示，换了图结果就不算了，放大看的也关掉。
     const chosenRef = chosen?.ref ?? null;
     useEffect(() => {
         setView(null);
         setViewError(null);
         setResult(null);
         setError(null);
+        setZoomOpen(false);
         latest.current.onResult?.(null);
         if (chosenRef === null) return;
         let cancelled = false;
@@ -254,6 +257,17 @@ export function TryPanel({ station, content, runNote, onResult, onSelectNode }: 
         };
         // chosenRef 每次渲染都是新对象，按键比较。
     }, [chosenKey, station, refresh]);
+
+    // 放大看时按长边不超过 maxSide 再取一次选的图。
+    const loadChosen = useCallback(
+        (maxSide: number) => {
+            const c = latest.current.chosen;
+            return c === null
+                ? Promise.reject(new Error("没有选图"))
+                : loadImage(station, c.ref, maxSide);
+        },
+        [station],
+    );
 
     const busy = useRef(false);
     const again = useRef(false);
@@ -392,6 +406,37 @@ export function TryPanel({ station, content, runNote, onResult, onSelectNode }: 
             </p>
         );
     }
+
+    // 图上画哪些节点的结果：面板里和放大看的窗口里各一份，开关是同一套。
+    const layerToggles =
+        layers.length === 0 ? null : (
+            <div
+                className="try-layers"
+                role="group"
+                aria-label="图上画哪些节点的结果"
+                data-testid="try-layers"
+            >
+                <span>图上画：</span>
+                {layers.map((l) => (
+                    <label key={l.id} title={`节点 ${l.id}：${l.brief}`}>
+                        <input
+                            type="checkbox"
+                            checked={!hidden.has(l.id)}
+                            onChange={(e) => {
+                                const on = e.target.checked;
+                                setHidden((h) => {
+                                    const next = new Set(h);
+                                    if (on) next.delete(l.id);
+                                    else next.add(l.id);
+                                    return next;
+                                });
+                            }}
+                        />
+                        {l.id}
+                    </label>
+                ))}
+            </div>
+        );
 
     return (
         <section
@@ -541,36 +586,21 @@ export function TryPanel({ station, content, runNote, onResult, onSelectNode }: 
                     {error.detail !== null && <code>{error.detail}</code>}
                 </div>
             )}
-            {layers.length > 0 && (
-                <div
-                    className="try-layers"
-                    role="group"
-                    aria-label="图上画哪些节点的结果"
-                    data-testid="try-layers"
-                >
-                    <span>图上画：</span>
-                    {layers.map((l) => (
-                        <label key={l.id} title={`节点 ${l.id}：${l.brief}`}>
-                            <input
-                                type="checkbox"
-                                checked={!hidden.has(l.id)}
-                                onChange={(e) => {
-                                    const on = e.target.checked;
-                                    setHidden((h) => {
-                                        const next = new Set(h);
-                                        if (on) next.delete(l.id);
-                                        else next.add(l.id);
-                                        return next;
-                                    });
-                                }}
-                            />
-                            {l.id}
-                        </label>
-                    ))}
-                </div>
-            )}
-            <TryImageView image={view} shapes={shapes} />
+            {layerToggles}
+            <TryImageView image={view} shapes={shapes} onZoom={() => setZoomOpen(true)} />
             {dropping && <div className="try-drop">松开鼠标，把图片传成样图</div>}
+            {zoomOpen && view !== null && chosen !== null && (
+                <TryZoom
+                    key={chosen.key}
+                    title={chosen.title}
+                    image={view}
+                    load={loadChosen}
+                    shapes={shapes}
+                    onClose={() => setZoomOpen(false)}
+                >
+                    {layerToggles}
+                </TryZoom>
+            )}
         </section>
     );
 }
