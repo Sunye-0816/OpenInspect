@@ -7,7 +7,7 @@ import { expect, type Page, test } from "@playwright/test";
 import type { OutputValue } from "../../src/live/messages";
 import { cycle, encodeImage, FakeStation } from "./fakeStation";
 
-// 预览图 400×300，原图 800×600：原图坐标乘 width / source_width = 0.5 再画到画布上。
+// 预览图 400×300，原图 800×600：从像素中心坐标换到边界坐标，再按宽高比缩放到画布上。
 const PREVIEW = {
     width: 400,
     height: 300,
@@ -40,9 +40,13 @@ function pixelsAt(page: Page, station: string, x: number, y: number, dx = 0, dy 
             const h = Math.round(a.height * scale);
             const ratio = canvas.width / canvas.clientWidth;
             const cx =
-                Math.floor((canvas.width - w) / 2) + (a.x * w) / a.source_width + a.dx * ratio;
+                Math.floor((canvas.width - w) / 2) +
+                ((a.x + 0.5) * w) / a.source_width +
+                a.dx * ratio;
             const cy =
-                Math.floor((canvas.height - h) / 2) + (a.y * h) / a.source_height + a.dy * ratio;
+                Math.floor((canvas.height - h) / 2) +
+                ((a.y + 0.5) * h) / a.source_height +
+                a.dy * ratio;
             const data = canvas
                 .getContext("2d")
                 ?.getImageData(Math.round(cx) - 2, Math.round(cy) - 2, 5, 5).data;
