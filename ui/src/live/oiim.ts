@@ -8,11 +8,14 @@
 export type SampleDepth = "u8" | "u16" | "f32";
 export type ImageKind = "preview" | "image" | "region";
 
+// 样图的图（接口文档 3.12）头里没有 station、seq、frame_id，换成 sample（样图编号）：解出来 station 为空字符串，
+// seq、frame_id 为 0。别的图没有 sample。
 export interface ImageHeader {
     type: ImageKind;
     station: string;
     seq: number;
     frame_id: number;
+    sample?: number;
     x: number;
     y: number;
     width: number;
@@ -51,6 +54,14 @@ function parseHeader(json: unknown): ImageHeader {
     const kind = h.type;
     if (kind !== "preview" && kind !== "image" && kind !== "region") {
         throw new ImageFormatError(`unknown image type ${String(kind)}`);
+    }
+    if (h.sample !== undefined) {
+        if (kind === "preview" || !isCount(h.sample, 1)) {
+            throw new ImageFormatError("bad sample in the image header");
+        }
+        h.station = "";
+        h.seq = 0;
+        h.frame_id = 0;
     }
     if (typeof h.station !== "string") throw new ImageFormatError("image header has no station");
     for (const key of ["seq", "frame_id", "x", "y"]) {
