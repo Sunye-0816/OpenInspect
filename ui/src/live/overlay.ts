@@ -133,14 +133,17 @@ function elementType(portType: string): string {
     return m === null ? portType : (m[1] ?? "");
 }
 
-export function overlayShapes(outputs: Readonly<Record<string, OutputValue>>): Shape[] {
+export function overlayShapes(
+    outputs: Readonly<Record<string, OutputValue>>,
+    limit = MAX_SHAPES,
+): Shape[] {
     const shapes: Shape[] = [];
     for (const out of Object.values(outputs)) {
         if (!isRecord(out) || typeof out.type !== "string") continue;
         const type = elementType(out.type);
         const values = Array.isArray(out.value) ? out.value : [out.value];
         for (const v of values) {
-            if (shapes.length >= MAX_SHAPES) return shapes;
+            if (shapes.length >= limit) return shapes;
             const shape = shapeOf(type, v);
             if (shape !== null) shapes.push(shape);
         }
@@ -204,6 +207,15 @@ export function drawShapes(
             }
             case "polygon": {
                 const points = shape.points.map(px);
+                // 放大平移后整框在画布外，标签也要跟着离开，不能被挤到画布边缘。
+                if (
+                    shape.label !== null &&
+                    (points.every((p) => p.x < 0) ||
+                        points.every((p) => p.x > ctx.canvas.width) ||
+                        points.every((p) => p.y < 0) ||
+                        points.every((p) => p.y > ctx.canvas.height))
+                )
+                    break;
                 points.forEach((p, i) => (i === 0 ? ctx.moveTo(p.x, p.y) : ctx.lineTo(p.x, p.y)));
                 ctx.closePath();
                 const color = COLOR[shape.style];
