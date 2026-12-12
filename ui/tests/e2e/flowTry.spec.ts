@@ -706,6 +706,34 @@ test("无效的参数和节点 ID 不能让试跑或保存悄悄使用旧值", a
     expect(sentNodes(0)[0]?.params).toEqual({ min_score: 0.9 });
 });
 
+test("长输出可按需看完整原始数据，叠加达到上限时明确提示", async ({ page }) => {
+    keepFrames({ seq: 3, second: 3, width: 800, height: 600 });
+    const value = Array.from({ length: 501 }, (_, i) => ({ x_px: i, y_px: 25, angle_deg: 0 }));
+    fake.tryReply = (_station, body) => ({
+        status: 200,
+        body: tryResult(
+            body,
+            { width: 800, height: 600, channels: 1 },
+            {
+                locate: { pose: { type: "std::vector<Pose2D>", value } },
+            },
+        ),
+    });
+    await openTry(page);
+    await settled(page);
+    await page.getByTestId("try-run").click();
+    await expect(page.getByTestId("try-image")).toHaveAttribute("data-shapes", "500");
+    await node(page, "locate").locator(".flow-node-head").click();
+    const port = page.getByTestId("try-outputs").locator('[data-port="pose"]');
+    await port.locator("summary").click();
+    await expect(port.locator("pre")).toContainText('"x_px": 500');
+    expect(JSON.parse((await port.locator("pre").textContent()) ?? "")).toEqual(value);
+    const layers = page.getByTestId("try-layers");
+    await expect(layers).toContainText("仅显示前 500 个图形");
+    await layers.getByLabel("locate").uncheck();
+    await expect(layers).not.toContainText("仅显示前 500 个图形");
+});
+
 // 全黑的图：画上去的结果好认。
 function black(width: number, height: number): FakeImage {
     return { width, height, channels: 1, render: (w, h) => new Uint8Array(w * h) };

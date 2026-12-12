@@ -168,7 +168,16 @@ test("类别和置信度的底色不出画布：贴着上边时写在角的下�
     const shapes = overlayShapes({
         "detect.boxes": {
             type: "std::vector<Detection>",
-            value: [box(30, 12), box(185, 60), box(100, 60)],
+            // 放大平移后完全在窗口外面的框，不能留下贴边的标签。
+            value: [
+                box(30, 12),
+                box(185, 60),
+                box(100, 60),
+                box(-30, 45),
+                box(100, -15),
+                box(225, 45),
+                box(80, 120),
+            ],
         },
     });
     drawShapes(

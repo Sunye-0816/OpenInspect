@@ -159,21 +159,25 @@ export function TryPanel({ station, content, runNote, running, onResult, onSelec
     const layers = useMemo(
         () =>
             (result?.result.nodes ?? []).flatMap((n) => {
-                const shapes = overlayShapes(n.outputs);
+                // 多读一个判断是否达到显示上限，原始数据不截断。
+                const shapes = overlayShapes(n.outputs, MAX_SHAPES + 1);
                 return shapes.length === 0
                     ? []
                     : [{ id: n.id, brief: outputBrief(n.outputs), shapes }];
             }),
         [result],
     );
-    const shapes = useMemo(
-        (): Shape[] =>
-            layers
-                .filter((l) => !hidden.has(l.id))
-                .flatMap((l) => l.shapes)
-                .slice(0, MAX_SHAPES),
-        [layers, hidden],
-    );
+    const { shapes, limited } = useMemo(() => {
+        const shapes: Shape[] = [];
+        for (const layer of layers) {
+            if (hidden.has(layer.id)) continue;
+            for (const shape of layer.shapes) {
+                if (shapes.length === MAX_SHAPES) return { shapes, limited: true };
+                shapes.push(shape);
+            }
+        }
+        return { shapes, limited: false };
+    }, [layers, hidden]);
 
     // 跑的时候取最新的流程、图和回调。
     const latest = useRef({ sent, chosen, onResult, onSelectNode, blocked, auto });
@@ -455,6 +459,11 @@ export function TryPanel({ station, content, runNote, running, onResult, onSelec
                         {l.id}
                     </label>
                 ))}
+                {limited && (
+                    <span role="status">
+                        仅显示前 {MAX_SHAPES} 个图形，可关闭部分节点或查看原始数据。
+                    </span>
+                )}
             </div>
         );
 
