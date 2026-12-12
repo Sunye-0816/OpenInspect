@@ -30,9 +30,14 @@ import { nodeSize, placeNodes } from "../flow/layout";
 import { isListType, portColor } from "../flow/portTypes";
 
 // toggleOutput：改流程时点输出端口上的“输出”，切换它是不是流程输出；只看时为 null。插件没加载的算子不给切换：
-// 它的输出端口是按引用推出来的，去掉流程输出可能连端口一起不见了。
+// 它的输出端口是按引用推出来的，去掉流程输出可能连端口一起不见了。failed：保存时服务加载这个节点出错。
 type FlowNode = Node<
-    { view: NodeView; editable: boolean; toggleOutput: ((port: string) => void) | null },
+    {
+        view: NodeView;
+        editable: boolean;
+        failed: boolean;
+        toggleOutput: ((port: string) => void) | null;
+    },
     "flow"
 >;
 
@@ -135,6 +140,7 @@ function FlowNodeView({ data, selected }: NodeProps<FlowNode>) {
     const n = data.view;
     const classes = ["flow-node", `flow-node-${n.kind}`];
     if (n.missing) classes.push("missing");
+    if (data.failed) classes.push("failed");
     if (selected) classes.push("selected");
     return (
         <div className={classes.join(" ")}>
@@ -204,10 +210,12 @@ interface Props {
     edit: CanvasEdit | null;
     // 选中的节点（可能含已经删掉的，按现在的节点筛）；由外面管，参数面板跟着它。
     selected: ReadonlySet<string>;
+    // 保存时服务加载出错的节点，标红；没有时为 null。
+    failed?: string | null;
     ref?: Ref<CanvasHandle>;
 }
 
-export function FlowCanvas({ graph, edit, selected, ref }: Props) {
+export function FlowCanvas({ graph, edit, selected, failed = null, ref }: Props) {
     const editable = edit !== null;
     // 节点里的按钮用最新的回调，免得每次渲染都重建全部节点。
     const latestEdit = useRef(edit);
@@ -251,6 +259,7 @@ export function FlowCanvas({ graph, edit, selected, ref }: Props) {
                 data: {
                     view,
                     editable,
+                    failed: view.id === failed,
                     toggleOutput: editable
                         ? (port: string) => latestEdit.current?.onToggleOutput(view.id, port)
                         : null,
@@ -264,7 +273,7 @@ export function FlowCanvas({ graph, edit, selected, ref }: Props) {
                 deletable: editable,
                 selected: shownNodes.has(view.id),
             })),
-        [graph, positions, dragging, editable, shownNodes],
+        [graph, positions, dragging, editable, shownNodes, failed],
     );
     const edges = useMemo(
         (): Edge[] =>
