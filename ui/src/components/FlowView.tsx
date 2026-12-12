@@ -9,7 +9,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { api } from "../api/client";
 import { ApiError, describeError } from "../api/errors";
-import type { FlowFileInfo, LockInfo, OperatorInfo } from "../api/types";
+import type { FlowFileInfo, LockInfo, OperatorInfo, RunStateName } from "../api/types";
 import { cameraInputs, newFlowContent, parseFlow, stationIds } from "../flow/flowFile";
 import { buildGraph } from "../flow/graph";
 import { ConfirmDialog } from "./ConfirmDialog";
@@ -23,6 +23,8 @@ interface Props {
     reloadKey: number;
     // 服务上现在的锁（WebSocket 推来的）。
     locks: readonly LockInfo[];
+    // 运行状态（WebSocket 推来的）；还不知道时为 null。
+    runState: RunStateName | null;
     // 工程师、管理员才能改。
     canEdit: boolean;
     // 有没有没保存的改动（离开流程页时要确认）。
@@ -67,7 +69,7 @@ function fileName(path: string): string {
 }
 
 export function FlowView(props: Props) {
-    const { station, onStation, reloadKey, locks, canEdit, onDirtyChange } = props;
+    const { station, onStation, reloadKey, locks, runState, canEdit, onDirtyChange } = props;
     const [dirty, setDirty] = useState(false);
     // 有没保存的改动时要换去的工位，等确认。
     const [switchTo, setSwitchTo] = useState<string | null>(null);
@@ -273,6 +275,7 @@ export function FlowView(props: Props) {
                     graph={graph}
                     operators={operators}
                     locks={locks}
+                    runState={runState}
                     canEdit={canEdit}
                     onDirtyChange={reportDirty}
                     onEditingChange={setEditing}

@@ -262,6 +262,7 @@ export function App() {
                                 onStation={setFlowStation}
                                 reloadKey={configChanges}
                                 locks={locks}
+                                runState={run?.state ?? null}
                                 canEdit={me.role !== "viewer"}
                                 onDirtyChange={setFlowDirty}
                             />

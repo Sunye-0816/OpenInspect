@@ -2,9 +2,9 @@
 // SPDX-License-Identifier: Apache-2.0
 //
 // 保存流程：写回去的内容（位置写进节点的 ui，界面不认识的字段原样留着，参数只写本来有的和改过的）、If-Match
-// 带的版本；出错时说明原因（运行中、锁丢了、别人改过、相机对不上、节点加载出错时把节点标红、选中）；共用的
-// 流程先确认；别人保存了（config_changed）时没在改就重新读，正在改就等改完再读；保存前在界面上查一遍，有问题
-// 列出来（点一项选中那个节点）；流程文件不在时新建。用假服务。
+// 带的版本；运行中“保存”变灰；出错时说明原因（运行中、锁丢了、别人改过、相机对不上、节点加载出错时把节点标红、
+// 选中）；共用的流程先确认；别人保存了（config_changed）时没在改就重新读，正在改就等改完再读；保存前在界面上查
+// 一遍，有问题列出来（点一项选中那个节点）；流程文件不在时新建。用假服务。
 
 import { expect, type Locator, type Page, test } from "@playwright/test";
 import type { OperatorInfo, ParamInfo, PortInfo } from "../../src/api/types";
@@ -113,6 +113,7 @@ const COMPLETE = {
 };
 
 const UNSAVED = "正在改：有改动还没保存。这个流程锁在你手里，别人这时不能改。";
+const RUNNING = "正在运行：停止运行以后才能保存，可以先改着。";
 const CLEAN = "正在改：这个流程锁在你手里，别人这时不能改。";
 
 let fake: FakeStation;
@@ -292,17 +293,22 @@ test("保存出错：运行中、锁丢了、别人改过、相机对不上、�
     page,
 }) => {
     fake.flows.set("top", flowFile("top", COMPLETE));
-    fake.run = { ...fake.run, state: "running" };
     await open(page);
     await startEditing(page);
     await setParam(page, "caliper", "length", "300");
     const save = page.getByTestId("flow-save");
     const error = page.getByTestId("flow-save-error");
 
+    // 别人刚开始运行，界面还没收到消息。
+    fake.saveReplies.push({
+        status: 409,
+        body: {
+            error: { code: "FailedPrecondition", reason: "running", message: "stop the run first" },
+        },
+    });
     await save.click();
     await expect(error).toHaveText("正在运行，不能保存。先停止运行再保存，改动还留着。");
     await expect(page.getByTestId("flow-lock-status")).toHaveText(UNSAVED);
-    stopRun();
 
     // 锁在界面不知道的时候没了。
     const lock = fake.flowLocks.get("D:/OpenInspect/一号线/flows/top.json");
@@ -368,6 +374,36 @@ test("保存出错：运行中、锁丢了、别人改过、相机对不上、�
     await expect(error).toHaveCount(0);
     await expect(node(page, "caliper").locator(".flow-node")).not.toHaveClass(/failed/);
     expect(fake.flowSaves).toHaveLength(6);
+});
+
+test("运行中“保存”变灰并说明原因，可以接着改；停止运行以后能保存", async ({ page }) => {
+    fake.flows.set("top", flowFile("top", COMPLETE));
+    await open(page);
+    await startEditing(page);
+    const save = page.getByTestId("flow-save");
+    const note = page.getByTestId("flow-run-note");
+    await expect(note).toHaveCount(0);
+
+    fake.setRunState("starting");
+    await expect(note).toHaveText(RUNNING);
+    fake.setRunState("running");
+    await setParam(page, "caliper", "length", "300");
+    await expect(page.getByTestId("flow-lock-status")).toHaveText(UNSAVED);
+    await expect(save).toBeDisabled();
+    await expect(save).toHaveAttribute("title", RUNNING);
+    // Ctrl+S 也不保存。
+    await page.keyboard.press("Control+s");
+    await setParam(page, "caliper", "length", "310");
+    expect(fake.flowSaves).toEqual([]);
+
+    fake.setRunState("stopping");
+    await expect(note).toHaveText(RUNNING);
+    fake.setRunState("stopped");
+    await expect(note).toHaveCount(0);
+    await expect(save).toHaveAttribute("title", "Ctrl+S");
+    await save.click();
+    await expect(page.getByTestId("flow-lock-status")).toHaveText(CLEAN);
+    expect(fake.flowSaves).toHaveLength(1);
 });
 
 test("共用的流程保存前确认；别人保存了：没在改时重新读，正在改时等改完再读", async ({ page }) => {
