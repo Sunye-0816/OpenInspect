@@ -12,6 +12,7 @@ import {
     MAX_SAMPLE_BYTES,
     nodeResultText,
     outputBrief,
+    reuseNodeKeys,
     sampleFileProblem,
     sampleName,
     tryContent,
@@ -216,4 +217,15 @@ test("按节点身份键过滤试跑结果：改名、重建或换算子后清�
         ["caliper", "4:measure.caliper"],
     ]);
     expect(filterTryNodes(results, resultKeys, changed)).toEqual([]);
+
+    // 节点身份键没变时沿用原 Map，变了返回新 Map。
+    const same = new Map([
+        ["locate", "1:locate.shape_match"],
+        ["caliper", "2:measure.caliper"],
+    ]);
+    expect(reuseNodeKeys(resultKeys, same)).toBe(resultKeys);
+    expect(reuseNodeKeys(resultKeys, changed)).toBe(changed);
+    expect(reuseNodeKeys(resultKeys, new Map([["locate", "1:locate.shape_match"]]))).not.toBe(
+        resultKeys,
+    );
 });

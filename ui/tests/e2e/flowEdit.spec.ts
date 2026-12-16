@@ -541,12 +541,11 @@ test("14：方向键移动节点记进撤销历史并写进流程位置，开关
     await expect.poll(() => fake.tryRequests.length).toBe(1);
     await settled(page);
 
-    // 聚焦 locate 节点，按两次右方向键（每次移 5 像素）。
+    // 聚焦 locate 节点，连续按 5 次右方向键（每次移 5 像素），应合成一步撤销。
     await node(page, "locate").locator(".flow-node-head").click();
     await node(page, "locate").focus();
     const before = await node(page, "locate").boundingBox();
-    await page.keyboard.press("ArrowRight");
-    await page.keyboard.press("ArrowRight");
+    for (let i = 0; i < 5; i++) await page.keyboard.press("ArrowRight");
     await expect(page.getByTestId("flow-undo")).toBeEnabled();
     await expect(page.getByTestId("flow-save")).toBeEnabled();
     const after = await node(page, "locate").boundingBox();
@@ -564,10 +563,9 @@ test("14：方向键移动节点记进撤销历史并写进流程位置，开关
         (fake.flowSaves[1]?.content as { nodes: { id: string; ui: { x: number } }[] }).nodes.find(
             (n) => n.id === "locate",
         )?.ui.x ?? 0;
-    expect(savedX).toBe(initialX + 10);
+    expect(savedX).toBe(initialX + 25);
 
-    // 撤销两步回到原位置，重做两步回来。
-    await page.keyboard.press("Control+z");
+    // Ctrl+Z 一次回到原位置，Ctrl+Y 一次回到挪完的位置。
     await page.keyboard.press("Control+z");
     await page.getByTestId("flow-save").click();
     await expect(page.getByTestId("flow-saved")).toBeVisible();
@@ -578,12 +576,39 @@ test("14：方向键移动节点记进撤销历史并写进流程位置，开关
     expect(undoneX).toBe(initialX);
 
     await page.keyboard.press("Control+y");
-    await page.keyboard.press("Control+y");
     await page.getByTestId("flow-save").click();
     await expect(page.getByTestId("flow-saved")).toBeVisible();
     const redoneX =
         (fake.flowSaves[3]?.content as { nodes: { id: string; ui: { x: number } }[] }).nodes.find(
             (n) => n.id === "locate",
         )?.ui.x ?? 0;
-    expect(redoneX).toBe(initialX + 10);
+    expect(redoneX).toBe(initialX + 25);
+});
+
+test("05：流程含超过 2^53 的整数时禁用编辑并标明节点和参数名", async ({ page }) => {
+    await page.route("**/api/v1/stations/top/flow", (route) =>
+        route.fulfill({
+            status: 200,
+            contentType: "application/json",
+            body: JSON.stringify({
+                station: "top",
+                path: "D:/OpenInspect/flows/top.json",
+                shared_with: [],
+                revision: "0123456789abcdef",
+                content: {
+                    ...FLOW,
+                    nodes: FLOW.nodes.map((n) =>
+                        n.id === "locate" ? { ...n, params: { seed: 1111111111111111 } } : n,
+                    ),
+                },
+                text: null,
+            }).replace("1111111111111111", "9007199254740993"),
+        }),
+    );
+    await page.addInitScript(() => sessionStorage.setItem("openinspect.token", "tok-eng"));
+    await page.goto(fake.url());
+    await fake.accept();
+    await page.getByRole("button", { name: "流程", exact: true }).click();
+    await expect(page.getByTestId("flow-edit")).toBeDisabled();
+    await expect(page.getByTestId("flow-problems")).toContainText("节点 locate 的参数 seed");
 });

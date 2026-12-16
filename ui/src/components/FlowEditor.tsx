@@ -36,7 +36,7 @@ import { type History, record, redo, startHistory, undo } from "../flow/history"
 import { freeSpot, HEAD_HEIGHT, NODE_WIDTH, nodeSize, placeNodes } from "../flow/layout";
 import { flowLockOf, lockHolderText } from "../flow/locks";
 import { missingFlowMeta, type SaveError, saveErrorOf, saveNeedsReload } from "../flow/saveErrors";
-import { filterTryNodes } from "../flow/tryRun";
+import { filterTryNodes, reuseNodeKeys } from "../flow/tryRun";
 import { useFlowLock } from "../flow/useFlowLock";
 import { ConfirmDialog } from "./ConfirmDialog";
 import { type CanvasEdit, type CanvasHandle, FlowCanvas } from "./FlowCanvas";
@@ -46,9 +46,11 @@ import { TryPanel, type TryResultSnapshot } from "./TryPanel";
 
 type Json = Record<string, unknown>;
 
-const CONNECTING_NOTE = "正在连接检测服务";
+const CONNECTING_NOTE = "正在连接检测服务，连上以后才能保存、试跑，可以先改着。";
 const RUNNING_NOTE =
     "正在运行：停止运行以后才能保存、试跑（试跑会和产线抢 CPU、显卡），可以先改着。";
+// 连续按方向键挪同一批节点，间隔不超过这个毫秒数时合成一步撤销。
+const ARROW_MERGE_MS = 1000;
 
 interface Props {
     station: string;
@@ -405,6 +407,7 @@ export function FlowEditor(props: Props) {
         (
             change: (content: Json) => Json,
             updateTokens?: (tokens: ReadonlyMap<string, number>) => ReadonlyMap<string, number>,
+            mergeKey?: string,
         ) => {
             setNotice(null);
             setSaved(null);
@@ -417,7 +420,11 @@ export function FlowEditor(props: Props) {
                     : s.history.present.tokens;
                 return {
                     ...s,
-                    history: record(s.history, { content: nextContent, tokens: nextTokens }),
+                    history: record(
+                        s.history,
+                        { content: nextContent, tokens: nextTokens },
+                        mergeKey,
+                    ),
                 };
             });
         },
@@ -483,11 +490,26 @@ export function FlowEditor(props: Props) {
         );
     }
 
+    const lastArrowMove = useRef({ ids: "", time: 0, seq: 0 });
     const canvasEdit: CanvasEdit | null = editable
         ? {
               connectionError: (key, target, port) => connectionError(shown, key, target, port),
               onConnect: (key, target, port) => apply((c) => connect(c, key, target, port)),
-              onMove: (positions) => apply((c) => setPositions(c, positions)),
+              onMove: (positions, viaKeyboard) => {
+                  let mergeKey: string | undefined;
+                  if (viaKeyboard) {
+                      const ids = [...positions.keys()].sort().join("\n");
+                      const now = Date.now();
+                      const prev = lastArrowMove.current;
+                      const seq =
+                          ids === prev.ids && now - prev.time <= ARROW_MERGE_MS
+                              ? prev.seq
+                              : prev.seq + 1;
+                      lastArrowMove.current = { ids, time: now, seq };
+                      mergeKey = `arrow:${seq}`;
+                  }
+                  apply((c) => setPositions(c, positions), undefined, mergeKey);
+              },
               onDelete: (nodes, edges) =>
                   apply(
                       (c) => {
@@ -517,7 +539,8 @@ export function FlowEditor(props: Props) {
           }
         : null;
 
-    // 当前每个算子节点的身份键（身份号 + 算子名），用于过滤已经对不上的试跑结果和图层。
+    // 当前每个算子节点的身份键（身份号 + 算子名），内容没变时沿用上一次的 Map，减少下游无谓重算。
+    const prevNodeKeys = useRef<ReadonlyMap<string, string>>(new Map());
     const nodeKeys = useMemo((): ReadonlyMap<string, string> => {
         const tokens = session?.history.present.tokens;
         const map = new Map<string, string>();
@@ -525,7 +548,9 @@ export function FlowEditor(props: Props) {
             if (n.kind !== "operator") continue;
             map.set(n.id, `${tokens?.get(n.id) ?? 0}:${n.op}`);
         }
-        return map;
+        const stable = reuseNodeKeys(prevNodeKeys.current, map);
+        prevNodeKeys.current = stable;
+        return stable;
     }, [shown, session]);
 
     const nodeResults = useMemo(() => {

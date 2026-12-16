@@ -69,6 +69,11 @@ test("值的问题：同服务加载流程（类型、可选值、范围含两�
     expect(paramProblem(EDGES, 17)).toBe("超出范围 1 ~ 16");
     expect(paramProblem(EDGES, 2.5)).toBe("要是整数");
     expect(paramProblem(EDGES, "3")).toBe("要是整数");
+    const bigInt = param({ name: "seed", type: "std::int64_t", default: 0 });
+    expect(paramProblem(bigInt, 9007199254740991)).toBeNull();
+    expect(paramProblem(bigInt, -9007199254740991)).toBeNull();
+    expect(paramProblem(bigInt, 9007199254740992)).toContain("2^53");
+    expect(paramProblem(bigInt, -9007199254740992)).toContain("2^53");
     expect(paramProblem(LENGTH, 3)).toBeNull();
     expect(paramProblem(LENGTH, 2.99)).toBe("超出范围 3 ~ 100000");
     expect(paramProblem(LENGTH, "x")).toBe("要是数字");

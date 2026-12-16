@@ -7,6 +7,8 @@ export interface History<T> {
     past: readonly T[];
     present: T;
     future: readonly T[];
+    // 上一步的合并键：下一次 record 带相同的非空键时替换 present，不新压一步（如连续方向键挪同一批节点）。
+    mergeKey?: string;
 }
 
 // 最多能撤销这么多步，再早的丢掉。
@@ -17,10 +19,15 @@ export function startHistory<T>(present: T): History<T> {
 }
 
 // 改了一步：能重做的清掉。内容没变（同一个对象）时不算一步。
-export function record<T>(h: History<T>, next: T): History<T> {
+// mergeKey 与上一步相同时合并进同一步（保留开始前在 past 里的快照）。
+export function record<T>(h: History<T>, next: T, mergeKey?: string): History<T> {
     if (Object.is(next, h.present)) return h;
+    const key = mergeKey === undefined ? {} : { mergeKey };
+    if (mergeKey !== undefined && mergeKey === h.mergeKey && h.past.length > 0) {
+        return { past: h.past, present: next, future: [], ...key };
+    }
     const past = [...h.past, h.present];
-    return { past: past.slice(-HISTORY_LIMIT), present: next, future: [] };
+    return { past: past.slice(-HISTORY_LIMIT), present: next, future: [], ...key };
 }
 
 export function undo<T>(h: History<T>): History<T> {

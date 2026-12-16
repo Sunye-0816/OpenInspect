@@ -6,7 +6,7 @@
 import { expect, test } from "@playwright/test";
 import type { CycleMessage } from "../../src/live/messages";
 import type { ImageHeader } from "../../src/live/oiim";
-import { PreviewStore } from "../../src/live/previewStore";
+import { previewLayout, PreviewStore } from "../../src/live/previewStore";
 import { isLocalClient, liveSubscription } from "../../src/live/subscription";
 import { manualFrames } from "./frames";
 
@@ -202,4 +202,29 @@ test("预览图：按同一 seq 的结果画叠加，别的件的结果不画上
     store.push(header("top", 8), new FakeBitmap(8) as unknown as ImageBitmap);
     frames.flush();
     expect(strokes.count).toBe(2);
+});
+
+test("10：原图坐标到画布坐标的换算按整数缩小倍数 k，不被末块拉偏", () => {
+    // 8191 × 8 按 max_side=4096 缩小 2 倍得 4096 × 4；画在 4096 × 4 画布上 1:1 显示时，
+    // 1 个原图像素占 0.5 画布像素，第 8189 列（缩小图第 4094 列中心）落在 4094.5。
+    const layout = previewLayout(4096, 4, {
+        type: "image",
+        width: 4096,
+        height: 4,
+        source_width: 8191,
+        source_height: 8,
+    });
+    expect(layout).toEqual({ x: 0, y: 0, w: 4096, h: 4, scaleX: 0.5, scaleY: 0.5 });
+    expect(layout!.x + (8188.5 + 0.5) * layout!.scaleX).toBe(4094.5);
+
+    // 4097 × 128 缩小 2 倍得 2049 × 64，画在 2049 × 64 上：原图边界 4095 落在 2047.5。
+    const odd = previewLayout(2049, 64, {
+        type: "preview",
+        width: 2049,
+        height: 64,
+        source_width: 4097,
+        source_height: 128,
+    });
+    expect(odd).toEqual({ x: 0, y: 0, w: 2049, h: 64, scaleX: 0.5, scaleY: 0.5 });
+    expect(odd!.x + 4095 * odd!.scaleX).toBe(2047.5);
 });

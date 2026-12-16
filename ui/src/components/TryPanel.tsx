@@ -541,7 +541,9 @@ export function TryPanel({
                         latest.current.onResult?.({ result: r, nodeKeys });
                     } catch (e) {
                         if (version !== revision.current || again.current) continue;
-                        lastAutoTarget.current = target;
+                        // 没连上服务（status === 0 或非 ApiError）不记入已完成目标，重连核对通过后自动补跑；
+                        // 服务明确返回错误时照旧记，免得同一个错误反复发请求。
+                        if (e instanceof ApiError && e.status > 0) lastAutoTarget.current = target;
                         const failure = tryErrorOf(e);
                         setResult(null);
                         setError(failure);

@@ -53,8 +53,8 @@ export interface CanvasEdit {
     // 连不上时说明原因，能连时为 null。
     connectionError(sourceKey: string, target: string, port: string): string | null;
     onConnect(sourceKey: string, target: string, port: string): void;
-    // 拖完了：这些节点的新位置（左上角）。
-    onMove(positions: ReadonlyMap<string, XY>): void;
+    // 拖完了或键盘方向键移动了：这些节点的新位置（左上角）；viaKeyboard 为 true 表示键盘方向键触发。
+    onMove(positions: ReadonlyMap<string, XY>, viaKeyboard?: boolean): void;
     // 按 Delete 删掉选中的。edges 是连线（目标节点和输入端口），删节点时连着它的线也在里面。
     onDelete(nodes: string[], edges: { target: string; port: string }[]): void;
     // 从算子列表拖进来放下：鼠标所在的位置（流程坐标）。
@@ -350,9 +350,10 @@ export function FlowCanvas({ graph, edit, selected, failed = null, results = nul
             }
         }
         if (committed !== null) {
+            const viaKeyboard = [...committed.keys()].every((id) => !draggingRef.current.has(id));
             draggingRef.current = new Map();
             setDragging(new Map());
-            edit?.onMove(committed);
+            edit?.onMove(committed, viaKeyboard);
         } else if (moved !== null) {
             draggingRef.current = moved;
             setDragging(moved);
@@ -375,7 +376,7 @@ export function FlowCanvas({ graph, edit, selected, failed = null, results = nul
         const pending = draggingRef.current;
         draggingRef.current = new Map();
         setDragging(new Map());
-        if (pending.size > 0) edit?.onMove(pending);
+        if (pending.size > 0) edit?.onMove(pending, false);
     }
 
     function isValidConnection(c: Edge | Connection): boolean {

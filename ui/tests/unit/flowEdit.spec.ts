@@ -117,6 +117,20 @@ test("界面改不了的流程文件说明原因", () => {
         "节点 x 的 inputs 不是对象",
         "节点 x 的 params 不是对象",
     ]);
+
+    // 05：超过 2^53 的整数（正负、参数及未知字段/ui）都挡住编辑。
+    const unsafe = sample();
+    (unsafe.nodes as Json[])[0]!.params = {
+        seed: Number("9007199254740993"),
+        ok: 9007199254740991,
+    };
+    unsafe.ui = { zoom: 1, tag: -9007199254740992 };
+    unsafe.extra = { nested: [1.5, 9007199254740992] };
+    const unsafeProblems = editProblems(unsafe);
+    expect(unsafeProblems).toHaveLength(3);
+    expect(unsafeProblems[0]).toContain("节点 locate 的参数 seed");
+    expect(unsafeProblems[1]).toContain("ui.tag");
+    expect(unsafeProblems[2]).toContain("extra.nested[1]");
 });
 
 test("节点 ID：规则、自动起名", () => {
@@ -339,4 +353,22 @@ test("撤销、重做", () => {
     for (let i = 1; i <= 250; i++) long = record(long, i);
     expect(long.past.length).toBe(200);
     expect(long.past[0]).toBe(50);
+
+    // 连续带相同 mergeKey 的记录合成一步撤销；换键、插别的改动或撤销重做后另起一步。
+    let m = startHistory("p0");
+    m = record(m, "p1", "arrow:1");
+    m = record(m, "p2", "arrow:1");
+    m = record(m, "p3", "arrow:1");
+    expect(m.past).toEqual(["p0"]);
+    expect(m.present).toBe("p3");
+    m = undo(m);
+    expect(m.present).toBe("p0");
+    m = redo(m);
+    expect(m.present).toBe("p3");
+    // 撤销重做后即使同键也新压一步；换键或无键也新压一步。
+    m = record(m, "p4", "arrow:1");
+    expect(m.past).toEqual(["p0", "p3"]);
+    m = record(m, "p5");
+    m = record(m, "p6", "arrow:1");
+    expect(m.past).toEqual(["p0", "p3", "p4", "p5"]);
 });

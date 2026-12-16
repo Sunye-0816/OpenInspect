@@ -7,7 +7,7 @@
 // 画布的分辨率按格子的实际像素（设备像素）定，所有格子里最长的边告诉订阅（预览图的 max_side）。
 
 import type { CycleMessage, OutputValue } from "./messages";
-import type { ImageHeader } from "./oiim";
+import { downscaleFactor, type ImageHeader } from "./oiim";
 import { drawShapes, overlayShapes, type Shape } from "./overlay";
 import { type FrameScheduler, nextFrame } from "./stationLive";
 
@@ -36,26 +36,53 @@ interface Slot {
     outputs: Map<number, Readonly<Record<string, OutputValue>>>; // 按 seq，最近 KEEP_CYCLES 件
 }
 
-// 按比例缩放、居中画满画布（contain），四周留出的地方透明，露出画布的底色。再把结果画在上面：
-// 原图坐标乘 w / source_width（预览图缩小的比例 width / source_width，再乘画到画布上的比例）。
+export interface PreviewLayout {
+    x: number;
+    y: number;
+    w: number;
+    h: number;
+    scaleX: number;
+    scaleY: number;
+}
+
+// 算图在画布上的位置和原图坐标到画布坐标的比例。
+// 服务按整数倍 k 缩小（最右/最下可能不满 k 像素），1 个缩小图像素盖 k 个原图像素，因此比例是 w / (width * k)。
+export function previewLayout(
+    canvasWidth: number,
+    canvasHeight: number,
+    header: Pick<ImageHeader, "type" | "width" | "height" | "source_width" | "source_height">,
+): PreviewLayout | null {
+    const { width, height } = header;
+    if (canvasWidth <= 0 || canvasHeight <= 0 || width <= 0 || height <= 0) return null;
+    const scale = Math.min(canvasWidth / width, canvasHeight / height);
+    const w = Math.round(width * scale);
+    const h = Math.round(height * scale);
+    const x = Math.floor((canvasWidth - w) / 2);
+    const y = Math.floor((canvasHeight - h) / 2);
+    const factor = downscaleFactor(header);
+    return { x, y, w, h, scaleX: w / (width * factor), scaleY: h / (height * factor) };
+}
+
+// 按比例缩放、居中画满画布（contain），四周留出的地方透明，露出画布的底色。再把结果按原图坐标画在上面。
 export function drawPreview(canvas: HTMLCanvasElement, frame: PreviewImage | null): void {
     const ctx = canvas.getContext("2d");
     if (ctx === null) return;
     ctx.clearRect(0, 0, canvas.width, canvas.height);
-    if (frame === null || canvas.width === 0 || canvas.height === 0) return;
+    if (frame === null) return;
     const { width, height } = frame.bitmap;
-    if (width === 0 || height === 0) return;
-    const scale = Math.min(canvas.width / width, canvas.height / height);
-    const w = Math.round(width * scale);
-    const h = Math.round(height * scale);
-    const x = Math.floor((canvas.width - w) / 2);
-    const y = Math.floor((canvas.height - h) / 2);
-    ctx.drawImage(frame.bitmap, x, y, w, h);
+    const layout = previewLayout(canvas.width, canvas.height, { ...frame.header, width, height });
+    if (layout === null) return;
+    ctx.drawImage(frame.bitmap, layout.x, layout.y, layout.w, layout.h);
     const { source_width: sw, source_height: sh } = frame.header;
     if (frame.shapes === undefined || sw <= 0 || sh <= 0) return;
     // 画布像素和屏幕像素之比：线宽、字的大小按屏幕像素定。
     const ratio = canvas.clientWidth > 0 ? canvas.width / canvas.clientWidth : 1;
-    drawShapes(ctx, frame.shapes, { x, y, scaleX: w / sw, scaleY: h / sh }, ratio);
+    drawShapes(
+        ctx,
+        frame.shapes,
+        { x: layout.x, y: layout.y, scaleX: layout.scaleX, scaleY: layout.scaleY },
+        ratio,
+    );
 }
 
 export class PreviewStore {

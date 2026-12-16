@@ -4,7 +4,7 @@
 // 二进制图像（接口文档第 5 节）的解码和换 RGBA。
 
 import { expect, test } from "@playwright/test";
-import { decodeImage, ImageFormatError, toRgba } from "../../src/live/oiim";
+import { decodeImage, downscaleFactor, ImageFormatError, toRgba } from "../../src/live/oiim";
 
 type Header = Record<string, unknown>;
 
@@ -138,4 +138,83 @@ test("坏数据报 ImageFormatError", () => {
     for (const [name, buffer] of bad) {
         expect(() => decodeImage(buffer), name).toThrow(ImageFormatError);
     }
+    expect(
+        () => decodeImage(encode(header({ width: 65536, height: 1 }), new Uint8Array(65536))),
+        "像素宽超过 65535",
+    ).toThrow(ImageFormatError);
+});
+
+test("15：原图边长超过 65535 的缩小图可以正常解码", () => {
+    const wide = decodeImage(
+        encode(
+            header({
+                type: "image",
+                sample: 1,
+                width: 1015,
+                height: 1,
+                source_width: 70000,
+                source_height: 64,
+            }),
+            new Uint8Array(1015),
+        ),
+    );
+    expect(wide.header.source_width).toBe(70000);
+    expect(wide.header.width).toBe(1015);
+
+    const tall = decodeImage(
+        encode(
+            header({
+                type: "image",
+                sample: 2,
+                width: 1,
+                height: 1015,
+                source_width: 64,
+                source_height: 70000,
+            }),
+            new Uint8Array(1015),
+        ),
+    );
+    expect(tall.header.source_height).toBe(70000);
+});
+
+test("10：downscaleFactor 算回服务的整数缩小倍数 k，和 ⌈长边/k⌉ ≤ max_side 一致", () => {
+    const serverK = (sw: number, sh: number, maxSide: number) => {
+        const long = Math.max(sw, sh);
+        let k = 1;
+        while (Math.ceil(long / k) > maxSide) k++;
+        return k;
+    };
+    const cases: [number, number, number, number][] = [
+        [640, 480, 1024, 1],
+        [2048, 1024, 1024, 2],
+        [8191, 8, 4096, 2],
+        [4097, 128, 4096, 2],
+        [70000, 1000, 1024, 69],
+        [1000, 70000, 4096, 18],
+    ];
+    for (const [sw, sh, maxSide, expected] of cases) {
+        const k = serverK(sw, sh, maxSide);
+        expect(k, `${sw}x${sh}@${maxSide}`).toBe(expected);
+        const w = Math.ceil(sw / k);
+        const h = Math.ceil(sh / k);
+        expect(
+            downscaleFactor({
+                type: "image",
+                width: w,
+                height: h,
+                source_width: sw,
+                source_height: sh,
+            }),
+            `${sw}x${sh}->${w}x${h}`,
+        ).toBe(k);
+    }
+    expect(
+        downscaleFactor({
+            type: "region",
+            width: 100,
+            height: 100,
+            source_width: 8191,
+            source_height: 1000,
+        }),
+    ).toBe(1);
 });

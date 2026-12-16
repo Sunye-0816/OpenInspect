@@ -18,7 +18,54 @@ function isRecord(v: unknown): v is Json {
 // 流程输入的节点 ID 前缀，同 graph.ts 的 inputNodeId。
 const INPUT_PREFIX = "input.";
 
-// 界面改不了的流程文件：结构认不全时改了可能丢东西，要先手工改好。返回原因，能改时为空数组。
+// 递归找超过 2^53 的整数：JSON.parse 读进来已经丢了精度，保存回去会悄悄改掉文件里的值。
+function walkUnsafeInts(value: unknown, where: string, out: string[]): void {
+    if (typeof value === "number") {
+        if (Number.isInteger(value) && !Number.isSafeInteger(value)) {
+            out.push(
+                `${where} 是超过 2^53 的整数，浏览器读不准，在这里保存会改掉它的值。要改这个流程，请直接改文件。`,
+            );
+        }
+        return;
+    }
+    if (Array.isArray(value)) {
+        for (let i = 0; i < value.length; i++) walkUnsafeInts(value[i], `${where}[${i}]`, out);
+        return;
+    }
+    if (isRecord(value)) {
+        for (const [k, v] of Object.entries(value)) {
+            walkUnsafeInts(v, where === "" ? k : `${where}.${k}`, out);
+        }
+    }
+}
+
+function collectUnsafeInts(root: Json, out: string[]): void {
+    for (const [key, value] of Object.entries(root)) {
+        if (key === "nodes" && Array.isArray(value)) {
+            for (let i = 0; i < value.length; i++) {
+                const node = value[i];
+                if (!isRecord(node)) {
+                    walkUnsafeInts(node, `nodes[${i}]`, out);
+                    continue;
+                }
+                const id = typeof node.id === "string" && node.id !== "" ? node.id : null;
+                for (const [k, v] of Object.entries(node)) {
+                    if (k === "params" && id !== null && isRecord(v)) {
+                        for (const [pk, pv] of Object.entries(v)) {
+                            walkUnsafeInts(pv, `节点 ${id} 的参数 ${pk}`, out);
+                        }
+                    } else {
+                        walkUnsafeInts(v, `nodes[${i}].${k}`, out);
+                    }
+                }
+            }
+            continue;
+        }
+        walkUnsafeInts(value, key, out);
+    }
+}
+
+// 界面改不了的流程文件：结构认不全或含超过 2^53 的整数时改了可能丢东西，要先手工改好。返回原因，能改时为空数组。
 export function editProblems(content: unknown): string[] {
     const parsed = parseFlow(content);
     if (!parsed.ok) return [parsed.error];
@@ -39,6 +86,7 @@ export function editProblems(content: unknown): string[] {
             problems.push(`节点 ${node.id} 的 params 不是对象`);
         }
     }
+    collectUnsafeInts(root, problems);
     return problems;
 }
 

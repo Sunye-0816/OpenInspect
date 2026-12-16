@@ -212,3 +212,15 @@ export function filterTryNodes(
         return cur !== undefined && cur === resultKeys.get(n.id);
     });
 }
+
+// 节点身份键没变时沿用上一次的 Map，避免挪节点、改参数时触发结果过滤和试跑图层无谓重算。
+export function reuseNodeKeys(
+    prev: ReadonlyMap<string, string>,
+    next: ReadonlyMap<string, string>,
+): ReadonlyMap<string, string> {
+    if (prev.size !== next.size) return next;
+    for (const [id, key] of next) {
+        if (prev.get(id) !== key) return next;
+    }
+    return prev;
+}
