@@ -11,7 +11,7 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { api } from "../api/client";
-import type { FlowFileInfo, LockInfo, OperatorInfo, RunStateName } from "../api/types";
+import type { FlowFileInfo, LockInfo, OperatorInfo, RunStateName, TryResult } from "../api/types";
 import { flowProblems } from "../flow/check";
 import {
     addNode,
@@ -110,8 +110,9 @@ export function FlowEditor(props: Props) {
     const [saveAsked, setSaveAsked] = useState<"check" | "force" | null>(null);
     // 点保存时查出了问题：列出来（改着的时候跟着更新），改好再保存。
     const [checked, setChecked] = useState(false);
-    // 开着试跑面板。
+    // 开着试跑面板；最近一次试跑的结果（换了图、没跑起来、关了面板时为 null），写在画布的节点下面。
     const [tryOpen, setTryOpen] = useState(false);
+    const [tryResult, setTryResult] = useState<TryResult | null>(null);
     const canvas = useRef<CanvasHandle>(null);
 
     const blockers = useMemo(() => editProblems(file.content), [file.content]);
@@ -163,6 +164,7 @@ export function FlowEditor(props: Props) {
         setSavedRevision(null);
         setChecked(false);
         setTryOpen(false);
+        setTryResult(null);
         await finish();
     }
 
@@ -316,6 +318,11 @@ export function FlowEditor(props: Props) {
           }
         : null;
 
+    const nodeResults = useMemo(
+        () => (tryResult === null ? null : new Map(tryResult.nodes.map((n) => [n.id, n]))),
+        [tryResult],
+    );
+
     // 参数面板显示的节点：选中的里面还在的只有一个时是它。
     const selectedViews = shown.nodes.filter((n) => selected.has(n.id));
     const pickedCount = selectedViews.length;
@@ -410,7 +417,10 @@ export function FlowEditor(props: Props) {
                             type="button"
                             aria-pressed={tryOpen}
                             title="选一张图，用正在改的流程跑一次看看"
-                            onClick={() => setTryOpen((open) => !open)}
+                            onClick={() => {
+                                if (tryOpen) setTryResult(null);
+                                setTryOpen(!tryOpen);
+                            }}
                             data-testid="flow-try-toggle"
                         >
                             试跑面板
@@ -489,7 +499,7 @@ export function FlowEditor(props: Props) {
                     </button>
                 </div>
             )}
-            <div className="flow-work">
+            <div className={tryOpen ? "flow-work trying" : "flow-work"}>
                 {session !== null && (
                     <OperatorPalette
                         operators={[...operators.values()]}
@@ -508,6 +518,7 @@ export function FlowEditor(props: Props) {
                         edit={canvasEdit}
                         selected={selected}
                         failed={saveError?.node ?? null}
+                        results={nodeResults}
                     />
                 </div>
                 {content !== null && tryOpen && (
@@ -515,6 +526,7 @@ export function FlowEditor(props: Props) {
                         station={station}
                         content={content}
                         runNote={runNote}
+                        onResult={setTryResult}
                         onSelectNode={reveal}
                     />
                 )}
@@ -532,6 +544,7 @@ export function FlowEditor(props: Props) {
                         onReset={(name) => {
                             if (picked !== null) apply((c) => resetParam(c, picked.id, name));
                         }}
+                        result={picked === null ? null : (nodeResults?.get(picked.id) ?? null)}
                         onRename={(to) => {
                             if (picked === null) return;
                             const from = picked.id;
