@@ -275,6 +275,13 @@ test("04：编辑中工位改绑到别的流程文件，保留草稿变只读、
     await expect(page.getByTestId("flow-save")).toBeDisabled();
     await expect(page.getByTestId("flow-undo")).toBeDisabled();
     await expect(page.getByTestId("flow-relock")).toHaveCount(0);
+    await page.getByTestId("flow-try-toggle").click();
+    await expect(page.getByTestId("try-run")).toBeDisabled();
+    await expect(page.getByTestId("try-run")).toHaveAttribute(
+        "title",
+        "这个工位改用别的流程文件了，不能继续按原草稿试跑。",
+    );
+    await page.getByTestId("flow-try-toggle").click();
 
     // 放行刚才延迟的续期回复：不能让页面重新变成可编辑。
     releaseRenew();
@@ -313,4 +320,78 @@ test("04：编辑中工位改绑到别的流程文件，保留草稿变只读、
     await page.waitForTimeout(200);
     expect(fake.lockRequests).toEqual(["POST top", "POST top", "POST side"]);
     expect(fake.flowLocks.get(flowPath("side"))?.lock.user).toBe(otherLock.user);
+});
+
+test("04：工位文件一时有错或核对出错时暂停续期和保存，不锁死成改绑；改好或点重新核对后恢复保存", async ({
+    page,
+}) => {
+    await page.clock.install();
+    fake.setRunState("stopped");
+    await openAsEngineer(page);
+
+    await page.getByTestId("flow-edit").click();
+    await expect(page.getByTestId("flow-lock-status")).toHaveText(HELD);
+    // 改节点 ID 制造合法草稿。
+    await page.getByTestId("rf__node-locate").locator(".flow-node-head").click();
+    const idInput = page.getByTestId("param-panel").getByLabel("节点 ID");
+    await idInput.fill("locate1");
+    await idInput.press("Enter");
+    await expect(page.getByTestId("flow-save")).toBeEnabled();
+
+    // 1. 工位文件一时有错（409 station_file_invalid）：提示核对不了、暂停续期和保存，但不锁死成“改用别的流程文件了”。
+    fake.flows.set("top", {
+        status: 409,
+        body: {
+            error: {
+                code: "FailedPrecondition",
+                reason: "station_file_invalid",
+                message: "bad json",
+            },
+        },
+    });
+    fake.changeStationFile("other");
+    await expect(page.getByTestId("flow-config-error")).toContainText("工位文件有错");
+    await expect(page.getByTestId("flow-lock-status")).not.toContainText(
+        "这个工位改用别的流程文件了",
+    );
+    await expect(page.getByTestId("flow-save")).toBeDisabled();
+    await page.clock.fastForward(60_000);
+    await page.waitForTimeout(150);
+    expect(fake.lockRequests).toEqual(["POST top"]);
+
+    // 工位文件改好、路径没变，收到下一次 config_changed 后自动核对通过并恢复保存。
+    fake.flows.set("top", flowFile("top", FLOW));
+    fake.changeStationFile("other");
+    await expect(page.getByTestId("flow-config-error")).toHaveCount(0);
+    await expect(page.getByTestId("flow-save")).toBeEnabled();
+    await page.getByTestId("flow-save").click();
+    await expect(page.getByTestId("flow-saved")).toBeVisible();
+    expect(fake.flowSaves).toHaveLength(1);
+
+    // 2. 其它核对失败（如 500）：同样暂停续期和保存，点“重新核对”恢复后再保存。
+    const savedReply = fake.flows.get("top")!;
+    await page.getByTestId("rf__node-locate1").locator(".flow-node-head").click();
+    await idInput.fill("locate2");
+    await idInput.press("Enter");
+    await expect(page.getByTestId("flow-save")).toBeEnabled();
+
+    fake.flows.set("top", {
+        status: 500,
+        body: { error: { code: "Internal", reason: "", message: "disk busy" } },
+    });
+    fake.changeStationFile("other");
+    await expect(page.getByTestId("flow-config-error")).toBeVisible();
+    await expect(page.getByTestId("flow-save")).toBeDisabled();
+    const lockCountBefore = fake.lockRequests.length;
+    await page.clock.fastForward(60_000);
+    await page.waitForTimeout(150);
+    expect(fake.lockRequests).toHaveLength(lockCountBefore);
+
+    fake.flows.set("top", savedReply);
+    await page.getByTestId("flow-config-recheck").click();
+    await expect(page.getByTestId("flow-config-error")).toHaveCount(0);
+    await expect(page.getByTestId("flow-save")).toBeEnabled();
+    await page.getByTestId("flow-save").click();
+    await expect(page.getByTestId("flow-saved")).toBeVisible();
+    expect(fake.flowSaves).toHaveLength(2);
 });

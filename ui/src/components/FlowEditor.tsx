@@ -128,7 +128,11 @@ export function FlowEditor(props: Props) {
     const [configError, setConfigError] = useState<string | null>(null);
     const [rebound, setRebound] = useState(false);
     const current = flowLockOf(locks, file.path);
-    const { edit, error, start, finish } = useFlowLock(station, current, checkingConfig || rebound);
+    const { edit, error, start, finish } = useFlowLock(
+        station,
+        current,
+        checkingConfig || configError !== null || rebound,
+    );
     const [session, setSession] = useState<Session | null>(null);
     const nextNodeToken = useRef(1);
     const [notice, setNotice] = useState<string | null>(null);
@@ -200,16 +204,14 @@ export function FlowEditor(props: Props) {
         setRebound(false);
     }, [editing, file.shared_with]);
 
-    // 编辑中收到工位文件变更：保留草稿，只重读这个工位的流程路径和共用名单。
-    // 共用名单变了：撤销旧确认并更新名单；路径变了：停续期、停解锁、禁保存并变成只读。
+    // 编辑中收到工位文件变更或手动重新核对：保留草稿，只重读这个工位的流程路径和共用名单。
+    // 共用名单变了：撤销旧确认并更新名单；确认路径变了才置 rebound（只读、停续期、停解锁、禁保存）；
+    // 工位文件有错、工位暂时不在或网络/服务报错归为“暂时核对不了”（停续期、停解锁、禁保存，改好或点“重新核对”后恢复）。
     const seenStationFileKey = useRef(stationFileKey);
     const configReads = useRef(0);
-    useLayoutEffect(() => {
-        if (stationFileKey === seenStationFileKey.current) return;
-        seenStationFileKey.current = stationFileKey;
-        if (!editing || reboundRef.current) return;
+    const verifyStationConfig = useCallback(() => {
+        if (reboundRef.current) return;
         setCheckingConfig(true);
-        setConfigError(null);
         const n = ++configReads.current;
         void (async () => {
             let nextPath: string;
@@ -224,27 +226,30 @@ export function FlowEditor(props: Props) {
                 if (missing !== null) {
                     nextPath = missing.path;
                     nextShared = missing.shared_with;
-                } else if (
-                    e instanceof ApiError &&
-                    (e.reason === "station_not_found" || e.reason === "station_file_invalid")
-                ) {
-                    setCheckingConfig(false);
-                    setRebound(true);
-                    setConfirmSave(false);
-                    return;
                 } else {
                     setCheckingConfig(false);
-                    setConfigError(
-                        `工位文件变了，重新核对流程路径和共用工位出错：${
-                            e instanceof ApiError ? describeError(e) : String(e)
-                        }`,
-                    );
                     setConfirmSave(false);
+                    if (e instanceof ApiError && e.reason === "station_file_invalid") {
+                        setConfigError(
+                            "工位文件有错，暂时没法核对流程路径和共用工位，已暂停续期和保存（改动还留着）。改好工位文件后会自动再核对，也可以点“重新核对”。",
+                        );
+                    } else if (e instanceof ApiError && e.reason === "station_not_found") {
+                        setConfigError(
+                            "工位文件里暂时找不到这个工位，已暂停续期和保存（改动还留着）。恢复后会自动再核对，也可以点“重新核对”或“完成”。",
+                        );
+                    } else {
+                        setConfigError(
+                            `工位文件变了，重新核对流程路径和共用工位出错（已暂停续期和保存，改动还留着）：${
+                                e instanceof ApiError ? describeError(e) : String(e)
+                            }`,
+                        );
+                    }
                     return;
                 }
             }
             if (n !== configReads.current) return;
             setCheckingConfig(false);
+            setConfigError(null);
             if (nextPath !== file.path) {
                 setRebound(true);
                 setConfirmSave(false);
@@ -263,12 +268,20 @@ export function FlowEditor(props: Props) {
                 }
             }
         })();
-    }, [stationFileKey, editing, station, file.path]);
+    }, [station, file.path]);
+
+    useLayoutEffect(() => {
+        if (stationFileKey === seenStationFileKey.current) return;
+        seenStationFileKey.current = stationFileKey;
+        if (!editing || reboundRef.current) return;
+        verifyStationConfig();
+    }, [stationFileKey, editing, verifyStationConfig]);
 
     useEffect(() => report.current.onDirtyChange(dirty), [dirty]);
     useEffect(() => report.current.onEditingChange(editing), [editing]);
     useEffect(
         () => () => {
+            configReads.current++;
             report.current.onDirtyChange(false);
             report.current.onEditingChange(false);
         },
@@ -564,6 +577,7 @@ export function FlowEditor(props: Props) {
                     <button
                         type="button"
                         className="primary"
+                        disabled={checkingConfig || configError !== null}
                         onClick={() => void start()}
                         data-testid="flow-relock"
                     >
@@ -661,6 +675,14 @@ export function FlowEditor(props: Props) {
             {configError !== null && (
                 <div className="flow-save-error" role="alert" data-testid="flow-config-error">
                     <p>{configError}</p>
+                    <button
+                        type="button"
+                        disabled={checkingConfig}
+                        onClick={verifyStationConfig}
+                        data-testid="flow-config-recheck"
+                    >
+                        {checkingConfig ? "正在核对…" : "重新核对"}
+                    </button>
                 </div>
             )}
             {saveError !== null && (
@@ -733,7 +755,15 @@ export function FlowEditor(props: Props) {
                         station={station}
                         content={content}
                         nodeKeys={nodeKeys}
-                        runNote={runNote}
+                        runNote={
+                            rebound
+                                ? "这个工位改用别的流程文件了，不能继续按原草稿试跑。"
+                                : checkingConfig
+                                  ? "工位文件刚变，正在重新核对流程路径，请稍后再试跑。"
+                                  : configError !== null
+                                    ? "暂时没法核对这个工位的流程路径，核对通过后再试跑。"
+                                    : runNote
+                        }
                         running={running}
                         hasDraft={pendingDrafts > 0}
                         welcomeCount={welcomeCount}

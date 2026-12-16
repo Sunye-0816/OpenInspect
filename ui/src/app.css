@@ -657,6 +657,10 @@ main {
     margin: 0;
 }
 
+.flow-save-error button {
+    margin-top: 6px;
+}
+
 .flow-save-error code,
 .try-error code {
     display: block;
