@@ -11,7 +11,7 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { api } from "../api/client";
-import type { FlowFileInfo, LockInfo, OperatorInfo } from "../api/types";
+import type { FlowFileInfo, LockInfo, OperatorInfo, RunStateName } from "../api/types";
 import { flowProblems } from "../flow/check";
 import {
     addNode,
@@ -42,6 +42,8 @@ import { ParamPanel } from "./ParamPanel";
 
 type Json = Record<string, unknown>;
 
+const RUNNING_NOTE = "正在运行：停止运行以后才能保存，可以先改着。";
+
 interface Props {
     station: string;
     file: FlowFileInfo;
@@ -49,6 +51,8 @@ interface Props {
     graph: FlowGraph;
     operators: ReadonlyMap<string, OperatorInfo>;
     locks: readonly LockInfo[];
+    // 运行状态；还不知道时为 null。正在运行（包括正在开始、正在停止）时不能保存（接口文档 3.5），可以接着改。
+    runState: RunStateName | null;
     // 工程师、管理员才能改。
     canEdit: boolean;
     // 有没有没保存的改动（换工位、离开流程页时要确认）。
@@ -83,7 +87,7 @@ function useLeaveWarning(active: boolean) {
 }
 
 export function FlowEditor(props: Props) {
-    const { station, file, graph, operators, locks, canEdit, creating } = props;
+    const { station, file, graph, operators, locks, runState, canEdit, creating } = props;
     const current = flowLockOf(locks, file.path);
     const { edit, error, start, finish } = useFlowLock(station, current);
     const [session, setSession] = useState<Session | null>(null);
@@ -116,7 +120,8 @@ export function FlowEditor(props: Props) {
     const otherHolder = edit.state === "off" || edit.state === "acquiring" ? current : null;
 
     const editing = session !== null;
-    const canSave = editable && dirty && !saving;
+    const runNote = runState !== null && runState !== "stopped" ? RUNNING_NOTE : null;
+    const canSave = editable && dirty && !saving && runNote === null;
     const problems = useMemo(
         () => (content === null ? [] : flowProblems(content, shown, operators)),
         [content, shown, operators],
@@ -363,7 +368,7 @@ export function FlowEditor(props: Props) {
                             type="button"
                             className="primary"
                             disabled={!canSave}
-                            title="Ctrl+S"
+                            title={runNote ?? "Ctrl+S"}
                             onClick={() => askSave()}
                             data-testid="flow-save"
                         >
@@ -420,6 +425,12 @@ export function FlowEditor(props: Props) {
                     </span>
                 )}
             </div>
+            {/* 单独一行：放在上面一行里时，状态的字变长变短会让它换行，画布跟着上下跳。 */}
+            {session !== null && runNote !== null && (
+                <p className="flow-run-note" role="status" data-testid="flow-run-note">
+                    {runNote}
+                </p>
+            )}
             {saveError !== null && (
                 <div className="flow-save-error" role="alert" data-testid="flow-save-error">
                     <p>{saveError.text}</p>
