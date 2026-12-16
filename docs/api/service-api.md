@@ -723,7 +723,7 @@ WebSocket 的预览图和 HTTP 的 `.../image`、`.../region` 用同一种格式
 | `width`、`height` | 这块像素的宽和高 |
 | `channels` | 1 为灰度；3 为彩色，每个像素按 B、G、R 排（同 `oi::Image`） |
 | `depth` | `u8`、`u16` 或 `f32`；`preview` 和 `image` 总是 `u8` |
-| `source_width`、`source_height` | 原图的宽和高，缩小的比例是 `width / source_width` |
+| `source_width`、`source_height` | 原图的宽和高。`preview`、`image` 缩小的倍数按下面的规则从头里算，不是 `width / source_width` |
 
 像素从上到下逐行排，每行从左到右，一个像素的各通道挨着放，行和行之间没有填充：每行
 `width × channels × 样本字节数`（u8 为 1，u16 为 2，f32 为 4）字节，一共 `height` 行，消息总长正好是
@@ -734,6 +734,10 @@ WebSocket 的预览图和 HTTP 的 `.../image`、`.../region` 用同一种格式
 
 - 取最小的整数 k，使 `max(宽, 高) / k` 向上取整后不超过 `max_side`；每 k × k 个像素取平均成一个像素
   （右边、下边不满 k 的按实际个数平均），结果的宽高是原图宽高除以 k 向上取整。原图本来就不超过 `max_side` 时 k 为 1。
+- 客户端从头里算回 k：k = ⌈max(`source_width`, `source_height`) ÷ max(`width`, `height`)⌉（向上取整），算出来的
+  就是上面取的 k。缩小图的像素 (i, j) 是原图 x 在 [i·k, (i+1)·k)、y 在 [j·k, (j+1)·k) 里的像素的平均，原图坐标 =
+  缩小图坐标 × k。原图的宽或高不是 k 的倍数时，最右一列、最下一行只盖住剩下的不满 k 个像素，`width / source_width`
+  比 1/k 大一点，按它换算坐标会越往右下偏得越多。
 - 先平均，再换成 8 位：U16 取高 8 位（右移 8 位；相机的 16 位图已经左移到高位，见 ARCHITECTURE.md 的“相机”）；
   F32 把 0~1 映射到 0~255，超出的截断，NaN 当 0。
 - 4 通道（B、G、R、A）的图丢掉 A，变成 3 通道。
