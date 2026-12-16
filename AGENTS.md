@@ -3,10 +3,10 @@
 OpenInspect 是一套开源的机器视觉标准检测软件：C++17 核心框架 + 可替换的算法插件（C++ 或 Python）。
 本仓库以 Apache-2.0 开源发布，同时要基于它出**闭源商用版**。
 
-参与者：**Max**（负责人，唯一能合并 PR 的人）、**Claude**（云端，通过 GitHub 分支和 PR 工作）、
-**Antigravity**（Max 的 Mac 本地）。Claude 和 Antigravity 只通过本仓库的分支和 PR 协作，不共享其它渠道，
-所以一切约定都写在这个文件里。**开始任何工作前先读完本文件。** 本文件与任务单冲突时以本文件为准，
-与 Max 在 PR 或对话里的明确指示冲突时以 Max 为准。
+参与者：**Max**（负责人，决定哪些 PR 能合并）、**Claude**（云端，通过 GitHub 分支和 PR 工作）、
+**Antigravity**（Max 的 Mac 本地）。Claude 和 Antigravity 不直接联系：协作只通过本仓库的分支和 PR，
+Claude 给 Antigravity 的指令由 Max 转达，所以一切约定都写在这个文件里。**开始任何工作前先读完本文件。**
+本文件与任务单冲突时以本文件为准，与 Max 在 PR 或对话里的明确指示冲突时以 Max 为准。
 
 ## 1. 许可证红线（最重要，违反就不能合并）
 
@@ -106,17 +106,21 @@ OpenInspect 是一套开源的机器视觉标准检测软件：C++17 核心框�
 ## 5. 任务怎么分
 
 - 任务单在 `docs/tasks/NNN-标题.md`，模板见 `docs/tasks/000-template.md`。任务单由 Max 或 Claude 起草，
-  **由 Max 指定负责人**（`claude` 或 `antigravity`）。
+  **由 Max 指定负责人**（`claude` 或 `antigravity`）；Max 没有指定的，由 Claude 按下面的默认分工安排。
 - 只做指派给自己的任务单。任务单没写到的事不要顺手做；发现任务单本身有问题，在 PR 里写出来。
 - 默认分工（Max 可随时调整）：
-  - **Claude**：架构和契约、核心框架、任务单起草、许可证审查、跨平台 CI、代码审查。
-  - **Antigravity**：在 Mac 上实现指派的插件和工具、在本地跑通并提 PR、真实图片和相机的联调。
-  - **Max**：定需求、指派任务、审查并合并 PR、Windows 工控机上的联调。
+  - **Claude**：规划（起草任务单、把任务拆成 PR、给 Antigravity 写指令）、架构和契约、许可证审查、
+    跨平台 CI、代码审查。契约 PR 和小修复也由 Claude 写。
+  - **Antigravity**：承担主要的编码，实现指派的核心框架、插件、界面和工具，在 Mac 上跑通并提 PR；
+    真实图片和相机的联调。
+  - **Max**：定需求、指派任务、批准契约改动、审查并合并 PR（可以授权 Claude 合并，见第 6 节）、
+    Windows 工控机上的联调。
 - 同一时间一个任务只有一个负责人、一个分支、一个 PR。
 
 ## 6. 分支和 PR
 
-1. `main` 只能通过 PR 合并，**只有 Max 合并**，合并方式为 squash。任何人（包括 AI）不直接推送 `main`。
+1. `main` 只能通过 PR 合并，合并方式为 squash，**由 Max 合并，或由 Claude 按 Max 的授权合并**（见第 9 条）。
+   任何人（包括 AI）不直接推送 `main`。
 2. 分支名：`<作者>/<任务号>-<简短英文>`，作者为 `claude`、`agy`（Antigravity）或 `max`。
    例：`agy/003-shape-match-plugin`、`claude/004-flow-json`。没有任务单的小修复用 `<作者>/fix-<简短英文>`。
 3. 开始工作前：`git fetch origin`，从最新的 `origin/main` 拉分支。PR 合并前如果 `main` 有更新，
@@ -129,7 +133,9 @@ OpenInspect 是一套开源的机器视觉标准检测软件：C++17 核心框�
 7. CI 全绿才能请求合并。不允许为了让 CI 变绿而删除、跳过或放宽测试。
 8. 提交信息用英文，格式 `<类型>(<范围>): <说明>`，类型为 `feat`、`fix`、`refactor`、`test`、`docs`、
    `build`、`ci`、`chore`。例：`feat(locate): add shape matching plugin`。
-9. 审查：Claude 写的 PR 由 Max 审；Antigravity 写的 PR 由 Claude 先审一遍（在 PR 里评论），再由 Max 合并。
+9. 审查和合并：Antigravity 写的 PR 由 Claude 审（在 PR 里评论“合并前需要改的”和“建议”），改好、CI 全绿后
+   由 Claude 合并，合完告诉 Max。Claude 写的 PR 由 Max 审，Max 批准后由 Claude 合并（Max 可以对一个任务
+   预先批准“CI 全绿就合并”）。改了契约文件（第 3 节）的 PR，不管谁写的，都要 Max 单独批准。
 
 ## 7. 不要提交的东西
 
