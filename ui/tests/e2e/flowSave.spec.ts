@@ -605,3 +605,81 @@ test("流程文件不在：新建流程，输入按工位的相机，放了节�
     await expect(edge(page, "input.cam->shape_match.image")).toHaveCount(1);
     expect(violations).toEqual([]);
 });
+
+test("07：保存遇 412 或文件消失标记需重读；放弃改动后先重新读到新版本才能再编辑", async ({
+    page,
+}) => {
+    fake.flows.set("top", flowFile("top", COMPLETE));
+    await open(page);
+    await startEditing(page);
+    await setParam(page, "caliper", "length", "300");
+
+    // 外部静默修改了磁盘上的文件（不推 config_changed）：length 变成了 139，版本变成 newrev。
+    const updated = {
+        ...COMPLETE,
+        nodes: COMPLETE.nodes.map((n) =>
+            n.id === "caliper" ? { ...n, params: { length: 139 } } : n,
+        ),
+    };
+    fake.flows.set("top", {
+        status: 200,
+        body: {
+            ...(flowFile("top", updated).body as object),
+            revision: "1111222233334444",
+        },
+    });
+
+    // 保存遇到 412 revision_mismatch：草稿仍保留。
+    await page.getByTestId("flow-save").click();
+    await expect(page.getByTestId("flow-save-error")).toContainText("别人改过这个流程");
+    await expect(
+        page.getByTestId("param-panel").locator('[data-param="length"] input'),
+    ).toHaveValue("300");
+
+    // 扣住放弃改动后的重读 GET：重读完成前不能用旧快照点“编辑”。
+    let releaseReload!: () => void;
+    const reloadGate = new Promise<void>((resolve) => (releaseReload = resolve));
+    await page.route(
+        "**/api/v1/stations/top/flow",
+        async (route) => {
+            if (route.request().method() !== "GET") {
+                await route.continue();
+                return;
+            }
+            const response = await route.fetch();
+            await reloadGate;
+            await route.fulfill({ response });
+        },
+        { times: 1 },
+    );
+
+    const readsBefore = fake.flowReads;
+    await page.getByTestId("flow-finish").click();
+    await page.getByTestId("confirm-dialog").getByRole("button", { name: "丢掉改动" }).click();
+    await expect.poll(() => fake.flowReads).toBe(readsBefore + 1);
+    await expect(page.getByTestId("flow-edit")).toHaveCount(0);
+    releaseReload();
+
+    // 重读完成后进入编辑看到新值 139，再改后用新版本保存成功。
+    await expect(page.getByTestId("flow-edit")).toBeEnabled();
+    await startEditing(page);
+    await node(page, "caliper").locator(".flow-node-head").click();
+    await expect(
+        page.getByTestId("param-panel").locator('[data-param="length"] input'),
+    ).toHaveValue("139");
+    await setParam(page, "caliper", "length", "188");
+    await page.getByTestId("flow-save").click();
+    await expect(page.getByTestId("flow-saved")).toBeVisible();
+    expect(fake.flowSaves.at(-1)?.ifMatch).toBe("1111222233334444");
+
+    // 文件在编辑中被外部删掉（404 file_not_found）：放弃后重读变成“新建流程”。
+    await setParam(page, "caliper", "length", "222");
+    fake.flows.delete("top");
+    await page.getByTestId("flow-save").click();
+    await expect(page.getByTestId("flow-save-error")).toContainText("已经不在了");
+    const readsBeforeDelete = fake.flowReads;
+    await page.getByTestId("flow-finish").click();
+    await page.getByTestId("confirm-dialog").getByRole("button", { name: "丢掉改动" }).click();
+    await expect.poll(() => fake.flowReads).toBe(readsBeforeDelete + 1);
+    await expect(page.getByTestId("flow-edit")).toHaveText("新建流程");
+});

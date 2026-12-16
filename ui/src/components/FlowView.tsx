@@ -86,19 +86,34 @@ export function FlowView(props: Props) {
     // 正在改（FlowEditor 报的）；要重新读但正在改，先记着。loads 加一就重新读工位文件和流程。
     const [editing, setEditing] = useState(false);
     const [stale, setStale] = useState(false);
+    const staleRef = useRef(false);
+    staleRef.current = stale;
     const [loads, setLoads] = useState(0);
+    const markStale = useCallback(() => {
+        staleRef.current = true;
+        setStale(true);
+    }, []);
+    const handleEditingChange = useCallback((isEditing: boolean) => {
+        setEditing(isEditing);
+        if (!isEditing && staleRef.current) {
+            staleRef.current = false;
+            setStale(false);
+            setFlow({ state: "loading" });
+            setLoads((n) => n + 1);
+        }
+    }, []);
     const seenReloadKey = useRef(reloadKey);
     useEffect(() => {
         if (reloadKey === seenReloadKey.current) return;
         seenReloadKey.current = reloadKey;
-        setStale(true);
-    }, [reloadKey]);
+        markStale();
+    }, [reloadKey, markStale]);
     useEffect(() => {
         if (!stale || editing) return;
+        staleRef.current = false;
         setStale(false);
         setLoads((n) => n + 1);
     }, [stale, editing]);
-    const markStale = useCallback(() => setStale(true), []);
     const [operators, setOperators] = useState<ReadonlyMap<string, OperatorInfo> | null>(null);
     const [registryError, setRegistryError] = useState<string | null>(null);
     const [stations, setStations] = useState<Stations>({ state: "loading" });
@@ -280,10 +295,12 @@ export function FlowView(props: Props) {
                     locks={locks}
                     runState={runState}
                     welcomeCount={welcomeCount}
+                    reloading={stale}
                     canEdit={canEdit}
                     onDirtyChange={reportDirty}
-                    onEditingChange={setEditing}
+                    onEditingChange={handleEditingChange}
                     onSaved={markStale}
+                    onNeedsReload={markStale}
                     creating={file === blank}
                 />
             )}

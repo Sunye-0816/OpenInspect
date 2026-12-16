@@ -34,7 +34,7 @@ import { buildGraph, type FlowGraph } from "../flow/graph";
 import { type History, record, redo, startHistory, undo } from "../flow/history";
 import { freeSpot, HEAD_HEIGHT, NODE_WIDTH, nodeSize, placeNodes } from "../flow/layout";
 import { flowLockOf, lockHolderText } from "../flow/locks";
-import { type SaveError, saveErrorOf } from "../flow/saveErrors";
+import { type SaveError, saveErrorOf, saveNeedsReload } from "../flow/saveErrors";
 import { filterTryNodes } from "../flow/tryRun";
 import { useFlowLock } from "../flow/useFlowLock";
 import { ConfirmDialog } from "./ConfirmDialog";
@@ -60,6 +60,8 @@ interface Props {
     runState: RunStateName | null;
     // 收到 welcome（含重连）的次数，试跑面板据此核对留帧。
     welcomeCount: number;
+    // 快照已标记过期，等重新读完新版本前不让直接点“编辑”。
+    reloading?: boolean;
     // 工程师、管理员才能改。
     canEdit: boolean;
     // 有没有没保存的改动（换工位、离开流程页时要确认）。
@@ -68,6 +70,8 @@ interface Props {
     onEditingChange(editing: boolean): void;
     // 保存好了：文件变了，改完以后流程页要重新读一遍。
     onSaved(): void;
+    // 遇到 412 或文件已消失：放弃改动后必须先重读到新版本才能再编辑。
+    onNeedsReload(): void;
     // 流程文件还不在：file 是流程页给的空流程，第一次保存用 If-None-Match: * 新建文件，以后照常保存。
     creating: boolean;
 }
@@ -100,8 +104,18 @@ function useLeaveWarning(active: boolean) {
 }
 
 export function FlowEditor(props: Props) {
-    const { station, file, graph, operators, locks, runState, welcomeCount, canEdit, creating } =
-        props;
+    const {
+        station,
+        file,
+        graph,
+        operators,
+        locks,
+        runState,
+        welcomeCount,
+        reloading = false,
+        canEdit,
+        creating,
+    } = props;
     const current = flowLockOf(locks, file.path);
     const { edit, error, start, finish } = useFlowLock(station, current);
     const [session, setSession] = useState<Session | null>(null);
@@ -221,6 +235,7 @@ export function FlowEditor(props: Props) {
         } catch (e) {
             const error = saveErrorOf(e);
             setSaveError(error);
+            if (saveNeedsReload(e)) report.current.onNeedsReload();
             if (error.node !== null) setSelected(new Set([error.node]));
         } finally {
             setSaving(false);
@@ -432,7 +447,8 @@ export function FlowEditor(props: Props) {
                             !canEdit ||
                             otherHolder !== null ||
                             blockers.length > 0 ||
-                            edit.state === "acquiring"
+                            edit.state === "acquiring" ||
+                            reloading
                         }
                         title={canEdit ? undefined : "用工程师账号登录以后才能改"}
                         onClick={() => void begin()}

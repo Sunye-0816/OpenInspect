@@ -1369,3 +1369,62 @@ test("16：试跑加载出错带节点时（手动和自动、400 和 404）把�
     await expect(page.getByTestId("try-status")).toContainText("跑完了");
     await expect(locateCard).toHaveClass(/failed/);
 });
+
+test("08：留帧和样图分开读；工位未运行过（404 station_not_found）或单列表失败/挂起时，另一份列表仍可用", async ({
+    page,
+}) => {
+    fake.samples.push(sample(1, "样图A.png", 320, 240));
+    // 模拟冷启动未运行过：/frames 返回 404 station_not_found。
+    await page.route("**/api/v1/stations/top/frames", (route) =>
+        route.fulfill({
+            status: 404,
+            contentType: "application/json",
+            body: JSON.stringify({
+                error: {
+                    code: "NotFound",
+                    reason: "station_not_found",
+                    message: "no station 'top' in the current or last run",
+                },
+            }),
+        }),
+    );
+
+    await openTry(page);
+    await expect(page.getByTestId("try-frames-note")).toHaveText("这个工位还没运行过，没有留帧");
+    await expect(page.getByTestId("try-list-error")).toHaveCount(0);
+    await expect(choices(page)).toHaveText(["样图A.png"]);
+    await expect(choice(page, "样图A.png")).toHaveAttribute("aria-pressed", "true");
+    await page.getByTestId("try-run").click();
+    await expect(page.getByTestId("try-status")).toContainText("跑完了");
+
+    // 关掉重开试跑面板，依然能看到并选中样图A。
+    await page.getByTestId("flow-try-toggle").click();
+    await page.getByTestId("flow-try-toggle").click();
+    await expect(page.getByTestId("try-frames-note")).toHaveText("这个工位还没运行过，没有留帧");
+    await expect(choices(page)).toHaveText(["样图A.png"]);
+    await expect(choice(page, "样图A.png")).toHaveAttribute("aria-pressed", "true");
+
+    // 单个列表挂起（超时前）：/frames 一直未返回，样图列表照常显示并可试跑。
+    await page.unroute("**/api/v1/stations/top/frames");
+    let releaseSlowFrames!: () => void;
+    const slowFrames = new Promise<void>((resolve) => (releaseSlowFrames = resolve));
+    await page.route("**/api/v1/stations/top/frames", async (route) => {
+        await slowFrames;
+        await route.fulfill({
+            status: 504,
+            contentType: "application/json",
+            body: JSON.stringify({
+                error: { code: "DeadlineExceeded", reason: "", message: "timeout" },
+            }),
+        });
+    });
+    await page.getByTestId("flow-try-toggle").click();
+    await page.getByTestId("flow-try-toggle").click();
+    await expect(choices(page)).toHaveText(["样图A.png"]);
+    await expect(page.getByTestId("try-run")).toBeEnabled();
+    await page.getByTestId("try-run").click();
+    await expect(page.getByTestId("try-status")).toContainText("跑完了");
+    releaseSlowFrames();
+    await expect(page.getByTestId("try-list-error")).toBeVisible();
+    await expect(choices(page)).toHaveText(["样图A.png"]);
+});
