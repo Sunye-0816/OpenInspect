@@ -503,6 +503,87 @@ test("改了就试跑：打开就跑；改参数停手半秒再跑，挪节点�
     expect(sentNodes(4)[0]?.params).toEqual({ min_score: 0.4 });
 });
 
+// 在服务已经处理完、浏览器还没收到回复时操作面板。放行后等浏览器处理完这次回复再断言。
+async function holdTry(page: Page) {
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => (release = resolve));
+    const url = "**/flow/try";
+    await page.route(
+        url,
+        async (route) => {
+            const response = await route.fetch();
+            await gate;
+            await route.fulfill({ response });
+        },
+        { times: 1 },
+    );
+    return async () => {
+        const response = page.waitForResponse(url);
+        release();
+        await (await response).finished();
+        await page.evaluate(
+            () =>
+                new Promise<void>((resolve) =>
+                    requestAnimationFrame(() => requestAnimationFrame(() => resolve())),
+                ),
+        );
+    };
+}
+
+test("关掉试跑面板再打开，迟到的旧结果不能写回画布", async ({ page }) => {
+    keepFrames({ seq: 3, second: 3, width: 800, height: 600 });
+    await openTry(page);
+    const release = await holdTry(page);
+    await page.getByTestId("try-run").click();
+    await expect.poll(() => fake.tryRequests.length).toBe(1);
+    const toggle = page.getByTestId("flow-try-toggle");
+    await toggle.click();
+    await toggle.click();
+    await expect(page.getByTestId("try-run")).toBeEnabled();
+    await release();
+    const result = page.getByTestId("try-result-locate");
+    await expect(result).toHaveCount(0);
+    await page.getByTestId("try-run").click();
+    await expect(result).toBeVisible();
+});
+
+test("试跑中换图：旧图报错也不能选节点或提示新图出错", async ({ page }) => {
+    keepFrames({ seq: 3, second: 3, width: 800, height: 600 });
+    fake.samples.push(sample(9, "样图甲.png", 300, 200));
+    fake.tryReply = () => ({
+        status: 400,
+        body: {
+            error: { code: "InvalidArgument", reason: "", message: "bad node", node: "locate" },
+        },
+    });
+    await openTry(page);
+    const release = await holdTry(page);
+    await page.getByTestId("try-run").click();
+    await expect.poll(() => fake.tryRequests.length).toBe(1);
+    await choice(page, "样图甲.png").click();
+    await expect(page.getByTestId("try-image")).toHaveAttribute("data-image", "300x200");
+    await release();
+    await expect(page.getByTestId("try-run")).toBeEnabled();
+    await expect(page.getByTestId("try-error")).toHaveCount(0);
+    await expect(page.getByTestId("param-panel").getByLabel("节点 ID")).toHaveCount(0);
+});
+
+test("关闭自动试跑时取消已排队的下一次请求", async ({ page }) => {
+    keepFrames({ seq: 3, second: 3, width: 800, height: 600 });
+    await openTry(page);
+    const release = await holdTry(page);
+    await page.getByTestId("try-auto").check();
+    await expect.poll(() => fake.tryRequests.length).toBe(1);
+    await setMinScore(page, "0.7");
+    // 越过自动试跑的 500 ms，第二次请求正在等第一份回复。
+    await page.waitForTimeout(650);
+    await page.getByTestId("try-auto").uncheck();
+    await release();
+    await expect(page.getByTestId("try-run")).toBeEnabled();
+    expect(fake.tryRequests).toHaveLength(1);
+    await expect(page.getByTestId("try-result-locate")).toHaveCount(0);
+});
+
 test("试跑结果写在节点下面：耗时和输出简要，出错的标红，没跑到、跳过的变灰；选中节点看全部输出；关了面板就不写；窗口不宽时收起算子列表", async ({
     page,
 }) => {
@@ -592,6 +673,67 @@ test("试跑结果写在节点下面：耗时和输出简要，出错的标红�
     await expect(palette).toBeVisible();
 });
 
+test("无效的参数和节点 ID 不能让试跑或保存悄悄使用旧值", async ({ page }) => {
+    keepFrames({ seq: 3, second: 3, width: 800, height: 600 });
+    await openTry(page);
+    await settled(page);
+    await setMinScore(page, "0.7");
+    const panel = page.getByTestId("param-panel");
+    const score = panel.locator('[data-param="min_score"] input');
+    const id = panel.getByLabel("节点 ID");
+    const run = page.getByTestId("try-run");
+    const save = page.getByTestId("flow-save");
+    await expect(save).toBeEnabled();
+    await score.fill("abc");
+    await score.press("Control+s");
+    await expect(score).toHaveAttribute("aria-invalid", "true");
+    await expect(run).toBeDisabled();
+    await expect(save).toBeDisabled();
+    await page.getByTestId("try-auto").check();
+    await page.waitForTimeout(650);
+    expect(fake.tryRequests).toHaveLength(0);
+    expect(fake.flowSaves).toHaveLength(0);
+    await page.getByTestId("try-auto").uncheck();
+    await id.fill("1bad");
+    await id.press("Enter");
+    await score.press("Escape");
+    await expect(save).toBeDisabled();
+    await id.press("Escape");
+    await expect(save).toBeEnabled();
+    await score.fill("0.9");
+    await run.click();
+    await expect.poll(() => fake.tryRequests.length).toBe(1);
+    expect(sentNodes(0)[0]?.params).toEqual({ min_score: 0.9 });
+});
+
+test("长输出可按需看完整原始数据，叠加达到上限时明确提示", async ({ page }) => {
+    keepFrames({ seq: 3, second: 3, width: 800, height: 600 });
+    const value = Array.from({ length: 501 }, (_, i) => ({ x_px: i, y_px: 25, angle_deg: 0 }));
+    fake.tryReply = (_station, body) => ({
+        status: 200,
+        body: tryResult(
+            body,
+            { width: 800, height: 600, channels: 1 },
+            {
+                locate: { pose: { type: "std::vector<Pose2D>", value } },
+            },
+        ),
+    });
+    await openTry(page);
+    await settled(page);
+    await page.getByTestId("try-run").click();
+    await expect(page.getByTestId("try-image")).toHaveAttribute("data-shapes", "500");
+    await node(page, "locate").locator(".flow-node-head").click();
+    const port = page.getByTestId("try-outputs").locator('[data-port="pose"]');
+    await port.locator("summary").click();
+    await expect(port.locator("pre")).toContainText('"x_px": 500');
+    expect(JSON.parse((await port.locator("pre").textContent()) ?? "")).toEqual(value);
+    const layers = page.getByTestId("try-layers");
+    await expect(layers).toContainText("仅显示前 500 个图形");
+    await layers.getByLabel("locate").uncheck();
+    await expect(layers).not.toContainText("仅显示前 500 个图形");
+});
+
 // 全黑的图：画上去的结果好认。
 function black(width: number, height: number): FakeImage {
     return { width, height, channels: 1, render: (w, h) => new Uint8Array(w * h) };
@@ -600,7 +742,7 @@ function black(width: number, height: number): FakeImage {
 const POSE_COLOR = [0x22, 0xd3, 0xee] as const;
 
 // 试跑的图上原图坐标 (x, y) 周围 5×5 个画布像素。和 drawPreview 一样算位置：图按比例缩放、居中，
-// 原图坐标乘 画出来的宽 / 原图的宽。
+// 原图坐标从像素中心起算，加半个像素再乘画出来的宽 / 原图的宽。
 function overlayPixels(
     page: Page,
     source: { width: number; height: number },
@@ -613,8 +755,8 @@ function overlayPixels(
         const scale = Math.min(canvas.width / width, canvas.height / height);
         const w = Math.round(width * scale);
         const h = Math.round(height * scale);
-        const cx = Math.floor((canvas.width - w) / 2) + (a.x * w) / a.sw;
-        const cy = Math.floor((canvas.height - h) / 2) + (a.y * h) / a.sh;
+        const cx = Math.floor((canvas.width - w) / 2) + ((a.x + 0.5) * w) / a.sw;
+        const cy = Math.floor((canvas.height - h) / 2) + ((a.y + 0.5) * h) / a.sh;
         const data = canvas
             .getContext("2d")
             ?.getImageData(Math.round(cx) - 2, Math.round(cy) - 2, 5, 5).data;
@@ -754,8 +896,8 @@ function zoomPixels(page: Page, x: number, y: number) {
     return page.getByTestId("try-zoom-image").evaluate(
         (canvas: HTMLCanvasElement, a) => {
             const k = Number(canvas.dataset.zoom) * (canvas.width / canvas.clientWidth);
-            const px = canvas.width / 2 + (a.x - Number(canvas.dataset.cx)) * k;
-            const py = canvas.height / 2 + (a.y - Number(canvas.dataset.cy)) * k;
+            const px = canvas.width / 2 + (a.x + 0.5 - Number(canvas.dataset.cx)) * k;
+            const py = canvas.height / 2 + (a.y + 0.5 - Number(canvas.dataset.cy)) * k;
             const data = canvas
                 .getContext("2d")
                 ?.getImageData(Math.round(px) - 2, Math.round(py) - 2, 5, 5).data;
@@ -778,10 +920,47 @@ async function zoomPoint(page: Page, x: number, y: number): Promise<{ x: number;
     const cx = Number(await canvas.getAttribute("data-cx"));
     const cy = Number(await canvas.getAttribute("data-cy"));
     return {
-        x: box.x + box.width / 2 + (x - cx) * zoom,
-        y: box.y + box.height / 2 + (y - cy) * zoom,
+        x: box.x + box.width / 2 + (x + 0.5 - cx) * zoom,
+        y: box.y + box.height / 2 + (y + 0.5 - cy) * zoom,
     };
 }
+
+test("放大看图：定位十字对准白色像素的中心", async ({ page }) => {
+    // 奇数宽高的图只有正中心一颗白点，适应窗口时它正对画布中心。直接取画布中央的像素，
+    // 不用叠加代码里的坐标换算，半个原图像素的偏移在放大后就能看出来。
+    const image: FakeImage = {
+        width: 33,
+        height: 33,
+        channels: 1,
+        render(w, h) {
+            const pixels = new Uint8Array(w * h);
+            pixels[16 * w + 16] = 255;
+            return pixels;
+        },
+    };
+    keepFrames({ seq: 3, second: 3, width: 33, height: 33, image });
+    fake.tryReply = (_station, body) => ({
+        status: 200,
+        body: tryResult(body, image, {
+            locate: { pose: { type: "Pose2D", value: { x_px: 16, y_px: 16, angle_deg: 0 } } },
+        }),
+    });
+    await openTry(page);
+    await page.getByTestId("try-run").click();
+    await expect(page.getByTestId("try-image")).toHaveAttribute("data-shapes", "1");
+    await page.getByTestId("try-zoom-open").click();
+    const canvas = page.getByTestId("try-zoom-image");
+    const center = () =>
+        canvas.evaluate((c: HTMLCanvasElement) =>
+            Array.from(c.getContext("2d")!.getImageData(c.width / 2, c.height / 2, 1, 1).data),
+        );
+    await expect(canvas).toHaveAttribute("data-shapes", "1");
+    expect(Number(await canvas.getAttribute("data-zoom"))).toBeGreaterThan(10);
+    expect(await center()).toEqual([...POSE_COLOR, 255]);
+    await page.getByTestId("try-zoom").getByLabel("locate").uncheck();
+    await expect(canvas).toHaveAttribute("data-shapes", "0");
+    expect(await center()).toEqual([255, 255, 255, 255]);
+});
 
 test("放大看图：取原图；滚轮按光标缩放，拖动挪图；适应窗口、原图大小；能按节点开关；Esc 回到面板", async ({
     page,

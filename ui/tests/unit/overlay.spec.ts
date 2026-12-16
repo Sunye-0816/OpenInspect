@@ -114,6 +114,34 @@ test("掩膜、测量值、形状不对的不画；最多画 MAX_SHAPES 个", ()
     expect(overlayShapes(poses)).toHaveLength(MAX_SHAPES);
 });
 
+test("放大时首像素的中心、边界和亚像素坐标各自对齐，半径只缩放", () => {
+    const points: number[][] = [];
+    const noop = () => undefined;
+    const ctx = {
+        save: noop,
+        restore: noop,
+        beginPath: noop,
+        stroke: noop,
+        moveTo: (x: number, y: number) => points.push([x, y]),
+        lineTo: (x: number, y: number) => points.push([x, y]),
+        ellipse: (x: number, y: number, rx: number, ry: number) => points.push([x, y, rx, ry]),
+    };
+    drawShapes(
+        ctx as unknown as CanvasRenderingContext2D,
+        [
+            { kind: "line", from: { x: -0.5, y: -0.5 }, to: { x: 0.25, y: 0.75 } },
+            { kind: "circle", center: { x: 0, y: 0 }, radius: 2 },
+        ],
+        { x: 10, y: 20, scaleX: 32, scaleY: 16 },
+        1,
+    );
+    expect(points).toEqual([
+        [10, 20],
+        [34, 40],
+        [26, 28, 64, 32],
+    ]);
+});
+
 test("类别和置信度的底色不出画布：贴着上边时写在角的下方，贴着右边时往左挪", () => {
     const labels: number[][] = [];
     const noop = () => undefined;
@@ -140,7 +168,16 @@ test("类别和置信度的底色不出画布：贴着上边时写在角的下�
     const shapes = overlayShapes({
         "detect.boxes": {
             type: "std::vector<Detection>",
-            value: [box(30, 12), box(185, 60), box(100, 60)],
+            // 放大平移后完全在窗口外面的框，不能留下贴边的标签。
+            value: [
+                box(30, 12),
+                box(185, 60),
+                box(100, 60),
+                box(-30, 45),
+                box(100, -15),
+                box(225, 45),
+                box(80, 120),
+            ],
         },
     });
     drawShapes(
@@ -149,10 +186,10 @@ test("类别和置信度的底色不出画布：贴着上边时写在角的下�
         { x: 0, y: 0, scaleX: 1, scaleY: 1 },
         1,
     );
-    // 底色宽 = 字宽 60 + 6，高 17；框的左上角分别在 (10, 2)、(165, 50)、(80, 50)。
+    // 底色宽 = 字宽 60 + 6，高 17；框的左上角从原图坐标换到画布坐标时各加半个像素。
     expect(labels).toEqual([
-        [10, 2, 66, 17], // 上面放不下：写在角的下方
-        [134, 33, 66, 17], // 右边放不下：往左挪到贴着右边
-        [80, 33, 66, 17], // 都放得下：写在角的上方
+        [10.5, 2.5, 66, 17], // 上面放不下：写在角的下方
+        [134, 33.5, 66, 17], // 右边放不下：往左挪到贴着右边
+        [80.5, 33.5, 66, 17], // 都放得下：写在角的上方
     ]);
 });
