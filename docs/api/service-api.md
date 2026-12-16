@@ -426,12 +426,19 @@
 - 锁 120 秒后自动失效，持有的客户端每 30 秒 `POST` 一次续期。退出登录、令牌过期或作废时它的锁一起解开。
 - 锁的是文件：几个工位共用一个流程文件时，锁住其中一个工位的流程就锁住了这个文件，别的工位来锁就是 `locked`。
 - 运行中也可以锁定、续期，界面可以先改着，保存要等停止运行（3.4 第 1 步）。
+- 每次锁定有一个编号 `id`：续期不变；锁解开或过期以后再锁定（同一个令牌也一样）就是新的编号。编号是不透明的
+  字符串，服务重启以后也不会和以前的重复。续期、解锁带上编号就只对这一把锁起作用：锁丢过（过期、被管理员解开）
+  以后，续期不会悄悄拿到一把新锁，解锁也不会解开别人后来锁上的。
 
-`POST /api/v1/stations/top/flow/lock`，返回 200（锁定和续期一样）：
+`POST /api/v1/stations/top/flow/lock`：锁定，或者续期自己现在的锁，返回 200：
 
 ```json
-{"lock": {"target": "flow", "path": "D:/OpenInspect/line1/flows/top.json", "stations": ["top", "side"], "user": "zhang", "client": "192.168.1.50", "acquired_at": "2026-12-10T13:00:00.000+08:00", "expires_at": "2026-12-10T13:02:00.000+08:00"}}
+{"lock": {"id": "5f1c0a9e3b7d4c2a8e6f0b1d9c3a7e52", "target": "flow", "path": "D:/OpenInspect/line1/flows/top.json", "stations": ["top", "side"], "user": "zhang", "client": "192.168.1.50", "acquired_at": "2026-12-10T13:00:00.000+08:00", "expires_at": "2026-12-10T13:02:00.000+08:00"}}
 ```
+
+`POST /api/v1/stations/top/flow/lock?id=<编号>`：只续期这一把，返回 200，同上。这一把已经不在了时不重新锁定，
+也不续期现在的锁：现在有锁（不管是谁的）返回 409 `locked`（见下），没有锁返回 409，`reason` 为 `lock_lost`。
+`id` 为空返回 400。
 
 锁在别人手里时返回 409，`reason` 为 `locked`，正文在 `error` 之外再带一个 `lock` 字段，写着谁锁的：
 
@@ -439,8 +446,14 @@
 {"error": {"code": "FailedPrecondition", "reason": "locked", "message": "zhang 正在改这个流程"}, "lock": {"target": "flow", "user": "zhang", "...": "同上"}}
 ```
 
-`DELETE /api/v1/stations/top/flow/lock`：解开自己的锁，返回 204；本来就没锁也返回 204。别人的锁返回 403，
-管理员可以解开别人的锁（写审计日志 `lock.break`）。
+`DELETE /api/v1/stations/top/flow/lock?id=<编号>`：只解开这一把，返回 204。这一把已经不在了（过期了、解开了，
+现在是别的锁或者没有锁）也返回 204，现在的锁不动。这一把在别人手里时返回 403，正文同 `locked` 带 `lock`；
+管理员可以解开别人的这一把（写审计日志 `lock.break`），客户端要先让管理员看到是谁的锁、确认以后再发。
+`id` 为空返回 400。
+
+`DELETE /api/v1/stations/top/flow/lock`（不带 `id`）：解开自己的锁，返回 204；本来就没锁也返回 204。别人的锁
+返回 403，管理员可以解开别人的锁（写审计日志 `lock.break`）。锁在这期间换过人时会解开别人后来锁上的，所以客户端
+解自己的锁都带 `id`。
 
 工位文件的锁是 `POST`、`DELETE /api/v1/station-file/lock`，规则一样，`target` 为 `station_file`，`stations`
 为空数组。工位文件的锁和流程的锁互不影响。
