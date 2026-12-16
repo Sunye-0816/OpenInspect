@@ -6,7 +6,7 @@
 // 都在。能对应到节点的问题带上节点 ID，界面上点一下选中它。流程的输入和相机对不对得上由服务查。
 
 import type { OperatorInfo } from "../api/types";
-import { nodeIds } from "./edit";
+import { flowOutputs, nodeIds } from "./edit";
 import type { FlowGraph } from "./graph";
 import { paramState, unknownParams } from "./params";
 
@@ -97,4 +97,26 @@ export function flowProblems(
     }
     for (const text of graph.problems) add(null, text);
     return problems;
+}
+
+// 不挡保存的提醒：运行画面总判定和 PLC 各自独立。带 side_effects 的节点（如输出到 PLC）
+// 连着的上游算子输出若没勾进流程输出，提示操作员运行画面的总判定不算它。
+export function flowWarnings(content: Json, graph: FlowGraph): FlowProblem[] {
+    const outputs = new Set(flowOutputs(content, graph));
+    const warnings: FlowProblem[] = [];
+    for (const view of graph.nodes) {
+        if (view.kind !== "operator" || !view.sideEffects) continue;
+        const seen = new Set<string>();
+        for (const e of graph.edges) {
+            if (e.target !== view.id || e.source.startsWith("input.")) continue;
+            const key = `${e.source}.${e.sourceHandle}`;
+            if (outputs.has(key) || seen.has(key)) continue;
+            seen.add(key);
+            warnings.push({
+                node: view.id,
+                text: `PLC 节点 ${view.id} 用到的 ${key} 没勾进流程输出，运行画面的总判定不算它`,
+            });
+        }
+    }
+    return warnings;
 }

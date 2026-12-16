@@ -266,8 +266,9 @@ export function FlowCanvas({ graph, edit, selected, failed = null, results = nul
         }),
         [],
     );
-    // 拖动中的节点位置；拖完交给 edit.onMove，流程内容改好以后清掉。
+    // 拖动中的节点位置；拖完或键盘方向键移动时交给 edit.onMove，流程内容改好以后清掉。
     const [dragging, setDragging] = useState<ReadonlyMap<string, XY>>(new Map());
+    const draggingRef = useRef<ReadonlyMap<string, XY>>(new Map());
     // React Flow 量出来的节点大小。每次给的节点都是新对象，不带上 measured 的话 React Flow 会扔掉量好的
     // 端口位置重新量，量好之前连线画不出来（每改一下连线闪一下），拉线也找不到端口。
     const measured = useRef(new Map<string, { width: number; height: number }>());
@@ -326,20 +327,36 @@ export function FlowCanvas({ graph, edit, selected, failed = null, results = nul
 
     function onNodesChange(changes: NodeChangeset<FlowNode>) {
         let moved: Map<string, XY> | null = null;
+        let committed: Map<string, XY> | null = null;
         let selection: Set<string> | null = null;
+        const modalOpen = document.querySelector("dialog[open]") !== null;
         for (const c of changes) {
             if (c.type === "dimensions" && c.dimensions !== undefined) {
                 measured.current.set(c.id, c.dimensions);
             } else if (c.type === "position" && c.position !== undefined) {
-                moved ??= new Map(dragging);
-                moved.set(c.id, c.position);
+                if (modalOpen) continue;
+                if (c.dragging === true) {
+                    moved ??= new Map(draggingRef.current);
+                    moved.set(c.id, c.position);
+                } else {
+                    // 鼠标拖动结束（dragging: false）或键盘方向键移动：写进流程位置并记进撤销历史。
+                    committed ??= new Map();
+                    committed.set(c.id, c.position);
+                }
             } else if (c.type === "select") {
                 selection ??= new Set(shownNodes);
                 if (c.selected) selection.add(c.id);
                 else selection.delete(c.id);
             }
         }
-        if (moved !== null) setDragging(moved);
+        if (committed !== null) {
+            draggingRef.current = new Map();
+            setDragging(new Map());
+            edit?.onMove(committed);
+        } else if (moved !== null) {
+            draggingRef.current = moved;
+            setDragging(moved);
+        }
         if (selection !== null) edit?.onSelect([...selection]);
     }
 
@@ -355,8 +372,10 @@ export function FlowCanvas({ graph, edit, selected, failed = null, results = nul
     }
 
     function onNodeDragStop() {
-        if (dragging.size > 0) edit?.onMove(dragging);
+        const pending = draggingRef.current;
+        draggingRef.current = new Map();
         setDragging(new Map());
+        if (pending.size > 0) edit?.onMove(pending);
     }
 
     function isValidConnection(c: Edge | Connection): boolean {
@@ -391,8 +410,10 @@ export function FlowCanvas({ graph, edit, selected, failed = null, results = nul
         if (reason !== null) edit.onReject(`连不上：${reason}`);
     }
 
-    // 流程输入不删；React Flow 把连着要删的节点的线也放进来了，连着流程输入的线只删选中的。
+    // 流程输入不删；有模态对话框开着时不响应删除快捷键；React Flow 把连着要删的节点的线也放进来了，
+    // 连着流程输入的线只删选中的。
     async function onBeforeDelete({ nodes: n, edges: e }: { nodes: FlowNode[]; edges: Edge[] }) {
+        if (document.querySelector("dialog[open]") !== null) return { nodes: [], edges: [] };
         if (n.some((x) => x.data.view.kind === "input")) {
             edit?.onReject("流程输入对应工位的相机，不能删");
         }

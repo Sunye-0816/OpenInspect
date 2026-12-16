@@ -52,7 +52,13 @@ function briefParts(port: string, out: OutputValue): string[] {
             if (item.kind !== "measurement") return [];
             const unit = item.unit === "" ? "" : ` ${item.unit}`;
             const verdict =
-                item.verdict === "pass" ? " 合格" : item.verdict === "fail" ? " 超限" : "";
+                item.verdict === "pass"
+                    ? " 合格"
+                    : item.verdict === "fail"
+                      ? item.value === null
+                          ? " 没测到"
+                          : " 超限"
+                      : "";
             return [`${item.name} ${formatNumber(item.value)}${unit}${verdict}`];
         });
     }

@@ -13,7 +13,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } fr
 import { api } from "../api/client";
 import { ApiError, describeError } from "../api/errors";
 import type { FlowFileInfo, LockInfo, OperatorInfo, RunStateName } from "../api/types";
-import { flowProblems } from "../flow/check";
+import { flowProblems, flowWarnings } from "../flow/check";
 import {
     addNode,
     connect,
@@ -46,6 +46,7 @@ import { TryPanel, type TryResultSnapshot } from "./TryPanel";
 
 type Json = Record<string, unknown>;
 
+const CONNECTING_NOTE = "正在连接检测服务";
 const RUNNING_NOTE =
     "正在运行：停止运行以后才能保存、试跑（试跑会和产线抢 CPU、显卡），可以先改着。";
 
@@ -172,17 +173,29 @@ export function FlowEditor(props: Props) {
     const [pendingDrafts, setPendingDrafts] = useState(0);
     const onInvalidChange = useCallback((delta: 1 | -1) => setInvalidDrafts((n) => n + delta), []);
     const onPendingChange = useCallback((delta: 1 | -1) => setPendingDrafts((n) => n + delta), []);
+    const runUnknown = runState === null;
     const running = runState !== null && runState !== "stopped";
-    const runNote = running
-        ? RUNNING_NOTE
-        : invalidDrafts > 0
-          ? "节点 ID 或参数填写有误。请改正或按 Esc 还原，再保存或试跑。"
-          : null;
+    const runNote = runUnknown
+        ? CONNECTING_NOTE
+        : running
+          ? RUNNING_NOTE
+          : invalidDrafts > 0
+            ? "节点 ID 或参数填写有误。请改正或按 Esc 还原，再保存或试跑。"
+            : null;
     const canSave =
         editable && dirty && !saving && !checkingConfig && configError === null && runNote === null;
     const problems = useMemo(
         () => (content === null ? [] : flowProblems(content, shown, operators)),
         [content, shown, operators],
+    );
+    const warningContent =
+        content ??
+        (typeof file.content === "object" && file.content !== null && !Array.isArray(file.content)
+            ? (file.content as Json)
+            : null);
+    const warnings = useMemo(
+        () => (warningContent === null ? [] : flowWarnings(warningContent, shown)),
+        [warningContent, shown],
     );
 
     // 回调可能每次渲染都是新的：放在 ref 里，只在变了、离开时通知。
@@ -416,10 +429,12 @@ export function FlowEditor(props: Props) {
         setSession((s) => s && { ...s, history: f(s.history) });
     }, []);
 
-    // 快捷键：Ctrl+S 保存（不让浏览器存网页）；撤销、重做在输入框里时留给输入框。
+    // 快捷键：Ctrl+S 保存（不让浏览器存网页）；撤销、重做在输入框里时留给输入框；
+    // 有模态对话框开着时（放弃改动、共用确认、换工位、放大看图、登录等）不起作用。
     useEffect(() => {
         if (!editable) return;
         function onKey(e: KeyboardEvent) {
+            if (document.querySelector("dialog[open]") !== null) return;
             if (!(e.ctrlKey || e.metaKey) || e.altKey) return;
             const key = e.key.toLowerCase();
             if (key === "s" && !e.shiftKey) {
@@ -671,6 +686,13 @@ export function FlowEditor(props: Props) {
                 <p className="flow-run-note" role="status" data-testid="flow-run-note">
                     {runNote}
                 </p>
+            )}
+            {warnings.length > 0 && (
+                <ul className="flow-warnings" role="status" data-testid="flow-warnings">
+                    {warnings.map((w, i) => (
+                        <li key={i}>{w.text}</li>
+                    ))}
+                </ul>
             )}
             {configError !== null && (
                 <div className="flow-save-error" role="alert" data-testid="flow-config-error">

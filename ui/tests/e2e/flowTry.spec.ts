@@ -1450,3 +1450,55 @@ test("08：有帧也有样图且留帧列表比样图慢回来时，默认选中
     await expect(choices(page)).toHaveText(["第 3 件", "样图A.png"]);
     await expect(choice(page, "第 3 件")).toHaveAttribute("aria-pressed", "true");
 });
+
+test("11：卡尺 value 为 null 且 fail 时显示“没测到”不写“超限”，节点摘要与详情一致", async ({
+    page,
+}) => {
+    fake.flows.set("top", flowFile("top", LINE_FLOW));
+    keepFrames({ seq: 3, second: 3, width: 800, height: 600 });
+    fake.tryReply = (_station, body) => ({
+        status: 200,
+        body: tryResult(
+            body,
+            { width: 800, height: 600, channels: 1 },
+            {
+                caliper: {
+                    measurements: {
+                        type: "std::vector<Measurement>",
+                        value: [
+                            {
+                                name: "宽度",
+                                value: null,
+                                unit: "mm",
+                                lower: 10,
+                                upper: 20,
+                                verdict: "fail",
+                            },
+                            {
+                                name: "长度",
+                                value: 25,
+                                unit: "mm",
+                                lower: 10,
+                                upper: 20,
+                                verdict: "fail",
+                            },
+                        ],
+                    },
+                },
+            },
+        ),
+    });
+    await openTry(page);
+    await settled(page);
+    await page.getByTestId("try-run").click();
+
+    const pill = page.getByTestId("try-result-caliper");
+    await expect(pill).toContainText("宽度 — mm 没测到");
+    await expect(pill).toContainText("长度 25 mm 超限");
+
+    await node(page, "caliper").locator(".flow-node-head").click();
+    const brief = page
+        .getByTestId("try-outputs")
+        .locator('[data-port="measurements"] .try-output-brief');
+    await expect(brief).toHaveText("宽度 — mm 没测到；长度 25 mm 超限");
+});
