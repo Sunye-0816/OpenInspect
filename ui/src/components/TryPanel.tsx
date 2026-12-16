@@ -157,6 +157,8 @@ export function TryPanel({
     onSelectNode,
 }: Props) {
     const [frames, setFrames] = useState<FrameInfo[]>([]);
+    // 当前工位的留帧列表至少读完过一次（成功、404 或出错）后再自动回退选样图。
+    const [framesSettledFor, setFramesSettledFor] = useState<string | null>(null);
     const [samples, setSamples] = useState<SampleInfo[]>([]);
     // 留帧和样图分开读：工位还没运行过时只提示无留帧，不影响选样图；单边出错也不丢另一边。
     const [framesNote, setFramesNote] = useState<string | null>(null);
@@ -190,6 +192,7 @@ export function TryPanel({
     const blocked = runNote !== null;
 
     const choices = useMemo(() => choicesOf(frames, samples), [frames, samples]);
+    const framesSettled = framesSettledFor === station;
     const chosen = choices.find((c) => c.key === chosenKey) ?? null;
     const verifying =
         chosen === null
@@ -285,6 +288,7 @@ export function TryPanel({
                 const wasVerifying = pendingFramesVerify.current;
                 pendingFramesVerify.current = false;
                 setVerifyingFrames(false);
+                setFramesSettledFor(station);
                 setFrames(f.frames);
                 setFramesNote(null);
                 setFramesError(null);
@@ -305,6 +309,7 @@ export function TryPanel({
                 const wasVerifying = pendingFramesVerify.current;
                 pendingFramesVerify.current = false;
                 setVerifyingFrames(false);
+                setFramesSettledFor(station);
                 if (e instanceof ApiError && e.reason === "station_not_found") {
                     setFrames([]);
                     setFramesNote("这个工位还没运行过，没有留帧");
@@ -389,12 +394,20 @@ export function TryPanel({
         void refresh(reconnected);
     }, [refresh, running, welcomeCount]);
 
-    // 没选或者选的没了：选最新的一帧，没有帧时选最新的样图；重连失效后等用户重选。
+    // 没选或者选的没了：选最新的一帧，没有帧时选最新的样图；
+    // 留帧列表第一次读完（成功、404 或出错）之前不自动选样图，避免 /samples 先回来时抢走默认选最新帧；
+    // 重连失效后等用户重选。
     useEffect(() => {
         if (needReselect) return;
         if (chosenKey !== null && choices.some((c) => c.key === chosenKey)) return;
-        setChosenKey(choices[0]?.key ?? null);
-    }, [choices, chosenKey, needReselect]);
+        const first = choices[0];
+        if (first === undefined) {
+            setChosenKey(null);
+            return;
+        }
+        if (first.sample !== null && !framesSettled) return;
+        setChosenKey(first.key);
+    }, [choices, chosenKey, framesSettled, needReselect]);
 
     // 缩略图每张取一次；列表里没有了的丢掉。
     const requested = useRef(new Set<string>());

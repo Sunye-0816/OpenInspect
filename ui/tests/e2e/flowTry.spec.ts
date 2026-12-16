@@ -1404,7 +1404,7 @@ test("08：留帧和样图分开读；工位未运行过（404 station_not_found
     await expect(choices(page)).toHaveText(["样图A.png"]);
     await expect(choice(page, "样图A.png")).toHaveAttribute("aria-pressed", "true");
 
-    // 单个列表挂起（超时前）：/frames 一直未返回，样图列表照常显示并可试跑。
+    // 单个列表挂起（超时前）：/frames 一直未返回，不自动选样图，但样图列表照常显示、手动点选即可试跑。
     await page.unroute("**/api/v1/stations/top/frames");
     let releaseSlowFrames!: () => void;
     const slowFrames = new Promise<void>((resolve) => (releaseSlowFrames = resolve));
@@ -1421,10 +1421,32 @@ test("08：留帧和样图分开读；工位未运行过（404 station_not_found
     await page.getByTestId("flow-try-toggle").click();
     await page.getByTestId("flow-try-toggle").click();
     await expect(choices(page)).toHaveText(["样图A.png"]);
+    await expect(choice(page, "样图A.png")).toHaveAttribute("aria-pressed", "false");
+    await choice(page, "样图A.png").click();
+    await expect(choice(page, "样图A.png")).toHaveAttribute("aria-pressed", "true");
     await expect(page.getByTestId("try-run")).toBeEnabled();
     await page.getByTestId("try-run").click();
     await expect(page.getByTestId("try-status")).toContainText("跑完了");
     releaseSlowFrames();
     await expect(page.getByTestId("try-list-error")).toBeVisible();
     await expect(choices(page)).toHaveText(["样图A.png"]);
+});
+
+test("08：有帧也有样图且留帧列表比样图慢回来时，默认选中最新的帧", async ({ page }) => {
+    keepFrames({ seq: 3, second: 10, width: 320, height: 240 });
+    fake.samples.push(sample(1, "样图A.png", 320, 240));
+    let releaseFrames!: () => void;
+    const framesGate = new Promise<void>((resolve) => (releaseFrames = resolve));
+    await page.route("**/api/v1/stations/top/frames", async (route) => {
+        await framesGate;
+        await route.continue();
+    });
+
+    await openTry(page);
+    // /samples 先回来期间先显示样图但不抢先自动选；等 /frames 回来后默认选第 3 件。
+    await expect(choices(page)).toHaveText(["样图A.png"]);
+    await expect(choice(page, "样图A.png")).toHaveAttribute("aria-pressed", "false");
+    releaseFrames();
+    await expect(choices(page)).toHaveText(["第 3 件", "样图A.png"]);
+    await expect(choice(page, "第 3 件")).toHaveAttribute("aria-pressed", "true");
 });
