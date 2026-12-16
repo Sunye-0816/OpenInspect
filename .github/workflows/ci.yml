@@ -39,6 +39,14 @@ jobs:
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
+      # runner 镜像自带微软的 apt 源（packages.microsoft.com），它时不时返回 403，apt-get update 就整步失败
+      # （“is no longer signed”，退出码 100）。下面装的包都来自 Ubuntu 自己的源，用不到它，先去掉。
+      - name: Drop the Microsoft apt source
+        if: runner.os == 'Linux'
+        run: |
+          files=$(grep -rl 'packages\.microsoft\.com' /etc/apt/sources.list.d/ || true)
+          echo "Microsoft apt sources: ${files:-none}"
+          [ -z "$files" ] || sudo rm -f $files
       - name: Install Ninja
         if: runner.os != 'Windows'
         run: ${{ runner.os == 'macOS' && 'brew install ninja' || 'sudo apt-get update && sudo apt-get install -y ninja-build' }}
@@ -135,6 +143,13 @@ jobs:
           restore-keys: |
             ${{ matrix.group == 'cpp-camera' && 'vcpkg-camera' || 'vcpkg' }}-${{ runner.os }}-${{ runner.arch }}-
             ${{ (matrix.group == 'cpp-camera' && runner.os != 'Windows') && 'vcpkg-camera' || 'vcpkg' }}-${{ runner.os }}-${{ runner.arch }}-
+      # 去掉微软的 apt 源，原因见 cpp 作业。
+      - name: Drop the Microsoft apt source
+        if: runner.os == 'Linux'
+        run: |
+          files=$(grep -rl 'packages\.microsoft\.com' /etc/apt/sources.list.d/ || true)
+          echo "Microsoft apt sources: ${files:-none}"
+          [ -z "$files" ] || sudo rm -f $files
       - name: Install Ninja
         if: runner.os != 'Windows'
         run: ${{ runner.os == 'macOS' && 'brew install ninja' || 'sudo apt-get update && sudo apt-get install -y ninja-build' }}
@@ -178,6 +193,13 @@ jobs:
       - run: npm run --if-present typecheck
       - run: npm run --if-present test:unit
       - run: npm run --if-present build
+      # 去掉微软的 apt 源，原因见 cpp 作业。
+      - name: Drop the Microsoft apt source
+        if: hashFiles('ui/playwright.config.ts') != ''
+        run: |
+          files=$(grep -rl 'packages\.microsoft\.com' /etc/apt/sources.list.d/ || true)
+          echo "Microsoft apt sources: ${files:-none}"
+          [ -z "$files" ] || sudo rm -f $files
       - name: Build oi_station for the end-to-end tests
         if: hashFiles('ui/playwright.config.ts') != ''
         working-directory: .
