@@ -11,7 +11,7 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { api } from "../api/client";
-import type { FlowFileInfo, LockInfo, OperatorInfo, RunStateName, TryResult } from "../api/types";
+import type { FlowFileInfo, LockInfo, OperatorInfo, RunStateName } from "../api/types";
 import { flowProblems } from "../flow/check";
 import {
     addNode,
@@ -20,6 +20,7 @@ import {
     disconnect,
     editProblems,
     flowOutputs,
+    nodeIds,
     removeNodes,
     renameNode,
     resetParam,
@@ -34,12 +35,13 @@ import { type History, record, redo, startHistory, undo } from "../flow/history"
 import { freeSpot, HEAD_HEIGHT, NODE_WIDTH, nodeSize, placeNodes } from "../flow/layout";
 import { flowLockOf, lockHolderText } from "../flow/locks";
 import { type SaveError, saveErrorOf } from "../flow/saveErrors";
+import { filterTryNodes } from "../flow/tryRun";
 import { useFlowLock } from "../flow/useFlowLock";
 import { ConfirmDialog } from "./ConfirmDialog";
 import { type CanvasEdit, type CanvasHandle, FlowCanvas } from "./FlowCanvas";
 import { OperatorPalette } from "./OperatorPalette";
 import { ParamPanel } from "./ParamPanel";
-import { TryPanel } from "./TryPanel";
+import { TryPanel, type TryResultSnapshot } from "./TryPanel";
 
 type Json = Record<string, unknown>;
 
@@ -56,6 +58,8 @@ interface Props {
     // 运行状态；还不知道时为 null。正在运行（包括正在开始、正在停止）时不能保存、试跑（接口文档 3.5、3.11），
     // 可以接着改。
     runState: RunStateName | null;
+    // 收到 welcome（含重连）的次数，试跑面板据此核对留帧。
+    welcomeCount: number;
     // 工程师、管理员才能改。
     canEdit: boolean;
     // 有没有没保存的改动（换工位、离开流程页时要确认）。
@@ -68,10 +72,16 @@ interface Props {
     creating: boolean;
 }
 
-// 一次编辑：original 是开始改时的内容（自动排的位置已经写进去），history 里是每一步改完的内容。
+// 历史里的一步：流程内容和每个节点 ID 对应的唯一身份号（改名、删除重建都会换新号，用于核对试跑结果）。
+interface Snapshot {
+    content: Json;
+    tokens: ReadonlyMap<string, number>;
+}
+
+// 一次编辑：original 是开始改时的内容（自动排的位置已经写进去），history 里是每一步改完的内容和节点身份。
 interface Session {
     original: Json;
-    history: History<Json>;
+    history: History<Snapshot>;
 }
 
 function graphOf(content: Json, operators: ReadonlyMap<string, OperatorInfo>): FlowGraph {
@@ -90,10 +100,12 @@ function useLeaveWarning(active: boolean) {
 }
 
 export function FlowEditor(props: Props) {
-    const { station, file, graph, operators, locks, runState, canEdit, creating } = props;
+    const { station, file, graph, operators, locks, runState, welcomeCount, canEdit, creating } =
+        props;
     const current = flowLockOf(locks, file.path);
     const { edit, error, start, finish } = useFlowLock(station, current);
     const [session, setSession] = useState<Session | null>(null);
+    const nextNodeToken = useRef(1);
     const [notice, setNotice] = useState<string | null>(null);
     const [confirmFinish, setConfirmFinish] = useState(false);
     // 画布上选中的节点，参数面板显示只选了一个时的那个。
@@ -110,24 +122,27 @@ export function FlowEditor(props: Props) {
     const [saveAsked, setSaveAsked] = useState<"check" | "force" | null>(null);
     // 点保存时查出了问题：列出来（改着的时候跟着更新），改好再保存。
     const [checked, setChecked] = useState(false);
-    // 开着试跑面板；最近一次试跑的结果（换了图、没跑起来、关了面板时为 null），写在画布的节点下面。
+    // 开着试跑面板；最近一次试跑的结果（带当时各节点的身份快照）和加载出错的节点（和保存出错分开记）。
     const [tryOpen, setTryOpen] = useState(false);
-    const [tryResult, setTryResult] = useState<TryResult | null>(null);
+    const [tryResult, setTryResult] = useState<TryResultSnapshot | null>(null);
+    const [tryFailedNode, setTryFailedNode] = useState<string | null>(null);
     const canvas = useRef<CanvasHandle>(null);
 
     const blockers = useMemo(() => editProblems(file.content), [file.content]);
-    const content = session?.history.present ?? null;
+    const content = session?.history.present.content ?? null;
     const shown = useMemo(
         () => (content === null ? graph : graphOf(content, operators)),
         [content, graph, operators],
     );
     const editable = edit.state === "held" && session !== null;
-    const dirty = session !== null && session.history.present !== session.original;
+    const dirty = session !== null && session.history.present.content !== session.original;
     const otherHolder = edit.state === "off" || edit.state === "acquiring" ? current : null;
 
     const editing = session !== null;
     const [invalidDrafts, setInvalidDrafts] = useState(0);
+    const [pendingDrafts, setPendingDrafts] = useState(0);
     const onInvalidChange = useCallback((delta: 1 | -1) => setInvalidDrafts((n) => n + delta), []);
+    const onPendingChange = useCallback((delta: 1 | -1) => setPendingDrafts((n) => n + delta), []);
     const running = runState !== null && runState !== "stopped";
     const runNote = running
         ? RUNNING_NOTE
@@ -158,7 +173,9 @@ export function FlowEditor(props: Props) {
         if (!(await start()) || session !== null) return;
         // 先把自动排的位置写进内容：不然挪一个节点、连一条线，没写位置的节点会跟着重排。
         const base = setPositions(file.content as Json, placeNodes(graph), true);
-        setSession({ original: base, history: startHistory(base) });
+        const tokens = new Map<string, number>();
+        for (const id of nodeIds(base)) tokens.set(id, nextNodeToken.current++);
+        setSession({ original: base, history: startHistory({ content: base, tokens }) });
     }
 
     async function end() {
@@ -172,6 +189,7 @@ export function FlowEditor(props: Props) {
         setChecked(false);
         setTryOpen(false);
         setTryResult(null);
+        setTryFailedNode(null);
         await finish();
     }
 
@@ -242,12 +260,29 @@ export function FlowEditor(props: Props) {
         canvas.current?.reveal(node);
     }
 
-    const apply = useCallback((change: (content: Json) => Json) => {
-        setNotice(null);
-        setSaved(null);
-        setSession((s) => s && { ...s, history: record(s.history, change(s.history.present)) });
-    }, []);
-    const step = useCallback((f: (h: History<Json>) => History<Json>) => {
+    const apply = useCallback(
+        (
+            change: (content: Json) => Json,
+            updateTokens?: (tokens: ReadonlyMap<string, number>) => ReadonlyMap<string, number>,
+        ) => {
+            setNotice(null);
+            setSaved(null);
+            setSession((s) => {
+                if (s === null) return s;
+                const nextContent = change(s.history.present.content);
+                if (nextContent === s.history.present.content) return s;
+                const nextTokens = updateTokens
+                    ? updateTokens(s.history.present.tokens)
+                    : s.history.present.tokens;
+                return {
+                    ...s,
+                    history: record(s.history, { content: nextContent, tokens: nextTokens }),
+                };
+            });
+        },
+        [],
+    );
+    const step = useCallback((f: (h: History<Snapshot>) => History<Snapshot>) => {
         setNotice(null);
         setSaved(null);
         setSession((s) => s && { ...s, history: f(s.history) });
@@ -282,22 +317,27 @@ export function FlowEditor(props: Props) {
     // 就近挪到空地上。
     function add(op: string, at: XY, avoidOthers: boolean) {
         if (content === null) return;
+        const addedId = suggestNodeId(content, op);
+        const token = nextNodeToken.current++;
         // 加完选中它，参数面板显示它的参数。ID 和 addNode 按现在的内容起的一样。
-        setSelected(new Set([suggestNodeId(content, op)]));
-        apply((c) => {
-            const want = { x: at.x - NODE_WIDTH / 2, y: at.y - HEAD_HEIGHT / 2 };
-            const added = addNode(c, op, want);
-            if (!avoidOthers) return added.content;
-            // 先加上，按画出来的图量新节点的大小和别的节点在哪，再从原来的内容加到空地上。
-            const g = graphOf(added.content, operators);
-            const placed = placeNodes(g);
-            const view = g.nodes.find((n) => n.id === added.id);
-            if (view === undefined) return added.content;
-            const others = g.nodes
-                .filter((n) => n.id !== added.id)
-                .map((n) => ({ at: placed.get(n.id) ?? { x: 0, y: 0 }, size: nodeSize(n) }));
-            return addNode(c, op, freeSpot(want, nodeSize(view), others)).content;
-        });
+        setSelected(new Set([addedId]));
+        apply(
+            (c) => {
+                const want = { x: at.x - NODE_WIDTH / 2, y: at.y - HEAD_HEIGHT / 2 };
+                const added = addNode(c, op, want);
+                if (!avoidOthers) return added.content;
+                // 先加上，按画出来的图量新节点的大小和别的节点在哪，再从原来的内容加到空地上。
+                const g = graphOf(added.content, operators);
+                const placed = placeNodes(g);
+                const view = g.nodes.find((n) => n.id === added.id);
+                if (view === undefined) return added.content;
+                const others = g.nodes
+                    .filter((n) => n.id !== added.id)
+                    .map((n) => ({ at: placed.get(n.id) ?? { x: 0, y: 0 }, size: nodeSize(n) }));
+                return addNode(c, op, freeSpot(want, nodeSize(view), others)).content;
+            },
+            (tokens) => new Map(tokens).set(addedId, token),
+        );
     }
 
     const canvasEdit: CanvasEdit | null = editable
@@ -306,13 +346,22 @@ export function FlowEditor(props: Props) {
               onConnect: (key, target, port) => apply((c) => connect(c, key, target, port)),
               onMove: (positions) => apply((c) => setPositions(c, positions)),
               onDelete: (nodes, edges) =>
-                  apply((c) => {
-                      let next = removeNodes(c, nodes);
-                      for (const e of edges) {
-                          if (!nodes.includes(e.target)) next = disconnect(next, e.target, e.port);
-                      }
-                      return next;
-                  }),
+                  apply(
+                      (c) => {
+                          let next = removeNodes(c, nodes);
+                          for (const e of edges) {
+                              if (!nodes.includes(e.target))
+                                  next = disconnect(next, e.target, e.port);
+                          }
+                          return next;
+                      },
+                      (tokens) => {
+                          if (nodes.length === 0) return tokens;
+                          const next = new Map(tokens);
+                          for (const id of nodes) next.delete(id);
+                          return next;
+                      },
+                  ),
               onDropOperator: (op, at) => add(op, at, false),
               onSelect: (nodes) => setSelected(new Set(nodes)),
               onToggleOutput: (node, port) =>
@@ -325,10 +374,30 @@ export function FlowEditor(props: Props) {
           }
         : null;
 
-    const nodeResults = useMemo(
-        () => (tryResult === null ? null : new Map(tryResult.nodes.map((n) => [n.id, n]))),
-        [tryResult],
-    );
+    // 当前每个算子节点的身份键（身份号 + 算子名），用于过滤已经对不上的试跑结果和图层。
+    const nodeKeys = useMemo((): ReadonlyMap<string, string> => {
+        const tokens = session?.history.present.tokens;
+        const map = new Map<string, string>();
+        for (const n of shown.nodes) {
+            if (n.kind !== "operator") continue;
+            map.set(n.id, `${tokens?.get(n.id) ?? 0}:${n.op}`);
+        }
+        return map;
+    }, [shown, session]);
+
+    const nodeResults = useMemo(() => {
+        if (tryResult === null) return null;
+        const matched = filterTryNodes(tryResult.result.nodes, tryResult.nodeKeys, nodeKeys);
+        return new Map(matched.map((n) => [n.id, n]));
+    }, [tryResult, nodeKeys]);
+
+    // 保存出错和试跑加载出错分开记，画布上都要标红。
+    const failedNodes = useMemo((): ReadonlySet<string> => {
+        const set = new Set<string>();
+        if (saveError?.node != null) set.add(saveError.node);
+        if (tryFailedNode !== null) set.add(tryFailedNode);
+        return set;
+    }, [saveError, tryFailedNode]);
 
     // 参数面板显示的节点：选中的里面还在的只有一个时是它。
     const selectedViews = shown.nodes.filter((n) => selected.has(n.id));
@@ -425,7 +494,10 @@ export function FlowEditor(props: Props) {
                             aria-pressed={tryOpen}
                             title="选一张图，用正在改的流程跑一次看看"
                             onClick={() => {
-                                if (tryOpen) setTryResult(null);
+                                if (tryOpen) {
+                                    setTryResult(null);
+                                    setTryFailedNode(null);
+                                }
                                 setTryOpen(!tryOpen);
                             }}
                             data-testid="flow-try-toggle"
@@ -524,7 +596,7 @@ export function FlowEditor(props: Props) {
                         graph={shown}
                         edit={canvasEdit}
                         selected={selected}
-                        failed={saveError?.node ?? null}
+                        failed={failedNodes}
                         results={nodeResults}
                     />
                 </div>
@@ -532,9 +604,13 @@ export function FlowEditor(props: Props) {
                     <TryPanel
                         station={station}
                         content={content}
+                        nodeKeys={nodeKeys}
                         runNote={runNote}
                         running={running}
+                        hasDraft={pendingDrafts > 0}
+                        welcomeCount={welcomeCount}
                         onResult={setTryResult}
+                        onFailedNode={setTryFailedNode}
                         onSelectNode={reveal}
                     />
                 )}
@@ -544,6 +620,7 @@ export function FlowEditor(props: Props) {
                         node={picked}
                         count={pickedCount}
                         onInvalidChange={onInvalidChange}
+                        onPendingChange={onPendingChange}
                         info={picked === null ? undefined : operators.get(picked.op)}
                         content={content}
                         editable={editable}
@@ -557,7 +634,16 @@ export function FlowEditor(props: Props) {
                         onRename={(to) => {
                             if (picked === null) return;
                             const from = picked.id;
-                            apply((c) => renameNode(c, from, to));
+                            const token = nextNodeToken.current++;
+                            apply(
+                                (c) => renameNode(c, from, to),
+                                (tokens) => {
+                                    const next = new Map(tokens);
+                                    next.delete(from);
+                                    next.set(to, token);
+                                    return next;
+                                },
+                            );
                             // 改名后还选着它，参数面板接着显示它。
                             setSelected(new Set([to]));
                         }}

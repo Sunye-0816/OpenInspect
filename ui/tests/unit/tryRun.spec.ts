@@ -7,6 +7,7 @@ import { expect, test } from "@playwright/test";
 import { toApiError } from "../../src/api/errors";
 import type { TryNodeResult } from "../../src/api/types";
 import {
+    filterTryNodes,
     imageKey,
     MAX_SAMPLE_BYTES,
     nodeResultText,
@@ -118,6 +119,11 @@ test("试跑出错的说明：运行中、别人在跑、图不在了、加载�
         detail: "detail",
         node: "gauge",
     });
+    expect(tryErrorOf(error(404, { code: "NotFound", node: "ghost" }))).toEqual({
+        text: "节点 ghost 有问题，服务加载不了这个流程。",
+        detail: "detail",
+        node: "ghost",
+    });
     expect(tryErrorOf(error(400, { code: "InvalidArgument" })).text).toBe("服务加载不了这个流程。");
     expect(tryErrorOf(error(500, { code: "Internal" })).text).toContain("试跑出错：");
     expect(tryErrorOf(new Error("boom")).text).toBe("试跑出错：Error: boom");
@@ -173,4 +179,32 @@ test("试跑发出去的流程去掉 ui，别的照原样", () => {
     });
     expect(content.ui).toBeDefined();
     expect(tryContent({ nodes: "x" })).toEqual({ nodes: "x" });
+});
+
+test("按节点身份键过滤试跑结果：改名、重建或换算子后清掉对不上的节点", () => {
+    const node = (id: string, op: string): TryNodeResult => ({
+        id,
+        op,
+        state: "ok",
+        elapsed_ms: 1,
+        error: null,
+        outputs: {},
+    });
+    const results = [node("locate", "locate.shape_match"), node("caliper", "measure.caliper")];
+    const resultKeys = new Map([
+        ["locate", "1:locate.shape_match"],
+        ["caliper", "2:measure.caliper"],
+    ]);
+    // 身份和算子都没变：保留。
+    expect(filterTryNodes(results, resultKeys, new Map(resultKeys)).map((n) => n.id)).toEqual([
+        "locate",
+        "caliper",
+    ]);
+    // locate 改名后 ID 被别的算子复用、caliper 删除重建换了身份号：都清掉。
+    const changed = new Map([
+        ["old", "1:locate.shape_match"],
+        ["locate", "3:judge.constant"],
+        ["caliper", "4:measure.caliper"],
+    ]);
+    expect(filterTryNodes(results, resultKeys, changed)).toEqual([]);
 });

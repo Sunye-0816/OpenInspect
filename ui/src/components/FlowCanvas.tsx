@@ -230,8 +230,8 @@ interface Props {
     edit: CanvasEdit | null;
     // 选中的节点（可能含已经删掉的，按现在的节点筛）；由外面管，参数面板跟着它。
     selected: ReadonlySet<string>;
-    // 保存时服务加载出错的节点，标红；没有时为 null。
-    failed?: string | null;
+    // 保存或试跑加载时服务报错的节点集合，标红；没有时为空或 null。
+    failed?: ReadonlySet<string> | null;
     // 试跑结果，按节点 ID；没试跑时为 null。
     results?: ReadonlyMap<string, TryNodeResult> | null;
     ref?: Ref<CanvasHandle>;
@@ -289,7 +289,7 @@ export function FlowCanvas({ graph, edit, selected, failed = null, results = nul
                 data: {
                     view,
                     editable,
-                    failed: view.id === failed,
+                    failed: failed?.has(view.id) ?? false,
                     result: results?.get(view.id) ?? null,
                     toggleOutput: editable
                         ? (port: string) => latestEdit.current?.onToggleOutput(view.id, port)

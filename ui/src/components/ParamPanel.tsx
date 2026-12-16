@@ -24,15 +24,16 @@ type Json = Record<string, unknown>;
 
 interface DraftProps {
     onInvalidChange(delta: 1 | -1): void;
+    onPendingChange(delta: 1 | -1): void;
 }
 
-// 不可解析的输入不会写进流程。每个出错的输入框独立挡住保存、试跑，改好、按 Esc 或换节点时清除。
-function useInvalidDraft(invalid: boolean, report: DraftProps["onInvalidChange"]) {
+// 跟踪输入框里的未提交草稿（不管合不合法）和不可解析的非法草稿，改好、按 Esc 或换节点时清除。
+function useDraftFlag(active: boolean, report: (delta: 1 | -1) => void) {
     useLayoutEffect(() => {
-        if (!invalid) return;
+        if (!active) return;
         report(1);
         return () => report(-1);
-    }, [invalid, report]);
+    }, [active, report]);
 }
 
 interface RowProps extends DraftProps {
@@ -44,7 +45,16 @@ interface RowProps extends DraftProps {
     onReset(name: string): void;
 }
 
-function ParamRow({ def, nodeId, content, editable, onSet, onReset, onInvalidChange }: RowProps) {
+function ParamRow({
+    def,
+    nodeId,
+    content,
+    editable,
+    onSet,
+    onReset,
+    onInvalidChange,
+    onPendingChange,
+}: RowProps) {
     const kind = paramKind(def);
     const state = paramState(content, nodeId, def);
     // 输入框里还没写进流程的文字，和它的问题（不是数字之类）。
@@ -53,7 +63,8 @@ function ParamRow({ def, nodeId, content, editable, onSet, onReset, onInvalidCha
     const problem = error ?? state.problem;
     const range = rangeText(def);
     const id = `param-${nodeId}-${def.name}`;
-    useInvalidDraft(draft !== null && !parseParamText(def, draft).ok, onInvalidChange);
+    useDraftFlag(draft !== null, onPendingChange);
+    useDraftFlag(draft !== null && !parseParamText(def, draft).ok, onInvalidChange);
 
     function commit() {
         if (draft === null) return;
@@ -171,13 +182,21 @@ interface IdProps extends DraftProps {
 }
 
 // 节点 ID：规则同服务加载流程，不能用时标红、不改。改了以后连线、流程输出跟着改（edit.renameNode）。
-function NodeIdField({ id, content, editable, onRename, onInvalidChange }: IdProps) {
+function NodeIdField({
+    id,
+    content,
+    editable,
+    onRename,
+    onInvalidChange,
+    onPendingChange,
+}: IdProps) {
     const [draft, setDraft] = useState<string | null>(null);
     const [error, setError] = useState<string | null>(null);
 
     const to = draft?.trim() ?? id;
     const problem = to === id ? null : nodeIdError(content, to, id);
-    useInvalidDraft(problem !== null, onInvalidChange);
+    useDraftFlag(draft !== null, onPendingChange);
+    useDraftFlag(problem !== null, onInvalidChange);
 
     function commit() {
         if (draft === null) return;
@@ -274,6 +293,7 @@ export function ParamPanel(props: Props) {
                 onSet={onSet}
                 onReset={onReset}
                 onInvalidChange={props.onInvalidChange}
+                onPendingChange={props.onPendingChange}
             />
         );
         const unknown = unknownParams(content, node.id, info);
@@ -328,6 +348,7 @@ export function ParamPanel(props: Props) {
                     editable={editable}
                     onRename={onRename}
                     onInvalidChange={props.onInvalidChange}
+                    onPendingChange={props.onPendingChange}
                 />
             )}
             {body}

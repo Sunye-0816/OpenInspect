@@ -193,3 +193,16 @@ export function tryContent(content: Readonly<Record<string, unknown>>): Record<s
 export function imageKey(ref: TryImageRef): string {
     return "frame" in ref ? `frame:${ref.frame}` : `sample:${ref.sample}`;
 }
+
+// 过滤出仍然对应当前流程节点的试跑结果：节点 ID、身份号与算子名都要和试跑那一版一致，
+// 改名、删掉重建、换算子或撤销回不同节点后自动清掉对不上的旧结果。
+export function filterTryNodes(
+    nodes: readonly TryNodeResult[],
+    resultKeys: ReadonlyMap<string, string>,
+    currentKeys: ReadonlyMap<string, string>,
+): TryNodeResult[] {
+    return nodes.filter((n) => {
+        const cur = currentKeys.get(n.id);
+        return cur !== undefined && cur === resultKeys.get(n.id);
+    });
+}

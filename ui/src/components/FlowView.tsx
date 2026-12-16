@@ -21,6 +21,8 @@ interface Props {
     onStation(id: string): void;
     // 变了就重新读工位文件和流程（收到 config_changed：有人改了文件）；正在改时等改完再读。
     reloadKey: number;
+    // 收到 welcome（含重连）的次数，试跑面板据此核对留帧。
+    welcomeCount: number;
     // 服务上现在的锁（WebSocket 推来的）。
     locks: readonly LockInfo[];
     // 运行状态（WebSocket 推来的）；还不知道时为 null。
@@ -69,7 +71,8 @@ function fileName(path: string): string {
 }
 
 export function FlowView(props: Props) {
-    const { station, onStation, reloadKey, locks, runState, canEdit, onDirtyChange } = props;
+    const { station, onStation, reloadKey, welcomeCount, locks, runState, canEdit, onDirtyChange } =
+        props;
     const [dirty, setDirty] = useState(false);
     // 有没保存的改动时要换去的工位，等确认。
     const [switchTo, setSwitchTo] = useState<string | null>(null);
@@ -276,6 +279,7 @@ export function FlowView(props: Props) {
                     operators={operators}
                     locks={locks}
                     runState={runState}
+                    welcomeCount={welcomeCount}
                     canEdit={canEdit}
                     onDirtyChange={reportDirty}
                     onEditingChange={setEditing}
