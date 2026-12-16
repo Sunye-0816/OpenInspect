@@ -174,12 +174,14 @@ test("连线、类型不对连不上、撤销和重做", async ({ page }) => {
     await drawLink(page, handle(page, "caliper", "measurements"), handle(page, "judge", "values"));
     await expect(page.getByTestId("flow-edit-notice")).toHaveCount(0);
     await expect(edge(page, "caliper.measurements->judge.values")).toHaveCount(1);
-    expect(await testIds(page, "rf__edge-")).toEqual([
-        "caliper.measurements->judge.values",
-        "input.image->caliper.image",
-        "input.image->locate.image",
-        "locate.pose->caliper.pose",
-    ]);
+    await expect
+        .poll(() => testIds(page, "rf__edge-"))
+        .toEqual([
+            "caliper.measurements->judge.values",
+            "input.image->caliper.image",
+            "input.image->locate.image",
+            "locate.pose->caliper.pose",
+        ]);
 
     // 撤销：快捷键和按钮都行。
     await page.keyboard.press("Control+z");
@@ -282,7 +284,7 @@ test("选中按 Delete 删线、删节点，流程输入删不了；拖动节点
     await expect(node(page, "caliper").locator(".flow-node")).toHaveClass(/selected/);
     await page.keyboard.press("Delete");
     await expect(node(page, "caliper")).toHaveCount(0);
-    expect(await testIds(page, "rf__edge-")).toEqual([]);
+    await expect.poll(() => testIds(page, "rf__edge-")).toEqual([]);
 
     // 撤销三步：节点、线、位置都回来。
     await page.keyboard.press("Control+z");
@@ -345,11 +347,13 @@ test("勾流程输出；改节点 ID，不能用的标红，连线和流程输�
     await expect(node(page, "width").locator(".flow-node-id")).toHaveText("width");
     await expect(node(page, "width").locator(".flow-node")).toHaveClass(/selected/);
     await expect(id).toHaveValue("width");
-    expect(await testIds(page, "rf__edge-")).toEqual([
-        "input.image->locate.image",
-        "input.image->width.image",
-        "width.measurements->judge.values",
-    ]);
+    await expect
+        .poll(() => testIds(page, "rf__edge-"))
+        .toEqual([
+            "input.image->locate.image",
+            "input.image->width.image",
+            "width.measurements->judge.values",
+        ]);
     await expect(output("width")).toHaveAttribute("aria-pressed", "true");
     await expect(output("locate")).toHaveAttribute("aria-pressed", "false");
 

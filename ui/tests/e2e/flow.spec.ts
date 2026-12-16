@@ -187,10 +187,10 @@ test("节点和连线对得上流程文件，没写位置的按依赖分层排�
     await expect(page.getByTestId("flow-path")).toHaveText("top.json");
     await expect(page.getByTestId("flow-shared")).toHaveCount(0);
     await expect(page.locator(".react-flow__edge")).toHaveCount(LAYERED_EDGES.length);
-    expect(await testIds(page, "rf__node-")).toEqual(
-        ["input.image", "locate", "gauge", "gauge2", "judge", "plc", "ghost"].sort(),
-    );
-    expect(await testIds(page, "rf__edge-")).toEqual([...LAYERED_EDGES].sort());
+    await expect
+        .poll(() => testIds(page, "rf__node-"))
+        .toEqual(["input.image", "locate", "gauge", "gauge2", "judge", "plc", "ghost"].sort());
+    await expect.poll(() => testIds(page, "rf__edge-")).toEqual([...LAYERED_EDGES].sort());
 
     // 标题是中文名和节点 ID；流程输入画成“相机图像”。
     await expect(node(page, "input.image")).toContainText("相机图像");
@@ -401,7 +401,7 @@ test("真的检测服务：示例流程画出来", async ({ page }) => {
             "亮点计数（示例）",
         );
         await expect(node(page, "input.image")).toContainText("相机图像");
-        expect(await testIds(page, "rf__edge-")).toEqual(["input.image->count.image"]);
+        await expect.poll(() => testIds(page, "rf__edge-")).toEqual(["input.image->count.image"]);
         await expect(async () => {
             await expectEdgeConnects(page, "input.image->count.image");
         }).toPass();
