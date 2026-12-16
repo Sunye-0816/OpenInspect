@@ -464,7 +464,7 @@ export class FakeStation {
 
     // 锁过期了或者被管理员解开了（推 lock 消息）。
     releaseFlowLock(station: string): void {
-        this.flowLocks.delete(flowPath(station));
+        this.flowLocks.delete(this.pathOf(station));
         this.broadcastLock(station, null);
     }
 
@@ -491,6 +491,27 @@ export class FakeStation {
         return revision;
     }
 
+    // 别人改了工位文件（例如改了共用名单或把工位改绑到别的流程文件）：推 config_changed (station_file)。
+    changeStationFile(by = "li"): void {
+        const revision = this.nextRevision();
+        for (const s of this.sockets) {
+            s.sendJson({
+                type: "config_changed",
+                time: TIME,
+                what: "station_file",
+                stations: [],
+                revision,
+                by,
+            });
+        }
+    }
+
+    private pathOf(station: string): string {
+        const reply = this.flows.get(station);
+        const body = reply?.body as { path?: unknown } | undefined;
+        return typeof body?.path === "string" ? body.path : flowPath(station);
+    }
+
     private nextRevision(): string {
         return (++this.saveCount).toString(16).padStart(16, "0");
     }
@@ -498,7 +519,7 @@ export class FakeStation {
     private savedFile(station: string, content: unknown, revision: string, shared: string[]) {
         const file: FlowFileInfo = {
             station,
-            path: flowPath(station),
+            path: this.pathOf(station),
             shared_with: shared,
             revision,
             content,
@@ -558,7 +579,7 @@ export class FakeStation {
             json(409, errorBody("FailedPrecondition", "running", "stop the run first"));
             return;
         }
-        const held = this.flowLocks.get(flowPath(station));
+        const held = this.flowLocks.get(this.pathOf(station));
         if (held === undefined) {
             json(409, errorBody("FailedPrecondition", "lock_required", "lock the flow first"));
             return;
@@ -757,7 +778,7 @@ export class FakeStation {
         const second = String(n % 60).padStart(2, "0");
         return {
             target: "flow",
-            path: flowPath(station),
+            path: this.pathOf(station),
             stations: [station],
             user,
             client,
@@ -772,7 +793,7 @@ export class FakeStation {
                 type: "lock",
                 time: TIME,
                 target: "flow",
-                path: flowPath(station),
+                path: this.pathOf(station),
                 stations: [station],
                 lock,
             });
@@ -795,7 +816,7 @@ export class FakeStation {
             });
             return;
         }
-        const path = flowPath(station);
+        const path = this.pathOf(station);
         const held = this.flowLocks.get(path);
         const mine = held !== undefined && held.token === token;
         if (method === "DELETE") {

@@ -5,7 +5,12 @@
 
 import { expect, test } from "@playwright/test";
 import { ApiError, toApiError } from "../../src/api/errors";
-import { nodeOfError, saveErrorOf, saveNeedsReload } from "../../src/flow/saveErrors";
+import {
+    missingFlowMeta,
+    nodeOfError,
+    saveErrorOf,
+    saveNeedsReload,
+} from "../../src/flow/saveErrors";
 
 function error(status: number, fields: Record<string, unknown>): ApiError {
     return toApiError(status, { error: { message: "detail", ...fields } }, null);
@@ -74,4 +79,18 @@ test("版本冲突、文件刚建好或已消失时标记需要重读，其它�
     );
     expect(saveNeedsReload(error(400, { code: "InvalidArgument", node: "gauge" }))).toBe(false);
     expect(saveNeedsReload(new Error("boom"))).toBe(false);
+
+    const missing = toApiError(
+        404,
+        {
+            error: { code: "NotFound", reason: "file_not_found", message: "missing" },
+            path: "flows/top.json",
+            shared_with: ["side", 123],
+        },
+        null,
+    );
+    expect(missingFlowMeta(missing)).toEqual({ path: "flows/top.json", shared_with: ["side"] });
+    expect(
+        missingFlowMeta(error(404, { code: "NotFound", reason: "station_not_found" })),
+    ).toBeNull();
 });

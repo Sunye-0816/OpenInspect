@@ -89,6 +89,8 @@ export function App() {
     const [flowStation, setFlowStation] = useState<string | null>(null);
     // 收到 config_changed（别人改了工位文件或流程）就加一，流程页重新读。
     const [configChanges, setConfigChanges] = useState(0);
+    // 收到工位文件变更（what === "station_file"）就加一，编辑中保留草稿并重读流程路径和共用名单。
+    const [stationFileChanges, setStationFileChanges] = useState(0);
     // 每次收到 welcome（含断线重连）就加一，试跑面板据此重读并核对留帧。
     const [welcomes, setWelcomes] = useState(0);
     // 服务上现在的锁：welcome 给全部，之后按 lock 消息改。
@@ -161,7 +163,10 @@ export function App() {
             }
             if (m.type === "config_changed") {
                 setConfigChanges((n) => n + 1);
-                if (m.what === "station_file") api.info().then(setInfo, () => undefined);
+                if (m.what === "station_file") {
+                    setStationFileChanges((n) => n + 1);
+                    api.info().then(setInfo, () => undefined);
+                }
             }
         },
         [liveStore, previewStore, refreshRun],
@@ -282,6 +287,7 @@ export function App() {
                                 station={flowStation}
                                 onStation={setFlowStation}
                                 reloadKey={configChanges}
+                                stationFileKey={stationFileChanges}
                                 welcomeCount={welcomes}
                                 locks={locks}
                                 runState={run?.state ?? null}

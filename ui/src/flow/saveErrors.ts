@@ -23,6 +23,24 @@ export function nodeOfError(e: ApiError): string | null {
     return typeof node === "string" && node !== "" ? node : null;
 }
 
+// 流程文件不在（404 file_not_found）时，正文在 error 之外带的 path 和 shared_with。
+export interface MissingFlowMeta {
+    path: string;
+    shared_with: string[];
+}
+
+export function missingFlowMeta(e: unknown): MissingFlowMeta | null {
+    if (!(e instanceof ApiError) || e.reason !== "file_not_found") return null;
+    const body = e.body;
+    if (typeof body !== "object" || body === null) return null;
+    const { path, shared_with } = body as { path?: unknown; shared_with?: unknown };
+    if (typeof path !== "string") return null;
+    const shared = Array.isArray(shared_with)
+        ? shared_with.filter((s): s is string => typeof s === "string")
+        : [];
+    return { path, shared_with: shared };
+}
+
 // 保存遇到版本对不上、文件刚建好、文件已经不在了（412 或 file_not_found）：放弃改动后必须先重读新版本才能再编辑。
 export function saveNeedsReload(e: unknown): boolean {
     if (!(e instanceof ApiError)) return false;

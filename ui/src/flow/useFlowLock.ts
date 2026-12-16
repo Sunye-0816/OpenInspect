@@ -37,27 +37,34 @@ function failureText(e: unknown): string {
     return `锁定失败：${e instanceof ApiError ? describeError(e) : String(e)}`;
 }
 
-// station：要改的工位；current：WebSocket 上这个工位的流程文件现在的锁。
-export function useFlowLock(station: string, current: LockInfo | null) {
+// station：要改的工位；current：WebSocket 上这个工位的流程文件现在的锁；
+// suspended：工位文件刚变正在核对或工位已改绑到别的流程文件，暂停续期、停止自动解锁，防止误解别人的锁。
+export function useFlowLock(station: string, current: LockInfo | null, suspended = false) {
     const [edit, setEdit] = useState<EditLock>({ state: "off" });
     const [error, setError] = useState<string | null>(null);
     const held = edit.state === "held" ? edit.lock : null;
     const heldRef = useRef<LockInfo | null>(null);
     heldRef.current = held;
-    // 接口 3.7 的管理员 DELETE 能强制解锁。只在仍持有原锁时自动释放，丢锁后不能再发。
+    const suspendedRef = useRef(suspended);
+    suspendedRef.current = suspended;
+    // 接口 3.7 的管理员 DELETE 能强制解锁。只在仍持有原锁且未改绑/未暂停时自动释放，丢锁或改绑后不能再发。
     const canRelease = useRef(false);
-    canRelease.current = held !== null && (current === null || sameLock(current, held));
+    canRelease.current =
+        !suspended && held !== null && (current === null || sameLock(current, held));
 
     // 锁上了返回 true。
     const start = useCallback(async (): Promise<boolean> => {
+        if (suspendedRef.current) return false;
         const before = edit;
         setEdit({ state: "acquiring" });
         setError(null);
         try {
             const { lock } = await api.lockFlow(station);
+            if (suspendedRef.current) return false;
             setEdit({ state: "held", lock });
             return true;
         } catch (e) {
+            if (suspendedRef.current) return false;
             setError(failureText(e));
             // 锁丢了以后重新锁不上：还是只读，改动留着。
             setEdit(before.state === "lost" ? before : { state: "off" });
@@ -73,16 +80,19 @@ export function useFlowLock(station: string, current: LockInfo | null) {
         if (release) await api.unlockFlow(station).catch(() => undefined);
     }, [station]);
 
-    // 续期。拿到的不是原来那把锁，或者别人锁着，都算锁丢了；连不上时等下一次再续。
+    // 续期。拿到的不是原来那把锁，或者别人锁着，都算锁丢了；连不上时等下一次再续。暂停或改绑后立即停止。
     useEffect(() => {
-        if (held === null) return;
+        if (held === null || suspended) return;
         const timer = setInterval(() => {
+            if (suspendedRef.current) return;
             api.lockFlow(station).then(
                 ({ lock }) => {
+                    if (suspendedRef.current) return;
                     if (sameLock(lock, heldRef.current)) setEdit({ state: "held", lock });
                     else if (heldRef.current !== null) setEdit({ state: "lost", reason: RELEASED });
                 },
                 (e: unknown) => {
+                    if (suspendedRef.current) return;
                     const holder = lockOfError(e);
                     if (holder !== null && heldRef.current !== null) {
                         setEdit({
@@ -94,7 +104,7 @@ export function useFlowLock(station: string, current: LockInfo | null) {
             );
         }, RENEW_INTERVAL_MS);
         return () => clearInterval(timer);
-    }, [held, station]);
+    }, [held, station, suspended]);
 
     // WebSocket 推来的锁变了：自己的锁没了（解开、过期），或者换成了别人的。
     const previous = useRef<LockInfo | null>(current);
