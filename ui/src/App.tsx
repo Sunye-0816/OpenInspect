@@ -89,6 +89,8 @@ export function App() {
     const [flowStation, setFlowStation] = useState<string | null>(null);
     // 收到 config_changed（别人改了工位文件或流程）就加一，流程页重新读。
     const [configChanges, setConfigChanges] = useState(0);
+    // 每次收到 welcome（含断线重连）就加一，试跑面板据此重读并核对留帧。
+    const [welcomes, setWelcomes] = useState(0);
     // 服务上现在的锁：welcome 给全部，之后按 lock 消息改。
     const [locks, setLocks] = useState<readonly LockInfo[]>([]);
     // 流程页有没保存的改动时，换页面、退出登录先确认：等确认的操作。
@@ -145,7 +147,10 @@ export function App() {
 
     const onMessage = useCallback(
         (m: ServerMessage) => {
-            if (m.type === "welcome") ++runVersion.current;
+            if (m.type === "welcome") {
+                ++runVersion.current;
+                setWelcomes((n) => n + 1);
+            }
             setRun((r) => applyMessage(r, m));
             setLocks((l) => applyLockMessage(l, m));
             liveStore.apply(m);
@@ -277,6 +282,7 @@ export function App() {
                                 station={flowStation}
                                 onStation={setFlowStation}
                                 reloadKey={configChanges}
+                                welcomeCount={welcomes}
                                 locks={locks}
                                 runState={run?.state ?? null}
                                 canEdit={me.role !== "viewer"}

@@ -11,6 +11,7 @@ import { api } from "../api/client";
 import { ApiError, describeError } from "../api/errors";
 import type { FrameInfo, SampleInfo, TryImageRef, TryResult } from "../api/types";
 import {
+    filterTryNodes,
     imageKey,
     outputBrief,
     sampleFileProblem,
@@ -34,15 +35,29 @@ const VIEW_SIDE = 1024;
 // “改了就试跑”：停手这么久以后跑。
 const AUTO_DELAY_MS = 500;
 
+export interface TryResultSnapshot {
+    result: TryResult;
+    // 发起这次试跑时各算子节点的身份键，用来滤掉改名、重建或换算子后对不上的节点结果。
+    nodeKeys: ReadonlyMap<string, string>;
+}
+
 interface Props {
     station: string;
     // 正在改的流程。
     content: Json;
+    // 当前各算子节点的身份键（身份号 + 算子名）。
+    nodeKeys: ReadonlyMap<string, string>;
     // 不能试跑的原因。只有工位启停会换帧，改错参数时不必重读图片列表。
     runNote: string | null;
     running: boolean;
-    // 新的试跑结果；换了图、没跑起来时为 null。
-    onResult?(result: TryResult | null): void;
+    // 参数或节点 ID 输入框里有还没写进流程的文字（不管合不合法）：暂停自动试跑。
+    hasDraft: boolean;
+    // 收到 welcome（含重连）的次数：重连后重读留帧，确认选中的帧还在。
+    welcomeCount: number;
+    // 新的试跑结果（带节点身份快照）；换了图、没跑起来时为 null。
+    onResult?(result: TryResultSnapshot | null): void;
+    // 试跑加载出错、带了节点 ID 时通知画布标红；下次成功或流程改了清掉。
+    onFailedNode?(node: string | null): void;
     // 点了出错说明里的节点：选中它。
     onSelectNode(node: string): void;
 }
@@ -129,12 +144,27 @@ function NodeLink(props: { node: string; onSelect(node: string): void; text?: st
     );
 }
 
-export function TryPanel({ station, content, runNote, running, onResult, onSelectNode }: Props) {
+export function TryPanel({
+    station,
+    content,
+    nodeKeys,
+    runNote,
+    running,
+    hasDraft,
+    welcomeCount,
+    onResult,
+    onFailedNode,
+    onSelectNode,
+}: Props) {
     const [frames, setFrames] = useState<FrameInfo[]>([]);
     const [samples, setSamples] = useState<SampleInfo[]>([]);
     const [listError, setListError] = useState<string | null>(null);
     const [thumbs, setThumbs] = useState<ReadonlyMap<string, DecodedImage>>(new Map());
     const [chosenKey, setChosenKey] = useState<string | null>(null);
+    // 重连后正在重读留帧核对选中项：确认前暂停试跑，防止在旧底图上跑出新一轮帧的结果。
+    const [verifying, setVerifying] = useState(false);
+    // 重连后选中的图已不在或读列表失败：清掉选择后不自动换图，等工程师显式重选。
+    const [needReselect, setNeedReselect] = useState(false);
     const [view, setView] = useState<DecodedImage | null>(null);
     const [viewError, setViewError] = useState<string | null>(null);
     const [notice, setNotice] = useState<string | null>(null);
@@ -143,8 +173,12 @@ export function TryPanel({ station, content, runNote, running, onResult, onSelec
     const fileInput = useRef<HTMLInputElement>(null);
     const [auto, setAuto] = useState(false);
     const [trying, setTrying] = useState(false);
-    // 结果和它是用哪一版流程跑的（去掉 ui 以后的文本）：流程改过了要说明。
-    const [result, setResult] = useState<{ result: TryResult; sent: string } | null>(null);
+    // 结果和它是用哪一版流程跑的（去掉 ui 以后的文本和各节点身份键）：流程改过了要说明。
+    const [result, setResult] = useState<{
+        result: TryResult;
+        sent: string;
+        nodeKeys: ReadonlyMap<string, string>;
+    } | null>(null);
     const [error, setError] = useState<TryError | null>(null);
     // 图上不画哪些节点的结果（按节点 ID，换图、再跑都留着）。
     const [hidden, setHidden] = useState<ReadonlySet<string>>(new Set());
@@ -155,17 +189,24 @@ export function TryPanel({ station, content, runNote, running, onResult, onSelec
     const chosen = choices.find((c) => c.key === chosenKey) ?? null;
     const sent = useMemo(() => JSON.stringify(tryContent(content)), [content]);
 
+    // 滤掉改名、删掉重建或换算子后不再匹配的节点结果，图层与画布节点结果同步清除。
+    const matchedNodes = useMemo(
+        () =>
+            result === null ? [] : filterTryNodes(result.result.nodes, result.nodeKeys, nodeKeys),
+        [result, nodeKeys],
+    );
+
     // 图上画的结果：有东西可画的节点各一层，关掉的不画。
     const layers = useMemo(
         () =>
-            (result?.result.nodes ?? []).flatMap((n) => {
+            matchedNodes.flatMap((n) => {
                 // 多读一个判断是否达到显示上限，原始数据不截断。
                 const shapes = overlayShapes(n.outputs, MAX_SHAPES + 1);
                 return shapes.length === 0
                     ? []
                     : [{ id: n.id, brief: outputBrief(n.outputs), shapes }];
             }),
-        [result],
+        [matchedNodes],
     );
     const { shapes, limited } = useMemo(() => {
         const shapes: Shape[] = [];
@@ -180,34 +221,106 @@ export function TryPanel({ station, content, runNote, running, onResult, onSelec
     }, [layers, hidden]);
 
     // 跑的时候取最新的流程、图和回调。
-    const latest = useRef({ sent, chosen, onResult, onSelectNode, blocked, auto });
+    const latest = useRef({
+        sent,
+        nodeKeys,
+        chosen,
+        onResult,
+        onFailedNode,
+        onSelectNode,
+        blocked,
+        verifying,
+        hasDraft,
+        auto,
+    });
     useLayoutEffect(() => {
-        latest.current = { sent, chosen, onResult, onSelectNode, blocked, auto };
+        latest.current = {
+            sent,
+            nodeKeys,
+            chosen,
+            onResult,
+            onFailedNode,
+            onSelectNode,
+            blocked,
+            verifying,
+            hasDraft,
+            auto,
+        };
     });
 
-    // 打开时、开始和停止运行时读一遍；上传、删除以后也读。只用最后一次读到的。
+    // 打开时、开始和停止运行、断线重连（welcome）时读一遍；上传、删除以后也读。只用最后一次读到的。
     const reads = useRef(0);
-    const refresh = useCallback(async () => {
-        const n = ++reads.current;
-        try {
-            const [f, s] = await Promise.all([api.frames(station), api.samples()]);
-            if (n !== reads.current) return;
-            setFrames(f.frames);
-            setSamples(s.samples);
-            setListError(null);
-        } catch (e) {
-            if (n === reads.current) setListError(errorText(e));
-        }
-    }, [station]);
-    useEffect(() => {
-        void refresh();
-    }, [refresh, running]);
+    const pendingVerify = useRef(false);
+    const refresh = useCallback(
+        async (fromReconnect = false) => {
+            if (fromReconnect) {
+                pendingVerify.current = true;
+                setVerifying(true);
+            }
+            const n = ++reads.current;
+            try {
+                const [f, s] = await Promise.all([api.frames(station), api.samples()]);
+                if (n !== reads.current) return;
+                const wasVerifying = pendingVerify.current;
+                pendingVerify.current = false;
+                setVerifying(false);
+                setFrames(f.frames);
+                setSamples(s.samples);
+                setListError(null);
+                if (wasVerifying) {
+                    const prev = latest.current.chosen;
+                    if (prev !== null) {
+                        const nextChoices = choicesOf(f.frames, s.samples);
+                        if (!nextChoices.some((c) => c.key === prev.key)) {
+                            setNeedReselect(true);
+                            setChosenKey(null);
+                            setResult(null);
+                            setError(null);
+                            latest.current.onResult?.(null);
+                            latest.current.onFailedNode?.(null);
+                            setNotice(
+                                prev.sample === null
+                                    ? "重新连上服务以后，刚才选的帧已经不在了，请重新选一张图。"
+                                    : "重新连上服务以后，刚才选的样图已经不在了，请重新选一张图。",
+                            );
+                        }
+                    }
+                }
+            } catch (e) {
+                if (n !== reads.current) return;
+                const wasVerifying = pendingVerify.current;
+                pendingVerify.current = false;
+                setVerifying(false);
+                setListError(errorText(e));
+                if (wasVerifying) {
+                    setFrames([]);
+                    if (latest.current.chosen !== null) {
+                        setNeedReselect(true);
+                        setChosenKey(null);
+                        setResult(null);
+                        setError(null);
+                        latest.current.onResult?.(null);
+                        latest.current.onFailedNode?.(null);
+                        setNotice("重新连上服务以后没读到留帧列表，请重新选一张图。");
+                    }
+                }
+            }
+        },
+        [station],
+    );
+    const seenWelcome = useRef(welcomeCount);
+    useLayoutEffect(() => {
+        const reconnected = welcomeCount !== seenWelcome.current;
+        seenWelcome.current = welcomeCount;
+        void refresh(reconnected);
+    }, [refresh, running, welcomeCount]);
 
-    // 没选或者选的没了：选最新的一帧，没有帧时选最新的样图。
+    // 没选或者选的没了：选最新的一帧，没有帧时选最新的样图；重连失效后等用户重选。
     useEffect(() => {
+        if (needReselect) return;
         if (chosenKey !== null && choices.some((c) => c.key === chosenKey)) return;
         setChosenKey(choices[0]?.key ?? null);
-    }, [choices, chosenKey]);
+    }, [choices, chosenKey, needReselect]);
 
     // 缩略图每张取一次；列表里没有了的丢掉。
     const requested = useRef(new Set<string>());
@@ -241,6 +354,8 @@ export function TryPanel({ station, content, runNote, running, onResult, onSelec
         setError(null);
         setZoomOpen(false);
         latest.current.onResult?.(null);
+        latest.current.onFailedNode?.(null);
+        lastAutoTarget.current = null;
         if (chosenRef === null) return;
         let cancelled = false;
         loadImage(station, chosenRef, VIEW_SIDE).then(
@@ -279,13 +394,22 @@ export function TryPanel({ station, content, runNote, running, onResult, onSelec
     const again = useRef(false);
     const revision = useRef(0);
     const timer = useRef<number | undefined>(undefined);
-    // 关面板、换图、改流程或开始运行后，旧回复（包括错误）不能再改画布。
+    // 最近一次已经跑完的（图 + 流程）键：按 Esc、失焦或重连核对通过后不会对同一内容重复自动试跑。
+    const lastAutoTarget = useRef<string | null>(null);
+    useLayoutEffect(() => {
+        if (!auto || running) lastAutoTarget.current = null;
+    }, [auto, running]);
+    // 流程改了以后清掉上一次试跑加载出错的节点标红。
+    useEffect(() => {
+        latest.current.onFailedNode?.(null);
+    }, [sent]);
+    // 关面板、换图、改流程、开始运行或重连核对留帧后，旧回复（包括错误）不能再改画布。
     // 即使又选回同一张图，旧回复也不能当作新一次试跑的结果。
     useLayoutEffect(() => {
         return () => {
             revision.current++;
         };
-    }, [station, chosen?.key, sent, blocked]);
+    }, [station, chosen?.key, sent, blocked, verifying]);
 
     // 试跑（manual：点按钮跑的，加载出错能对应到节点时选中它；reload：不用服务留着的流程，重新加载）。
     const run = useCallback(
@@ -301,10 +425,19 @@ export function TryPanel({ station, content, runNote, running, onResult, onSelec
             try {
                 do {
                     again.current = false;
-                    const { sent, chosen, blocked, auto } = latest.current;
+                    const { sent, nodeKeys, chosen, blocked, verifying, hasDraft, auto } =
+                        latest.current;
                     // 排队的都是自动试跑，不能沿用上一次手动请求的选中、重新加载选项。
                     const byHand = first && manual;
-                    if (chosen === null || blocked || (!byHand && !auto)) break;
+                    if (
+                        chosen === null ||
+                        blocked ||
+                        verifying ||
+                        (!byHand && (!auto || hasDraft))
+                    ) {
+                        break;
+                    }
+                    const target = `${chosen.key}\n${sent}`;
                     const version = revision.current;
                     first = false;
                     try {
@@ -314,15 +447,19 @@ export function TryPanel({ station, content, runNote, running, onResult, onSelec
                             ...(byHand && reload ? { reload: true } : {}),
                         });
                         if (version !== revision.current || again.current) continue;
-                        setResult({ result: r, sent });
+                        lastAutoTarget.current = target;
+                        setResult({ result: r, sent, nodeKeys });
                         setError(null);
-                        latest.current.onResult?.(r);
+                        latest.current.onFailedNode?.(null);
+                        latest.current.onResult?.({ result: r, nodeKeys });
                     } catch (e) {
                         if (version !== revision.current || again.current) continue;
+                        lastAutoTarget.current = target;
                         const failure = tryErrorOf(e);
                         setResult(null);
                         setError(failure);
                         latest.current.onResult?.(null);
+                        latest.current.onFailedNode?.(failure.node);
                         if (byHand && failure.node !== null)
                             latest.current.onSelectNode(failure.node);
                     }
@@ -336,14 +473,17 @@ export function TryPanel({ station, content, runNote, running, onResult, onSelec
     );
 
     // 改了就试跑：流程（去掉 ui）或者图变了，停手半秒以后跑；刚打开、停止运行时也跑一次。
+    // 输入框里有没写进流程的文字（不管合不合法）或重连核对留帧期间不发请求。
     useLayoutEffect(() => {
-        if (!auto || blocked || chosen === null) return;
+        if (!auto || blocked || verifying || hasDraft || chosen === null) return;
+        const target = `${chosen.key}\n${sent}`;
+        if (lastAutoTarget.current === target) return;
         timer.current = window.setTimeout(() => void run(false), AUTO_DELAY_MS);
         return () => {
             clearTimeout(timer.current);
             again.current = false;
         };
-    }, [auto, blocked, chosen?.key, sent, run]);
+    }, [auto, blocked, verifying, hasDraft, chosen?.key, sent, run]);
 
     // 文件拖到面板外面松开时，浏览器会打开这个文件（离开界面）：没人接的挡掉。
     useEffect(() => {
@@ -373,6 +513,7 @@ export function TryPanel({ station, content, runNote, running, onResult, onSelec
             try {
                 const sample = await api.uploadSample(file, sampleName(file.name));
                 setSamples((list) => [sample, ...list.filter((s) => s.id !== sample.id)]);
+                setNeedReselect(false);
                 setChosenKey(sampleKey(sample));
             } catch (e) {
                 setNotice(uploadErrorOf(e, file.name));
@@ -396,7 +537,14 @@ export function TryPanel({ station, content, runNote, running, onResult, onSelec
 
     const hasFiles = (e: React.DragEvent) => e.dataTransfer.types.includes("Files");
     const shown = result?.result ?? null;
-    const failed = shown?.error ?? null;
+    const rawFailed = shown?.error ?? null;
+    const failed =
+        rawFailed !== null &&
+        rawFailed.node !== undefined &&
+        result !== null &&
+        nodeKeys.get(rawFailed.node) !== result.nodeKeys.get(rawFailed.node)
+            ? null
+            : rawFailed;
     let status: React.ReactNode = null;
     if (trying) {
         status = (
@@ -415,7 +563,7 @@ export function TryPanel({ station, content, runNote, running, onResult, onSelec
                         <button
                             type="button"
                             className="link"
-                            disabled={blocked}
+                            disabled={blocked || verifying}
                             onClick={() => void run(true, true)}
                             data-testid="try-reload"
                         >
@@ -492,8 +640,15 @@ export function TryPanel({ station, content, runNote, running, onResult, onSelec
                 <button
                     type="button"
                     className="primary"
-                    disabled={blocked || chosen === null || trying}
-                    title={runNote ?? (chosen === null ? "先选一张图" : undefined)}
+                    disabled={blocked || verifying || chosen === null || trying}
+                    title={
+                        runNote ??
+                        (verifying
+                            ? "正在重新确认留帧列表…"
+                            : chosen === null
+                              ? "先选一张图"
+                              : undefined)
+                    }
                     onClick={() => void run(true)}
                     data-testid="try-run"
                 >
@@ -545,6 +700,7 @@ export function TryPanel({ station, content, runNote, running, onResult, onSelec
                                 aria-pressed={c.key === chosenKey}
                                 title={c.tooltip}
                                 onClick={() => {
+                                    setNeedReselect(false);
                                     setNotice(null);
                                     setChosenKey(c.key);
                                 }}

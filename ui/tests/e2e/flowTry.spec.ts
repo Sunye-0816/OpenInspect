@@ -163,7 +163,7 @@ function sample(id: number, name: string, width: number, height: number) {
 async function openTry(page: Page) {
     await page.addInitScript(() => sessionStorage.setItem("openinspect.token", "tok-eng"));
     await page.goto(fake.url());
-    await fake.accept();
+    const { socket } = await fake.accept();
     await page.getByRole("button", { name: "流程", exact: true }).click();
     await page.getByTestId("flow-edit").click();
     await expect(page.getByTestId("flow-lock-status")).toHaveText(
@@ -173,6 +173,7 @@ async function openTry(page: Page) {
     await toggle.click();
     await expect(toggle).toHaveAttribute("aria-pressed", "true");
     await expect(page.getByTestId("try-panel")).toBeVisible();
+    return socket;
 }
 
 function choices(page: Page): Locator {
@@ -1051,4 +1052,320 @@ test("放大看图：取原图；滚轮按光标缩放，拖动挪图；适应�
     await expect(zoomed).toHaveAttribute("data-image", "816x683");
     await dialog.getByRole("button", { name: "关闭" }).click();
     await expect(dialog).toHaveCount(0);
+});
+
+// 单色灰度图：用来按中心像素确认画布上是不是最新一轮的帧。
+function solid(width: number, height: number, value: number): FakeImage {
+    return { width, height, channels: 1, render: (w, h) => new Uint8Array(w * h).fill(value) };
+}
+
+test("02：输入框有未提交文字时自动试跑不发请求；Ctrl+S 先提交合法值再保存，非法值挡住并提示", async ({
+    page,
+}) => {
+    keepFrames({ seq: 3, second: 3, width: 800, height: 600 });
+    await openTry(page);
+    await settled(page);
+
+    await page.getByTestId("try-auto").check();
+    await expect.poll(() => fake.tryRequests.length).toBe(1);
+    await setMinScore(page, "0.82");
+    await expect.poll(() => fake.tryRequests.length).toBe(2);
+    expect(sentNodes(1)[0]?.params).toEqual({ min_score: 0.82 });
+
+    // 输入非法文本 abc 期间零请求；改成合法但未提交的 0.69、保持焦点等待超过 500ms 仍零请求。
+    const score = page.getByTestId("param-panel").locator('[data-param="min_score"] input');
+    await score.fill("abc");
+    await page.waitForTimeout(700);
+    expect(fake.tryRequests).toHaveLength(2);
+    await score.fill("0.69");
+    await page.waitForTimeout(820);
+    expect(fake.tryRequests).toHaveLength(2);
+
+    // 回车后只发一次 0.69；再失焦、按 Esc、挪节点都不重复发。
+    await score.press("Enter");
+    await expect.poll(() => fake.tryRequests.length).toBe(3);
+    expect(sentNodes(2)[0]?.params).toEqual({ min_score: 0.69 });
+    await score.blur();
+    await score.fill("abc");
+    await score.press("Escape");
+    await moveNode(page, "locate");
+    await page.waitForTimeout(700);
+    expect(fake.tryRequests).toHaveLength(3);
+
+    // Ctrl+S：非法的挡住并提示；合法未提交的先写进流程再保存。
+    await score.fill("xyz");
+    await score.press("Control+s");
+    await expect(score).toHaveAttribute("aria-invalid", "true");
+    await expect(page.getByTestId("flow-run-note")).toContainText("填写有误");
+    expect(fake.flowSaves).toHaveLength(0);
+
+    await score.fill("0.75");
+    await score.press("Control+s");
+    await expect(page.getByTestId("flow-saved")).toBeVisible();
+    expect(fake.flowSaves).toHaveLength(1);
+    const saved = fake.flowSaves[0]?.content as { nodes: Json[] };
+    expect(saved.nodes[0]?.params).toEqual({ min_score: 0.75 });
+});
+
+test("01：重连收到 welcome 时重读留帧；同序号换了帧就清掉选择和结果并提示重选；延迟和失败时不跑旧帧", async ({
+    page,
+}) => {
+    keepFrames({ seq: 1, second: 1, width: 64, height: 64, image: solid(64, 64, 20) });
+    fake.tryReply = (_station, body) => {
+        const frame = fake.frames
+            .get("top")
+            ?.find((f) => f.info.seq === (body.image as { frame?: number }).frame);
+        const level = frame ? (frame.image.render(1, 1)[0] ?? 0) : -1;
+        return {
+            status: 200,
+            body: tryResult(
+                body,
+                { width: 64, height: 64, channels: 1 },
+                { locate: { mean: { type: "double", value: level } } },
+            ),
+        };
+    };
+    const socket1 = await openTry(page);
+    const run = page.getByTestId("try-run");
+    const result = page.getByTestId("try-result-locate");
+    const view = page.getByTestId("try-image");
+
+    await run.click();
+    await expect(result).toContainText("mean：20");
+    await expect(view).toHaveAttribute("data-image", "64x64");
+
+    // 断线期间换成了新一轮同序号（第 1 件）、不同时间、灰度 235 的帧；并扣住重连后的 /frames 回复。
+    let releaseFrames!: () => void;
+    const framesGate = new Promise<void>((resolve) => (releaseFrames = resolve));
+    await page.route(
+        "**/api/v1/stations/top/frames",
+        async (route) => {
+            const response = await route.fetch();
+            await framesGate;
+            await route.fulfill({ response });
+        },
+        { times: 1 },
+    );
+
+    socket1.close(1001);
+    await expect(page.getByTestId("disconnected")).toBeVisible();
+    keepFrames({ seq: 1, second: 25, width: 64, height: 64, image: solid(64, 64, 235) });
+    const { socket: socket2 } = await fake.accept();
+    await expect(page.getByTestId("disconnected")).toHaveCount(0);
+
+    // 留帧列表还在路上时，不能拿旧图点试跑。
+    await expect(run).toBeDisabled();
+    releaseFrames();
+
+    // 重读后发现原来的（序号 + 时间）不在了：清掉选择和结果，提示重选，不能自动选新帧。
+    await expect(page.getByTestId("try-notice")).toContainText("重新选");
+    await expect(choice(page, "第 1 件")).toHaveAttribute("aria-pressed", "false");
+    await expect(result).toHaveCount(0);
+    await expect(run).toBeDisabled();
+
+    // 手动选新帧后，底图和试跑结果都是 235。
+    await choice(page, "第 1 件").click();
+    await expect(choice(page, "第 1 件")).toHaveAttribute("aria-pressed", "true");
+    await expect(run).toBeEnabled();
+    await run.click();
+    await expect(result).toContainText("mean：235");
+
+    // 重连时 /frames 请求失败：同样清掉选择和结果，不能用未确认的旧帧试跑。
+    await page.route(
+        "**/api/v1/stations/top/frames",
+        (route) =>
+            route.fulfill({
+                status: 500,
+                contentType: "application/json",
+                body: JSON.stringify({ error: { code: "Internal", reason: "", message: "boom" } }),
+            }),
+        { times: 1 },
+    );
+    socket2.close(1001);
+    await expect(page.getByTestId("disconnected")).toBeVisible();
+    await fake.accept();
+    await expect(page.getByTestId("disconnected")).toHaveCount(0);
+    await expect(page.getByTestId("try-list-error")).toBeVisible();
+    await expect(result).toHaveCount(0);
+    await expect(run).toBeDisabled();
+});
+
+test("09：节点改名复用 ID、删掉重建和撤销后清掉对不上的节点结果和图层，下一次试跑等待中也不留旧值", async ({
+    page,
+}) => {
+    const judgeOp = operator(
+        "judge.constant",
+        "固定判定",
+        [],
+        [{ name: "ok", type: "bool", label: "合格" }],
+    );
+    fake.registry = { operators: [...OPERATORS, judgeOp], backends: [], camera_drivers: [] };
+    fake.flows.set(
+        "top",
+        flowFile("top", {
+            ...FLOW,
+            nodes: [...FLOW.nodes, { id: "judge", op: "judge.constant", inputs: {} }],
+        }),
+    );
+    keepFrames({ seq: 3, second: 3, width: 800, height: 600 });
+    const pose = {
+        type: "Pose2D",
+        value: { x_px: 400, y_px: 300, angle_deg: 0, scale: 1, score: 0.95 },
+    };
+    const ok = { type: "bool", value: true };
+    fake.tryReply = (_station, body) => ({
+        status: 200,
+        body: tryResult(
+            body,
+            { width: 800, height: 600, channels: 1 },
+            Object.fromEntries(
+                ((body.content as { nodes: { id: string; op: string }[] }).nodes ?? []).map((n) => [
+                    n.id,
+                    (n.op === "locate.shape_match" ? { pose } : { ok }) as Record<
+                        string,
+                        { type: string; value: unknown }
+                    >,
+                ]),
+            ),
+        ),
+    });
+
+    await openTry(page);
+    await settled(page);
+    const panel = page.getByTestId("param-panel");
+    const run = page.getByTestId("try-run");
+
+    await run.click();
+    await expect(page.getByTestId("try-result-locate")).toContainText("1 个位姿");
+    await expect(page.getByTestId("try-result-judge")).toContainText("ok：是");
+    await expect(page.getByTestId("try-image")).toHaveAttribute("data-shapes", "1");
+    await expect(page.getByTestId("try-layers")).toContainText("locate");
+
+    // 改名复用 ID：locate → old，judge → locate。新的 locate 是 judge.constant，不能留旧位姿和图层。
+    await node(page, "locate").locator(".flow-node-head").click();
+    const idInput = panel.getByLabel("节点 ID");
+    await idInput.fill("old");
+    await idInput.press("Enter");
+    await expect(page.getByTestId("try-result-old")).toHaveCount(0);
+    await expect(page.getByTestId("try-image")).toHaveAttribute("data-shapes", "0");
+
+    await node(page, "judge").locator(".flow-node-head").click();
+    await idInput.fill("locate");
+    await idInput.press("Enter");
+    await expect(page.getByTestId("try-result-locate")).toHaveCount(0);
+    await expect(page.getByTestId("try-outputs")).toHaveCount(0);
+    await expect(page.getByTestId("try-image")).toHaveAttribute("data-shapes", "0");
+    await expect(page.getByTestId("try-layers")).toHaveCount(0);
+
+    // 重新试跑等待回复期间也不显示旧位姿；回来后才显示 bool。
+    const release = await holdTry(page);
+    await run.click();
+    await expect(page.getByTestId("try-status")).toHaveText("正在试跑…");
+    await expect(page.getByTestId("try-result-locate")).toHaveCount(0);
+    await expect(page.getByTestId("try-outputs")).toHaveCount(0);
+    await release();
+    await expect(page.getByTestId("try-result-locate")).toContainText("ok：是");
+    await expect(page.getByTestId("try-result-old")).toContainText("1 个位姿");
+
+    // 删掉 old 再重建一个同名同算子的 old：旧结果和图层都要清掉。
+    await node(page, "old").locator(".flow-node-head").click();
+    await page.keyboard.press("Delete");
+    await expect(node(page, "old")).toHaveCount(0);
+    await expect(page.getByTestId("try-image")).toHaveAttribute("data-shapes", "0");
+    // 窗口不宽时算子列表收起，放宽窗口再加节点。
+    await page.setViewportSize({ width: 1920, height: 1080 });
+    await page.getByTestId("flow-palette").locator('[data-op="locate.shape_match"]').click();
+    await idInput.fill("old");
+    await idInput.press("Enter");
+    await expect(page.getByTestId("try-result-old")).toHaveCount(0);
+    await expect(page.getByTestId("try-outputs")).toHaveCount(0);
+    await expect(page.getByTestId("try-image")).toHaveAttribute("data-shapes", "0");
+
+    // 对新建的 old 试跑一次后再撤销回删掉重建之前：结果对不上已撤销前的节点，不能错配。
+    await run.click();
+    await expect(page.getByTestId("try-result-old")).toContainText("1 个位姿");
+    await page.getByTestId("flow-undo").click();
+    await page.getByTestId("flow-undo").click();
+    await page.getByTestId("flow-undo").click();
+    // 现在恢复了原来的 old 节点（在删掉重建之前），刚才试跑是给新建的 old 跑的，结果应清掉。
+    await expect(node(page, "old")).toBeVisible();
+    await expect(page.getByTestId("try-result-old")).toHaveCount(0);
+});
+
+test("16：试跑加载出错带节点时（手动和自动、400 和 404）把节点标红；下次成功或流程改了以后清掉，不覆盖保存错误", async ({
+    page,
+}) => {
+    keepFrames({ seq: 3, second: 3, width: 800, height: 600 });
+    await openTry(page);
+    await settled(page);
+    const locateCard = node(page, "locate").locator(".flow-node");
+    const run = page.getByTestId("try-run");
+
+    // 手动试跑 400 带 node：节点选中并标红（.failed）。
+    fake.tryReply = () => ({
+        status: 400,
+        body: {
+            error: {
+                code: "InvalidArgument",
+                reason: "",
+                message: 'node "locate": min_score out of range',
+                node: "locate",
+            },
+        },
+    });
+    await run.click();
+    await expect(page.getByTestId("try-error")).toContainText("节点 locate 有问题");
+    await expect(locateCard).toHaveClass(/failed/);
+    await expect(locateCard).toHaveClass(/selected/);
+
+    // 流程改了以后清掉标红。
+    await setMinScore(page, "0.6");
+    await expect(locateCard).not.toHaveClass(/failed/);
+
+    // 自动试跑 404 带 node：节点也标红，不强行改选中的节点。
+    await page.getByTestId("flow-canvas").click({ position: { x: 5, y: 5 } });
+    await expect(page.getByTestId("param-panel").getByLabel("节点 ID")).toHaveCount(0);
+    fake.tryReply = () => ({
+        status: 404,
+        body: {
+            error: {
+                code: "NotFound",
+                reason: "",
+                message: 'node "locate": unknown operator',
+                node: "locate",
+            },
+        },
+    });
+    await page.getByTestId("try-auto").check();
+    await expect(page.getByTestId("try-error")).toContainText("节点 locate 有问题");
+    await expect(locateCard).toHaveClass(/failed/);
+    await expect(page.getByTestId("param-panel").getByLabel("节点 ID")).toHaveCount(0);
+
+    // 下次试跑成功清掉标红。
+    fake.tryReply = (_station, body) => ({
+        status: 200,
+        body: tryResult(body, { width: 800, height: 600, channels: 1 }),
+    });
+    await run.click();
+    await expect(page.getByTestId("try-status")).toContainText("跑完了");
+    await expect(locateCard).not.toHaveClass(/failed/);
+
+    // 保存出错标红与试跑加载出错分开记：试跑成功清掉试跑错误，不覆盖保存错误。
+    fake.saveReplies.push({
+        status: 400,
+        body: {
+            error: {
+                code: "InvalidArgument",
+                reason: "",
+                message: 'node "locate": bad template',
+                node: "locate",
+            },
+        },
+    });
+    await page.getByTestId("flow-save").click();
+    await expect(page.getByTestId("flow-save-error")).toContainText("节点 locate 有问题");
+    await expect(locateCard).toHaveClass(/failed/);
+    await run.click();
+    await expect(page.getByTestId("try-status")).toContainText("跑完了");
+    await expect(locateCard).toHaveClass(/failed/);
 });
