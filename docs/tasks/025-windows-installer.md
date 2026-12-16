@@ -1,7 +1,7 @@
 # 025 Windows 安装包
 
-- 负责人：antigravity 写服务模式和安装程序；claude 写契约部分（第三方登记、安装规则、CI）。由 Max 在本任务单 PR 的
-  卡片上确认
+- 负责人：antigravity 写服务模式和安装程序；claude 写契约部分（第三方登记、安装规则、CI）。Max 2026-12-17 在本任务单
+  PR 的卡片上批准，待确认的两项按建议定
 - 分支：按顺序四个 PR：`claude/025-contract`（[契约]）、`agy/025-service`、`agy/025-installer`、`claude/025-ci`（[契约]）。
   哪个超过约 600 行就再拆，在 PR 里写明
 - 依赖：任务 022（`oi_station`）、023（界面）。和任务 026（运行记录与回放）互不依赖
@@ -38,7 +38,7 @@ Windows 10/11（64 位）工控机上不用装编译环境，双击一个安装�
   - `logs\`：服务的日志。
 
   升级不覆盖这里的任何文件。这个目录只有管理员和 SYSTEM 能写，普通用户只读，因为账号文件里有密码哈希。
-- 服务：名字 `OpenInspect`，显示名“OpenInspect 检测服务”，用 LocalSystem 账号运行（见待确认），自动启动，失败后
+- 服务：名字 `OpenInspect`，显示名“OpenInspect 检测服务”，用 LocalSystem 账号运行（见“已定”），自动启动，失败后
   过几秒自动重启。命令行带上面的工位文件、插件目录、界面目录、账号文件、数据目录、日志文件和 `--auto-start`
   （服务一起来就开始检测）。
 - 开始菜单：
@@ -54,7 +54,8 @@ Windows 10/11（64 位）工控机上不用装编译环境，双击一个安装�
 ### 1. `claude/025-contract`（[契约]）
 
 - `third_party/dependencies.json` 登记 NSIS（`Zlib`）：它是打包工具，安装程序里还会带上 NSIS 的外壳和插件。
-  VC++ 运行库按待确认的结果登记。
+- 登记 VC++ 运行库（`LicenseRef-Microsoft-VC-Redist`，见“已定”），并把它加进许可证白名单
+  （`third_party/license_policy.json` 和 `core/src/license_policy.cpp` 两处一起改）。
 - 根 `CMakeLists.txt`、`cmake/OiOnnxRuntime.cmake`、`cmake/OiOpenVINO.cmake`、`cmake/OiAravis.cmake` 加 `install()` 规则，
   `cmake/OiPlugin.cmake` 跟着改：
   - `cmake --install <编译目录> --prefix <目录>` 得到上面“程序目录”的整套文件。Windows 上带 vcpkg 的 DLL。macOS、Linux
@@ -87,6 +88,7 @@ Windows 10/11（64 位）工控机上不用装编译环境，双击一个安装�
   4. “允许别的电脑访问界面”：默认不勾。勾了就监听 0.0.0.0，这时要先有账号。
   5. 安装。
   6. 完成。
+- 带上微软的 `vc_redist.x64.exe`：工控机上没装 VC++ 运行库或者版本旧时，安装过程中静默装上。
 - 完成时弹出命令行窗口建第一个管理员账号（`oi_station --add-user`，密码在窗口里输入），可以跳过。
 - 装在已有版本上就是升级：先停服务，换掉程序文件，数据目录不动，再启动服务。再运行一次安装程序也可以改上面的选项。
 - 静默安装 `/S` 给批量装机和 CI 用，可以用 `/D=` 改目录。
@@ -135,13 +137,13 @@ Windows 10/11（64 位）工控机上不用装编译环境，双击一个安装�
   - [ ] 卸载
 - [ ] 022、023、024 留下的工控机验收可以用这个安装包一起做
 
+## 已定（Max 2026-12-17 在本任务单 PR 的卡片上选“都批准，待确认按建议”）
+
+- VC++ 运行库：微软的 Visual C++ Redistributable 许可允许随应用分发。安装包带上微软的 `vc_redist.x64.exe`，工控机上
+  没装或者版本旧时静默装上（微软推荐的做法）。为此在许可证白名单里加 `LicenseRef-Microsoft-VC-Redist`。
+- 服务用 LocalSystem 账号运行：GigE 相机、写数据目录都不用另配权限。缺点是权限比较大，以后要改用权限小的虚拟账号
+  再说。
+
 ## 待确认
 
-- VC++ 运行库：
-  - 现状：微软的 Visual C++ Redistributable 许可允许随应用分发，但不在白名单里。
-  - 建议：安装包带上微软的 `vc_redist.x64.exe`，工控机上没装或者版本旧时静默装上（微软推荐的做法）。这要 Max 同意
-    在白名单里加 `LicenseRef-Microsoft-VC-Redist`。
-  - 不同意的话：要求工控机先自己装好运行库。
-- 服务用哪个账号运行：
-  - 用 LocalSystem 最省事：GigE 相机、写数据目录都不用另配权限，缺点是权限比较大。
-  - 要不要改用权限小的虚拟账号，由 Max 定。没定之前按 LocalSystem 做。
+- 无
