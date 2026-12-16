@@ -9,8 +9,9 @@
 // 流程文件还不在时按钮叫“新建流程”，从流程页给的空流程开始改，第一次保存时建文件。
 // 按工位和流程文件加 key：换工位就是换一个组件，锁跟着解开。
 
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { api } from "../api/client";
+import { ApiError, describeError } from "../api/errors";
 import type { FlowFileInfo, LockInfo, OperatorInfo, RunStateName } from "../api/types";
 import { flowProblems } from "../flow/check";
 import {
@@ -34,7 +35,7 @@ import { buildGraph, type FlowGraph } from "../flow/graph";
 import { type History, record, redo, startHistory, undo } from "../flow/history";
 import { freeSpot, HEAD_HEIGHT, NODE_WIDTH, nodeSize, placeNodes } from "../flow/layout";
 import { flowLockOf, lockHolderText } from "../flow/locks";
-import { type SaveError, saveErrorOf, saveNeedsReload } from "../flow/saveErrors";
+import { missingFlowMeta, type SaveError, saveErrorOf, saveNeedsReload } from "../flow/saveErrors";
 import { filterTryNodes } from "../flow/tryRun";
 import { useFlowLock } from "../flow/useFlowLock";
 import { ConfirmDialog } from "./ConfirmDialog";
@@ -58,6 +59,8 @@ interface Props {
     // 运行状态；还不知道时为 null。正在运行（包括正在开始、正在停止）时不能保存、试跑（接口文档 3.5、3.11），
     // 可以接着改。
     runState: RunStateName | null;
+    // 工位文件变更次数（config_changed what="station_file"），编辑中据此重读路径和共用名单。
+    stationFileKey: number;
     // 收到 welcome（含重连）的次数，试跑面板据此核对留帧。
     welcomeCount: number;
     // 快照已标记过期，等重新读完新版本前不让直接点“编辑”。
@@ -72,6 +75,8 @@ interface Props {
     onSaved(): void;
     // 遇到 412 或文件已消失：放弃改动后必须先重读到新版本才能再编辑。
     onNeedsReload(): void;
+    // 编辑期间工位文件变更重读到的最新共用名单，同步给外层提示条。
+    onSharedWithChange(sharedWith: readonly string[] | null): void;
     // 流程文件还不在：file 是流程页给的空流程，第一次保存用 If-None-Match: * 新建文件，以后照常保存。
     creating: boolean;
 }
@@ -111,13 +116,19 @@ export function FlowEditor(props: Props) {
         operators,
         locks,
         runState,
+        stationFileKey,
         welcomeCount,
         reloading = false,
         canEdit,
         creating,
     } = props;
+    // 编辑期间工位文件变更后重读的最新共用名单、核对状态和改绑状态；草稿保留不动。
+    const [sharedWith, setSharedWith] = useState<readonly string[]>(file.shared_with);
+    const [checkingConfig, setCheckingConfig] = useState(false);
+    const [configError, setConfigError] = useState<string | null>(null);
+    const [rebound, setRebound] = useState(false);
     const current = flowLockOf(locks, file.path);
-    const { edit, error, start, finish } = useFlowLock(station, current);
+    const { edit, error, start, finish } = useFlowLock(station, current, checkingConfig || rebound);
     const [session, setSession] = useState<Session | null>(null);
     const nextNodeToken = useRef(1);
     const [notice, setNotice] = useState<string | null>(null);
@@ -148,7 +159,7 @@ export function FlowEditor(props: Props) {
         () => (content === null ? graph : graphOf(content, operators)),
         [content, graph, operators],
     );
-    const editable = edit.state === "held" && session !== null;
+    const editable = edit.state === "held" && session !== null && !rebound;
     const dirty = session !== null && session.history.present.content !== session.original;
     const otherHolder = edit.state === "off" || edit.state === "acquiring" ? current : null;
 
@@ -163,7 +174,8 @@ export function FlowEditor(props: Props) {
         : invalidDrafts > 0
           ? "节点 ID 或参数填写有误。请改正或按 Esc 还原，再保存或试跑。"
           : null;
-    const canSave = editable && dirty && !saving && runNote === null;
+    const canSave =
+        editable && dirty && !saving && !checkingConfig && configError === null && runNote === null;
     const problems = useMemo(
         () => (content === null ? [] : flowProblems(content, shown, operators)),
         [content, shown, operators],
@@ -172,6 +184,87 @@ export function FlowEditor(props: Props) {
     // 回调可能每次渲染都是新的：放在 ref 里，只在变了、离开时通知。
     const report = useRef(props);
     report.current = props;
+    const sharedRef = useRef<readonly string[]>(sharedWith);
+    sharedRef.current = sharedWith;
+    const confirmSaveRef = useRef(confirmSave);
+    confirmSaveRef.current = confirmSave;
+    const reboundRef = useRef(rebound);
+    reboundRef.current = rebound;
+
+    // 没在改时，直接用最新读到的共用名单，清掉上次改绑/核对状态。
+    useEffect(() => {
+        if (editing) return;
+        setSharedWith(file.shared_with);
+        setCheckingConfig(false);
+        setConfigError(null);
+        setRebound(false);
+    }, [editing, file.shared_with]);
+
+    // 编辑中收到工位文件变更：保留草稿，只重读这个工位的流程路径和共用名单。
+    // 共用名单变了：撤销旧确认并更新名单；路径变了：停续期、停解锁、禁保存并变成只读。
+    const seenStationFileKey = useRef(stationFileKey);
+    const configReads = useRef(0);
+    useLayoutEffect(() => {
+        if (stationFileKey === seenStationFileKey.current) return;
+        seenStationFileKey.current = stationFileKey;
+        if (!editing || reboundRef.current) return;
+        setCheckingConfig(true);
+        setConfigError(null);
+        const n = ++configReads.current;
+        void (async () => {
+            let nextPath: string;
+            let nextShared: string[];
+            try {
+                const fresh = await api.flow(station);
+                nextPath = fresh.path;
+                nextShared = fresh.shared_with;
+            } catch (e) {
+                if (n !== configReads.current) return;
+                const missing = missingFlowMeta(e);
+                if (missing !== null) {
+                    nextPath = missing.path;
+                    nextShared = missing.shared_with;
+                } else if (
+                    e instanceof ApiError &&
+                    (e.reason === "station_not_found" || e.reason === "station_file_invalid")
+                ) {
+                    setCheckingConfig(false);
+                    setRebound(true);
+                    setConfirmSave(false);
+                    return;
+                } else {
+                    setCheckingConfig(false);
+                    setConfigError(
+                        `工位文件变了，重新核对流程路径和共用工位出错：${
+                            e instanceof ApiError ? describeError(e) : String(e)
+                        }`,
+                    );
+                    setConfirmSave(false);
+                    return;
+                }
+            }
+            if (n !== configReads.current) return;
+            setCheckingConfig(false);
+            if (nextPath !== file.path) {
+                setRebound(true);
+                setConfirmSave(false);
+                return;
+            }
+            const prevShared = sharedRef.current;
+            const sharedChanged =
+                prevShared.length !== nextShared.length ||
+                prevShared.some((id, i) => id !== nextShared[i]);
+            if (sharedChanged) {
+                setSharedWith(nextShared);
+                report.current.onSharedWithChange(nextShared);
+                if (confirmSaveRef.current) {
+                    setConfirmSave(false);
+                    setNotice("共用这个流程文件的工位变了，请重新确认后再保存。");
+                }
+            }
+        })();
+    }, [stationFileKey, editing, station, file.path]);
+
     useEffect(() => report.current.onDirtyChange(dirty), [dirty]);
     useEffect(() => report.current.onEditingChange(editing), [editing]);
     useEffect(
@@ -193,7 +286,10 @@ export function FlowEditor(props: Props) {
     }
 
     async function end() {
+        configReads.current++;
+        const finishing = finish();
         setConfirmFinish(false);
+        setConfirmSave(false);
         setSession(null);
         setNotice(null);
         setSelected(new Set());
@@ -201,15 +297,19 @@ export function FlowEditor(props: Props) {
         setSaved(null);
         setSavedRevision(null);
         setChecked(false);
+        setCheckingConfig(false);
+        setConfigError(null);
+        setRebound(false);
+        report.current.onSharedWithChange(null);
         setTryOpen(false);
         setTryResult(null);
         setTryFailedNode(null);
-        await finish();
+        await finishing;
     }
 
     async function save() {
         setConfirmSave(false);
-        if (!canSave || content === null) return;
+        if (!canSave || content === null || rebound) return;
         const sending = content;
         setSaving(true);
         setSaveError(null);
@@ -259,7 +359,7 @@ export function FlowEditor(props: Props) {
             return;
         }
         setChecked(false);
-        if (file.shared_with.length > 0) setConfirmSave(true);
+        if (sharedWith.length > 0) setConfirmSave(true);
         else void save();
         // save 每次渲染都是新的；只在点了保存以后的这次渲染里调用。
     }, [saveAsked]);
@@ -420,7 +520,10 @@ export function FlowEditor(props: Props) {
     const picked = pickedCount === 1 ? (selectedViews[0] ?? null) : null;
 
     let status = "";
-    if (edit.state === "held") {
+    if (rebound) {
+        status =
+            "这个工位改用别的流程文件了，现在只能看。改动还留着，点“完成”后重新读入新的流程文件。";
+    } else if (edit.state === "held") {
         status = dirty
             ? "正在改：有改动还没保存。这个流程锁在你手里，别人这时不能改。"
             : "正在改：这个流程锁在你手里，别人这时不能改。";
@@ -457,7 +560,7 @@ export function FlowEditor(props: Props) {
                         {edit.state === "acquiring" ? "正在锁定…" : creating ? "新建流程" : "编辑"}
                     </button>
                 )}
-                {edit.state === "lost" && (
+                {edit.state === "lost" && !rebound && (
                     <button
                         type="button"
                         className="primary"
@@ -523,7 +626,11 @@ export function FlowEditor(props: Props) {
                     </>
                 )}
                 <span
-                    className={edit.state === "lost" ? "flow-lock-status lost" : "flow-lock-status"}
+                    className={
+                        rebound || edit.state === "lost"
+                            ? "flow-lock-status lost"
+                            : "flow-lock-status"
+                    }
                     role="status"
                     data-testid="flow-lock-status"
                 >
@@ -550,6 +657,11 @@ export function FlowEditor(props: Props) {
                 <p className="flow-run-note" role="status" data-testid="flow-run-note">
                     {runNote}
                 </p>
+            )}
+            {configError !== null && (
+                <div className="flow-save-error" role="alert" data-testid="flow-config-error">
+                    <p>{configError}</p>
+                </div>
             )}
             {saveError !== null && (
                 <div className="flow-save-error" role="alert" data-testid="flow-save-error">
@@ -669,8 +781,8 @@ export function FlowEditor(props: Props) {
             {confirmSave && (
                 <ConfirmDialog
                     title="保存共用的流程"
-                    message={`工位 ${file.shared_with.join("、")} 也用这个流程文件，保存以后${
-                        file.shared_with.length > 1 ? "这些工位" : "这个工位"
+                    message={`工位 ${sharedWith.join("、")} 也用这个流程文件，保存以后${
+                        sharedWith.length > 1 ? "这些工位" : "这个工位"
                     }的流程也跟着变。`}
                     confirmText="保存"
                     onConfirm={() => void save()}

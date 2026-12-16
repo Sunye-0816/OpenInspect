@@ -12,6 +12,7 @@ import { ApiError, describeError } from "../api/errors";
 import type { FlowFileInfo, LockInfo, OperatorInfo, RunStateName } from "../api/types";
 import { cameraInputs, newFlowContent, parseFlow, stationIds } from "../flow/flowFile";
 import { buildGraph } from "../flow/graph";
+import { type MissingFlowMeta, missingFlowMeta } from "../flow/saveErrors";
 import { ConfirmDialog } from "./ConfirmDialog";
 import { FlowEditor } from "./FlowEditor";
 
@@ -21,6 +22,8 @@ interface Props {
     onStation(id: string): void;
     // 变了就重新读工位文件和流程（收到 config_changed：有人改了文件）；正在改时等改完再读。
     reloadKey: number;
+    // 工位文件变更次数（config_changed what="station_file"），编辑中据此重读路径和共用名单。
+    stationFileKey: number;
     // 收到 welcome（含重连）的次数，试跑面板据此核对留帧。
     welcomeCount: number;
     // 服务上现在的锁（WebSocket 推来的）。
@@ -39,31 +42,13 @@ type Stations =
     | { state: "failed"; message: string }
     | { state: "ready"; ids: string[]; problem: string | null; content: unknown };
 
-// 流程文件不在：404 的正文在 error 之外带的 path 和 shared_with。
-interface Missing {
-    path: string;
-    shared_with: string[];
-}
-
 type FlowLoad =
     | { state: "loading" }
-    | { state: "failed"; message: string; missing: Missing | null }
+    | { state: "failed"; message: string; missing: MissingFlowMeta | null }
     | { state: "ready"; file: FlowFileInfo };
 
 function errorText(e: unknown): string {
     return e instanceof ApiError ? describeError(e) : String(e);
-}
-
-function missingFile(e: unknown): Missing | null {
-    if (!(e instanceof ApiError) || e.reason !== "file_not_found") return null;
-    const body = e.body;
-    if (typeof body !== "object" || body === null) return null;
-    const { path, shared_with } = body as { path?: unknown; shared_with?: unknown };
-    if (typeof path !== "string") return null;
-    const shared = Array.isArray(shared_with)
-        ? shared_with.filter((s): s is string => typeof s === "string")
-        : [];
-    return { path, shared_with: shared };
 }
 
 function fileName(path: string): string {
@@ -71,8 +56,17 @@ function fileName(path: string): string {
 }
 
 export function FlowView(props: Props) {
-    const { station, onStation, reloadKey, welcomeCount, locks, runState, canEdit, onDirtyChange } =
-        props;
+    const {
+        station,
+        onStation,
+        reloadKey,
+        stationFileKey,
+        welcomeCount,
+        locks,
+        runState,
+        canEdit,
+        onDirtyChange,
+    } = props;
     const [dirty, setDirty] = useState(false);
     // 有没保存的改动时要换去的工位，等确认。
     const [switchTo, setSwitchTo] = useState<string | null>(null);
@@ -114,6 +108,8 @@ export function FlowView(props: Props) {
         setStale(false);
         setLoads((n) => n + 1);
     }, [stale, editing]);
+    // 编辑期间工位文件变更重读到的最新共用名单；未变或非编辑时为 null（直接用 file.shared_with）。
+    const [liveSharedWith, setLiveSharedWith] = useState<readonly string[] | null>(null);
     const [operators, setOperators] = useState<ReadonlyMap<string, OperatorInfo> | null>(null);
     const [registryError, setRegistryError] = useState<string | null>(null);
     const [stations, setStations] = useState<Stations>({ state: "loading" });
@@ -170,7 +166,11 @@ export function FlowView(props: Props) {
             },
             (e: unknown) => {
                 if (!cancelled) {
-                    setFlow({ state: "failed", message: errorText(e), missing: missingFile(e) });
+                    setFlow({
+                        state: "failed",
+                        message: errorText(e),
+                        missing: missingFlowMeta(e),
+                    });
                 }
             },
         );
@@ -197,6 +197,10 @@ export function FlowView(props: Props) {
         [missing, selected, canEdit, stationContent],
     );
     const file = flow.state === "ready" ? flow.file : blank;
+    useEffect(() => {
+        setLiveSharedWith(null);
+    }, [selected, file]);
+    const shownSharedWith = liveSharedWith ?? file?.shared_with ?? [];
     const parsed = useMemo(() => (file?.content == null ? null : parseFlow(file.content)), [file]);
     const graph = useMemo(
         () =>
@@ -252,9 +256,9 @@ export function FlowView(props: Props) {
                     </>
                 )}
             </div>
-            {file !== null && file.shared_with.length > 0 && (
+            {file !== null && shownSharedWith.length > 0 && (
                 <p className="flow-note" data-testid="flow-shared">
-                    工位 {file.shared_with.join("、")} 也用这个流程文件，改了会一起变。
+                    工位 {shownSharedWith.join("、")} 也用这个流程文件，改了会一起变。
                 </p>
             )}
             {problems.length > 0 && (
@@ -294,6 +298,7 @@ export function FlowView(props: Props) {
                     operators={operators}
                     locks={locks}
                     runState={runState}
+                    stationFileKey={stationFileKey}
                     welcomeCount={welcomeCount}
                     reloading={stale}
                     canEdit={canEdit}
@@ -301,6 +306,7 @@ export function FlowView(props: Props) {
                     onEditingChange={handleEditingChange}
                     onSaved={markStale}
                     onNeedsReload={markStale}
+                    onSharedWithChange={setLiveSharedWith}
                     creating={file === blank}
                 />
             )}

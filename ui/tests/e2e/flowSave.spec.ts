@@ -683,3 +683,57 @@ test("07：保存遇 412 或文件消失标记需重读；放弃改动后先重�
     await expect.poll(() => fake.flowReads).toBe(readsBeforeDelete + 1);
     await expect(page.getByTestId("flow-edit")).toHaveText("新建流程");
 });
+
+test("03：编辑中收到工位文件变更，保留草稿并重读共用名单；新增、变更或解除共用后按新名单重新确认", async ({
+    page,
+}) => {
+    fake.flows.set("top", flowFile("top", COMPLETE, []));
+    await open(page);
+    await expect(page.getByTestId("flow-shared")).toHaveCount(0);
+    await startEditing(page);
+    await setParam(page, "caliper", "length", "185");
+
+    // 另一会话改了工位文件，让 side 也共用 top 的流程文件：草稿 185 保留，提示共用，保存前弹出确认。
+    fake.flows.set("top", flowFile("top", COMPLETE, ["side"]));
+    fake.changeStationFile("other");
+    await expect(page.getByTestId("flow-shared")).toContainText("工位 side 也用这个流程文件");
+    await expect(
+        page.getByTestId("param-panel").locator('[data-param="length"] input'),
+    ).toHaveValue("185");
+
+    const dialog = page.getByTestId("confirm-dialog");
+    await page.getByTestId("flow-save").click();
+    await expect(dialog).toContainText("工位 side 也用这个流程文件");
+    expect(fake.flowSaves).toHaveLength(0);
+
+    // 确认弹窗开着的时候，共用名单又加上了 bottom：旧确认作废并关闭弹窗，未发保存请求。
+    fake.flows.set("top", flowFile("top", COMPLETE, ["side", "bottom"]));
+    fake.changeStationFile("other");
+    await expect(dialog).toHaveCount(0);
+    await expect(page.getByTestId("flow-edit-notice")).toContainText("重新确认");
+    await expect(page.getByTestId("flow-shared")).toContainText(
+        "工位 side、bottom 也用这个流程文件",
+    );
+    expect(fake.flowSaves).toHaveLength(0);
+
+    // 重新点保存，弹窗列出新名单 side、bottom，点确认才真正写入。
+    await page.getByTestId("flow-save").click();
+    await expect(dialog).toContainText("工位 side、bottom 也用这个流程文件");
+    await dialog.getByRole("button", { name: "保存" }).click();
+    await expect(page.getByTestId("flow-saved")).toBeVisible();
+    expect(fake.flowSaves).toHaveLength(1);
+    expect(savedNode(fake.flowSaves[0]?.content, "caliper").params).toEqual({ length: 185 });
+
+    // 解除共用后再改并保存：不再弹共用确认框（保持当前文件版本，只改共用名单）。
+    await setParam(page, "caliper", "length", "190");
+    fake.flows.set("top", {
+        status: 200,
+        body: { ...(fake.flows.get("top")!.body as object), shared_with: [] },
+    });
+    fake.changeStationFile("other");
+    await expect(page.getByTestId("flow-shared")).toHaveCount(0);
+    await page.getByTestId("flow-save").click();
+    await expect(dialog).toHaveCount(0);
+    await expect(page.getByTestId("flow-saved")).toBeVisible();
+    expect(fake.flowSaves).toHaveLength(2);
+});

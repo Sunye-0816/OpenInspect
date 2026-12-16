@@ -224,3 +224,93 @@ test("真的检测服务：锁定、解锁", async ({ page }) => {
         await station.dispose();
     }
 });
+
+test("04：编辑中工位改绑到别的流程文件，保留草稿变只读、停止续期和保存，完成和切页不发解锁请求", async ({
+    page,
+}) => {
+    await page.clock.install();
+    fake.setRunState("stopped");
+    fake.tokens.set("tok-eng", { user: "admin", role: "admin" });
+    // 工程师锁着 side 用的 side.json。
+    const otherLock = fake.lockFlowAsOther("side", "lin");
+    await openAsEngineer(page);
+
+    await page.getByTestId("flow-edit").click();
+    await expect(page.getByTestId("flow-lock-status")).toHaveText(HELD);
+    // 做一点草稿改动（加一个节点），确认改绑后草稿留着。
+    await page.getByTestId("flow-palette").locator('[data-op="locate.shape_match"]').click();
+    await expect(page.getByTestId("rf__node-shape_match")).toBeVisible();
+    await expect(page.getByTestId("flow-save")).toBeEnabled();
+
+    // 发起一次续期并扣住回复，模拟延迟回复在改绑后才到达。
+    let releaseRenew!: () => void;
+    const renewGate = new Promise<void>((resolve) => (releaseRenew = resolve));
+    await page.route(
+        "**/api/v1/stations/top/flow/lock",
+        async (route) => {
+            if (route.request().method() !== "POST") {
+                await route.continue();
+                return;
+            }
+            const response = await route.fetch();
+            await renewGate;
+            await route.fulfill({ response });
+        },
+        { times: 1 },
+    );
+    await page.clock.fastForward(30_000);
+    await expect.poll(() => fake.lockRequests).toEqual(["POST top", "POST top"]);
+
+    // 另一会话改了工位文件，把 top 改绑到 side.json（林工正锁着它）。
+    const reboundFile = flowFile("top", FLOW);
+    fake.flows.set("top", {
+        status: 200,
+        body: { ...(reboundFile.body as object), path: flowPath("side"), shared_with: ["side"] },
+    });
+    fake.changeStationFile("other");
+
+    // 变成只读，提示工位改用别的流程文件，草稿还在，保存/撤销不可用，也没有“重新锁上”。
+    await expect(page.getByTestId("flow-lock-status")).toContainText("这个工位改用别的流程文件了");
+    await expect(page.getByTestId("rf__node-shape_match")).toBeVisible();
+    await expect(page.getByTestId("flow-save")).toBeDisabled();
+    await expect(page.getByTestId("flow-undo")).toBeDisabled();
+    await expect(page.getByTestId("flow-relock")).toHaveCount(0);
+
+    // 放行刚才延迟的续期回复：不能让页面重新变成可编辑。
+    releaseRenew();
+    await page.waitForTimeout(100);
+    await expect(page.getByTestId("flow-save")).toBeDisabled();
+    await expect(page.getByTestId("flow-lock-status")).toContainText("这个工位改用别的流程文件了");
+
+    // 再过 60 秒也不再发续期请求。
+    await page.clock.fastForward(60_000);
+    await page.waitForTimeout(200);
+    expect(fake.lockRequests).toEqual(["POST top", "POST top"]);
+
+    // 点“完成”丢掉改动：不发 DELETE top，林工对 side.json 的锁完好保留。
+    await page.getByTestId("flow-finish").click();
+    await page.getByTestId("confirm-dialog").getByRole("button", { name: "丢掉改动" }).click();
+    await expect(page.getByTestId("flow-lock-status")).toContainText("lin 正在改");
+    expect(fake.lockRequests).toEqual(["POST top", "POST top"]);
+    expect(fake.flowLocks.get(flowPath("side"))?.lock.user).toBe(otherLock.user);
+
+    // 再测离开页面场景：给 side 换成别的流程文件，改绑后直接切到运行页也不发 DELETE。
+    const thirdPath = "D:/OpenInspect/一号线/flows/extra.json";
+    fake.flows.set("side", {
+        status: 200,
+        body: { ...(flowFile("side", FLOW).body as object), path: thirdPath },
+    });
+    await page.getByTestId("flow-station").selectOption("side");
+    await page.getByTestId("flow-edit").click();
+    await expect(page.getByTestId("flow-lock-status")).toHaveText(HELD);
+    fake.flows.set("side", {
+        status: 200,
+        body: { ...(flowFile("side", FLOW).body as object), path: flowPath("side") },
+    });
+    fake.changeStationFile("other");
+    await expect(page.getByTestId("flow-lock-status")).toContainText("这个工位改用别的流程文件了");
+    await page.getByRole("button", { name: "运行", exact: true }).click();
+    await page.waitForTimeout(200);
+    expect(fake.lockRequests).toEqual(["POST top", "POST top", "POST side"]);
+    expect(fake.flowLocks.get(flowPath("side"))?.lock.user).toBe(otherLock.user);
+});
