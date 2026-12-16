@@ -575,11 +575,16 @@ main {
 }
 
 .flow-note,
-.flow-problems {
+.flow-problems,
+.flow-warnings {
     margin: 0;
     padding: 6px 12px;
     border-radius: 6px;
     background: #fef3c7;
+}
+
+.flow-warnings {
+    list-style: none;
 }
 
 .flow-problems {

@@ -5,7 +5,7 @@
 
 import { expect, test } from "@playwright/test";
 import type { OperatorInfo, ParamInfo, PortInfo } from "../../src/api/types";
-import { flowProblems } from "../../src/flow/check";
+import { flowProblems, flowWarnings } from "../../src/flow/check";
 import { parseFlow } from "../../src/flow/flowFile";
 import { buildGraph } from "../../src/flow/graph";
 
@@ -132,4 +132,45 @@ test("成环：列出环上和接在环后面的节点", () => {
         node: "a",
         text: "这些节点连成了环（或者接在环后面）：a、b、c",
     });
+});
+
+test("C1 提醒：对外输出节点用到未勾进流程输出的端口时提示，不放进阻塞问题", () => {
+    const plcOp: OperatorInfo = {
+        ...operator("io.modbus_tcp", [port("values", "std::vector<Measurement>")], []),
+        side_effects: true,
+    };
+    const ops = new Map([...OPERATORS, [plcOp.name, plcOp]]);
+    const content: Json = {
+        format: "openinspect.flow",
+        version: 1,
+        inputs: [{ name: "image", type: "Image" }],
+        nodes: [
+            LOCATE,
+            { id: "calA", op: "caliper", inputs: { image: "input.image", pose: "a.pose" } },
+            { id: "calB", op: "caliper", inputs: { image: "input.image", pose: "a.pose" } },
+            { id: "plc", op: "io.modbus_tcp", inputs: { values: "calB.values" } },
+        ],
+        outputs: ["calA.values"],
+    };
+    const parsed = parseFlow(content);
+    if (!parsed.ok) throw new Error(parsed.error);
+    const graph = buildGraph(parsed.flow, ops);
+    expect(flowProblems(content, graph, ops)).toEqual([]);
+    expect(flowWarnings(content, graph)).toEqual([
+        {
+            node: "plc",
+            text: "PLC 节点 plc 用到的 calB.values 没勾进流程输出，运行画面的总判定不算它",
+        },
+    ]);
+
+    // 勾进流程输出，或不写 outputs（默认全部输出）：不再提醒。
+    const checked = { ...content, outputs: ["calA.values", "calB.values"] };
+    const parsedChecked = parseFlow(checked);
+    if (!parsedChecked.ok) throw new Error(parsedChecked.error);
+    expect(flowWarnings(checked, buildGraph(parsedChecked.flow, ops))).toEqual([]);
+
+    const { outputs: _omitted, ...allOutputs } = content;
+    const parsedAll = parseFlow(allOutputs);
+    if (!parsedAll.ok) throw new Error(parsedAll.error);
+    expect(flowWarnings(allOutputs, buildGraph(parsedAll.flow, ops))).toEqual([]);
 });

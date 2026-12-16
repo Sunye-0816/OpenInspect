@@ -505,3 +505,85 @@ test("界面认不全的流程文件不让改", async ({ page }) => {
         "流程文件里有界面认不全的地方（见上面），先手工改好才能在这里改。",
     );
 });
+
+test("14：方向键移动节点记进撤销历史并写进流程位置，开关试跑面板不回弹，纯移动不触发自动试跑", async ({
+    page,
+}) => {
+    fake.setRunState("stopped");
+    fake.frames.set("top", [
+        {
+            info: {
+                seq: 1,
+                frame_id: 1,
+                time: "2026-12-11T09:00:01.000+08:00",
+                width: 64,
+                height: 64,
+                channels: 1,
+                depth: "u8",
+            },
+            image: { width: 64, height: 64, channels: 1, render: (w, h) => new Uint8Array(w * h) },
+        },
+    ]);
+    await startEditing(page);
+    // 先把所有缺失输入接上，方便后面保存检查位置。
+    await drawLink(page, handle(page, "locate", "pose"), handle(page, "caliper", "pose"));
+    await drawLink(page, handle(page, "caliper", "measurements"), handle(page, "judge", "values"));
+    await page.getByTestId("flow-save").click();
+    await expect(page.getByTestId("flow-saved")).toBeVisible();
+    const initialX =
+        (fake.flowSaves[0]?.content as { nodes: { id: string; ui: { x: number } }[] }).nodes.find(
+            (n) => n.id === "locate",
+        )?.ui.x ?? 0;
+
+    // 打开试跑面板并勾选自动试跑，等初始一次跑完。
+    await page.getByTestId("flow-try-toggle").click();
+    await page.getByTestId("try-auto").check();
+    await expect.poll(() => fake.tryRequests.length).toBe(1);
+    await settled(page);
+
+    // 聚焦 locate 节点，按两次右方向键（每次移 5 像素）。
+    await node(page, "locate").locator(".flow-node-head").click();
+    await node(page, "locate").focus();
+    const before = await node(page, "locate").boundingBox();
+    await page.keyboard.press("ArrowRight");
+    await page.keyboard.press("ArrowRight");
+    await expect(page.getByTestId("flow-undo")).toBeEnabled();
+    await expect(page.getByTestId("flow-save")).toBeEnabled();
+    const after = await node(page, "locate").boundingBox();
+    expect((after?.x ?? 0) - (before?.x ?? 0)).toBeGreaterThan(2);
+
+    // 纯移动不触发自动试跑。
+    await page.waitForTimeout(700);
+    expect(fake.tryRequests).toHaveLength(1);
+
+    // 关闭再打开试跑面板（画布重建）：保存的位置不回弹；保存后文件内容含新位置。
+    await page.getByTestId("flow-try-toggle").click();
+    await page.getByTestId("flow-save").click();
+    await expect(page.getByTestId("flow-saved")).toBeVisible();
+    const savedX =
+        (fake.flowSaves[1]?.content as { nodes: { id: string; ui: { x: number } }[] }).nodes.find(
+            (n) => n.id === "locate",
+        )?.ui.x ?? 0;
+    expect(savedX).toBe(initialX + 10);
+
+    // 撤销两步回到原位置，重做两步回来。
+    await page.keyboard.press("Control+z");
+    await page.keyboard.press("Control+z");
+    await page.getByTestId("flow-save").click();
+    await expect(page.getByTestId("flow-saved")).toBeVisible();
+    const undoneX =
+        (fake.flowSaves[2]?.content as { nodes: { id: string; ui: { x: number } }[] }).nodes.find(
+            (n) => n.id === "locate",
+        )?.ui.x ?? 0;
+    expect(undoneX).toBe(initialX);
+
+    await page.keyboard.press("Control+y");
+    await page.keyboard.press("Control+y");
+    await page.getByTestId("flow-save").click();
+    await expect(page.getByTestId("flow-saved")).toBeVisible();
+    const redoneX =
+        (fake.flowSaves[3]?.content as { nodes: { id: string; ui: { x: number } }[] }).nodes.find(
+            (n) => n.id === "locate",
+        )?.ui.x ?? 0;
+    expect(redoneX).toBe(initialX + 10);
+});

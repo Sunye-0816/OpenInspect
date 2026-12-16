@@ -737,3 +737,140 @@ test("03：编辑中收到工位文件变更，保留草稿并重读共用名单
     await expect(page.getByTestId("flow-saved")).toBeVisible();
     expect(fake.flowSaves).toHaveLength(2);
 });
+
+test("12：有对话框开着时（放弃改动、共用确认、换工位、放大看图），编辑快捷键不起作用", async ({
+    page,
+}) => {
+    fake.flows.set("top", flowFile("top", COMPLETE, ["side"]));
+    fake.frames.set("top", [
+        {
+            info: {
+                seq: 1,
+                frame_id: 1,
+                time: "2026-12-11T09:00:01.000+08:00",
+                width: 64,
+                height: 64,
+                channels: 1,
+                depth: "u8",
+            },
+            image: { width: 64, height: 64, channels: 1, render: (w, h) => new Uint8Array(w * h) },
+        },
+    ]);
+    await open(page);
+    await startEditing(page);
+    await setParam(page, "caliper", "length", "300");
+    await node(page, "caliper").locator(".flow-node-head").click();
+    const dialog = page.getByTestId("confirm-dialog");
+
+    // 1. “放弃改动”对话框：Ctrl+S 不保存、Ctrl+Z 不撤销、Delete 不删节点。
+    await page.getByTestId("flow-finish").click();
+    await expect(dialog).toBeVisible();
+    await page.keyboard.press("Control+s");
+    await page.keyboard.press("Control+z");
+    await page.keyboard.press("Delete");
+    await page.waitForTimeout(150);
+    expect(fake.flowSaves).toHaveLength(0);
+    await dialog.getByRole("button", { name: "取消" }).click();
+    await expect(node(page, "caliper")).toBeVisible();
+    await expect(
+        page.getByTestId("param-panel").locator('[data-param="length"] input'),
+    ).toHaveValue("300");
+
+    // 2. “保存共用的流程”确认框：Ctrl+S 不绕过确认直接写回，Ctrl+Z 不改历史。
+    await page.getByTestId("flow-save").click();
+    await expect(dialog).toContainText("保存共用的流程");
+    await page.keyboard.press("Control+s");
+    await page.keyboard.press("Control+z");
+    await page.waitForTimeout(150);
+    expect(fake.flowSaves).toHaveLength(0);
+    await dialog.getByRole("button", { name: "取消" }).click();
+
+    // 3. “换工位”确认框：Ctrl+S 不保存。
+    await page.getByTestId("flow-station").selectOption("side");
+    await expect(dialog).toContainText("换工位");
+    await page.keyboard.press("Control+s");
+    await page.keyboard.press("Control+z");
+    await page.waitForTimeout(150);
+    expect(fake.flowSaves).toHaveLength(0);
+    await dialog.getByRole("button", { name: "取消" }).click();
+
+    // 4. “放大看图”模态窗口：Ctrl+S 不保存、Ctrl+Z 不撤销。
+    await page.getByTestId("flow-try-toggle").click();
+    await expect(page.getByTestId("try-image")).toHaveAttribute("data-image", "64x64");
+    await page.getByTestId("try-zoom-open").click();
+    await expect(page.getByTestId("try-zoom")).toBeVisible();
+    await page.keyboard.press("Control+s");
+    await page.keyboard.press("Control+z");
+    await page.waitForTimeout(150);
+    expect(fake.flowSaves).toHaveLength(0);
+    await page.keyboard.press("Escape");
+    await expect(page.getByTestId("try-zoom")).toHaveCount(0);
+
+    // 关掉对话框后快捷键照常工作：Ctrl+S 弹出共用确认框，Ctrl+Z 撤销。
+    await page.keyboard.press("Control+s");
+    await expect(dialog).toContainText("保存共用的流程");
+    await dialog.getByRole("button", { name: "取消" }).click();
+    await page.keyboard.press("Control+z");
+    await expect(
+        page.getByTestId("param-panel").locator('[data-param="length"] input'),
+    ).toHaveValue("250");
+});
+
+test("C1：PLC 对外输出节点用到的输出没勾进流程输出时提示一行，但不挡保存", async ({ page }) => {
+    const plcOp: OperatorInfo = {
+        name: "io.modbus_tcp",
+        label: "Modbus 输出",
+        version: "1.0.0",
+        license: "Apache-2.0",
+        summary: "plc",
+        side_effects: true,
+        inputs: [port("values", "std::vector<Measurement>", "测量值")],
+        outputs: [],
+        params: [],
+    };
+    fake.registry = { operators: [...OPERATORS, plcOp], backends: [], camera_drivers: [] };
+    const plcFlow = {
+        format: "openinspect.flow",
+        version: 1,
+        inputs: [{ name: "image", type: "Image" }],
+        nodes: [
+            { id: "locate", op: "locate.shape_match", inputs: { image: "input.image" } },
+            {
+                id: "caliperA",
+                op: "measure.caliper",
+                inputs: { image: "input.image", pose: "locate.pose" },
+            },
+            {
+                id: "caliperB",
+                op: "measure.caliper",
+                inputs: { image: "input.image", pose: "locate.pose" },
+            },
+            { id: "plc", op: "io.modbus_tcp", inputs: { values: "caliperB.measurements" } },
+        ],
+        outputs: ["caliperA.measurements"],
+    };
+    fake.flows.set("top", flowFile("top", plcFlow));
+    await open(page);
+
+    const warnings = page.getByTestId("flow-warnings");
+    await expect(warnings).toContainText(
+        "PLC 节点 plc 用到的 caliperB.measurements 没勾进流程输出，运行画面的总判定不算它",
+    );
+
+    // 不挡保存：改一个参数后能直接保存成功。
+    await startEditing(page);
+    await setParam(page, "caliperA", "length", "120");
+    await page.getByTestId("flow-save").click();
+    await expect(page.getByTestId("flow-check")).toHaveCount(0);
+    await expect(page.getByTestId("flow-saved")).toBeVisible();
+    expect(fake.flowSaves).toHaveLength(1);
+
+    // 勾进流程输出后提示消失；取消勾选后重新出现。
+    const toggleB = node(page, "caliperB").getByRole("button", { name: "输出", exact: true });
+    await toggleB.click();
+    await expect(warnings).toHaveCount(0);
+    await toggleB.click();
+    await expect(warnings).toContainText(
+        "PLC 节点 plc 用到的 caliperB.measurements 没勾进流程输出，运行画面的总判定不算它",
+    );
+});

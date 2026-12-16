@@ -21,7 +21,7 @@ import {
 
 const POSE = { x_px: 10, y_px: 20, angle_deg: 0, scale: 1, score: 0.9 };
 
-function measurement(name: string, value: number, verdict: string, unit = "mm") {
+function measurement(name: string, value: number | null, verdict: string, unit = "mm") {
     return { name, value, unit, lower: 0, upper: 20, verdict };
 }
 
@@ -50,6 +50,15 @@ test("输出简要：几何类型写个数，测量写数值和合格，简单�
             },
         }),
     ).toBe("宽 25 mm 超限；个数 3");
+    // value 为 null 且 fail（例如卡尺没找到边）：显示“没测到”，不写“超限”。
+    expect(
+        outputBrief({
+            measurements: {
+                type: "std::vector<Measurement>",
+                value: [measurement("宽度", null, "fail")],
+            },
+        }),
+    ).toBe("宽度 — mm 没测到");
     expect(outputBrief({ anomaly: { type: "AnomalyResult", value: { score: 0.91000002 } } })).toBe(
         "异常分数 0.910",
     );

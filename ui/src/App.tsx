@@ -67,6 +67,9 @@ export function App() {
     const [info, setInfo] = useState<ServiceInfo | null>(null);
     const [me, setMe] = useState<Me | null>(null);
     const [run, setRun] = useState<RunState | null>(null);
+    // 是否已收到当前这条 WebSocket 连接的 welcome：连上之前和断线重连期间为 false，
+    // 流程页把运行状态视为未知，禁掉保存和试跑，避免在未知或过期状态下发请求。
+    const [runConfirmed, setRunConfirmed] = useState(false);
     // 读运行状态、启停请求和重新连接时的 welcome 共用一个序号。只用最新的回复，
     // 免得“正在停止”的旧快照迟到，盖掉已经推来的“已停止”。
     const runVersion = useRef(0);
@@ -151,6 +154,7 @@ export function App() {
         (m: ServerMessage) => {
             if (m.type === "welcome") {
                 ++runVersion.current;
+                setRunConfirmed(true);
                 setWelcomes((n) => n + 1);
             }
             setRun((r) => applyMessage(r, m));
@@ -198,6 +202,7 @@ export function App() {
         const client = new LiveClient({
             onStatus: (status) => {
                 setConnection(status);
+                if (status.state !== "open") setRunConfirmed(false);
                 if (status.state !== "rejected") return;
                 // 连接期间令牌作废（服务重启过、过期、退出登录）：按没登录重来。
                 if (getToken() !== null) {
@@ -217,6 +222,7 @@ export function App() {
             clientRef.current = null;
             client.close();
             setConnection(null);
+            setRunConfirmed(false);
         };
     }, [phase, token, onMessage, reload, previewStore]);
 
@@ -290,7 +296,7 @@ export function App() {
                                 stationFileKey={stationFileChanges}
                                 welcomeCount={welcomes}
                                 locks={locks}
-                                runState={run?.state ?? null}
+                                runState={runConfirmed ? (run?.state ?? null) : null}
                                 canEdit={me.role !== "viewer"}
                                 onDirtyChange={setFlowDirty}
                             />
