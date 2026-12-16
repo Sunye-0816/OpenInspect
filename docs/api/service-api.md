@@ -10,7 +10,8 @@
 - 地址 `http://<主机>:<端口>/api/v1/`。默认只监听 `127.0.0.1`，默认端口 **8640**，用启动参数改（任务 022）。
 - 不在 `/api/` 下的路径给界面的静态文件（3.9）。
 - 正文是 UTF-8 JSON（`Content-Type: application/json`），图像是二进制（第 5 节）。带正文的请求必须声明
-  `Content-Type: application/json`，否则返回 415；请求正文最大 8 MiB，超过返回 413。上传样图（3.12）例外：
+  `Content-Type: application/json`，否则返回 415；请求正文最大 8 MiB，超过返回 413。正文要带 `Content-Length`，
+  分块传输（带 `Transfer-Encoding`）的不收，返回 411：收下来才知道有多大。上传样图（3.12）例外：
   正文是图片文件本身，`Content-Type: application/octet-stream`，最大 64 MiB。
 - 时间写成带时区的 RFC 3339 本地时间，精确到毫秒，例如 `"2026-12-10T13:05:00.123+08:00"`。
   耗时是数字，单位看字段名的后缀（`_ms` 毫秒，`_sec` 秒）。
@@ -29,7 +30,7 @@
 
 | `code` | 来自 | HTTP 状态码 |
 |---|---|---|
-| `InvalidArgument` | `kInvalidArgument` | 400；方法不对 405（`reason` 为 `method_not_allowed`），正文太大 413，`Content-Type` 不对 415 |
+| `InvalidArgument` | `kInvalidArgument` | 400；方法不对 405（`reason` 为 `method_not_allowed`），正文没带 `Content-Length`（分块传输）411，正文太大 413，`Content-Type` 不对 415 |
 | `NotFound` | `kNotFound` | 404 |
 | `AlreadyExists` | `kAlreadyExists` | 409 |
 | `FailedPrecondition` | `kFailedPrecondition` | 409；`If-Match` 和现在的版本不同 412，没带 `If-Match` 428 |
@@ -344,7 +345,8 @@
 检查和执行的顺序同工位文件，只是第 4 步换成：
 
 - 用 `Flow::fromJson` 加载一遍（相对路径参数按流程文件所在的目录解析），不通过时返回它的错误码（多为 400
-  `InvalidArgument`），`message` 带节点 ID。加载会创建算子实例并调用 `init()`，带模型的流程要加载模型，可能要几秒。
+  `InvalidArgument`；算子不在注册表里是 404 `NotFound`），`message` 带节点 ID。加载会创建算子实例并调用
+  `init()`，带模型的流程要加载模型，可能要几秒。
 - 再检查流程的输入和这个工位（以及 `shared_with` 里的工位）的相机一对一对得上、类型都是 `Image`，
   对不上返回 400，`reason` 为 `inputs_mismatch`。
 
@@ -504,7 +506,8 @@
 2. 别人正在试跑：409，`reason` 为 `busy`。同一时间只跑一个。
 3. 找流程和图：工位文件有错返回 409 `station_file_invalid`（同 3.5）；不带 `content` 而流程文件不存在返回 404
    `file_not_found`；这一帧已经不在了返回 404 `frame_gone`，样图不在了返回 404 `sample_not_found`。
-4. 加载流程，检查同 `PUT` 的第 4 步：加载不通过返回 400（带 `node`），输入对不上返回 400 `inputs_mismatch`。
+4. 加载流程，检查同 `PUT` 的第 4 步：加载不通过时返回加载的错误码，和 `PUT` 一样（多为 400，算子不存在是 404，
+   能对应到节点的带 `node`），输入对不上返回 400 `inputs_mismatch`。
    `side_effects` 的节点，以及要用到它们输出的节点，先从流程里去掉，不加载、不运行。
 5. 把图放进流程唯一的输入（版本 1 每个工位正好一台相机），跑一次，返回 200：
 
