@@ -931,6 +931,82 @@ main {
     height: 100%;
 }
 
+.try-view .try-zoom-open {
+    position: absolute;
+    top: 6px;
+    right: 6px;
+    min-height: 32px;
+    padding: 0 10px;
+    border-color: transparent;
+    background: rgb(255 255 255 / 85%);
+}
+
+/* 放大看：铺满窗口，上面一行按钮，下面是图。 */
+.try-zoom {
+    width: 100vw;
+    max-width: none;
+    height: 100vh;
+    max-height: none;
+    margin: 0;
+    padding: 0;
+    border: none;
+    background: #111827;
+}
+
+.try-zoom[open] {
+    display: flex;
+    flex-direction: column;
+}
+
+.try-zoom-bar {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px 12px;
+    padding: 8px 12px;
+    background: var(--panel);
+}
+
+.try-zoom-level {
+    min-width: 4em;
+    text-align: center;
+    font-variant-numeric: tabular-nums;
+}
+
+.try-zoom-note {
+    color: var(--muted);
+}
+
+.try-zoom-note.error {
+    color: var(--ng);
+}
+
+.try-zoom-close {
+    margin-left: auto;
+}
+
+.try-zoom-view {
+    position: relative;
+    flex: 1;
+    min-height: 0;
+    overflow: hidden;
+    cursor: grab;
+    touch-action: none;
+    user-select: none;
+}
+
+.try-zoom-view.dragging {
+    cursor: grabbing;
+}
+
+.try-zoom-view canvas {
+    position: absolute;
+    inset: 0;
+    display: block;
+    width: 100%;
+    height: 100%;
+}
+
 .try-drop {
     position: absolute;
     inset: 0;

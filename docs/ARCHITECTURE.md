@@ -823,7 +823,7 @@ React + TypeScript 写的网页（任务 023 起），用 Vite 编译成 `ui/dis
 |---|---|
 | `ui/src/api/` | HTTP 接口、出错的格式和中文说明（`errors.ts`）、登录令牌（`client.ts`）。帧和样图的图是二进制（接口文档第 5 节），取来用 `live/oiim.ts` 解开 |
 | `ui/src/live/` | 实时连接：Web Worker（`liveWorker.ts`）里连 WebSocket、断线重连、把二进制图像解码成 `ImageBitmap`；`runState.ts` 按推送更新运行状态；`stationLive.ts`、`previewStore.ts` 攒着每个工位最近一件的结果和预览图，每一帧画一次；`overlay.ts` 把流程输出画在预览图上；`subscription.ts` 算订阅 |
-| `ui/src/components/` | 顶栏、登录、服务信息、运行画面（`RunView.tsx` 排格子，`StationTile.tsx` 一个工位）、流程页（`FlowView.tsx` 选工位、读流程，`FlowEditor.tsx` 编辑按钮、锁和撤销记录，`FlowCanvas.tsx` 用 React Flow 画、在画布上改，`OperatorPalette.tsx` 算子列表，`ParamPanel.tsx` 参数面板，`TryPanel.tsx` 试跑面板，`TryImageView.tsx` 试跑的图和画在上面的结果，`TryOutputs.tsx` 选中节点的试跑输出）、确认框（`ConfirmDialog.tsx`） |
+| `ui/src/components/` | 顶栏、登录、服务信息、运行画面（`RunView.tsx` 排格子，`StationTile.tsx` 一个工位）、流程页（`FlowView.tsx` 选工位、读流程，`FlowEditor.tsx` 编辑按钮、锁和撤销记录，`FlowCanvas.tsx` 用 React Flow 画、在画布上改，`OperatorPalette.tsx` 算子列表，`ParamPanel.tsx` 参数面板，`TryPanel.tsx` 试跑面板，`TryImageView.tsx` 试跑的图和画在上面的结果，`TryZoom.tsx` 铺满窗口放大看，`TryOutputs.tsx` 选中节点的试跑输出）、确认框（`ConfirmDialog.tsx`） |
 | `ui/src/outputs.ts`、`ui/src/layout.ts`、`ui/src/deviceSize.ts` | 图旁边列哪些输出；格子怎么排；画布的分辨率跟着框的实际像素走 |
 | `ui/src/flow/` | 流程图：读流程文件（`flowFile.ts`），和注册表合成节点、端口和连线（`graph.ts`），没写位置的节点自动排（`layout.ts`），端口类型的颜色和中文名（`portTypes.ts`），改流程的操作（`edit.ts`），撤销和重做（`history.ts`），参数的值和问题（`params.ts`），保存前的检查（`check.ts`），保存出错的说明（`saveErrors.ts`），试跑结果和样图上传的说明（`tryRun.ts`） |
 | `ui/tests/unit/` | 单元测试，Playwright 跑，不开浏览器 |
@@ -912,6 +912,11 @@ React + TypeScript 写的网页（任务 023 起），用 Vite 编译成 `ui/dis
   不再写。窗口不宽（1600 像素以下）时开着试跑面板收起算子列表，给画布留地方。
 - 试跑的图上画全部节点的输出（`TryImageView.tsx`，和运行画面一样用 `drawPreview` 和 `overlay.ts`，按原图坐标画，
   面板里的图是缩小过的也对得上）。图上面一行列出有东西可画的节点，勾掉的不画，再跑、换图都照旧，关了面板才忘掉。
+- 放大看（`TryZoom.tsx`）：点图右上角的“放大”或者双击图，铺满窗口看（模态的 `<dialog>`，Esc 关掉，焦点回到“放大”）。
+  先画面板里的小图，同时按原图的长边（最多 4096）再取一次；取不来时说明，接着看小图。滚轮按光标所在的地方放大缩小，
+  按住拖动挪图，“适应窗口”“原图大小”和放大、缩小按钮（键盘 0、1、+、-）；最多放大到一个原图像素占 32 个屏幕像素，
+  一个图像素占两个以上画布像素时不做平滑，看得清每个像素；只画看得见的那一块。“图上画”的开关和面板里的是同一套。
+  拖到对话框上的文件不传成样图，也不让浏览器打开。
 - 编译出的 `index.html` 带内容安全策略：脚本、样式、连接都只允许本站（`vite.config.ts`）。编译目标是 Vite 8 的默认值：
   Chrome 和 Edge 111 以上、Safari 16.4 以上。
 - 不加路由、状态管理、组件库、图标库和字体文件，中文用系统字体。
