@@ -5,7 +5,7 @@
 
 import { expect, test } from "@playwright/test";
 import { ApiError, toApiError } from "../../src/api/errors";
-import { nodeOfError, saveErrorOf } from "../../src/flow/saveErrors";
+import { nodeOfError, saveErrorOf, saveNeedsReload } from "../../src/flow/saveErrors";
 
 function error(status: number, fields: Record<string, unknown>): ApiError {
     return toApiError(status, { error: { message: "detail", ...fields } }, null);
@@ -18,6 +18,7 @@ test("运行中、锁、版本、文件已经在了：只给说明，不带服�
         [409, "locked", "别人锁上了这个流程"],
         [412, "revision_mismatch", "别人改过这个流程"],
         [412, "file_exists", "别人刚建好了这个流程文件"],
+        [404, "file_not_found", "这个流程文件已经不在了"],
     ] as const) {
         const e = saveErrorOf(error(status, { code: "FailedPrecondition", reason }));
         expect(e.text).toContain(text);
@@ -57,4 +58,20 @@ test("别的错误：按错误码说明，改动还留着", () => {
         "保存出错：没有权限。改动还留着。",
     );
     expect(saveErrorOf(new Error("boom")).text).toBe("保存出错：Error: boom");
+});
+
+test("版本冲突、文件刚建好或已消失时标记需要重读，其它错误不标记", () => {
+    expect(
+        saveNeedsReload(error(412, { code: "FailedPrecondition", reason: "revision_mismatch" })),
+    ).toBe(true);
+    expect(saveNeedsReload(error(412, { code: "FailedPrecondition", reason: "file_exists" }))).toBe(
+        true,
+    );
+    expect(saveNeedsReload(error(412, { code: "FailedPrecondition", reason: "" }))).toBe(true);
+    expect(saveNeedsReload(error(404, { code: "NotFound", reason: "file_not_found" }))).toBe(true);
+    expect(saveNeedsReload(error(409, { code: "FailedPrecondition", reason: "running" }))).toBe(
+        false,
+    );
+    expect(saveNeedsReload(error(400, { code: "InvalidArgument", node: "gauge" }))).toBe(false);
+    expect(saveNeedsReload(new Error("boom"))).toBe(false);
 });

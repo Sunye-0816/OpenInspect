@@ -157,12 +157,18 @@ export function TryPanel({
     onSelectNode,
 }: Props) {
     const [frames, setFrames] = useState<FrameInfo[]>([]);
+    // 当前工位的留帧列表至少读完过一次（成功、404 或出错）后再自动回退选样图。
+    const [framesSettledFor, setFramesSettledFor] = useState<string | null>(null);
     const [samples, setSamples] = useState<SampleInfo[]>([]);
-    const [listError, setListError] = useState<string | null>(null);
+    // 留帧和样图分开读：工位还没运行过时只提示无留帧，不影响选样图；单边出错也不丢另一边。
+    const [framesNote, setFramesNote] = useState<string | null>(null);
+    const [framesError, setFramesError] = useState<string | null>(null);
+    const [samplesError, setSamplesError] = useState<string | null>(null);
     const [thumbs, setThumbs] = useState<ReadonlyMap<string, DecodedImage>>(new Map());
     const [chosenKey, setChosenKey] = useState<string | null>(null);
-    // 重连后正在重读留帧核对选中项：确认前暂停试跑，防止在旧底图上跑出新一轮帧的结果。
-    const [verifying, setVerifying] = useState(false);
+    // 重连后分别核对留帧和样图：对应那一边的列表确认前暂停试跑，防止在旧底图上跑出新一轮结果。
+    const [verifyingFrames, setVerifyingFrames] = useState(false);
+    const [verifyingSamples, setVerifyingSamples] = useState(false);
     // 重连后选中的图已不在或读列表失败：清掉选择后不自动换图，等工程师显式重选。
     const [needReselect, setNeedReselect] = useState(false);
     const [view, setView] = useState<DecodedImage | null>(null);
@@ -186,7 +192,14 @@ export function TryPanel({
     const blocked = runNote !== null;
 
     const choices = useMemo(() => choicesOf(frames, samples), [frames, samples]);
+    const framesSettled = framesSettledFor === station;
     const chosen = choices.find((c) => c.key === chosenKey) ?? null;
+    const verifying =
+        chosen === null
+            ? verifyingFrames && verifyingSamples
+            : chosen.sample === null
+              ? verifyingFrames
+              : verifyingSamples;
     const sent = useMemo(() => JSON.stringify(tryContent(content)), [content]);
 
     // 滤掉改名、删掉重建或换算子后不再匹配的节点结果，图层与画布节点结果同步清除。
@@ -248,65 +261,131 @@ export function TryPanel({
         };
     });
 
-    // 打开时、开始和停止运行、断线重连（welcome）时读一遍；上传、删除以后也读。只用最后一次读到的。
-    const reads = useRef(0);
-    const pendingVerify = useRef(false);
-    const refresh = useCallback(
+    // 打开时、开始和停止运行、断线重连（welcome）时分开读留帧和样图；上传后只重读样图。各自只用最后一次回复。
+    const frameReads = useRef(0);
+    const sampleReads = useRef(0);
+    const pendingFramesVerify = useRef(false);
+    const pendingSamplesVerify = useRef(false);
+    const clearExpiredSelection = useCallback((message: string) => {
+        setNeedReselect(true);
+        setChosenKey(null);
+        setResult(null);
+        setError(null);
+        latest.current.onResult?.(null);
+        latest.current.onFailedNode?.(null);
+        setNotice(message);
+    }, []);
+    const refreshFrames = useCallback(
         async (fromReconnect = false) => {
             if (fromReconnect) {
-                pendingVerify.current = true;
-                setVerifying(true);
+                pendingFramesVerify.current = true;
+                setVerifyingFrames(true);
             }
-            const n = ++reads.current;
+            const n = ++frameReads.current;
             try {
-                const [f, s] = await Promise.all([api.frames(station), api.samples()]);
-                if (n !== reads.current) return;
-                const wasVerifying = pendingVerify.current;
-                pendingVerify.current = false;
-                setVerifying(false);
+                const f = await api.frames(station);
+                if (n !== frameReads.current) return;
+                const wasVerifying = pendingFramesVerify.current;
+                pendingFramesVerify.current = false;
+                setVerifyingFrames(false);
+                setFramesSettledFor(station);
                 setFrames(f.frames);
-                setSamples(s.samples);
-                setListError(null);
+                setFramesNote(null);
+                setFramesError(null);
                 if (wasVerifying) {
                     const prev = latest.current.chosen;
-                    if (prev !== null) {
-                        const nextChoices = choicesOf(f.frames, s.samples);
-                        if (!nextChoices.some((c) => c.key === prev.key)) {
-                            setNeedReselect(true);
-                            setChosenKey(null);
-                            setResult(null);
-                            setError(null);
-                            latest.current.onResult?.(null);
-                            latest.current.onFailedNode?.(null);
-                            setNotice(
-                                prev.sample === null
-                                    ? "重新连上服务以后，刚才选的帧已经不在了，请重新选一张图。"
-                                    : "重新连上服务以后，刚才选的样图已经不在了，请重新选一张图。",
-                            );
-                        }
+                    if (
+                        prev !== null &&
+                        prev.sample === null &&
+                        !choicesOf(f.frames, []).some((c) => c.key === prev.key)
+                    ) {
+                        clearExpiredSelection(
+                            "重新连上服务以后，刚才选的帧已经不在了，请重新选一张图。",
+                        );
                     }
                 }
             } catch (e) {
-                if (n !== reads.current) return;
-                const wasVerifying = pendingVerify.current;
-                pendingVerify.current = false;
-                setVerifying(false);
-                setListError(errorText(e));
+                if (n !== frameReads.current) return;
+                const wasVerifying = pendingFramesVerify.current;
+                pendingFramesVerify.current = false;
+                setVerifyingFrames(false);
+                setFramesSettledFor(station);
+                if (e instanceof ApiError && e.reason === "station_not_found") {
+                    setFrames([]);
+                    setFramesNote("这个工位还没运行过，没有留帧");
+                    setFramesError(null);
+                    if (
+                        wasVerifying &&
+                        latest.current.chosen !== null &&
+                        latest.current.chosen.sample === null
+                    ) {
+                        clearExpiredSelection(
+                            "重新连上服务以后，刚才选的帧已经不在了，请重新选一张图。",
+                        );
+                    }
+                    return;
+                }
+                setFramesNote(null);
+                setFramesError(errorText(e));
                 if (wasVerifying) {
                     setFrames([]);
-                    if (latest.current.chosen !== null) {
-                        setNeedReselect(true);
-                        setChosenKey(null);
-                        setResult(null);
-                        setError(null);
-                        latest.current.onResult?.(null);
-                        latest.current.onFailedNode?.(null);
-                        setNotice("重新连上服务以后没读到留帧列表，请重新选一张图。");
+                    if (latest.current.chosen !== null && latest.current.chosen.sample === null) {
+                        clearExpiredSelection("重新连上服务以后没读到留帧列表，请重新选一张图。");
                     }
                 }
             }
         },
-        [station],
+        [station, clearExpiredSelection],
+    );
+    const refreshSamples = useCallback(
+        async (fromReconnect = false) => {
+            if (fromReconnect) {
+                pendingSamplesVerify.current = true;
+                setVerifyingSamples(true);
+            }
+            const n = ++sampleReads.current;
+            try {
+                const s = await api.samples();
+                if (n !== sampleReads.current) return;
+                const wasVerifying = pendingSamplesVerify.current;
+                pendingSamplesVerify.current = false;
+                setVerifyingSamples(false);
+                setSamples(s.samples);
+                setSamplesError(null);
+                if (wasVerifying) {
+                    const prev = latest.current.chosen;
+                    if (
+                        prev !== null &&
+                        prev.sample !== null &&
+                        !choicesOf([], s.samples).some((c) => c.key === prev.key)
+                    ) {
+                        clearExpiredSelection(
+                            "重新连上服务以后，刚才选的样图已经不在了，请重新选一张图。",
+                        );
+                    }
+                }
+            } catch (e) {
+                if (n !== sampleReads.current) return;
+                const wasVerifying = pendingSamplesVerify.current;
+                pendingSamplesVerify.current = false;
+                setVerifyingSamples(false);
+                setSamplesError(errorText(e));
+                if (wasVerifying) {
+                    setSamples([]);
+                    if (latest.current.chosen !== null && latest.current.chosen.sample !== null) {
+                        clearExpiredSelection("重新连上服务以后没读到样图列表，请重新选一张图。");
+                    }
+                }
+            }
+        },
+        [clearExpiredSelection],
+    );
+    const refresh = useCallback(
+        (fromReconnect = false) => {
+            void refreshFrames(fromReconnect);
+            void refreshSamples(fromReconnect);
+        },
+        [refreshFrames, refreshSamples],
     );
     const seenWelcome = useRef(welcomeCount);
     useLayoutEffect(() => {
@@ -315,12 +394,20 @@ export function TryPanel({
         void refresh(reconnected);
     }, [refresh, running, welcomeCount]);
 
-    // 没选或者选的没了：选最新的一帧，没有帧时选最新的样图；重连失效后等用户重选。
+    // 没选或者选的没了：选最新的一帧，没有帧时选最新的样图；
+    // 留帧列表第一次读完（成功、404 或出错）之前不自动选样图，避免 /samples 先回来时抢走默认选最新帧；
+    // 重连失效后等用户重选。
     useEffect(() => {
         if (needReselect) return;
         if (chosenKey !== null && choices.some((c) => c.key === chosenKey)) return;
-        setChosenKey(choices[0]?.key ?? null);
-    }, [choices, chosenKey, needReselect]);
+        const first = choices[0];
+        if (first === undefined) {
+            setChosenKey(null);
+            return;
+        }
+        if (first.sample !== null && !framesSettled) return;
+        setChosenKey(first.key);
+    }, [choices, chosenKey, framesSettled, needReselect]);
 
     // 缩略图每张取一次；列表里没有了的丢掉。
     const requested = useRef(new Set<string>());
@@ -521,8 +608,8 @@ export function TryPanel({
                 setUploading(false);
             }
         }
-        // 样图多了服务会丢掉最早的，重新读一遍。
-        void refresh();
+        // 样图多了服务会丢掉最早的，重新读一遍样图列表。
+        void refreshSamples(false);
     }
 
     async function remove(sample: SampleInfo, title: string) {
@@ -615,6 +702,11 @@ export function TryPanel({
             </div>
         );
 
+    const listErrors = [
+        framesError === null ? null : `读留帧出错：${framesError}`,
+        samplesError === null ? null : `读样图出错：${samplesError}`,
+    ].filter((s): s is string => s !== null);
+
     return (
         <section
             className={dropping ? "try-panel dropping" : "try-panel"}
@@ -686,6 +778,11 @@ export function TryPanel({
                     data-testid="try-file"
                 />
             </div>
+            {framesNote !== null && (
+                <p className="try-frames-note" role="status" data-testid="try-frames-note">
+                    {framesNote}
+                </p>
+            )}
             {choices.length === 0 ? (
                 <p className="try-empty" data-testid="try-empty">
                     还没有能试跑的图：运行几件留下帧，或者把图片文件拖到这里传成样图。
@@ -729,9 +826,9 @@ export function TryPanel({
                     ))}
                 </ul>
             )}
-            {listError !== null && (
+            {listErrors.length > 0 && (
                 <p className="error" data-testid="try-list-error">
-                    读帧和样图出错：{listError}
+                    {listErrors.join("；")}
                 </p>
             )}
             {notice !== null && (

@@ -23,6 +23,17 @@ export function nodeOfError(e: ApiError): string | null {
     return typeof node === "string" && node !== "" ? node : null;
 }
 
+// 保存遇到版本对不上、文件刚建好、文件已经不在了（412 或 file_not_found）：放弃改动后必须先重读新版本才能再编辑。
+export function saveNeedsReload(e: unknown): boolean {
+    if (!(e instanceof ApiError)) return false;
+    return (
+        e.status === 412 ||
+        e.reason === "revision_mismatch" ||
+        e.reason === "file_exists" ||
+        e.reason === "file_not_found"
+    );
+}
+
 export function saveErrorOf(e: unknown): SaveError {
     if (!(e instanceof ApiError))
         return { text: `保存出错：${String(e)}`, detail: null, node: null };
@@ -57,6 +68,12 @@ export function saveErrorOf(e: unknown): SaveError {
         case "file_exists":
             return {
                 text: "别人刚建好了这个流程文件，没有保存，免得覆盖别人的。点“完成”丢掉改动，重新读一遍再改。",
+                detail: null,
+                node: null,
+            };
+        case "file_not_found":
+            return {
+                text: "这个流程文件已经不在了，没有保存。点“完成”丢掉改动，重新读一遍再改。",
                 detail: null,
                 node: null,
             };

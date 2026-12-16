@@ -814,6 +814,7 @@ main {
 }
 
 .try-empty,
+.try-frames-note,
 .try-status {
     margin: 0;
     color: var(--muted);

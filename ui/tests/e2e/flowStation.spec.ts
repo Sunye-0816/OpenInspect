@@ -6,7 +6,7 @@
 // 流程是 tests/data/cli/count_bright.json：数亮于阈值（100）的像素，不超过 10 个合格。测试相机的图是暗背景
 // （20~80）上一个亮块（220），平时 3×3，帧号是 4 的倍数时 4×4（tests/test_pattern/test_pattern_camera.cpp）。
 
-import { readdirSync, readFileSync } from "node:fs";
+import { readdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { expect, test } from "@playwright/test";
 import type { FrameInfo, RunState, SampleInfo } from "../../src/api/types";
@@ -162,6 +162,84 @@ test("真的检测服务：先跑几件留下帧；改参数、试跑、保存�
             0,
             total?.cycles,
         ]);
+    } finally {
+        await station.dispose();
+    }
+});
+
+test("真的检测服务（08/07）：首次运行前重开试跑面板保留样图；磁盘改写 412 后放弃重读再保存", async ({
+    page,
+}) => {
+    const station = await TestStation.start();
+    try {
+        const token = await station.login();
+        const flowPath = path.join(station.dir, "count_bright.json");
+        await page.addInitScript((t) => sessionStorage.setItem("openinspect.token", t), token);
+        await page.goto(station.url());
+        await page.getByRole("button", { name: "流程", exact: true }).click();
+        await page.getByTestId("flow-edit").click();
+        await expect(page.getByTestId("flow-lock-status")).toHaveText(
+            "正在改：这个流程锁在你手里，别人这时不能改。",
+        );
+
+        // 08：未运行过直接开试跑面板，上传样图后重开面板，仍看得到样图并可试跑。
+        const toggle = page.getByTestId("flow-try-toggle");
+        await toggle.click();
+        await expect(page.getByTestId("try-frames-note")).toHaveText(
+            "这个工位还没运行过，没有留帧",
+        );
+        await page.getByTestId("try-file").setInputFiles({
+            name: "冷启动样图.pgm",
+            mimeType: "image/x-portable-graymap",
+            buffer: pgm(64, 48, [{ x: 8, y: 8, side: 3, level: 240 }]),
+        });
+        await expect(page.getByTestId("try-choices")).toContainText("冷启动样图.pgm");
+        await toggle.click();
+        await toggle.click();
+        await expect(page.getByTestId("try-frames-note")).toHaveText(
+            "这个工位还没运行过，没有留帧",
+        );
+        await expect(page.getByTestId("try-list-error")).toHaveCount(0);
+        await expect(page.getByTestId("try-choices")).toContainText("冷启动样图.pgm");
+        await page.getByTestId("try-run").click();
+        await expect(page.getByTestId("try-status")).toContainText("跑完了");
+        await toggle.click();
+
+        // 07：编辑中直接改磁盘文件到 139（不发 config_changed），保存遇 412，放弃后重读到 139，再保存成功。
+        await page.getByTestId("rf__node-count").locator(".flow-node-head").click();
+        const threshold = page.getByTestId("param-panel").locator('[data-param="threshold"] input');
+        await threshold.fill("180");
+        await threshold.press("Enter");
+        const onDisk = JSON.parse(readFileSync(flowPath, "utf8")) as { nodes: Json[] };
+        (onDisk.nodes[0]!.params as Json).threshold = 139;
+        writeFileSync(flowPath, `${JSON.stringify(onDisk, null, 2)}\n`, "utf8");
+
+        await page.getByTestId("flow-save").click();
+        await expect(page.getByTestId("flow-save-error")).toContainText("别人改过这个流程");
+        expect(
+            (
+                (JSON.parse(readFileSync(flowPath, "utf8")) as { nodes: Json[] }).nodes[0]!
+                    .params as Json
+            ).threshold,
+        ).toBe(139);
+
+        await page.getByTestId("flow-finish").click();
+        await page.getByTestId("confirm-dialog").getByRole("button", { name: "丢掉改动" }).click();
+        await expect(page.getByTestId("flow-edit")).toBeEnabled();
+        await page.getByTestId("flow-edit").click();
+        await page.getByTestId("rf__node-count").locator(".flow-node-head").click();
+        await expect(threshold).toHaveValue("139");
+
+        await threshold.fill("155");
+        await threshold.press("Enter");
+        await page.getByTestId("flow-save").click();
+        await expect(page.getByTestId("flow-saved")).toBeVisible();
+        expect(
+            (
+                (JSON.parse(readFileSync(flowPath, "utf8")) as { nodes: Json[] }).nodes[0]!
+                    .params as Json
+            ).threshold,
+        ).toBe(155);
     } finally {
         await station.dispose();
     }
