@@ -9,8 +9,10 @@
 #include <condition_variable>
 #include <cstddef>
 #include <cstdint>
+#include <deque>
 #include <exception>
 #include <filesystem>
+#include <fstream>
 #include <functional>
 #include <iostream>
 #include <memory>
@@ -40,6 +42,7 @@
 #include "oi/station.h"
 #include "output_json.h"
 #include "password_hash.h"
+#include "recorder.h"
 #include "run_manager.h"
 #include "sample_store.h"
 #include "station_log.h"
@@ -238,6 +241,13 @@ bool parseSeq(const std::string& text, std::uint64_t* out) {
         value = value * 10 + digit;
     }
     *out = value;
+    return true;
+}
+
+bool parseRecordId(const std::string& text, std::int64_t* out) {
+    std::uint64_t n = 0;
+    if (!parseSeq(text, &n) || !n || n > INT64_MAX) return false;
+    *out = static_cast<std::int64_t>(n);
     return true;
 }
 
@@ -518,6 +528,16 @@ struct StationServer::Impl {
         std::unique_ptr<Flow> flow;
     };
     TriedFlow tried;
+    // 运行记录的最近两张解码图，合计最多 256 MiB。
+    struct RecordImage {
+        std::int64_t id;
+        std::string file;
+        fs::file_time_type stamp;
+        std::uintmax_t bytes;
+        Image image;
+    };
+    std::mutex record_decode_mutex;
+    std::deque<RecordImage> record_cache;
     // 样图（3.12）。上传的同一时间只解码一张：解码时内存里会多出一张最大 256 MiB 的图。
     SampleStore samples;
     std::mutex sample_decode_mutex;
@@ -569,6 +589,11 @@ struct StationServer::Impl {
     void putStationFile(const Request& req, Response& res, const Identity& who);
     void putFlow(const Request& req, Response& res, const Identity& who);
     void postFlowTry(const Request& req, Response& res, const Identity& who);
+    bool queryRecords(Response&, const RecordFilter*, std::int64_t, Json*,
+                      std::string* file = nullptr);
+    bool recordImage(Response&, std::int64_t, Json*, Image*);
+    void getRecords(const Request&, Response&, const Identity&);
+    void getRecord(const Request&, Response&, const Identity&);
     void getSamples(const Request& req, Response& res, const Identity& who);
     void postSample(const Request& req, Response& res, const Identity& who);
     void getSampleImage(const Request& req, Response& res, const Identity& who);
@@ -643,6 +668,10 @@ void StationServer::Impl::setup() {
              &Impl::getFrameImage);
     addRoute("GET", "/api/v1/stations/:id/frames/:seq/region", Access::kViewer,
              &Impl::getFrameRegion);
+    addRoute("GET", "/api/v1/records", Access::kViewer, &Impl::getRecords);
+    addRoute("GET", "/api/v1/records/:record", Access::kViewer, &Impl::getRecord);
+    addRoute("GET", "/api/v1/records/:record/image", Access::kViewer, &Impl::getRecord);
+    addRoute("GET", "/api/v1/records/:record/region", Access::kViewer, &Impl::getRecord);
     addRoute("GET", "/api/v1/samples", Access::kViewer, &Impl::getSamples);
     addRoute("POST", "/api/v1/samples", Access::kEngineer, &Impl::postSample, true);
     addRoute("GET", "/api/v1/samples/:sample/image", Access::kViewer, &Impl::getSampleImage);
@@ -1698,6 +1727,10 @@ void StationServer::Impl::postFlowTry(const Request& req, Response& res, const I
         }
         image = frame.image;
         image_json["frame"] = request.frame;
+    } else if (request.record) {
+        Json row;
+        if (!recordImage(res, request.record, &row, &image)) return;
+        image_json["record"] = request.record;
     } else {
         Sample sample;
         if (!samples.find(request.sample, &sample)) {
@@ -1783,6 +1816,137 @@ void StationServer::Impl::postFlowTry(const Request& req, Response& res, const I
     body["error"] = tryErrorJson(run_status, report);
     body["nodes"] = tryNodesJson(content, skipped, report, ctx, ops);
     sendJson(res, 200, body);
+}
+
+// 3.13 的查询只用独立只读连接；记录线程失败后即使文件还在，也不能返回过时的结果。
+bool StationServer::Impl::queryRecords(Response& res, const RecordFilter* filter, std::int64_t id,
+                                       Json* row, std::string* file) {
+    if (run.recordsAvailable()) {
+        try {
+            auto db = fs::u8path(options.data_dir) / "records" / "records.db";
+            *row = filter ? RecordStore::list(db, *filter) : RecordStore::find(db, id, file);
+            if (!row->is_null()) return true;
+            sendError(res, {404, "NotFound", "record_not_found",
+                            "record " + std::to_string(id) + " not found"});
+            return false;
+        } catch (const std::exception& e) {
+            logError(std::string("[records] query: ") + e.what());
+        }
+    }
+    sendError(res, {503, "Unavailable", "records_unavailable", "record database is unavailable"});
+    return false;
+}
+
+void StationServer::Impl::getRecords(const Request& req, Response& res, const Identity&) {
+    RecordFilter f;
+    auto bad = [&](const std::string& name) {
+        sendError(res, {400, "InvalidArgument", "", "invalid " + name});
+    };
+    for (auto name : {"before", "limit", "from", "to"})
+        if (req.get_param_value_count(name) > 1) return bad(name);
+    for (std::size_t i = 0; i < req.get_param_value_count("station"); ++i) {
+        auto s = req.get_param_value("station", i);
+        if (s.empty()) return bad("station");
+        f.stations.insert(s);
+    }
+    for (std::size_t i = 0; i < req.get_param_value_count("outcome"); ++i) {
+        auto s = req.get_param_value("outcome", i);
+        if (s != "pass" && s != "fail" && s != "none" && s != "error") return bad("outcome");
+        f.outcomes.insert(s);
+    }
+    if (req.has_param("before") && !parseRecordId(req.get_param_value("before"), &f.before))
+        return bad("before");
+    if (req.has_param("limit") &&
+        (!parseRecordId(req.get_param_value("limit"), &f.limit) || f.limit > 1000))
+        return bad("limit");
+    for (std::string name : {"from", "to"}) {
+        if (!req.has_param(name)) continue;
+        std::chrono::system_clock::time_point time;
+        if (!parseRfc3339(req.get_param_value(name), &time)) return bad(name);
+        (name == "from" ? f.from : f.to) =
+            std::chrono::duration_cast<std::chrono::milliseconds>(time.time_since_epoch()).count();
+    }
+    Json page;
+    if (queryRecords(res, &f, 0, &page)) sendJson(res, 200, page);
+}
+
+bool StationServer::Impl::recordImage(Response& res, std::int64_t id, Json* row, Image* image) {
+    std::string file;
+    if (!queryRecords(res, nullptr, id, row, &file)) return false;
+    auto gone = [&](const std::string& why, bool report = false) {
+        const auto message = "record " + std::to_string(id) + ": " + why;
+        if (report) logError("[records] " + message);
+        sendError(res, {404, "NotFound", "image_gone", message});
+        return false;
+    };
+    if (file.empty()) return gone("no saved image");
+    const auto path = fs::u8path(file);
+    std::lock_guard<std::mutex> lock(record_decode_mutex);
+    std::error_code ec;
+    auto stamp = fs::last_write_time(path, ec);
+    if (ec == std::errc::no_such_file_or_directory) return gone("image file no longer exists");
+    if (ec || !fs::is_regular_file(fs::symlink_status(path, ec)))
+        return gone("cannot read image file", true);
+    const auto bytes = fs::file_size(path, ec);
+    if (ec || bytes > 2 * kMaxSampleImageBytes) return gone("cannot read image file", true);
+    // 每次重新查库和文件，命中时只共享像素，避免清理后仍能取到旧图。
+    for (auto it = record_cache.begin(); it != record_cache.end(); ++it) {
+        if (it->id != id) continue;
+        if (it->file == file && it->stamp == stamp && it->bytes == bytes) *image = it->image;
+        record_cache.erase(it);
+        break;
+    }
+    if (image->empty()) {
+        std::string data(static_cast<std::size_t>(bytes), '\0'), reason;
+        if (!std::ifstream(path, std::ios::binary)
+                 .read(data.data(), static_cast<std::streamsize>(bytes)))
+            return gone("cannot read image file", true);
+        if (!decodeImageFile(data, kMaxSampleImageBytes, image, &reason).ok())
+            return gone("cannot decode image file", true);
+    }
+    if (imageSizeJson(*image) != row->at("image"))
+        return gone("image dimensions, channels or depth changed", true);
+    if (record_cache.size() == 2) record_cache.pop_back();
+    if (!record_cache.empty() &&
+        sampleBytes(record_cache.front().image) + sampleBytes(*image) > kMaxSampleImageBytes)
+        record_cache.clear();
+    record_cache.push_front({id, file, stamp, bytes, *image});
+    return true;
+}
+
+void StationServer::Impl::getRecord(const Request& req, Response& res, const Identity&) {
+    std::int64_t id = 0;
+    if (!parseRecordId(req.path_params.at("record"), &id))
+        return sendError(res, {400, "InvalidArgument", "", "record id must be a positive integer"});
+    Json row;
+    const auto suffix = req.path.substr(req.path.rfind('/') + 1);
+    bool region = suffix == "region";
+    if (!region && suffix != "image") {
+        if (queryRecords(res, nullptr, id, &row)) {
+            Json body;
+            body["record"] = std::move(row);
+            sendJson(res, 200, body);
+        }
+        return;
+    }
+    int max_side = 0;
+    RegionQuery q;
+    if (region ? !parseRegionQuery(req, res, &q) : !parseMaxSide(req, res, &max_side)) return;
+    Image image;
+    if (!recordImage(res, id, &row, &image)) return;
+    auto header = [&](int x, int y, const Image& pixels) {
+        auto h =
+            imageMessageHeader(region ? "region" : "image", row.at("station").get<std::string>(),
+                               row.at("seq").get<std::uint64_t>(),
+                               row.at("frame_id").get<std::uint64_t>(), x, y, pixels, image);
+        h["record"] = id;
+        return h;
+    };
+    if (region)
+        sendRegion(res, image, q.x, q.y, q.w, q.h, header);
+    else
+        sendDownscaled(res, image, max_side,
+                       [&](const Image& pixels) { return header(0, 0, pixels); });
 }
 
 void StationServer::Impl::getSamples(const Request&, Response& res, const Identity&) {

@@ -80,6 +80,9 @@ void initialize(sqlite3* db) {
             id INTEGER PRIMARY KEY AUTOINCREMENT,time_ms INTEGER,station TEXT,seq INTEGER,
             outcome TEXT,summary TEXT,outputs TEXT,image TEXT,path TEXT,bytes INTEGER DEFAULT 0);
         CREATE INDEX IF NOT EXISTS station_id ON records(station,id);
+        CREATE INDEX IF NOT EXISTS station_outcome ON records(station,outcome,id);
+        CREATE INDEX IF NOT EXISTS outcome_id ON records(outcome,id);
+        CREATE INDEX IF NOT EXISTS by_hour ON records(time_ms/3600000,id);
         CREATE INDEX IF NOT EXISTS by_time ON records(time_ms);
         CREATE INDEX IF NOT EXISTS by_cycle ON records(station,seq,id);
         CREATE INDEX IF NOT EXISTS by_path ON records(path) WHERE path IS NOT NULL;
@@ -179,22 +182,98 @@ void RecordStore::ensureOpen(const std::string& dir) {
         std::cerr << "[records] unavailable: " << e.what() << "\n";
     }
 }
-Json RecordStore::read(const fs::path& path, std::int64_t id, std::int64_t before, int limit) {
+namespace {
+Json summary(Query& q) {
+    auto row = Json::parse(q.text(1));
+    row["id"] = q.num();
+    row["image"] = q.text(3).empty() ? Json(nullptr) : Json::parse(q.text(2));
+    return row;
+}
+}  // namespace
+
+Json RecordStore::find(const fs::path& path, std::int64_t id, std::string* file) {
     auto db = openDb(path, SQLITE_OPEN_READONLY);
-    if (!before) before = INT64_MAX;
-    Query q(db.get(),
-            id ? "SELECT id,summary,image,path,outputs FROM records WHERE id=?1 LIMIT ?2"
-               : "SELECT id,summary,image,path FROM records WHERE id<?1 ORDER BY id DESC LIMIT ?2",
-            {to_string(id ? id : before), to_string(limit)});
-    Json rows = Json::array();
-    while (q.next()) {
-        auto row = Json::parse(q.text(1));
-        row["id"] = q.num();
-        row["image"] = q.text(3).empty() ? Json(nullptr) : Json::parse(q.text(2));
-        if (id) row["outputs"] = Json::parse(q.text(4));
-        rows.push_back(std::move(row));
+    Query q(db.get(), file ? "SELECT id,summary,image,path FROM records WHERE id=?"
+                           : "SELECT id,summary,image,path,outputs FROM records WHERE id=?");
+    if (sqlite3_bind_int64(q.stmt.get(), 1, id) != SQLITE_OK) throw Error(db.get());
+    if (!q.next()) return nullptr;
+    auto row = summary(q);
+    if (file)
+        *file = q.text(3);
+    else
+        row["outputs"] = Json::parse(q.text(4));
+    return row;
+}
+
+Json RecordStore::list(const fs::path& path, const RecordFilter& f) {
+    auto db = openDb(path, SQLITE_OPEN_READONLY);
+    if (f.from >= f.to) return Json{{"records", Json::array()}, {"more", false}};
+    // 每个分支沿编号倒序读，SQLite 归并到 limit+1 条就停。工位和判定都已去重。
+    std::string sql;
+    std::vector<std::string> args;
+    auto bind = [&](const std::string& value) {
+        args.push_back(value);
+        return "?" + to_string(4 + args.size());
+    };
+    auto term = [&](const std::string& index, const std::string& filter) {
+        if (!sql.empty()) sql += " UNION ALL ";
+        sql += "SELECT id,summary,image,path FROM records " + index +
+               " WHERE id<=?1 AND time_ms>=?2 AND time_ms<?3" + filter;
+    };
+    const auto begin = f.from / 3600000;
+    const auto end = (f.to - 1) / 3600000;
+    // 整天查询按小时分段，仍精确比较毫秒，不假设时间随编号递增。
+    // 限制 UNION 分支数。更长的时段或过多工位仍按原条件逐条判断。
+    const bool hours = end - begin <= 168;
+    if (hours || f.stations.size() > 64) {
+        std::string where;
+        auto include = [&](const char* col, const auto& values) {
+            if (values.empty()) return;
+            where += std::string(" AND ") + col + " IN (";
+            for (const auto& value : values) where += bind(value) + ",";
+            where.back() = ')';
+        };
+        include("station", f.stations);
+        include("outcome", f.outcomes);
+        if (hours) {
+            for (auto h = begin; h <= end; ++h)
+                term("INDEXED BY by_hour", " AND time_ms/3600000=" + to_string(h) + where);
+        } else
+            term("NOT INDEXED", where);
+    } else {
+        auto add = [&](const std::string& station) {
+            if (f.outcomes.empty())
+                term(station.empty() ? "NOT INDEXED" : "INDEXED BY station_id", station);
+            for (const auto& outcome : f.outcomes)
+                term(station.empty() ? "INDEXED BY outcome_id" : "INDEXED BY station_outcome",
+                     station + " AND outcome=" + bind(outcome));
+        };
+        if (f.stations.empty()) add("");
+        for (const auto& station : f.stations) add(" AND station=" + bind(station));
     }
-    return rows;
+    sql += " ORDER BY id DESC LIMIT ?4";
+    Query q(db.get(), sql.c_str());
+    auto* stmt = q.stmt.get();
+    int i = 0;
+    for (std::int64_t n : {f.before ? f.before - 1 : INT64_MAX, f.from, f.to, f.limit + 1})
+        if (sqlite3_bind_int64(stmt, ++i, n) != SQLITE_OK) throw Error(db.get());
+    for (const auto& value : args)
+        if (sqlite3_bind_text(stmt, ++i, value.data(), static_cast<int>(value.size()),
+                              SQLITE_TRANSIENT) != SQLITE_OK)
+            throw Error(db.get());
+    Json rows = Json::array();
+    bool more = false;
+    while (q.next()) {
+        if (rows.size() == static_cast<std::size_t>(f.limit)) {
+            more = true;
+            break;
+        }
+        rows.push_back(summary(q));
+    }
+    Json page;
+    page["records"] = std::move(rows);
+    page["more"] = more;
+    return page;
 }
 
 Recorder::Recorder(RecordStore& store, const StationFile& config, RecordOptions options,
