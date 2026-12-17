@@ -9,6 +9,7 @@
 #include <utility>
 
 #include "oi/station.h"
+#include "station_log.h"
 #include "time_text.h"
 
 namespace oi {
@@ -235,8 +236,7 @@ Status RunManager::startSession(Session* session, const std::string& by) {
     auto saver = std::make_shared<cli::LiveImageSaver>();
     st = saver->init(station_file, options_.write_image,
                      [](const std::string& station_id, const std::string& message) {
-                         std::cerr << "[oi_station] [" << station_id
-                                   << "] save image error: " << message << "\n";
+                         logError("[oi_station] [" + station_id + "] save image error: " + message);
                      });
     if (!st.ok()) return st;
 
