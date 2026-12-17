@@ -22,10 +22,11 @@ from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
 from typing import Any
 
-try:
-    from check_licenses import norm
-except ModuleNotFoundError:  # 作为 tools.collect_licenses 导入时
-    from tools.check_licenses import norm
+_TOOLS_DIR = str(Path(__file__).resolve().parent)
+if _TOOLS_DIR not in sys.path:
+    sys.path.insert(0, _TOOLS_DIR)
+
+from check_licenses import norm  # noqa: E402
 
 ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_REGISTRY = ROOT / "third_party/dependencies.json"
@@ -331,8 +332,16 @@ def check_vcpkg_dlls(
                 )
 
 
-def _decode_license_lines(raw: bytes) -> list[str]:
-    text = raw.decode("utf-8", errors="replace")
+def _decode_license_lines(file_data: LicenseFileData) -> list[str]:
+    try:
+        text = file_data.data.decode("utf-8")
+    except UnicodeDecodeError:
+        print(
+            f"warning: '{file_data.rel_posix}' ({file_data.source}) is not valid UTF-8, "
+            "decoding as cp1252",
+            file=sys.stderr,
+        )
+        text = file_data.data.decode("cp1252", errors="replace")
     if text.startswith("\ufeff"):
         text = text[1:]
     return text.splitlines()
@@ -399,7 +408,7 @@ def render_notices(
             lines.append("-" * 72)
             lines.append(file_data.windows_path)
             lines.append("-" * 72)
-            lines.extend(_decode_license_lines(file_data.data))
+            lines.extend(_decode_license_lines(file_data))
             lines.append("")
 
     return "\r\n".join(lines).rstrip("\r\n") + "\r\n"
