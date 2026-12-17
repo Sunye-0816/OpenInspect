@@ -1,0 +1,32 @@
+{
+  "format": "openinspect.station",
+  "version": 1,
+  "name": "示例工位（模拟相机）",
+  "description": "使用 Aravis 模拟相机 Fake_1，不接实体相机也能看到运行画面；接真实相机时请修改 cameras 配置和流程文件。",
+  "records": {
+    "keep_days": 7,
+    "image_keep_days": 7,
+    "image_max_gb": 1
+  },
+  "stations": [
+    {
+      "id": "demo",
+      "description": "模拟相机示例工位（每秒 2 帧）",
+      "flow": "flows/demo_count.json",
+      "cameras": [
+        {
+          "input": "image",
+          "driver": "acquire.aravis",
+          "id": "Fake_1",
+          "features": [
+            {"name": "Width", "value": "640"},
+            {"name": "Height", "value": "480"},
+            {"name": "PixelFormat", "value": "Mono8"},
+            {"name": "AcquisitionFramePeriod", "value": "500000"}
+          ]
+        }
+      ],
+      "grab_timeout_ms": 2000
+    }
+  ]
+}
