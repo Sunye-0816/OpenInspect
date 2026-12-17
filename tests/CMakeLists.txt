@@ -738,12 +738,13 @@ if(TARGET oi_cli AND TARGET oi_plugin_example_threshold)
   endif()
 endif()
 
-# oi_station 的账号：base64、Argon2id 密码哈希、账号文件、管账号的命令；再用真的程序跑一遍命令行。
 if(TARGET oi_station_server)
+  # 运行记录用的 SQLite：中文路径、WAL 和读写。
   add_executable(oi_station_sqlite_tests oi_station/test_sqlite.cpp)
   target_link_libraries(oi_station_sqlite_tests PRIVATE oi_station_server)
   add_test(NAME oi_station_sqlite_tests COMMAND oi_station_sqlite_tests)
 
+  # oi_station 的账号：base64、Argon2id 密码哈希、账号文件、管账号的命令；再用真的程序跑一遍命令行。
   add_executable(oi_station_accounts_tests oi_station/test_accounts.cpp)
   target_link_libraries(oi_station_accounts_tests PRIVATE oi_station_server)
   add_test(NAME oi_station_accounts_tests COMMAND oi_station_accounts_tests)
