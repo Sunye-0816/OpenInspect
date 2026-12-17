@@ -56,6 +56,11 @@ function parseHeader(json: unknown): ImageHeader {
     if (kind !== "preview" && kind !== "image" && kind !== "region") {
         throw new ImageFormatError(`unknown image type ${String(kind)}`);
     }
+    if (
+        h.record !== undefined &&
+        (kind === "preview" || h.sample !== undefined || !isCount(h.record, 1))
+    )
+        throw new ImageFormatError("bad record in the image header");
     if (h.sample !== undefined) {
         if (kind === "preview" || !isCount(h.sample, 1)) {
             throw new ImageFormatError("bad sample in the image header");
