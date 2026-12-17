@@ -23,6 +23,13 @@ oi_add_third_party_library(oi_monocypher
   INCLUDE_DIRS ${PROJECT_SOURCE_DIR}/third_party/monocypher/src
   DEFINITIONS MONOCYPHER_CPP_NAMESPACE=oi_monocypher)
 
+# 运行记录库，按 C 编译，禁用加载扩展和双引号字符串。
+oi_add_third_party_library(oi_sqlite
+  SOURCES ${PROJECT_SOURCE_DIR}/third_party/sqlite/sqlite3.c
+  INCLUDE_DIRS ${PROJECT_SOURCE_DIR}/third_party/sqlite
+  LIBS Threads::Threads
+  DEFINITIONS SQLITE_OMIT_LOAD_EXTENSION SQLITE_DQS=0)
+
 # 除 main.cpp 以外都编成静态库，测试（tests/oi_station）直接调用，或在进程内起服务。
 add_library(oi_station_server STATIC
   account_cli.cpp
@@ -54,7 +61,7 @@ target_include_directories(oi_station_server PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 # 工位的运行和存图用 oi_cli live 的 LiveRunner、LiveImageSaver，样图的 PGM、PPM 用 oi_cli 读
 # PGM、PPM 的代码（都在 apps/oi_cli）。
 target_link_libraries(oi_station_server
-  PUBLIC oi::core oi_cli_live oi_station_third_party oi_monocypher
+  PUBLIC oi::core oi_cli_live oi_station_third_party oi_monocypher oi_sqlite
   PRIVATE oi_cli_netpbm)
 target_compile_definitions(oi_station_server PUBLIC OI_STATION_VERSION="${PROJECT_VERSION}")
 if(WIN32)
