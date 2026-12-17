@@ -32,6 +32,9 @@ constexpr std::int64_t kMinReconnectIntervalMs = 100;
 constexpr std::int64_t kMaxReconnectIntervalMs = 600000;
 constexpr std::int64_t kMaxSoftwareTriggerIntervalMs = 3600000;
 constexpr std::int64_t kMaxSaveFiles = 100000000;
+constexpr std::int64_t kMaxSaveOkEvery = 1000000;
+constexpr std::int64_t kMaxKeepDays = 36500;
+constexpr std::int64_t kMaxImageGb = 1000000;
 
 Status invalid(const json::Value& at, const std::string& message) {
     return {StatusCode::kInvalidArgument, at.position() + ": " + message};
@@ -183,7 +186,7 @@ Status parseSaveImages(const json::Value& v, const std::string& station_label,
                        const std::string& base_dir, StationConfig* out) {
     const std::string what = station_label + " \"save_images\"";
     if (!v.isObject()) return invalid(v, what + " must be an object");
-    Status st = checkKeys(v, {"when", "dir", "max_files"}, what);
+    Status st = checkKeys(v, {"when", "dir", "max_files", "ok_every"}, what);
     if (!st.ok()) return st;
     std::string when;
     st = requiredString(v, "when", what, &when);
@@ -203,7 +206,33 @@ Status parseSaveImages(const json::Value& v, const std::string& station_label,
         if (!st.ok()) return st;
         out->save_dir = resolvePath(dir, base_dir);
     }
-    return optionalInt(v, "max_files", what, 0, kMaxSaveFiles, &out->save_max_files);
+    st = optionalInt(v, "max_files", what, 0, kMaxSaveFiles, &out->save_max_files);
+    if (!st.ok()) return st;
+    st = optionalInt(v, "ok_every", what, 0, kMaxSaveOkEvery, &out->save_ok_every);
+    if (!st.ok()) return st;
+    // "all" 本来就存每一件，"never" 什么都不存，抽样只对 "ng" 有意义。
+    // 写了不起作用的值多半是写错了，报错。
+    if (out->save_ok_every != 0 && out->save_when != SaveImagesWhen::kNg) {
+        return invalid(*v.find("ok_every"), what + " \"ok_every\" needs \"when\": \"ng\"");
+    }
+    return Status::Ok();
+}
+
+// 顶层的 records：运行记录和记录里的图保留多久（任务 026）。
+Status parseRecords(const json::Value& v, RecordsConfig* out) {
+    const std::string what = "\"records\"";
+    if (!v.isObject()) return invalid(v, what + " must be an object");
+    Status st = checkKeys(v, {"keep_days", "image_keep_days", "image_max_gb"}, what);
+    if (!st.ok()) return st;
+    RecordsConfig records;
+    st = optionalInt(v, "keep_days", what, 0, kMaxKeepDays, &records.keep_days);
+    if (!st.ok()) return st;
+    st = optionalInt(v, "image_keep_days", what, 0, kMaxKeepDays, &records.image_keep_days);
+    if (!st.ok()) return st;
+    st = optionalInt(v, "image_max_gb", what, 0, kMaxImageGb, &records.image_max_gb);
+    if (!st.ok()) return st;
+    *out = records;
+    return Status::Ok();
 }
 
 Status parseStation(const json::Value& v, const std::string& base_dir, StationConfig* out) {
@@ -259,8 +288,9 @@ Status parseStation(const json::Value& v, const std::string& base_dir, StationCo
 
 Status buildStationFile(const json::Value& root, const std::string& base_dir, StationFile* out) {
     if (!root.isObject()) return invalid(root, "a station file must be a JSON object");
-    Status st = checkKeys(root, {"format", "version", "name", "description", "ui", "stations"},
-                          "the station file");
+    Status st =
+        checkKeys(root, {"format", "version", "name", "description", "ui", "stations", "records"},
+                  "the station file");
     if (!st.ok()) return st;
 
     const json::Value* format = root.find("format");
@@ -282,6 +312,10 @@ Status buildStationFile(const json::Value& root, const std::string& base_dir, St
     if (const json::Value* name = root.find("name")) {
         if (!name->isString()) return invalid(*name, "\"name\" must be a string");
         file.name = name->asString();
+    }
+    if (const json::Value* records = root.find("records")) {
+        st = parseRecords(*records, &file.records);
+        if (!st.ok()) return st;
     }
 
     const json::Value* stations = root.find("stations");

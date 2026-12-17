@@ -177,6 +177,10 @@
 | `GET`、`POST /api/v1/samples` | `viewer`、`engineer` | 列出、上传样图（3.12） |
 | `GET /api/v1/samples/{id}/image`、`GET /api/v1/samples/{id}/region` | `viewer` | 样图缩小后的 8 位图、原图的一块 |
 | `DELETE /api/v1/samples/{id}` | `engineer` | 删掉一张样图 |
+| `GET /api/v1/records`、`GET /api/v1/records/{id}` | `viewer` | 运行记录（3.13） |
+| `GET /api/v1/records/{id}/image`、`GET /api/v1/records/{id}/region` | `viewer` | 记录的原图缩小后的 8 位图、原图的一块 |
+| `POST /api/v1/stations/{id}/flow/replay` | `engineer` | 用一批记录的原图重跑流程（3.14） |
+| `GET`、`DELETE /api/v1/stations/{id}/flow/replay/{n}` | `viewer`、`engineer` | 重跑的进度和结果、取消 |
 | `GET /api/v1/audit` | `engineer` | 审计日志（第 2 节） |
 | `GET /api/v1/events` | `viewer` | WebSocket（第 4 节） |
 
@@ -400,7 +404,8 @@
   （`kConnected`）、`reconnecting`（运行中断开或重连设参失败，`kDisconnected`、`kReconnectError`）；
   没在运行时为 `stopped`。`camera_message` 是最近一次相机事件的原因，没有时为空字符串。
 - `total` 是 `StationStatsSnapshot` 的全程统计，字段名和 `apps/oi_cli/live_runner.h` 里的一样；`saved_images`、
-  `save_dropped` 是存图线程存下和丢掉的张数（存图按工位文件的 `save_images`，同 `oi_cli live`）。
+  `save_dropped` 是存图线程存下和丢掉的张数（存图按工位文件的 `save_images`，同 `oi_cli live`）；`recorded`、
+  `record_dropped` 是记录线程记下和丢掉的条数（3.13），记录库打不开时每件都算丢掉。
   停止以后保留上次运行的统计，直到下次开始。
 
 `POST /api/v1/run/start`（`engineer`），正文可以不带：
@@ -510,7 +515,8 @@
 ```
 
 - `content`：要试的流程，可以是还没保存的；不带时跑磁盘上的流程文件。相对路径参数照样按流程文件所在的目录解析。
-- `image`：`{"frame": <seq>}` 用这个工位留着的一帧，`{"sample": <编号>}` 用一张样图，只能写其中一个。
+- `image`：`{"frame": <seq>}` 用这个工位留着的一帧，`{"sample": <编号>}` 用一张样图，`{"record": <编号>}` 用一条运行记录
+  存下的原图（3.13），只能写其中一个。
 - `reload`：可选，为 `true` 时不用留着的流程，重新加载（见下）。
 
 服务按顺序检查和执行：
@@ -518,7 +524,8 @@
 1. 正在运行（包括正在开始、正在停止）：409，`reason` 为 `running`。版本 1 只在停止运行时试跑，免得和产线抢 CPU、显卡。
 2. 别人正在试跑：409，`reason` 为 `busy`。同一时间只跑一个。
 3. 找流程和图：工位文件有错返回 409 `station_file_invalid`（同 3.5）；不带 `content` 而流程文件不存在返回 404
-   `file_not_found`；这一帧已经不在了返回 404 `frame_gone`，样图不在了返回 404 `sample_not_found`。
+   `file_not_found`；这一帧已经不在了返回 404 `frame_gone`，样图不在了返回 404 `sample_not_found`，记录不在了返回 404
+   `record_not_found`，记录没存图或者图已经删了返回 404 `image_gone`。
 4. 加载流程，检查同 `PUT` 的第 4 步：加载不通过时返回加载的错误码，和 `PUT` 一样（多为 400，算子不存在是 404，
    能对应到节点的带 `node`），输入对不上返回 400 `inputs_mismatch`。
    `side_effects` 的节点，以及要用到它们输出的节点，先从流程里去掉，不加载、不运行。
@@ -540,7 +547,7 @@
 }
 ```
 
-- `image`：同请求里的 `frame` 或 `sample`，加上图的尺寸、通道数和位深。
+- `image`：同请求里的 `frame`、`sample` 或 `record`，加上图的尺寸、通道数和位深。
 - `nodes` 按流程里 `nodes` 的顺序列出每个节点。`state`：`ok` 跑完了；`error` 这个节点出错；`not_run` 前面有节点
   出错，没跑到；`skipped` 试跑时不运行（`side_effects`，或者要用到它们的输出）。
 - `outputs`：这个节点的全部输出端口（不只是流程输出），键是端口名，写法见第 6 节；出错的节点给出它已经写出的。
@@ -579,6 +586,92 @@
 `reason` 为 `sample_not_found`。
 
 `DELETE /api/v1/samples/3`（`engineer`）：返回 204；本来就不在也返回 204。
+
+### 3.13 运行记录 `/api/v1/records`
+
+服务把运行中每一件的结果记进数据目录里的数据库（`<数据目录>/records/records.db`，任务 026），存了原图的（工位文件的
+`save_images`）连同图片文件一起对应起来。记录和图按工位文件的 `records` 设置保留，超了从最旧的删（ARCHITECTURE.md
+的“工位文件”）。试跑（3.11）和批量重跑（3.14）不记。
+
+记录库打不开（坏库改名后另建也失败，比如磁盘满了、没有写权限）时，检测照常运行，这一节的接口和批量重跑返回 503，
+`reason` 为 `records_unavailable`。
+
+记录对象：
+
+```json
+{"id": 1024, "time": "2026-12-10T09:00:05.320+08:00", "station": "top", "seq": 36012, "frame_id": 88213, "outcome": "fail", "error": null, "flow_ms": 35.2, "latency_ms": 48.1, "image": {"width": 2448, "height": 2048, "channels": 1, "depth": "u16"}}
+```
+
+- `id`：记录编号，从 1 开始递增，服务重启以后接着编，删掉的编号不再用。数据库坏了另建新库时从 1 重新开始。
+- `time`、`station`、`seq`、`frame_id`、`outcome`、`error`、`flow_ms`、`latency_ms`：同 WebSocket 的 `cycle` 消息（4.3）。
+- `image`：存下的原图的尺寸、通道数和位深；没存图，或者服务已经删掉了这张图（按 `records` 的保留设置，或者按
+  `save_images` 的 `max_files`），为 `null`。图片文件在服务外面被删了时这里照样有，取图返回 404 `image_gone`。
+
+`GET /api/v1/records?station=top&outcome=fail&outcome=error&from=<时间>&to=<时间>&before=<编号>&limit=100`（`viewer`）：
+
+- 从新到旧给出符合条件的记录，最多 `limit` 条（1~1000，默认 100），不带流程输出。`more` 为 `true` 表示后面还有，
+  拿最后一条的 `id` 当 `before` 接着取。
+- `station`、`outcome` 可以写几次，满足其中一个就算；不写就不限。`outcome` 取值同 `cycle` 消息。
+- `from`、`to`：带时区的 RFC 3339 时间，包括 `from`、不包括 `to`。`before`：只给编号比它小的。
+- 参数不对返回 400。
+
+```json
+{"records": [{"id": 1024, "...": "同上"}], "more": true}
+```
+
+`GET /api/v1/records/1024`（`viewer`）：`{"record": { ...同上... , "outputs": { ... }}}`，`outputs` 同 `cycle` 消息。
+记录已经删了返回 404，`reason` 为 `record_not_found`。
+
+`GET /api/v1/records/1024/image?max_side=1024`、`GET /api/v1/records/1024/region?x=1200&y=980&w=64&h=64`（`viewer`）：
+同 3.8 的帧，二进制头里另带 `"record": 1024`（第 5 节）。记录已经删了返回 404 `record_not_found`；没存图、图已经删了
+或者图片文件不在了返回 404 `image_gone`。
+
+### 3.14 批量重跑 `/api/v1/stations/{id}/flow/replay`
+
+工程师改了流程以后，用这个工位一批记录的原图把流程重跑一遍，看哪些件的判定变了。和试跑（3.11）一样：不改文件，
+不写审计日志，停止运行时才能跑，带 `side_effects` 的节点和要用到它们输出的节点不跑。试跑和批量重跑同一时间只跑一个，
+一个在跑时另一个返回 409 `busy`。
+
+`POST /api/v1/stations/top/flow/replay`（`engineer`）：
+
+```json
+{"content": {"...": "同 3.11"}, "records": {"outcome": ["fail", "error"], "from": "2026-12-10T00:00:00.000+08:00", "limit": 500}}
+```
+
+- `content`、`reload`：同 3.11。不带 `content` 时跑磁盘上的流程文件。和试跑共用留着的流程：先试跑一件再重跑一批，
+  内容没变就不用再加载。
+- `records`：必填，重跑哪些记录，二选一：
+  - `{"ids": [1024, 1031]}`：最多 1000 个，都得是这个工位的记录，不是的返回 400，`reason` 为 `station_mismatch`。
+  - 按条件：`outcome`（数组）、`from`、`to`、`limit`，意思同上面列记录的参数，只取这个工位的记录，从新到旧最多 `limit`
+    件（1~1000，默认 1000）。
+- 没存图（或者图已经删了）的记录跳过，计入 `skipped`。一件都没选到、或者全都跳过时照样返回 202，`state` 直接是 `done`。
+- 检查同 3.11 的第 1~4 步：运行中 409 `running`，正在试跑或重跑 409 `busy`，工位文件有错 409 `station_file_invalid`，
+  加载出错同 `PUT`。都通过以后返回 202，服务在后台一件一件地跑：
+
+```json
+{"replay": {"id": 7, "station": "top", "state": "running", "total": 120, "done": 0, "skipped": 3, "changed": 0, "errors": 0, "started_at": "2026-12-10T14:05:00.000+08:00", "finished_at": null, "error": null}}
+```
+
+- `id`：重跑编号，从 1 开始递增，服务重启后重新从 1 开始。
+- `state`：`running` 正在跑；`done` 跑完了；`cancelled` 取消了（见下）；`failed` 跑不下去了（比如数据库读不出来），
+  `error` 为 `{"code", "message"}`，平时为 `null`。
+- `total`：要跑的件数（不含跳过的）；`done`：已经跑完的件数；`changed`：总判定和原来不一样的件数；`errors`：这次
+  跑的时候流程出错的件数。
+- 开始运行（3.6）时取消正在跑的批量重跑：等正在跑的那一件跑完，`state` 变成 `cancelled`，跑到哪算哪，再开始运行。
+- 进度通过 WebSocket 的 `replay` 消息推送（4.3）。
+
+`GET /api/v1/stations/top/flow/replay/7`（`viewer`）：上面的对象再加 `results`：
+
+```json
+{"replay": {"id": 7, "...": "同上", "results": [{"record": 1024, "before": "fail", "after": "pass", "error": null}]}}
+```
+
+- `results`：跑完的件，按记录从新到旧。`before` 是记录里的总判定，`after` 是这次的；`error` 是这次跑出错的说明，
+  同 `cycle` 消息的 `error`。要看某一件这次的详细输出，用试跑（3.11）带 `{"record": <编号>}` 跑这一件。
+- 服务只留最近一次重跑：开始下一次或者服务重启以后，旧的返回 404，`reason` 为 `replay_not_found`。
+
+`DELETE /api/v1/stations/top/flow/replay/7`（`engineer`）：取消。正在跑的那一件跑完就停，`state` 变成 `cancelled`，
+返回 204；已经跑完、取消过的也返回 204。
 
 ## 4. WebSocket `GET /api/v1/events`
 
@@ -629,7 +722,7 @@
 | `preview.max_side` | 0 | 预览图的长边最多多少像素（16~4096）；0 表示不要预览图 |
 | `preview.max_fps` | 10 | 每个工位每秒最多几张预览图（0.1~30） |
 
-`run_state`、`config_changed`、`lock`、`dropped` 不用订阅，总会发。看不懂的消息服务回一条
+`run_state`、`config_changed`、`lock`、`replay`、`dropped` 不用订阅，总会发。看不懂的消息服务回一条
 `{"type": "error", "code": "InvalidArgument", "message": "..."}`，连接不断。
 
 ### 4.3 服务推的消息
@@ -694,6 +787,13 @@
 {"type": "lock", "time": "2026-12-10T13:00:00.000+08:00", "target": "flow", "path": "D:/OpenInspect/line1/flows/top.json", "stations": ["top", "side"], "lock": {"user": "zhang", "...": "同 3.7"}}
 ```
 
+`replay`：批量重跑的进度（3.14），`replay` 同 `POST` 返回的对象（不带 `results`）。跑的时候每个连接每秒最多 5 条，
+状态变了（跑完、取消、失败）一定推一条。
+
+```json
+{"type": "replay", "time": "2026-12-10T14:05:03.000+08:00", "replay": {"id": 7, "station": "top", "state": "running", "total": 120, "done": 37, "skipped": 3, "changed": 5, "errors": 0, "started_at": "2026-12-10T14:05:00.000+08:00", "finished_at": null, "error": null}}
+```
+
 `dropped`：这个连接有消息被丢掉了，最多每秒一条，数字是上一条 `dropped` 以后丢掉的条数。
 
 ```json
@@ -732,6 +832,7 @@ WebSocket 的预览图和 HTTP 的 `.../image`、`.../region` 用同一种格式
 | `type` | `preview`：WebSocket 推的预览图；`image`：HTTP 取的整张缩小图；`region`：HTTP 取的原图局部 |
 | `station`、`seq`、`frame_id` | 哪个工位的哪一件，同 `cycle` 消息 |
 | `sample` | 样图的 `image`、`region`（3.12）：样图编号，这时没有 `station`、`seq`、`frame_id` |
+| `record` | 运行记录的 `image`、`region`（3.13）：记录编号，`station`、`seq`、`frame_id` 同这条记录 |
 | `x`、`y` | 这块的左上角在原图里的位置（原图像素）；`preview`、`image` 为 0 |
 | `width`、`height` | 这块像素的宽和高 |
 | `channels` | 1 为灰度；3 为彩色，每个像素按 B、G、R 排（同 `oi::Image`） |
@@ -830,5 +931,5 @@ WebSocket 的预览图和 HTTP 的 `.../image`、`.../region` 用同一种格式
 
 ## 8. 以后加的（只加资源或字段，不升版本）
 
-运行记录和回放、管账号的接口、运行中改参数立即生效、掩膜和热力图的像素、TLS；试跑时看中间图像、运行中试跑、
+管账号的接口、运行中改参数立即生效、掩膜和热力图的像素、TLS；试跑时看中间图像、运行中试跑、
 样图存盘。

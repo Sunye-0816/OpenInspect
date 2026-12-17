@@ -1,7 +1,8 @@
 // Copyright 2026 The OpenInspect Authors
 // SPDX-License-Identifier: Apache-2.0
 //
-// 工位文件：一台检测机上有哪些工位，每个工位用哪台相机、跑哪条流程、怎么存图，供连续运行使用。
+// 工位文件：一台检测机上有哪些工位，每个工位用哪台相机、跑哪条流程、怎么存图，
+// 运行记录留多久，供连续运行使用。
 // 本文件是契约文件（见 AGENTS.md 第 3 节）；JSON 格式和运行时的约定见 docs/ARCHITECTURE.md
 // 的“工位文件”一节。
 // 这里只有数据结构和解析：不打开相机，不加载流程。插件不使用本文件，改动它不影响插件 ABI。
@@ -62,16 +63,34 @@ struct StationConfig {
     std::string save_dir;
     // 本工位存的图在目录里最多保留多少张，超出时删掉本工位最旧的；0 表示不限。
     int save_max_files = 1000;
+    // OK 件抽样存图（只有 save_when 为 kNg 时可以不是 0）：没按 kNg 存的件
+    // （总判定为 PASS 或 NONE）每这么多件存一张，留着以后对比。
+    // 每次开始运行后存这类件里的第 1、N+1、2N+1……件。0 表示不存。
+    int save_ok_every = 0;
+};
+
+// 运行记录和记录里的图保留多久（任务 026）。只有检测服务 oi_station 记运行记录，
+// oi_cli live 不管这些设置。超了从最旧的删；每项为 0 表示不限。
+struct RecordsConfig {
+    // 记录留多少天。删记录时连它的图一起删。
+    int keep_days = 90;
+    // 记录里的图留多少天。删图不删记录。
+    int image_keep_days = 30;
+    // 记录里的图总共最多多少 GiB（1 GiB = 2^30 字节），只算服务存下并记在库里的图。
+    int image_max_gb = 20;
 };
 
 // 一个工位文件的内容。
 struct StationFile {
     std::string name;
     std::vector<StationConfig> stations;
+    // 顶层的 records；文件里没写时为上面的默认值。
+    RecordsConfig records;
 };
 
 // 解析工位文件的 JSON 文本，检查格式和取值：未知的键、缺少的键、类型和范围、重复的工位 ID、
-// 同一台相机写在两个工位里。不检查相机在不在、流程文件能不能加载，这些在运行开始时检查。
+// 同一台相机写在两个工位里、不是 ng 却写了 ok_every。不检查相机在不在、流程文件能不能加载，
+// 这些在运行开始时检查。
 // base_dir 用来把相对路径（flow、save_images 的
 // dir）解析成绝对路径，为空时保持原样（按当前工作目录）。 失败时 *out 保持不变，返回
 // kInvalidArgument，消息带行号和列号。
