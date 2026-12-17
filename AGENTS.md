@@ -29,7 +29,8 @@ Claude 给 Antigravity 的指令由 Max 转达，所以一切约定都写在这�
    ```
    （Python 用 `#`，CSS 用 `/* */`）。复制进来的第三方代码放在 `third_party/<名称>/`，保留原版权声明和 LICENSE；
    上游文件没写版权声明、但代码来自别的项目时，在同目录加 `NOTICE.md` 写明来源和许可证。
-   第三方源码用 `oi_add_third_party_library`（`cmake/OiThirdParty.cmake`）编译，不要为了消警告去改它。
+   第三方源码用 `oi_add_third_party_library`（`cmake/OiThirdParty.cmake`）编译，不要为了消警告去改它；
+   C 写的（如 SQLite）照原样按 C 编译，根 `CMakeLists.txt` 已经启用了 C。本项目自己的代码一律用 C++17。
 9. **闭源商用版的代码不进本仓库。** 商用专有插件放在另一个私有仓库，以插件形式依赖本仓库发布的核心，
    许可证声明为 `LicenseRef-OpenInspect-Commercial`。
 10. 提交前运行 `python3 tools/check_licenses.py`，它会检查上面第 1、6、7、8 条，CI 也会跑。

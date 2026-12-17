@@ -1,5 +1,7 @@
 cmake_minimum_required(VERSION 3.21)
-project(OpenInspect VERSION 0.1.0 LANGUAGES CXX)
+# C 只用来编带源码进来的第三方 C 代码（third_party/sqlite，任务 026），本项目自己的代码一律是 C++17。
+# 要在根目录启用：用到 C 的静态库会链接进别的目录里的程序和测试。
+project(OpenInspect VERSION 0.1.0 LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)

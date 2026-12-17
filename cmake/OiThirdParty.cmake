@@ -6,7 +6,7 @@
 #   - 去掉根 CMakeLists.txt 加的 /W4 /WX /permissive- 和 -Wall -Wextra -Wpedantic -Werror，并关闭警告；
 #   - INCLUDE_DIRS 作为系统头文件目录导出，插件包含这些头文件时也不会因为警告即错误而失败；
 #   - 保留 MSVC 的 /utf-8（第三方源码里常有中文注释）；
-#   - 位置无关代码、符号默认隐藏，链接进插件后不会从插件导出。
+#   - 位置无关代码、符号默认隐藏（C++ 和 C 都是），链接进插件后不会从插件导出。
 # 不要在这里加 -march=native、-fopenmp 这类与机器或编译器绑定的选项。
 function(oi_add_third_party_library name)
   cmake_parse_arguments(ARG "" "" "SOURCES;INCLUDE_DIRS;LIBS;DEFINITIONS" ${ARGN})
@@ -34,6 +34,7 @@ function(oi_add_third_party_library name)
   endif()
   set_target_properties(${name} PROPERTIES
     POSITION_INDEPENDENT_CODE ON
+    C_VISIBILITY_PRESET hidden
     CXX_VISIBILITY_PRESET hidden
     VISIBILITY_INLINES_HIDDEN ON)
 endfunction()
