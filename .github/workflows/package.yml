@@ -97,12 +97,21 @@ jobs:
           echo "VCPKG_DEFAULT_BINARY_CACHE=$cache" >> "$GITHUB_ENV"
       - name: Bootstrap vcpkg
         run: '& "$env:VCPKG_ROOT/bootstrap-vcpkg.bat" -disableMetrics'
-      - name: Cache vcpkg binary packages
-        uses: actions/cache@v4
+      # vcpkg 的键带 runner 镜像（原因见 ci.yml）。这里只取不存：存之前要删掉这次没用到的包，由 ci.yml 的 cpp-camera 做。
+      - name: Runner image
+        shell: bash
+        run: |
+          image="${ImageOS:-unknown}-${ImageVersion:-unknown}"
+          echo "Runner image: $image"
+          echo "OI_RUNNER_IMAGE=$image" >> "$GITHUB_ENV"
+      - name: Restore vcpkg binary packages
+        uses: actions/cache/restore@v4
         with:
           path: ${{ env.VCPKG_DEFAULT_BINARY_CACHE }}
-          key: vcpkg-camera-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('vcpkg.json', 'cmake/vcpkg-triplets/*.cmake') }}
+          key: vcpkg-camera-${{ runner.os }}-${{ runner.arch }}-${{ env.OI_RUNNER_IMAGE }}-${{ hashFiles('vcpkg.json', 'cmake/vcpkg-triplets/*.cmake') }}
           restore-keys: |
+            vcpkg-camera-${{ runner.os }}-${{ runner.arch }}-${{ env.OI_RUNNER_IMAGE }}-
+            vcpkg-${{ runner.os }}-${{ runner.arch }}-${{ env.OI_RUNNER_IMAGE }}-
             vcpkg-camera-${{ runner.os }}-${{ runner.arch }}-
             vcpkg-${{ runner.os }}-${{ runner.arch }}-
 
