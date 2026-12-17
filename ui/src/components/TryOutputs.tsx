@@ -11,7 +11,7 @@ import type { OutputValue } from "../live/messages";
 import { formatFixed } from "../text";
 
 // 大批量检测结果只在展开端口时转成完整 JSON，收起时不保留大段文本。
-function RawOutput({ out }: { out: OutputValue }) {
+export function RawOutput({ out }: { out: OutputValue }) {
     const [open, setOpen] = useState(false);
     return (
         <details onToggle={(event) => setOpen(event.currentTarget.open)}>

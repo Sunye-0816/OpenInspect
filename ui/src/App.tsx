@@ -18,6 +18,7 @@ import { api, getToken, onTokenRejected, setToken, subscribeToken } from "./api/
 import { ApiError, describeError } from "./api/errors";
 import type { LockInfo, LoginResult, Me, RunState, ServiceInfo } from "./api/types";
 import { ConfirmDialog } from "./components/ConfirmDialog";
+import { RecordsView } from "./components/RecordsView";
 import { InfoView } from "./components/InfoView";
 import { LoginDialog, LoginPage } from "./components/LoginForm";
 import { RunView } from "./components/RunView";
@@ -401,6 +402,7 @@ export function App() {
                             />
                         </Suspense>
                     )}
+                    {ready && view === "records" && <RecordsView key={token ?? ""} />}
                     {ready && view === "info" && <InfoView key={token ?? ""} info={info} />}
                 </main>
                 {disconnected && (

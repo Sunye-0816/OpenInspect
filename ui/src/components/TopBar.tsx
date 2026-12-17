@@ -9,7 +9,7 @@ import type { Me, RunState, ServiceInfo } from "../api/types";
 import type { ConnectionStatus } from "../live/liveClient";
 import { RUN_STATE_TEXT, userText } from "../text";
 
-export type View = "run" | "flow" | "info";
+export type View = "run" | "records" | "flow" | "info";
 export type RunAction = "start" | "stop";
 
 interface Props {
@@ -125,6 +125,13 @@ export function TopBar(props: Props) {
                         onClick={() => onView("run")}
                     >
                         运行
+                    </button>
+                    <button
+                        type="button"
+                        aria-pressed={view === "records"}
+                        onClick={() => onView("records")}
+                    >
+                        记录
                     </button>
                     <button
                         type="button"

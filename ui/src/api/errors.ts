@@ -100,6 +100,9 @@ const REASON_TEXT: Record<string, string> = {
     starting: "正在开始运行，请稍候",
     station_not_found: "工位文件里没有这个工位",
     station_file_invalid: "工位文件有错，先把工位文件改好",
+    record_not_found: "这条记录已经删了",
+    image_gone: "图已经删了",
+    records_unavailable: "记录库打不开，检测照常运行，请看服务日志",
     file_not_found: "文件不存在",
     locked: "别人正在改",
 };

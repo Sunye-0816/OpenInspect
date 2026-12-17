@@ -3,7 +3,7 @@
 //
 // 检测服务接口（docs/api/service-api.md）里界面用到的 JSON。字段名照接口文档原样。
 
-import type { OutputValue } from "../live/messages";
+import type { CycleMessage, OutputValue } from "../live/messages";
 
 export type Role = "viewer" | "engineer" | "admin";
 
@@ -191,6 +191,15 @@ export interface FrameInfo {
     height: number;
     channels: number;
     depth: string;
+}
+
+// 3.13 列表不带流程输出。
+export interface RecordSummary extends Omit<CycleMessage, "type" | "outputs"> {
+    id: number;
+    image: Pick<FrameInfo, "width" | "height" | "channels" | "depth"> | null;
+}
+export interface RecordDetail extends RecordSummary {
+    outputs: CycleMessage["outputs"];
 }
 
 // 3.12 样图：只在服务的内存里，最多 16 张，服务重启就没了。
