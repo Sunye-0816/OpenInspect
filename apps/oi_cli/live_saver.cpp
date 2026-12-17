@@ -359,10 +359,7 @@ void LiveImageSaver::writerLoop() {
                 const auto& path = st.tracked_files.front();
                 if (fs::remove(fs::u8path(path), ec) && on_file)
                     on_file(job.station_index, 0, path, 0);
-                if (ec) {
-                    if (on_error_) on_error_(st.station_id, ec.message());
-                    break;
-                }
+                if (ec && on_error_) on_error_(st.station_id, ec.message());
                 st.tracked_files.pop_front();
             }
         }

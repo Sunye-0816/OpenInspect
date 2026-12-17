@@ -174,6 +174,21 @@ void testMaxFilesRotationPreservesOtherFiles() {
         }
     }
     CHECK(matching_pngs == 2);
+
+    // 轮转时遇到无法删除的路径，仍要继续清理后面的旧图。
+    CHECK(saver.init(sf, &dummyWriteFile).ok());
+    auto blocked =
+        tmp.path / oi::cli::formatLiveImageFileName(base_tp + std::chrono::milliseconds(10), "top",
+                                                    2, oi::cli::CycleOutcome::kFail);
+    fs::remove(blocked);
+    fs::create_directory(blocked);
+    std::ofstream(blocked / "busy") << "busy";
+    saver.enqueue(0, makeResult("top", 4, oi::cli::CycleOutcome::kPass));
+    saver.enqueue(0, makeResult("top", 5, oi::cli::CycleOutcome::kPass));
+    saver.stop();
+    CHECK(!fs::exists(tmp.path /
+                      oi::cli::formatLiveImageFileName(base_tp + std::chrono::milliseconds(20),
+                                                       "top", 3, oi::cli::CycleOutcome::kError)));
 }
 
 void testSharedDirRotationScopedPerStation() {

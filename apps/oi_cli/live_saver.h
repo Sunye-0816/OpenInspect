@@ -105,7 +105,7 @@ private:
 
     struct SaveJob {
         std::size_t station_index = 0;
-        std::uint64_t seq;
+        std::uint64_t seq = 0;
         std::string filename;
         Image image;
         std::size_t bytes = 0;
