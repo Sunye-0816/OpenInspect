@@ -11,6 +11,7 @@
 #include "base64.h"
 #include "password_hash.h"
 #include "secure_random.h"
+#include "station_log.h"
 
 namespace oi {
 namespace station {
@@ -122,7 +123,7 @@ void Authenticator::refreshUsersLocked(TimePoint t, bool force) {
     const Status st = loadUsersFile(options_.users_file, &fresh);
     if (!st.ok()) {
         users_valid_ = false;
-        std::cerr << "[oi_station] " << st.message() << " (logins are refused until it is fixed)\n";
+        logError("[oi_station] " + st.message() + " (logins are refused until it is fixed)");
         return;
     }
     // 被删掉的账号、改了角色或密码的账号，已经发出的令牌作废。

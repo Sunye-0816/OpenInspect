@@ -847,6 +847,12 @@ if(TARGET oi_station_server)
     add_test(NAME oi_station_ui_tests COMMAND oi_station_ui_tests)
     set_tests_properties(oi_station_ui_tests PROPERTIES TIMEOUT 300)
 
+    # 日志文件（--log-file）：时间戳、中文路径、多线程写入、10 MiB 轮转与最多 10 个文件上限。
+    add_executable(oi_station_log_tests oi_station/test_log_file.cpp)
+    target_link_libraries(oi_station_log_tests PRIVATE oi_station_server)
+    add_test(NAME oi_station_log_tests COMMAND oi_station_log_tests)
+    set_tests_properties(oi_station_log_tests PROPERTIES TIMEOUT 120)
+
     # 起真的 oi_station 程序：用测试插件启动，--check 请求一次服务信息就退出，检查退出码和输出。
     add_test(NAME oi_station_check COMMAND ${CMAKE_COMMAND}
       "-DOI_STATION=$<TARGET_FILE:oi_station>"

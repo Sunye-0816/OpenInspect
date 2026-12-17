@@ -46,6 +46,7 @@ add_library(oi_station_server STATIC
   sample_store.cpp
   secure_random.cpp
   self_check.cpp
+  station_log.cpp
   station_server.cpp
   time_text.cpp
   users_file.cpp

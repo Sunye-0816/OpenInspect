@@ -108,5 +108,22 @@ check(check_and_auto_start 1 "" "--check cannot be combined with --auto-start"
   "${station}" --plugins "${PLUGINS}" --port 0 --check --auto-start)
 check(missing_station 1 "" "station file not found"
   "${WORK_DIR}/没有.json" --plugins "${PLUGINS}" --port 0 --check)
-check(help 0 "" "--ui-dir <dir>.*--check" --help)
+# --log-file：启动和报错记录写进 UTF-8 中文路径的日志文件，带毫秒级本地时间前缀。
+set(log_file "${WORK_DIR}/日志/服务.log")
+check(check_with_log 0 "check passed" ""
+  "${station}" --plugins "${PLUGINS}" --port 0 --log-file "${log_file}" --check)
+if(NOT EXISTS "${log_file}")
+  message(FATAL_ERROR "no log file at ${log_file}")
+endif()
+file(READ "${log_file}" log_text)
+if(NOT log_text MATCHES "[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9] [0-9][0-9]:[0-9][0-9]:[0-9][0-9]\\.[0-9][0-9][0-9] oi_station .* listening on")
+  message(FATAL_ERROR "unexpected log file contents:\n${log_text}")
+endif()
+check(missing_station_with_log 1 "" ""
+  "${WORK_DIR}/没有.json" --plugins "${PLUGINS}" --port 0 --log-file "${log_file}" --check)
+file(READ "${log_file}" log_text_after)
+if(NOT log_text_after MATCHES "error: station file not found")
+  message(FATAL_ERROR "missing error in log file:\n${log_text_after}")
+endif()
+check(help 0 "" "--ui-dir <dir>.*--log-file <path>.*--check" --help)
 message(STATUS "oi_station --check OK")

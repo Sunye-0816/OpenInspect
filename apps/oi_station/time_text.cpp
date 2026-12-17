@@ -90,6 +90,23 @@ std::string formatLocalTime(std::chrono::system_clock::time_point t) {
     return buf;
 }
 
+std::string formatLogTime(std::chrono::system_clock::time_point t) {
+    const std::int64_t ms_total =
+        std::chrono::duration_cast<std::chrono::milliseconds>(t.time_since_epoch()).count();
+    std::int64_t secs = ms_total / 1000;
+    std::int64_t ms = ms_total % 1000;
+    if (ms < 0) {
+        ms += 1000;
+        secs -= 1;
+    }
+    const std::tm local = toLocalTm(static_cast<std::time_t>(secs));
+    char buf[64];
+    std::snprintf(buf, sizeof(buf), "%04d-%02d-%02d %02d:%02d:%02d.%03d", local.tm_year + 1900,
+                  local.tm_mon + 1, local.tm_mday, local.tm_hour, local.tm_min, local.tm_sec,
+                  static_cast<int>(ms));
+    return buf;
+}
+
 bool parseRfc3339(const std::string& text, std::chrono::system_clock::time_point* out) {
     // 2026-12-10T13:05:00.123+08:00
     int year = 0, month = 0, day = 0, hour = 0, minute = 0, second = 0;

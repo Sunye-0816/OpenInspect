@@ -42,6 +42,7 @@
 #include "oi/registry.h"
 #include "oi/station.h"
 #include "self_check.h"
+#include "station_log.h"
 #include "station_server.h"
 
 namespace {
@@ -61,7 +62,7 @@ void printUsage() {
            "  oi_station <station.json> --plugins <dir> [--listen <address>] [--port <port>]\n"
            "             [--users <file>] [--data-dir <dir>] [--ui-dir <dir>]\n"
            "             [--allow-host <name>]... [--allow-origin <origin>]...\n"
-           "             [--keep-frames <n>] [--auto-start] [--check]\n"
+           "             [--keep-frames <n>] [--log-file <path>] [--auto-start] [--check]\n"
            "  oi_station --users <file> --add-user <name> --role <role>\n"
            "  oi_station --users <file> --set-password <name>\n"
            "  oi_station --users <file> --set-role <name> --role <role>\n"
@@ -86,6 +87,8 @@ void printUsage() {
            "  --keep-frames recent frames kept per station for zooming in, default 4 (0..64).\n"
            "                Kept frames stay in memory; with drivers that hand out their own\n"
            "                buffers the camera's buffer_count must be larger\n"
+           "  --log-file    write logs to this file (UTF-8 path) with millisecond timestamps;\n"
+           "                rotates at 10 MiB and keeps at most 10 files\n"
            "  --auto-start  start the run right after the service starts\n"
            "  --check       start, request the service information once, print it and stop\n"
            "                (for tests and for checking an installation)\n"
@@ -103,6 +106,7 @@ struct Options {
     std::string users_file;
     std::string data_dir;  // 空表示用默认的
     std::string ui_dir;    // 空表示没有界面
+    std::string log_file;  // 空表示写标准错误 / 标准输出
     int keep_frames = kDefaultKeepFrames;
     bool auto_start = false;
     bool check = false;
@@ -217,6 +221,13 @@ bool parseArgs(const std::vector<std::string>& args, Options* opts, std::string*
         } else if (a == "--ui-dir" && has_value) {
             opts->ui_dir = args[++i];
             if (service_flag.empty()) service_flag = a;
+        } else if (a == "--log-file" && has_value) {
+            opts->log_file = args[++i];
+            if (opts->log_file.empty()) {
+                *error = "--log-file must not be empty";
+                return false;
+            }
+            if (service_flag.empty()) service_flag = a;
         } else if (a == "--check") {
             opts->check = true;
             if (service_flag.empty()) service_flag = a;
@@ -301,7 +312,7 @@ int runCheck(oi::station::StationServer& server, const std::string& host) {
         oi::station::requestServiceInfo(oi::station::selfCheckAddress(host), server.port(), &info);
     server.stop();
     if (!st.ok()) {
-        std::cerr << "error: check failed: " << st.message() << "\n";
+        oi::station::logError("error: check failed: " + st.message());
         return kExitError;
     }
     std::cout << info << "\ncheck passed" << std::endl;
@@ -344,22 +355,34 @@ int main(int argc, char** argv) {
     }
     if (opts.account_mode) return runAccountMode(opts);
 
+    struct LogFileGuard {
+        ~LogFileGuard() { oi::station::closeStationLogFile(); }
+    } log_guard;
+    if (!opts.log_file.empty()) {
+        const oi::Status log_st =
+            oi::station::openStationLogFile(absolutePath(opts.log_file).u8string());
+        if (!log_st.ok()) {
+            std::cerr << "error: " << log_st.message() << "\n";
+            return kExitError;
+        }
+    }
+
     const std::string host = opts.listen == "localhost" ? "127.0.0.1" : opts.listen;
     std::error_code ec;
     const fs::path station_path = fs::absolute(fs::u8path(opts.station_file), ec);
     if (ec || !fs::is_regular_file(station_path, ec)) {
-        std::cerr << "error: station file not found: " << opts.station_file << "\n";
+        oi::station::logError("error: station file not found: " + opts.station_file);
         return kExitError;
     }
     // 格式不对也照样启动，以后可以在界面上改好（任务 022 的第三步）。
     oi::StationFile station_file;
     const oi::Status load_st = oi::loadStationFile(station_path.u8string(), &station_file);
-    if (!load_st.ok()) std::cerr << "warning: " << load_st.message() << "\n";
+    if (!load_st.ok()) oi::station::logError("warning: " + load_st.message());
 
     oi::Registry registry;
     oi::PluginLoader loader;
     for (const auto& failure : loader.loadDirectory(opts.plugin_dir, registry)) {
-        std::cerr << "[plugin error] " << failure.message() << "\n";
+        oi::station::logError("[plugin error] " + failure.message());
     }
 
     oi::station::StationServerOptions server_options;
@@ -375,39 +398,39 @@ int main(int argc, char** argv) {
     oi::station::StationServer server(registry, server_options);
     const oi::Status start_st = server.start(host, opts.port);
     if (!start_st.ok()) {
-        std::cerr << "error: " << start_st.message() << "\n";
+        oi::station::logError("error: " + start_st.message());
         return kExitError;
     }
 
     const std::string url_host = host.find(':') != std::string::npos ? "[" + host + "]" : host;
     const std::string base_url = "http://" + url_host + ":" + std::to_string(server.port());
-    std::cout << "oi_station " << OI_STATION_VERSION << " listening on " << base_url
-              << "/api/v1/info" << (opts.check ? "" : " (Ctrl+C to stop)") << "\n";
+    oi::station::logInfo(std::string("oi_station ") + OI_STATION_VERSION + " listening on " +
+                         base_url + "/api/v1/info" + (opts.check ? "" : " (Ctrl+C to stop)"));
     if (!server_options.ui_dir.empty()) {
-        std::cout << "user interface: " << base_url << "/ (files in " << server_options.ui_dir
-                  << ")\n";
+        oi::station::logInfo("user interface: " + base_url + "/ (files in " +
+                             server_options.ui_dir + ")");
     }
-    std::cout << "audit log: " << (fs::u8path(server_options.data_dir) / "audit.jsonl").u8string()
-              << std::endl;
+    oi::station::logInfo("audit log: " +
+                         (fs::u8path(server_options.data_dir) / "audit.jsonl").u8string());
     if (opts.check) return runCheck(server, host);
 
     g_stop_signal.store(false);
     std::signal(SIGINT, &handleStopSignal);
     std::signal(SIGTERM, &handleStopSignal);
     if (opts.auto_start) {
-        std::cout << "starting the run..." << std::endl;
+        oi::station::logInfo("starting the run...");
         const oi::Status run_st = server.startRun();
         if (run_st.ok()) {
-            std::cout << "running" << std::endl;
+            oi::station::logInfo("running");
         } else {
             // 服务照常运行：改好工位文件或者接好相机以后，可以从界面或接口再开始。
-            std::cerr << "error: cannot start the run: " << run_st.message() << std::endl;
+            oi::station::logError("error: cannot start the run: " + run_st.message());
         }
     }
     while (!g_stop_signal.load(std::memory_order_relaxed)) {
         std::this_thread::sleep_for(std::chrono::milliseconds(100));
     }
     server.stop();
-    std::cout << "oi_station stopped" << std::endl;
+    oi::station::logInfo("oi_station stopped");
     return kExitOk;
 }

@@ -42,6 +42,7 @@
 #include "password_hash.h"
 #include "run_manager.h"
 #include "sample_store.h"
+#include "station_log.h"
 #include "time_text.h"
 #include "utf8_text.h"
 
@@ -728,8 +729,7 @@ void StationServer::Impl::setup() {
             what = e.what();
         } catch (...) {
         }
-        std::cerr << "[oi_station] internal error on " << req.method << " " << req.path << ": "
-                  << what << "\n";
+        logError("[oi_station] internal error on " + req.method + " " + req.path + ": " + what);
         sendError(res, {500, "Internal", "", "internal error, see the service log"});
     });
 
@@ -886,7 +886,7 @@ AuditRecord StationServer::Impl::auditRecord(const Identity& who, const std::str
 void StationServer::Impl::writeAudit(const AuditRecord& record) {
     if (!audit) return;
     const Status st = audit->append(record);
-    if (!st.ok()) std::cerr << "[oi_station] " << st.message() << "\n";
+    if (!st.ok()) logError("[oi_station] " + st.message());
 }
 
 void StationServer::Impl::getInfo(const Request&, Response& res, const Identity& who) {
@@ -1027,7 +1027,7 @@ void StationServer::Impl::getAudit(const Request& req, Response& res, const Iden
         std::vector<Json> entries;
         const Status st = audit->readRecent(limit, before, &entries, &more);
         if (!st.ok()) {
-            std::cerr << "[oi_station] " << st.message() << "\n";
+            logError("[oi_station] " + st.message());
             sendError(res, {500, "Internal", "", "cannot read the audit log, see the service log"});
             return;
         }
