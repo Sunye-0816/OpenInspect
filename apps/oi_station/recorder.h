@@ -3,7 +3,17 @@
 #pragma once
 
 #include <atomic>
+#include <chrono>
+#include <condition_variable>
+#include <cstdint>
+#include <deque>
 #include <filesystem>
+#include <functional>
+#include <memory>
+#include <mutex>
+#include <string>
+#include <thread>
+#include <vector>
 
 #include "api_json.h"
 #include "live_saver.h"
@@ -15,12 +25,13 @@ namespace oi::station {
 struct RecordOptions {
     std::size_t capacity = 512;
     std::int64_t image_max_bytes = 0;
+    std::function<void(int)> age_scan;   // 测试观察按天清理的全扫描步数
     std::function<void()> before_write;  // 测试时暂停写线程
 };
 
 class RecordStore {
 public:
-    explicit RecordStore(const std::string& dir);
+    void ensureOpen(const std::string& dir);
     bool available() const { return ready_; }
     // 只读连接，按编号取详情；编号为 0 时从新到旧列摘要。
     static Json read(const std::filesystem::path& path, std::int64_t id = 0,

@@ -173,7 +173,9 @@ struct RunManager::Session {
 };
 
 RunManager::RunManager(const Registry& registry, RunManagerOptions options)
-    : registry_(registry), options_(std::move(options)), store_(options_.data_dir) {}
+    : registry_(registry), options_(std::move(options)) {
+    store_.ensureOpen(options_.data_dir);
+}
 
 RunManager::~RunManager() {
     {
@@ -288,6 +290,7 @@ Status RunManager::startSession(Session* session, const std::string& by) {
     auto runner = std::make_shared<cli::LiveRunner>();
     st = runner->init(station_file, registry_, std::move(callbacks), run_options);
     if (st.ok()) {
+        store_.ensureOpen(options_.data_dir);
         session->recorder =
             std::make_unique<Recorder>(store_, station_file, options_.records, options_.clock);
         st = runner->start();

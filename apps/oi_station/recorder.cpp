@@ -99,19 +99,19 @@ auto millis(Recorder::Time time) {
 }
 
 // 每次至多清理 500 条。删除失败保留关联，下次定时清理重试。
-bool prune(sqlite3* db, const RecordsConfig& cfg, std::int64_t now, std::int64_t limit, bool age) {
-    auto excess = !age ? scalar(db, "SELECT bytes FROM usage") - limit : 0;
+enum class Prune { kRecords, kImages, kSize };
+bool prune(sqlite3* db, Prune kind, std::int64_t bound, const RecordOptions& options) {
+    bool records = kind == Prune::kRecords;
+    bool age = kind != Prune::kSize;
+    auto excess = age ? 0 : scalar(db, "SELECT bytes FROM usage") - bound;
     if (!age && excess <= 0) return false;
-    auto cutoff = [&](int days) { return days ? now - days * 86400000LL : INT64_MIN; };
-    auto records = cutoff(cfg.keep_days), images = cutoff(cfg.image_keep_days);
-    // 删除前固定候选集，避免边扫描索引边改同一张表。
-    std::string filter =
-        age ? "time_ms<?1 OR (path IS NOT NULL AND time_ms<?2)" : "path IS NOT NULL";
-    auto sql = "WITH batch AS MATERIALIZED (SELECT id,path,bytes,time_ms FROM records WHERE " +
-               filter + " ORDER BY time_ms,id LIMIT 500) SELECT * FROM batch ORDER BY time_ms,id";
+    // 记录和图片分别在时间索引、只含图片的部分索引上做范围查找。先固定候选集再删除。
+    const std::string source = records ? "WHERE" : "INDEXED BY images WHERE path IS NOT NULL AND";
+    auto sql = "WITH batch AS MATERIALIZED (SELECT id,path,bytes,time_ms FROM records " + source +
+               " time_ms<? ORDER BY time_ms,id LIMIT 500) SELECT * FROM batch ORDER BY time_ms,id";
     exec(db, "BEGIN IMMEDIATE");
-    using Args = std::initializer_list<std::string>;
-    Query q(db, sql.c_str(), age ? Args{to_string(records), to_string(images)} : Args{});
+    Query q(db, sql.c_str());
+    if (sqlite3_bind_int64(q.stmt.get(), 1, age ? bound : INT64_MAX) != SQLITE_OK) throw Error(db);
     int changed = 0;
     while ((age || excess > 0) && q.next()) {
         if (!q.text(1).empty()) {
@@ -126,23 +126,26 @@ bool prune(sqlite3* db, const RecordsConfig& cfg, std::int64_t now, std::int64_t
         }
         excess -= q.num(2);
         Query(db,
-              age && q.num(3) < records ? "DELETE FROM records WHERE id=?"
-                                        : "UPDATE records SET path=NULL,bytes=0 WHERE id=?",
+              records ? "DELETE FROM records WHERE id=?"
+                      : "UPDATE records SET path=NULL,bytes=0 WHERE id=?",
               {to_string(q.num())})
             .next();
         ++changed;
     }
     exec(db, "COMMIT");
+    if (age && options.age_scan)
+        options.age_scan(sqlite3_stmt_status(q.stmt.get(), SQLITE_STMTSTATUS_FULLSCAN_STEP, 0));
     return changed == 500;
 }
 }  // namespace
 
-RecordStore::RecordStore(const std::string& dir) {
+void RecordStore::ensureOpen(const std::string& dir) {
+    if (available() || dir.empty()) return;
+    db_.reset();
     try {
-        if (dir.empty()) return;
         auto path = fs::u8path(dir) / "records" / "records.db";
         fs::create_directories(path.parent_path());
-        auto open = [&] {
+        auto connect = [&] {
             db_ = openDb(path, SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE);
             // 检查成功前禁止关闭连接时自动合并、删除坏库的 WAL 和 SHM。
             sqlite3_db_config(db_.get(), SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE, 1,
@@ -157,7 +160,7 @@ RecordStore::RecordStore(const std::string& dir) {
             if (std::ifstream(path, std::ios::binary).read(magic, sizeof magic) &&
                 std::string(magic, 16) != std::string("SQLite format 3", 16))
                 throw Error();
-            open();
+            connect();
         } catch (const Error& e) {
             if (e.code != SQLITE_CORRUPT && e.code != SQLITE_NOTADB) throw;
             db_.reset();
@@ -168,7 +171,7 @@ RecordStore::RecordStore(const std::string& dir) {
                 auto file = fs::u8path(path.u8string() + ext);
                 if (fs::exists(file)) fs::rename(file, fs::u8path(file.u8string() + suffix));
             }
-            open();
+            connect();
         }
         ready_ = true;
     } catch (const std::exception& e) {
@@ -255,15 +258,22 @@ void Recorder::loop() {
         auto floor = to_string(scalar(db, "SELECT max(id) FROM records"));
         for (;;) {
             auto now = clock_();
-            bool more = now >= next && prune(db, cfg, millis(now), limit, true);
-            if (now >= next && !more) next = now + minutes(3);
-            if (!more && limit) more = prune(db, cfg, millis(now), limit, false);
+            bool more = false;
+            if (now >= next) {
+                auto expire = [&](Prune kind, int days) {
+                    return days && prune(db, kind, millis(now) - days * 86400000LL, options_);
+                };
+                more = expire(Prune::kRecords, cfg.keep_days) ||
+                       expire(Prune::kImages, cfg.image_keep_days);
+                if (!more) next = now + minutes(3);
+            }
+            if (!more && limit) more = prune(db, Prune::kSize, limit, options_);
             {
                 std::unique_lock<std::mutex> lock(mutex_);
                 if (!more)
                     cv_.wait_for(lock, seconds(1), [&] { return stopping_ || !queue_.empty(); });
                 if (queue_.empty()) {
-                    if (stopping_ && !more) break;
+                    if (stopping_) break;  // 停机只排空队列，历史清理下次继续
                     continue;
                 }
                 batch.swap(queue_);

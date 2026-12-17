@@ -11,6 +11,7 @@
 //    自动开始，服务退出时停止运行。
 // 退出码 = 失败的检查数。
 #include <httplib.h>
+#include <sqlite3.h>
 
 #include <atomic>
 #include <cstdint>
@@ -513,6 +514,26 @@ void testCycles() {
     }
 }
 
+void testIdleCleanup() {
+    RecordFixture f;
+    f.run();
+    sqlite3* db = nullptr;
+    CHECK(sqlite3_open(f.db.u8string().c_str(), &db) == SQLITE_OK);
+    const char* sql =
+        "WITH RECURSIVE n(x) AS (VALUES(1) UNION ALL SELECT x+1 FROM n WHERE x<4096) "
+        "INSERT INTO records(time_ms) SELECT (SELECT max(time_ms) FROM records) FROM n";
+    CHECK(sqlite3_exec(db, sql, nullptr, nullptr, nullptr) == SQLITE_OK);
+    sqlite3_close(db);
+    int scans = 0;
+    f.opts.records.age_scan = [&](int steps) {
+        ++scans;
+        if (steps) std::cerr << "unexpected full scan: " << steps << " steps\n";
+        CHECK(steps == 0);
+    };
+    f.run();
+    CHECK(scans == 2);
+}
+
 void testRetention() {
     for (bool by_size : {false, true}) {
         RecordFixture f;
@@ -550,12 +571,12 @@ void testRecordRecovery() {
     CHECK(preserved == 3 && RecordStore::read(f.db).back()["id"] == 1);
     RecordFixture blocked;
     blocked.config["stations"][0].erase("save_images");
-#ifdef _WIN32
-    writeFile(blocked.db.parent_path(), "blocked");
-#else
-    fs::permissions(blocked.dir.path, fs::perms::owner_read | fs::perms::owner_exec);
     blocked.opts.station_file = (f.dir.path / "other.json").u8string();
+#ifndef _WIN32
+    fs::permissions(blocked.dir.path, fs::perms::owner_read | fs::perms::owner_exec);
 #endif
+    // Windows 或 root 仍可写时，用同名普通文件阻止建目录，仍然检查丢弃计数。
+    std::ofstream(blocked.db.parent_path()) << "blocked";
     auto t = blocked.run();
     CHECK(t["cycles"] == t["record_dropped"] && t["recorded"] == 0);
 #ifndef _WIN32
@@ -589,6 +610,7 @@ int main() {
     oi::PluginLoader loader;
     CHECK(loader.load(OI_TEST_PATTERN_PLUGIN_PATH, testRegistry()).ok());
     testCycles();
+    testIdleCleanup();
     testRetention();
     testRecordRecovery();
     testFullRecordQueue();
