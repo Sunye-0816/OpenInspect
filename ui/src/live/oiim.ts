@@ -16,6 +16,7 @@ export interface ImageHeader {
     seq: number;
     frame_id: number;
     sample?: number;
+    record?: number;
     x: number;
     y: number;
     width: number;

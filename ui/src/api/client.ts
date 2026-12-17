@@ -12,6 +12,8 @@ import type {
     FlowFileInfo,
     FlowSaved,
     FrameInfo,
+    RecordDetail,
+    RecordSummary,
     LockInfo,
     LoginResult,
     Me,
@@ -227,6 +229,12 @@ export const api = {
     deleteSample: (id: number) => request<null>("DELETE", `/samples/${id}`),
     sampleImage: (id: number, maxSide: number) =>
         requestImage(`/samples/${id}/image?max_side=${maxSide}`),
+
+    records: (params: URLSearchParams) =>
+        request<{ records: RecordSummary[]; more: boolean }>("GET", "/records?" + params),
+    record: (id: number) => request<{ record: RecordDetail }>("GET", "/records/" + id),
+    recordImage: (id: number, side: number) =>
+        requestImage(`/records/${id}/image?max_side=${side}`),
 
     // 3.6：开始、停止都等服务做完才返回（带模型的流程开始要几秒到几十秒），返回运行状态。要 engineer。
     startRun: () => request<RunState>("POST", "/run/start"),

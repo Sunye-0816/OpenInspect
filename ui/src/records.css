@@ -1,0 +1,103 @@
+/* Copyright 2026 The OpenInspect Authors
+ * SPDX-License-Identifier: Apache-2.0 */
+.records,
+.record-detail {
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+    height: 100%;
+}
+.record-filters,
+.record-filters div,
+.record-filters label {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 8px;
+}
+.record-filters div {
+    border-left: 1px solid var(--line);
+    padding-left: 12px;
+}
+.record-filters label {
+    gap: 2px;
+    cursor: pointer;
+}
+.record-filters select,
+.record-filters input[type="datetime-local"] {
+    font: inherit;
+    padding: 6px;
+    border: 1px solid var(--line);
+    border-radius: 5px;
+}
+.record-filters button {
+    margin-left: auto;
+}
+.record-results {
+    display: grid;
+    grid-template-columns: minmax(0, 1.5fr) minmax(320px, 1fr);
+    gap: 12px;
+    min-height: 0;
+    flex: 1;
+    grid-template-rows: minmax(0, 1fr);
+}
+.record-list,
+.record-detail {
+    overflow: auto;
+    background: var(--panel);
+    border: 1px solid var(--line);
+    border-radius: 8px;
+}
+.record-detail {
+    padding: 16px;
+    overflow-wrap: anywhere;
+}
+.record-detail .try-view {
+    min-height: 240px;
+}
+.record-row {
+    display: grid;
+    grid-template-columns: 185px 1fr 72px 64px 94px 40px;
+    width: 100%;
+    min-width: 565px;
+    text-align: left;
+    align-items: center;
+    gap: 6px;
+    min-height: 42px;
+    padding: 6px 12px;
+    border: none;
+    border-bottom: 1px solid #e5e7eb;
+    border-radius: 0;
+    font-size: 14px;
+    font-variant-numeric: tabular-nums;
+    overflow-wrap: anywhere;
+}
+.record-row:first-child {
+    position: sticky;
+    top: 0;
+    background: #e9edf3;
+    color: #374151;
+    font-weight: 600;
+}
+button.record-row:hover {
+    background: #f1f5f9;
+}
+.record-row[aria-pressed="true"] {
+    background: #eff6ff;
+    box-shadow: inset 3px 0 var(--accent);
+}
+.record-row .pass {
+    color: var(--ok);
+}
+.record-row .fail {
+    color: var(--ng);
+}
+.record-row .error {
+    color: var(--warn);
+}
+@media (max-width: 900px) {
+    .record-results {
+        grid-template-columns: 100%;
+        grid-template-rows: 1fr 1fr;
+    }
+}

@@ -398,6 +398,8 @@ export class FakeStation {
     tryMostAtOnce = 0;
     private tryInFlight = 0;
     // 取过的图：例如 "frame top 3 160"、"sample 2 1024"（最后是 max_side）。
+    recordImage: FakeImage | null = null;
+    recordMissing = false;
     readonly imageReads: string[] = [];
     // 认得的令牌（页面放在 sessionStorage 里的），别的令牌按服务重启过处理（401）。
     readonly tokens = new Map<string, { user: string; role: Role }>();
@@ -661,6 +663,28 @@ export class FakeStation {
                 ),
             );
         };
+        if (url.pathname.startsWith("/api/v1/records")) {
+            const {
+                type: _,
+                outputs,
+                ...summary
+            } = cycle("top", 7, "fail", {
+                "locate.pose": { type: "Pose2D", value: { x_px: 200, y_px: 100 } },
+            });
+            const row = {
+                ...summary,
+                id: 42,
+                time: new Date().toISOString(),
+                image: { width: 800, height: 600, depth: "u8", channels: 1 },
+            };
+            if (url.pathname === "/api/v1/records") json(200, { records: [row], more: false });
+            else if (this.recordMissing)
+                json(404, errorBody("NotFound", "record_not_found", "gone"));
+            else if (url.pathname.endsWith("/42")) json(200, { record: { ...row, outputs } });
+            else if (!this.recordImage) json(404, errorBody("NotFound", "image_gone", "gone"));
+            else sendImage({ station: "top", seq: 7, frame_id: 7, record: 42 }, this.recordImage);
+            return true;
+        }
         let m = /^\/api\/v1\/stations\/([^/]+)\/frames$/.exec(url.pathname);
         if (m !== null) {
             const station = decodeURIComponent(m[1] ?? "");
