@@ -25,6 +25,7 @@
 Unicode true
 RequestExecutionLevel admin
 ManifestDPIAware true
+AllowSkipFiles off
 ShowInstDetails show
 ShowUninstDetails show
 
@@ -68,6 +69,7 @@ VIProductVersion "${VERSION}.0"
 VIFileVersion "${VERSION}.0"
 VIAddVersionKey /LANG=${LANG_SIMPCHINESE} "ProductName" "${APP_NAME}"
 VIAddVersionKey /LANG=${LANG_SIMPCHINESE} "ProductVersion" "${VERSION}"
+VIAddVersionKey /LANG=${LANG_SIMPCHINESE} "FileVersion" "${VERSION}.0"
 VIAddVersionKey /LANG=${LANG_SIMPCHINESE} "FileDescription" "OpenInspect 安装程序"
 VIAddVersionKey /LANG=${LANG_SIMPCHINESE} "LegalCopyright" "Copyright 2026 The OpenInspect Authors"
 VIAddVersionKey /LANG=${LANG_SIMPCHINESE} "CompanyName" "${PUBLISHER}"
@@ -188,27 +190,30 @@ FunctionEnd
   ${EndIf}
 !macroend
 
-; 循环尝试删除 bin\oi_station.exe（每 0.5 秒一次，最多等 60 秒），等待旧进程释放文件。
-!macro WAIT_STATION_EXE_REMOVED ERR_MSG
+; 等 bin\ 下的文件都没人占着：整个目录能改名才算。改名成功后删掉 bin.old；
+; 超时就报错退出，这时旧版本原样不动。
+!macro WAIT_BIN_RELEASED ERR_MSG
+  RMDir /r "$INSTDIR\bin.old"
   StrCpy $0 0
   ${DoWhile} $0 < 120
-    ${IfNot} ${FileExists} "$INSTDIR\bin\oi_station.exe"
+    ${IfNot} ${FileExists} "$INSTDIR\bin\*.*"
       ${ExitDo}
     ${EndIf}
     ClearErrors
-    Delete "$INSTDIR\bin\oi_station.exe"
-    ${IfNot} ${FileExists} "$INSTDIR\bin\oi_station.exe"
+    Rename "$INSTDIR\bin" "$INSTDIR\bin.old"
+    ${IfNot} ${Errors}
       ${ExitDo}
     ${EndIf}
     Sleep 500
     IntOp $0 $0 + 1
   ${Loop}
-  ${If} ${FileExists} "$INSTDIR\bin\oi_station.exe"
+  ${If} ${FileExists} "$INSTDIR\bin\*.*"
     DetailPrint "${ERR_MSG}"
     MessageBox MB_OK|MB_ICONSTOP "${ERR_MSG}" /SD IDOK
     SetErrorLevel 2
     Abort
   ${EndIf}
+  RMDir /r "$INSTDIR\bin.old"
 !macroend
 
 Function .onInit
@@ -370,10 +375,9 @@ Section "-StopOldVersion"
     ${EndIf}
 
     DetailPrint "正在等待旧版进程退出..."
-    !insertmacro WAIT_STATION_EXE_REMOVED "有程序正在用 OpenInspect 的文件（比如开着的 oi_cli），关掉以后再装。"
+    !insertmacro WAIT_BIN_RELEASED "有程序正在用 OpenInspect 的文件（比如开着的 oi_cli），关掉以后再装。"
 
     DetailPrint "正在清理旧版程序文件..."
-    RMDir /r "$INSTDIR\bin"
     RMDir /r "$INSTDIR\ui"
     RMDir /r "$INSTDIR\licenses"
     RMDir /r "$INSTDIR\examples"
@@ -545,9 +549,10 @@ Section "Uninstall"
     Pop $1
   ${EndIf}
 
-  ; 2. 等旧进程完全释放文件
+  ; 2. 等旧进程完全释放 bin\ 目录（切走工作目录免得自身占用 $INSTDIR）
   DetailPrint "正在等待进程退出..."
-  !insertmacro WAIT_STATION_EXE_REMOVED "有程序正在用 OpenInspect 的文件（比如开着的 oi_cli），关掉以后再卸载。"
+  SetOutPath "$TEMP"
+  !insertmacro WAIT_BIN_RELEASED "有程序正在用 OpenInspect 的文件（比如开着的 oi_cli），关掉以后再卸载。"
 
   ; 3. 删防火墙规则
   DetailPrint "正在删除防火墙规则..."
@@ -564,10 +569,8 @@ Section "Uninstall"
   DeleteRegKey HKLM "${REG_UNINST_KEY}"
   DeleteRegKey HKLM "${REG_APP_KEY}"
 
-  ; 6. 删程序目录内容与卸载程序，最后仅当空时删除 $INSTDIR
+  ; 6. 删剩余程序目录与卸载程序，最后仅当空时删除 $INSTDIR
   DetailPrint "正在删除程序文件..."
-  SetOutPath "$TEMP"
-  RMDir /r "$INSTDIR\bin"
   RMDir /r "$INSTDIR\ui"
   RMDir /r "$INSTDIR\licenses"
   RMDir /r "$INSTDIR\examples"
