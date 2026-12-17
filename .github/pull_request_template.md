@@ -6,6 +6,7 @@
 
 - [ ] Claude
 - [ ] Antigravity
+- [ ] Codex
 - [ ] Max
 
 ## 自查（AGENTS.md 第 8 节）
