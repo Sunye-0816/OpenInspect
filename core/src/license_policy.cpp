@@ -29,6 +29,7 @@ const std::set<std::string> kAllowed = {
     "blessing",  // SQLite 的公有领域声明（同上）
     "LicenseRef-OpenInspect-Commercial",
     "LicenseRef-NVIDIA-TensorRT",
+    "LicenseRef-Microsoft-VC-Redist",  // 微软 VC++ 运行库，随 Windows 安装包分发（任务 025）
 };
 // END-ALLOWED
 // BEGIN-DYNAMIC-ONLY

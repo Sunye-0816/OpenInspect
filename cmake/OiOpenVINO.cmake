@@ -180,9 +180,11 @@ set(_oi_ov_runtime_files)
 foreach(item IN LISTS _oi_ov_libs)
   list(APPEND _oi_ov_runtime_files "${_oi_ov_root}/openvino/libs/${item}")
 endforeach()
+set(_oi_ov_license_paths)
 foreach(item IN LISTS _oi_ov_license_files)
-  list(APPEND _oi_ov_runtime_files "${_oi_ov_root}/${_oi_ov_license_dir}/${item}")
+  list(APPEND _oi_ov_license_paths "${_oi_ov_root}/${_oi_ov_license_dir}/${item}")
 endforeach()
+list(APPEND _oi_ov_runtime_files ${_oi_ov_license_paths})
 set(_oi_ov_missing)
 foreach(file IN LISTS _oi_ov_runtime_files ITEMS "${_oi_ov_root}/openvino/include/openvino/c/openvino.h")
   if(NOT EXISTS "${file}")
@@ -196,6 +198,15 @@ if(_oi_ov_missing)
 endif()
 message(STATUS "OpenVINO ${OI_OPENVINO_VERSION}: ${_oi_ov_root}")
 set(OI_OPENVINO_RUNTIME_FILES "${_oi_ov_runtime_files}")
+
+# cmake --install（cmake/OiInstall.cmake）：和编译目录一样放在插件旁边的 openvino/，许可证另放一份到
+# licenses/openvino/。都属于组件 openvino。
+if(OI_BUILD_PLUGINS)
+  install(FILES ${OI_OPENVINO_RUNTIME_FILES}
+          DESTINATION ${OI_INSTALL_PLUGIN_DIR}/openvino COMPONENT openvino)
+  install(FILES ${_oi_ov_license_paths}
+          DESTINATION ${OI_INSTALL_LICENSE_DIR}/openvino COMPONENT openvino)
+endif()
 
 add_library(oi_openvino_headers INTERFACE)
 add_library(oi::openvino_headers ALIAS oi_openvino_headers)

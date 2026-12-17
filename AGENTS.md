@@ -76,7 +76,7 @@ Claude 给 Antigravity 的指令由 Max 转达，所以一切约定都写在这�
 | `core/src/license_policy.cpp` + `third_party/license_policy.json` | 许可证白名单（两处必须一致） |
 | `third_party/dependencies.json` | 第三方组件登记表 |
 | `python/oi_tools/model_meta.py` + `core/include/oi/model_meta.h` | `model.json` 格式，C++ 和 Python 共用（两处必须一致） |
-| `AGENTS.md`、`CLAUDE.md`、`.github/`、根 `CMakeLists.txt`、`vcpkg.json`、`cmake/OiOnnxRuntime.cmake`、`cmake/OiOpenVINO.cmake`、`cmake/OiAravis.cmake`、`cmake/vcpkg-triplets/` | 协作规则、CI、构建、ONNX Runtime 和 OpenVINO 的版本和 SHA256、LGPL 库的链接方式 |
+| `AGENTS.md`、`CLAUDE.md`、`.github/`、根 `CMakeLists.txt`、`vcpkg.json`、`cmake/OiOnnxRuntime.cmake`、`cmake/OiOpenVINO.cmake`、`cmake/OiAravis.cmake`、`cmake/OiInstall.cmake`、`cmake/vcpkg-triplets/` | 协作规则、CI、构建和安装规则、ONNX Runtime 和 OpenVINO 的版本和 SHA256、LGPL 库的链接方式 |
 | `docs/api/service-api.md` | 检测服务 `oi_station` 的 HTTP 和 WebSocket 接口，服务和界面共用 |
 | `ui/package.json`、`ui/package-lock.json`、`ui/.npmrc` | 界面的 npm 依赖和版本（同 `vcpkg.json`：加依赖、升版本都单独提契约 PR） |
 
@@ -272,6 +272,18 @@ npm run e2e             # 端到端测试：起 build/dev 里的 oi_station，�
   工控机上不装 Node.js。
 - 界面不带字体文件，用系统字体（Windows 上是微软雅黑）；CI 为了截图装的中文字体不分发。
 - Mac 上没有 Homebrew 时，从 nodejs.org 下载 macOS 的 `.tar.gz` 包解压到用户目录，把里面的 `bin` 加进 `PATH`。
+
+**装出来（`cmake --install`）**：`cmake --install <编译目录> --prefix <目录>`（Visual Studio 这类多配置生成器再加
+`--config Release`）得到和编译目录里 `bin/` 一样的程序目录，外加 `ui/` 和 `licenses/`。Windows 安装包从这里取文件。
+规则在 `cmake/OiInstall.cmake`，说明见 `docs/ARCHITECTURE.md` 的“安装目录”。
+
+- 用 `oi_add_plugin` 编的插件自动装进 `bin/plugins/`。只属于某个可选组件的插件写 `COMPONENT camera`（或
+  `onnxruntime`、`openvino`），默认是 `core`。
+- 插件旁边要带的运行库和许可证（像 `onnxruntime/`、`openvino/`），在编进来的那个 `cmake/*.cmake` 里一起写 `install()`。
+- `third_party/<名称>/` 下的 `LICENSE*`、`LICENCE*`、`COPYING*`、`NOTICE*` 和 `LICENSES/` 自动装进 `licenses/<名称>/`。
+- vcpkg 的包只有在 `third_party/dependencies.json` 里登记为随程序带（`kind` 为 `cpp`，`use` 为 `link-static` 或
+  `link-dynamic`）时，许可证才装进 `licenses/vcpkg/<包>/`，所以登记时 `name` 要和 vcpkg 的包名一样。
+- CTest 的 `oi_install_tree` 会装一遍，检查文件齐、测试用的东西没装进去、装好的 `oi_cli` 能加载装好的全部插件。
 
 **跨平台规则**：
 

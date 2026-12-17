@@ -7,6 +7,7 @@ set_target_properties(oi_infer_openvino_impl PROPERTIES
   VISIBILITY_INLINES_HIDDEN ON)
 
 oi_add_plugin(infer_openvino
+  COMPONENT openvino
   SOURCES plugin_entry.cpp
   LIBS oi_infer_openvino_impl)
 oi_copy_openvino_runtime(oi_plugin_infer_openvino)
