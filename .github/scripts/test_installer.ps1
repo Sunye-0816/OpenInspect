@@ -98,9 +98,12 @@ function Assert-Installed([string] $Dir) {
         $run.state -eq 'running' -and ($total.pass_count + $total.fail_count) -gt 0
     } 'the example station to produce verdicts'
 
-    # 服务的日志。
-    $logs = @(Get-ChildItem -LiteralPath (Join-Path $DataDir 'logs') -Filter '*.log' -File -ErrorAction SilentlyContinue)
-    if (($logs | Measure-Object -Property Length -Sum).Sum -le 0) { throw "no service log in $DataDir\logs" }
+    # 服务的日志：读内容来查。服务一直开着日志文件，NTFS 要等文件关掉才更新目录项里的大小，
+    # 所以 Get-ChildItem 看到的 Length 可能还是 0。
+    $logDir = Join-Path $DataDir 'logs'
+    $logText = @(Get-ChildItem -LiteralPath $logDir -Filter '*.log' -File -ErrorAction SilentlyContinue |
+        ForEach-Object { Get-Content -LiteralPath $_.FullName -Raw }) -join "`n"
+    if ($logText -notmatch 'listening on') { throw "the service log in $logDir does not say 'listening on'" }
 
     # 数据目录只有管理员（S-1-5-32-544）和 SYSTEM（S-1-5-18）能写，连同通用的写权限一起查。
     $write = [long][System.Security.AccessControl.FileSystemRights]'WriteData, AppendData, WriteExtendedAttributes, WriteAttributes, Delete, DeleteSubdirectoriesAndFiles, ChangePermissions, TakeOwnership'
