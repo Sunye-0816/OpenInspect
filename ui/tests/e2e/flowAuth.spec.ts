@@ -148,6 +148,7 @@ test("06：登录失效（WS 4401）保留草稿且停发请求，同账号重�
     expect(reconnected.hello.token).not.toBe("tok-eng");
     await expect(dialog).toBeHidden();
     await expect(input).toHaveValue("0.85");
+    await expect(page.getByTestId("flow-lock-status")).toContainText("登录失效过");
     await expect(page.getByTestId("flow-relock")).toBeVisible();
     await expect(page.getByTestId("flow-relock")).toBeEnabled();
 

@@ -55,6 +55,8 @@ export function useFlowLock(
     heldRef.current = held;
     const pausedRef = useRef(paused);
     pausedRef.current = paused;
+    const authPausedRef = useRef(authPaused);
+    authPausedRef.current = authPaused;
     // 接口 3.7 的管理员 DELETE 能强制解锁。只在仍持有原锁且未改绑/未暂停时自动释放，丢锁或改绑后不能再发。
     const canRelease = useRef(false);
     canRelease.current = !paused && held !== null && (current === null || sameLock(current, held));
@@ -124,12 +126,13 @@ export function useFlowLock(
     }, [held, station, paused]);
 
     // WebSocket 推来的锁变了：自己的锁没了（解开、过期），或者换成了别人的。
+    // 登录暂停期间由上面的 layout effect 统一写成 AUTH_LOST，这里不再用旧的 heldRef 盖掉原因。
     const previous = useRef<LockInfo | null>(current);
     useEffect(() => {
         const before = previous.current;
         previous.current = current;
         const mine = heldRef.current;
-        if (mine === null) return;
+        if (mine === null || authPausedRef.current) return;
         if (current !== null && !sameLock(current, mine)) {
             setEdit({ state: "lost", reason: `${lockHolderText(current)}，现在只能看。` });
         } else if (current === null && sameLock(before, mine)) {
