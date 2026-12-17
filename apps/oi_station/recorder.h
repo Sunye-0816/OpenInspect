@@ -11,6 +11,7 @@
 #include <functional>
 #include <memory>
 #include <mutex>
+#include <set>
 #include <string>
 #include <thread>
 #include <vector>
@@ -29,13 +30,19 @@ struct RecordOptions {
     std::function<void()> before_write;  // 测试时暂停写线程
 };
 
+struct RecordFilter {
+    std::set<std::string> stations, outcomes;
+    std::int64_t from = INT64_MIN, to = INT64_MAX, before = 0, limit = 100;
+};
+
 class RecordStore {
 public:
     void ensureOpen(const std::string& dir);
     bool available() const { return ready_; }
-    // 只读连接，按编号取详情；编号为 0 时从新到旧列摘要。
-    static Json read(const std::filesystem::path& path, std::int64_t id = 0,
-                     std::int64_t before = 0, int limit = 1000);
+    // 独立只读连接。查图时单独给出内部路径，不取流程输出。
+    static Json list(const std::filesystem::path& path, const RecordFilter& filter);
+    static Json find(const std::filesystem::path& path, std::int64_t id,
+                     std::string* file = nullptr);
 
 private:
     friend class Recorder;

@@ -13,6 +13,7 @@
 #include <httplib.h>
 #include <sqlite3.h>
 
+#include <algorithm>
 #include <atomic>
 #include <cstdint>
 #include <future>
@@ -441,6 +442,12 @@ void testAutoStart() {
 using namespace oi::station;
 using namespace std::chrono_literals;
 
+Json latestRows(const fs::path& db) {
+    RecordFilter filter;
+    filter.limit = 1000;
+    return RecordStore::list(db, filter).at("records");
+}
+
 struct RecordFixture : RunListener {
     std::vector<Json> events;
     void onRunState(RunState, const std::string&, const oi::Status*,
@@ -483,7 +490,7 @@ struct RecordFixture : RunListener {
         return manager.toJson()["stations"][0]["total"];
     }
     void checkImages(int keep) {
-        auto rows = RecordStore::read(db);
+        auto rows = latestRows(db);
         CHECK(static_cast<int>(rows.size()) > keep);
         for (const auto& row : rows) CHECK(row["image"].is_null() == (keep-- <= 0));
     }
@@ -499,7 +506,7 @@ void testCycles() {
     int ok = 0;
     for (auto& event : f.events) {
         auto id = event["seq"].get<int>();
-        auto row = RecordStore::read(f.db, id).at(0);
+        auto row = RecordStore::find(f.db, id);
         bool save = event["outcome"] == "fail" || ok++ % 10 == 0;
         auto verdict = event["outcome"] == "fail" ? oi::cli::CycleOutcome::kFail
                                                   : oi::cli::CycleOutcome::kPass;
@@ -512,6 +519,199 @@ void testCycles() {
         for (auto it = event.begin(); it != event.end(); ++it)
             CHECK(row.at(it.key()) == it.value());
     }
+}
+
+// 走真实写入队列，在服务启动前留下两工位的历史记录，最后几件覆盖四种判定。
+void testRecordsApi() {
+    TempDir dir;
+    FakeClock clock;
+    StationServerOptions opts;
+    opts.data_dir = dir.path.u8string();
+    opts.users_file = (dir.path / "users.json").u8string();
+    opts.station_file = (dir.path / "station.json").u8string();
+    writeUsersFile(dir.path / "users.json");
+    writeStationFile(dir.path / "station.json", {station("top", "cam_a")});
+    opts.is_local = [](const std::string&) { return false; };
+    Json outputs;
+    fs::path saved;
+    {
+        RecordStore store;
+        store.ensureOpen(opts.data_dir);
+        oi::StationFile config;
+        config.stations.resize(2);
+        config.stations[0].id = "top";
+        config.stations[1].id = "side";
+        Recorder recorder(store, config, {}, clock.fn());
+        using Verdict = oi::cli::CycleOutcome;
+        for (int i = 1; i <= 105; ++i) {
+            const std::size_t index = (i == 102 || i == 105) ? 1 : 0;
+            oi::cli::CycleResult r;
+            r.station_id = config.stations[index].id;
+            r.seq = static_cast<unsigned>(i + 10);
+            r.frame_id = r.seq + 200;
+            r.outcome = i < 102    ? Verdict::kPass
+                        : i < 104  ? Verdict::kFail
+                        : i == 104 ? Verdict::kError
+                                   : Verdict::kNone;
+            if (i == 104) {
+                r.error_code = oi::StatusCode::kInternal;
+                r.error_message = "bad cycle";
+            }
+            r.outputs.emplace_back("score", oi::Value(std::int64_t{23}));
+            r.image = oi::Image::allocate(32, 2, 1,
+                                          i == 102 ? oi::PixelDepth::kU16 : oi::PixelDepth::kU8);
+            if (i == 103) outputs = outputsToJson(r.outputs);
+            // 先入库的第 2 件时间更晚，避免依赖编号与时间的相对顺序。
+            auto t = clock.now() + std::chrono::seconds(i == 2 ? 104 : i);
+            recorder.enqueue(index, r, t);
+            if (i != 102 && i != 103) continue;
+            saved = dir.path / oi::cli::formatLiveImageFileName(t, r.station_id, r.seq, r.outcome);
+            // 16 位 PGM 的高字节在前。带 OpenCV 时另测真实 PNG 的读回。
+            if (i == 102) {
+                std::string pgm = "P5 32 2 65535\n";
+                for (int n = 0; n < 64; ++n) pgm += "\x12\x34";
+                writeFile(saved, pgm);
+            } else if (canSaveImages()) {
+                std::fill_n(r.image.data.get(), 64, 17);
+                CHECK(saveImageFile(saved.u8string(), r.image).ok());
+            } else {
+                writeFile(saved, "P5 32 2 255\n" + std::string(64, 17));
+            }
+            recorder.enqueue(index, r, t, saved.u8string(), fs::file_size(saved));
+        }
+    }
+    StationServer server(testRegistry(), opts);
+    CHECK(server.start("127.0.0.1", 0).ok());
+    httplib::Client cli("127.0.0.1", server.port());
+    const auto viewer = bearer(loginToken(cli, "wang"));
+    const auto eng = bearer(loginToken(cli, "zhang"));
+    const std::string base = "/api/v1/records";
+    auto get = [&](const std::string& q) { return cli.Get(base + q, viewer); };
+    for (auto suffix : {"", "/103", "/103/image", "/103/region?x=0&y=0&w=1&h=1"})
+        checkError(cli.Get(base + suffix), 401, "Unauthenticated", "login_required", suffix);
+    auto page = parseBody(get(""));
+    CHECK(page["records"].size() == 100 && page["more"] == true);
+    if (page["records"].size() != 100) return;
+    CHECK(page["records"][0]["id"] == 105 && page["records"].back()["id"] == 6);
+    CHECK(page["records"][0]["image"].is_null() && !page["records"][1]["error"].is_null());
+    CHECK(!page["records"][0].contains("outputs"));
+    page = parseBody(get("?before=6&limit=5"));
+    CHECK(page["records"].size() == 5 && page["records"][0]["id"] == 5 && page["more"] == false);
+    page = parseBody(get("?station=top&station=side&outcome=fail&outcome=error&limit=2"));
+    CHECK(page["records"].size() == 2 && page["records"][0]["id"] == 104 &&
+          page["records"][1]["id"] == 103 && page["more"] == true);
+    auto summary = page["records"][1];
+    CHECK(!summary.contains("path") && !summary.contains("outputs"));
+    auto detail = parseBody(get("/103"))["record"];
+    CHECK(detail["outputs"] == outputs && detail["image"]["width"] == 32);
+    detail.erase("outputs");
+    CHECK(summary == detail);
+    page = parseBody(get("?station=side&outcome=fail&outcome=pass"));
+    CHECK(page["records"].size() == 1 && page["records"][0]["id"] == 102);
+    page = parseBody(get("?from=2026-01-05T16:01:43%2B08:00&to=2026-01-05T08:01:44Z"));
+    CHECK(page["records"].size() == 1 && page["records"][0]["id"] == 103);
+    page = parseBody(get("?from=2026-01-05T08:01:44Z&to=2026-01-05T03:01:45-05:00"));
+    CHECK(page["records"].size() == 2 && page["records"][1]["id"] == 2);
+    int next = 105;
+    while (next > 0) {
+        page = parseBody(get("?limit=19&before=" + std::to_string(next + 1)));
+        if (page["records"].empty()) break;
+        for (auto& row : page["records"]) CHECK(row["id"] == next--);
+        CHECK(page["more"] == (next > 0));
+    }
+    CHECK(next == 0);
+    CHECK(parseBody(get("?station=missing"))["records"].empty());
+    for (auto q : {"?limit=0", "?limit=x", "?limit=1001", "?limit=5&limit=1", "?outcome=ng",
+                   "?before=0", "?before=9223372036854775808", "?from=2026-01-05T00:00:00",
+                   "?to=bad", "/0", "/x", "/103/image?max_side=15", "/103/region?x=0&y=0&w=0&h=1"})
+        checkError(get(q), 400, "InvalidArgument", "", q);
+    for (auto q : {"/106", "/106/image", "/106/region?x=0&y=0&w=1&h=1"})
+        checkError(get(q), 404, "NotFound", "record_not_found", q);
+    checkError(get("/104/image"), 404, "NotFound", "image_gone", "no image");
+    auto m = parseImageMessage(get("/103/image?max_side=16"));
+    CHECK(m.header["record"] == 103 && m.header["station"] == "top" && m.header["seq"] == 113 &&
+          m.header["frame_id"] == 313 && m.header["type"] == "image" && m.header["width"] == 16 &&
+          m.header["depth"] == "u8" && m.header["channels"] == 1 && m.header["x"] == 0 &&
+          m.header["y"] == 0 && m.header["source_width"] == 32 && m.header["source_height"] == 2 &&
+          m.header["height"] == 1 && m.pixels == std::string(16, 17));
+    m = parseImageMessage(get("/102/region?x=31&y=1&w=5&h=5"));
+    CHECK(m.header["type"] == "region" && m.header["record"] == 102 && m.header["depth"] == "u16" &&
+          m.header["station"] == "side" && m.header["seq"] == 112 && m.header["frame_id"] == 312 &&
+          m.header["channels"] == 1 && m.header["source_width"] == 32 &&
+          m.header["source_height"] == 2 && m.header["width"] == 1 && m.header["height"] == 1 &&
+          m.header["x"] == 31 && m.header["y"] == 1 && m.pixels == "\x34\x12");
+    checkError(get("/103/region?x=32&y=0&w=1&h=1"), 400, "InvalidArgument", "out_of_image",
+               "outside");
+    auto run = [&](const httplib::Headers& h, int id) {
+        return cli.Post("/api/v1/stations/top/flow/try", h,
+                        Json{{"image", {{"record", id}}}}.dump(), "application/json");
+    };
+    checkError(run(viewer, 103), 403, "PermissionDenied", "", "viewer try");
+    checkError(run(eng, 106), 404, "NotFound", "record_not_found", "missing record");
+    checkError(run(eng, 104), 404, "NotFound", "image_gone", "missing image");
+    auto tried = parseBody(run(eng, 103));
+    CHECK(tried["image"]["record"] == 103 && tried["image"]["width"] == 32 &&
+          tried["error"].is_null() && tried["nodes"].size() == 1);
+    CHECK(parseBody(get("?limit=1"))["records"][0]["id"] == 105);
+    for (auto image : {Json{{"sample", 1}, {"record", 103}}, Json{{"frame", 1}, {"record", 103}}})
+        checkError(cli.Post("/api/v1/stations/top/flow/try", eng, Json{{"image", image}}.dump(),
+                            "application/json"),
+                   400, "InvalidArgument", "", "mixed sources");
+    CHECK(parseBody(run(eng, 102))["image"]["record"] == 102);
+    writeFile(saved, "P5 1 1 255\nx");
+    fs::last_write_time(saved, fs::last_write_time(saved) - 5s);
+    checkError(get("/103/image"), 404, "NotFound", "image_gone", "replaced");
+    writeFile(saved, "bad");
+    checkError(get("/103/image"), 404, "NotFound", "image_gone", "damaged");
+    CHECK(fs::remove(saved));
+    CHECK(!parseBody(get("/103"))["record"]["image"].is_null());
+    checkError(get("/103/image"), 404, "NotFound", "image_gone", "external delete");
+    checkError(run(eng, 103), 404, "NotFound", "image_gone", "external delete");
+}
+
+void testRotatedRecord() {
+    RecordFixture f;
+    f.opts.write_image = [](const std::string& path, const oi::Image& im) {
+        if (canSaveImages()) return saveImageFile(path, im);
+        std::string pgm = "P5 160 120 255\n";
+        for (int y = 0; y < im.height; ++y)
+            pgm.append(reinterpret_cast<const char*>(im.data.get() + y * im.stride), im.width);
+        writeFile(fs::u8path(path), pgm);
+        return oi::Status::Ok();
+    };
+    f.config["stations"][0]["save_images"]["max_files"] = 1;
+    f.run();
+    StationServerOptions opts;
+    opts.data_dir = f.opts.data_dir;
+    opts.station_file = f.opts.station_file;
+    StationServer server(testRegistry(), opts);
+    CHECK(server.start("127.0.0.1", 0).ok());
+    httplib::Client cli("127.0.0.1", server.port());
+    auto last = parseBody(cli.Get("/api/v1/records?limit=1"))["records"][0]["id"].dump();
+    auto m = parseImageMessage(cli.Get("/api/v1/records/" + last + "/image"));
+    CHECK(m.header["source_width"] == 160 && m.header["source_height"] == 120);
+    checkError(cli.Get("/api/v1/records/1/image"), 404, "NotFound", "image_gone", "rotation");
+}
+
+void testRecordsUnavailable() {
+    TempDir dir;
+    writeFile(dir.path / "records", "blocked");
+    writeUsersFile(dir.path / "users.json");
+    writeStationFile(dir.path / "station.json", {station("top", "cam_a")});
+    StationServerOptions opts;
+    opts.data_dir = dir.path.u8string();
+    opts.station_file = (dir.path / "station.json").u8string();
+    opts.users_file = (dir.path / "users.json").u8string();
+    StationServer server(testRegistry(), opts);
+    CHECK(server.start("127.0.0.1", 0).ok());
+    httplib::Client cli("127.0.0.1", server.port());
+    auto token = bearer(loginToken(cli, "zhang"));
+    checkError(cli.Post("/api/v1/stations/top/flow/try", token, R"({"image":{"record":1}})",
+                        "application/json"),
+               503, "Unavailable", "records_unavailable", "try");
+    for (auto q : {"", "/1", "/1/image", "/1/region?x=0&y=0&w=1&h=1"})
+        checkError(cli.Get(std::string("/api/v1/records") + q), 503, "Unavailable",
+                   "records_unavailable", q);
 }
 
 void testIdleCleanup() {
@@ -551,10 +751,10 @@ void testRetention() {
     f.clock.advance(31 * 24h);
     auto second = f.run()["cycles"].get<int>();
     f.checkImages(0);
-    CHECK(fs::is_empty(f.images) && RecordStore::read(f.db, 1).size() == 1);
+    CHECK(fs::is_empty(f.images) && RecordStore::find(f.db, 1).is_object());
     f.clock.advance(91 * 24h);
     f.run();
-    CHECK(RecordStore::read(f.db).back()["id"] == first + second + 1);
+    CHECK(latestRows(f.db).back()["id"] == first + second + 1);
 }
 
 void testRecordRecovery() {
@@ -568,7 +768,7 @@ void testRecordRecovery() {
         if (p.path().filename().u8string().find(".corrupt-") != std::string::npos &&
             fileText(p.path()) == bad)
             ++preserved;
-    CHECK(preserved == 3 && RecordStore::read(f.db).back()["id"] == 1);
+    CHECK(preserved == 3 && latestRows(f.db).back()["id"] == 1);
     RecordFixture blocked;
     blocked.config["stations"][0].erase("save_images");
     blocked.opts.station_file = (f.dir.path / "other.json").u8string();
@@ -592,7 +792,7 @@ void testFullRecordQueue() {
     auto gate = release.get_future().share();
     f.opts.records.before_write = [gate] { gate.wait(); };
     auto t = f.run(30, &release);
-    CHECK(t["recorded"] == RecordStore::read(f.db).size() && t["recorded"] > 0 &&
+    CHECK(t["recorded"] == latestRows(f.db).size() && t["recorded"] > 0 &&
           t["record_dropped"] > 0 &&
           t["cycles"] == t["record_dropped"].get<int>() + t["recorded"].get<int>());
 }
@@ -610,6 +810,9 @@ int main() {
     oi::PluginLoader loader;
     CHECK(loader.load(OI_TEST_PATTERN_PLUGIN_PATH, testRegistry()).ok());
     testCycles();
+    testRecordsApi();
+    testRecordsUnavailable();
+    testRotatedRecord();
     testIdleCleanup();
     testRetention();
     testRecordRecovery();

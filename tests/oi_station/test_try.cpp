@@ -180,8 +180,11 @@ void testParseTryRequest() {
               .ok());
     CHECK(r.has_content && r.content["format"] == "openinspect.flow" && r.frame == 0);
 
+    CHECK(oi::station::parseTryRequest(R"({"image":{"record":1}})", &r).ok());
     for (const char* bad :
-         {"", "[]", "nope", R"({"image": 1})", R"({"image": {}})",
+         {R"({"image":{"record":1,"frame":1}})", R"({"image":{"record":1,"sample":1}})",
+          R"({"image":{"record":0}})", R"({"image":{"record":9223372036854775808}})",
+          R"({"image":{"record":"1"}})", "", "[]", "nope", R"({"image": 1})", R"({"image": {}})",
           R"({"image": {"frame": 1, "sample": 2}})", R"({"image": {"frame": -1}})",
           R"({"image": {"frame": 1.5}})", R"({"image": {"frame": "1"}})",
           R"({"image": {"sample": 0}})", R"({"content": [], "image": {"frame": 1}})",

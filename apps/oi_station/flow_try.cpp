@@ -63,17 +63,25 @@ Status parseTryRequest(const std::string& body, TryRequest* out) {
         r.has_content = true;
         r.content = *content;
     }
-    const char* image_rule = "image must be {\"frame\": <seq>} or {\"sample\": <id>}";
+    const char* image_rule = "image must specify exactly one of frame, sample or record";
     const Json* image = member(j, "image");
     if (image == nullptr || !image->is_object()) return invalid(image_rule);
     const Json* frame = member(*image, "frame");
     const Json* sample = member(*image, "sample");
-    if ((frame == nullptr) == (sample == nullptr)) return invalid(image_rule);
+    const Json* record = member(*image, "record");
+    if ((frame != nullptr) + (sample != nullptr) + (record != nullptr) != 1)
+        return invalid(image_rule);
     if (frame != nullptr) {
         if (!frame->is_number_unsigned()) {
             return invalid("image.frame must be a non-negative integer");
         }
         r.frame = frame->get<std::uint64_t>();
+    } else if (record) {
+        if (!record->is_number_unsigned() || *record == 0 ||
+            record->get<std::uint64_t>() > INT64_MAX)
+            return invalid("image.record must be a positive record id");
+        r.use_frame = false;
+        r.record = record->get<std::int64_t>();
     } else {
         if (!sample->is_number_unsigned() || sample->get<std::uint64_t>() == 0) {
             return invalid("image.sample must be a positive integer");

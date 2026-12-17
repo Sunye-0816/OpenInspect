@@ -24,13 +24,14 @@ namespace station {
 struct TryRequest {
     bool has_content = false;  // 带了 content：试这个内容；没带：跑磁盘上的流程文件
     Json content;
-    bool use_frame = true;  // true：用留着的一帧 frame；false：用样图 sample
+    bool use_frame = true;  // true：用留着的一帧 frame；false：用样图或运行记录
     std::uint64_t frame = 0;
     std::uint64_t sample = 0;
+    std::int64_t record = 0;
     bool reload = false;
 };
 
-// 读试跑请求的正文：{"content"?, "image": {"frame": <seq>} 或 {"sample": <编号>}, "reload"?}。
+// 试跑请求的 image 在 frame、sample 和 record 中三选一。
 // content 为 null 和不带一样；外层不认识的字段不管（第 1 节）。不对时返回 kInvalidArgument。
 Status parseTryRequest(const std::string& body, TryRequest* out);
 

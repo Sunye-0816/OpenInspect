@@ -754,6 +754,10 @@ while (running) {
 提供 HTTP 和 WebSocket 接口。工位文件的写法和 `oi_cli live` 一样（见“工位文件（格式版本 1）”），两个程序用同一个
 `LiveRunner`。
 
+运行记录保存在 `<数据目录>/records/records.db`，原图仍在各工位的存图目录。备份或搬走前先停服务，
+让存图和记录线程写完队列，再一起复制 `records/` 和存图目录。记录里保存的是图片的绝对路径。
+记录库打不开时检测照常运行，记录接口返回 503（`records_unavailable`），具体原因见服务日志。
+
 ```sh
 ./build/dev/bin/oi_station station.json --plugins build/dev/bin/plugins
 # 浏览器打开 http://127.0.0.1:8640/api/v1/info 能看到服务信息和版本
