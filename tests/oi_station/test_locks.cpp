@@ -20,6 +20,7 @@
 #include <iterator>
 #include <memory>
 #include <mutex>
+#include <set>
 #include <string>
 #include <utility>
 #include <vector>
@@ -96,6 +97,9 @@ void testLockManager() {
     LockInfo holder;
     CHECK(locks.acquire(LockTarget::kFlow, flow_a, {"top", "side"}, "tok-zhang", "zhang",
                         "192.168.1.50", &lock) == LockResult::kOk);
+    const std::string first_id = lock.id;
+    CHECK(first_id.size() == 32 &&
+          first_id.find_first_not_of("0123456789abcdef") == std::string::npos);
     CHECK(lock.target == LockTarget::kFlow && lock.path == flow_a && lock.user == "zhang" &&
           lock.client == "192.168.1.50" && lock.stations == Strings({"top", "side"}));
     CHECK(lock.acquired_at == t0 && lock.expires_at == t0 + 120 * kSec);
@@ -108,13 +112,25 @@ void testLockManager() {
                         &holder) == LockResult::kLockedByOther);
     CHECK(holder.client == "192.168.1.50" && holder.expires_at == t0 + 120 * kSec);
 
-    // 30 秒后续期：锁定时间不变，失效时间往后，工位换成新的，不推送。
+    // 30 秒后续期：锁定时间和编号不变，失效时间往后，工位换成新的，不推送。
     clock.advance(30 * kSec);
     CHECK(locks.acquire(LockTarget::kFlow, flow_a, {"top"}, "tok-zhang", "zhang", "192.168.1.50",
                         &lock) == LockResult::kOk);
-    CHECK(lock.acquired_at == t0 && lock.expires_at == t0 + 150 * kSec &&
+    CHECK(lock.id == first_id && lock.acquired_at == t0 && lock.expires_at == t0 + 150 * kSec &&
           lock.stations == Strings({"top"}));
     CHECK(events.take().empty());
+    // 按编号续期同样保持编号不变、不推送；换用错误编号或别的令牌返回 kLockedByOther。
+    CHECK(locks.renew(LockTarget::kFlow, flow_a, {"top"}, "tok-zhang", first_id, &lock) ==
+          LockResult::kOk);
+    CHECK(lock.id == first_id && events.take().empty());
+    CHECK(locks.renew(LockTarget::kFlow, flow_a, {"top"}, "tok-zhang", "wrong-id", &holder) ==
+              LockResult::kLockedByOther &&
+          holder.id == first_id);
+    CHECK(locks.renew(LockTarget::kFlow, flow_a, {"top"}, "tok-wang", first_id, &holder) ==
+              LockResult::kLockedByOther &&
+          holder.id == first_id);
+    CHECK(locks.renew(LockTarget::kFlow, flow_b, {"back"}, "tok-zhang", first_id, &holder) ==
+          LockResult::kNotLocked);
 
     // 工位文件的锁和流程的锁互不影响。
     CHECK(locks.acquire(LockTarget::kStationFile, station_file, {}, "tok-wang", "wang", "127.0.0.1",
@@ -134,9 +150,9 @@ void testLockManager() {
 
     // 3.7 的 lock 对象。
     Json j = oi::station::lockToJson(list[0]);
-    CHECK(j["target"] == "flow" && j["path"] == flow_a && j["stations"] == Json::array({"top"}) &&
-          j["user"] == "zhang" && j["client"] == "192.168.1.50" &&
-          j["acquired_at"] == oi::station::formatLocalTime(t0) &&
+    CHECK(j["id"] == first_id && j["target"] == "flow" && j["path"] == flow_a &&
+          j["stations"] == Json::array({"top"}) && j["user"] == "zhang" &&
+          j["client"] == "192.168.1.50" && j["acquired_at"] == oi::station::formatLocalTime(t0) &&
           j["expires_at"] == oi::station::formatLocalTime(t0 + 150 * kSec));
     j = oi::station::lockToJson(list[1]);
     CHECK(j["target"] == "station_file" && j["stations"].is_array() && j["stations"].empty());
@@ -212,8 +228,28 @@ void testLockManager() {
     // 退出登录：这个令牌的锁都解开，各推一次 null。
     CHECK(locks.acquire(LockTarget::kStationFile, station_file, {}, "tok-zhang", "zhang", "c1",
                         &lock) == LockResult::kOk);
+    const std::string st_id = lock.id;
     CHECK(locks.acquire(LockTarget::kFlow, flow_b, {"back"}, "tok-wang", "wang", "c2", &lock) ==
           LockResult::kOk);
+    const std::string wang_id = lock.id;
+    CHECK(st_id != wang_id);
+    events.take();
+    // 按编号解锁：编号不对时返回 kNotLocked 且不动现在的锁（即使允许强制解）；匹配别人的编号时按
+    // allow_break 决定。
+    bool broken = false;
+    CHECK(locks.releaseById(LockTarget::kFlow, flow_b, "tok-admin", "stale-id", true, &holder,
+                            &broken) == LockResult::kNotLocked &&
+          !broken);
+    CHECK(locks.releaseById(LockTarget::kFlow, flow_b, "tok-zhang", wang_id, false, &holder,
+                            &broken) == LockResult::kLockedByOther &&
+          holder.id == wang_id && !broken);
+    CHECK(locks.releaseById(LockTarget::kFlow, flow_b, "tok-admin", wang_id, true, &holder,
+                            &broken) == LockResult::kOk &&
+          holder.id == wang_id && broken);
+    CHECK(events.take().size() == 1);
+    CHECK(locks.acquire(LockTarget::kFlow, flow_b, {"back"}, "tok-wang", "wang", "c2", &lock) ==
+          LockResult::kOk);
+    CHECK(lock.id != wang_id);
     events.take();
     locks.releaseToken("tok-zhang");
     e = events.take();
@@ -307,6 +343,151 @@ void testConfigFiles() {
 
 httplib::Result postLock(httplib::Client& cli, const std::string& path, const std::string& token) {
     return cli.Post(path, bearer(token), "", "application/json");
+}
+
+bool isLockId(const std::string& s) {
+    return s.size() == 32 && s.find_first_not_of("0123456789abcdef") == std::string::npos;
+}
+
+bool isLockIdJson(const Json& j) { return j.is_string() && isLockId(j.get<std::string>()); }
+
+void testLockIdOverHttp() {
+    TempDir dir;
+    const fs::path station_path = dir.path / "station.json";
+    writeStationFile(station_path, {station("top", "cam_a")});
+    const fs::path users_path = dir.path / "users.json";
+    writeUsersFile(users_path);
+
+    FakeClock clock;
+    oi::station::StationServerOptions options;
+    options.station_file = station_path.u8string();
+    options.users_file = users_path.u8string();
+    options.data_dir = (dir.path / "data").u8string();
+    options.clock = clock.fn();
+    options.lock_sweep_interval = std::chrono::milliseconds(20);
+    oi::station::StationServer server(testRegistry(), options);
+    CHECK(server.start("127.0.0.1", 0).ok());
+    httplib::Client cli("127.0.0.1", server.port());
+    const std::string zhang = loginToken(cli, "zhang");
+    const std::string zhang2 = loginToken(cli, "zhang");
+    const std::string li = loginToken(cli, "li");
+    const std::string kFlowLock = "/api/v1/stations/top/flow/lock";
+    const std::string kStationLock = "/api/v1/station-file/lock";
+    const std::string flow_path =
+        oi::station::displayPath(OI_CLI_TEST_DATA_DIR "/count_bright.json");
+
+    // 1. 锁定生成 32 位十六进制编号；续期不变；过期后重新锁定生成新编号；多次锁定不重复。
+    auto res = postLock(cli, kFlowLock, zhang);
+    CHECK(res && res->status == 200);
+    Json lock1 = parseBody(res)["lock"];
+    CHECK(lock1.contains("id") && isLockIdJson(lock1["id"]));
+    const std::string id1 = lock1.value("id", "");
+
+    clock.advance(30 * kSec);
+    res = postLock(cli, kFlowLock + "?id=" + id1, zhang);
+    CHECK(res && res->status == 200);
+    Json renewed = parseBody(res)["lock"];
+    CHECK(renewed.value("id", "") == id1 && renewed["acquired_at"] == lock1["acquired_at"]);
+
+    // 2. 过期以后 POST ?id=旧编号：409 lock_lost，GET /locks 里没有新锁。
+    clock.advance(121 * kSec);
+    res = postLock(cli, kFlowLock + "?id=" + id1, zhang);
+    checkError(res, 409, "FailedPrecondition", "lock_lost", "renew expired lock by id");
+    CHECK(parseBody(cli.Get("/api/v1/locks"))["locks"].empty());
+
+    // 3. 过期后重新锁定是新编号；大量锁定编号都不重复。
+    std::set<std::string> seen;
+    if (!id1.empty()) seen.insert(id1);
+    for (int i = 0; i < 64; ++i) {
+        res = postLock(cli, kFlowLock, zhang);
+        CHECK(res && res->status == 200);
+        const std::string id = parseBody(res)["lock"].value("id", "");
+        CHECK(isLockId(id) && seen.insert(id).second);
+        res = cli.Delete(kFlowLock + "?id=" + id, bearer(zhang));
+        CHECK(res && res->status == 204);
+    }
+    CHECK(parseBody(cli.Get("/api/v1/locks"))["locks"].empty());
+
+    // 4. 别人锁着时 POST ?id=旧编号：409 locked，带别人的 lock；非管理员 DELETE ?id=别人编号：403。
+    res = postLock(cli, kFlowLock, zhang);
+    CHECK(res && res->status == 200);
+    const std::string zhang_id = parseBody(res)["lock"].value("id", "");
+    clock.advance(121 * kSec);
+    res = postLock(cli, kFlowLock, zhang2);
+    CHECK(res && res->status == 200);
+    const Json other_lock = parseBody(res)["lock"];
+    const std::string other_id = other_lock.value("id", "");
+    CHECK(isLockId(other_id) && other_id != zhang_id);
+
+    res = postLock(cli, kFlowLock + "?id=" + zhang_id, zhang);
+    checkError(res, 409, "FailedPrecondition", "locked", "renew stale id while other holds lock");
+    CHECK(parseBody(res)["lock"] == other_lock);
+
+    // 同一个令牌拿旧编号续期现在的新锁，也返回 409 locked（不续期现在的锁）。
+    res = postLock(cli, kFlowLock + "?id=" + zhang_id, zhang2);
+    checkError(res, 409, "FailedPrecondition", "locked", "renew wrong id with holder token");
+    CHECK(parseBody(res)["lock"] == other_lock);
+
+    // 5. 锁过期、别人又锁上以后，DELETE
+    // ?id=旧编号：204，别人的锁还在；管理员发旧编号也一样，不写审计。
+    res = cli.Delete(kFlowLock + "?id=" + zhang_id, bearer(zhang));
+    CHECK(res && res->status == 204);
+    CHECK(parseBody(cli.Get("/api/v1/locks"))["locks"].size() == 1);
+    res = cli.Delete(kFlowLock + "?id=" + zhang_id, bearer(li));
+    CHECK(res && res->status == 204);
+    CHECK(parseBody(cli.Get("/api/v1/locks"))["locks"].size() == 1);
+
+    // 6. 非管理员 DELETE ?id=别人的编号：403 locked 带 lock，锁还在。
+    res = cli.Delete(kFlowLock + "?id=" + other_id, bearer(zhang));
+    checkError(res, 403, "PermissionDenied", "locked", "non-admin unlock other lock by id");
+    CHECK(parseBody(res)["lock"] == other_lock);
+    CHECK(parseBody(cli.Get("/api/v1/locks"))["locks"].size() == 1);
+
+    // 7. 管理员 DELETE ?id=别人的编号：204 解开，审计里有 lock_id。
+    res = cli.Delete(kFlowLock + "?id=" + other_id, bearer(li));
+    CHECK(res && res->status == 204);
+    CHECK(parseBody(cli.Get("/api/v1/locks"))["locks"].empty());
+    int breaks = 0;
+    for (const Json& entry : readAuditFile(dir.path / "data" / "audit.jsonl")) {
+        if (entry["action"] != "lock.break") continue;
+        ++breaks;
+        CHECK(entry["user"] == "li" && entry["target"] == flow_path &&
+              entry["detail"].value("lock_id", "") == other_id);
+    }
+    CHECK(breaks == 1);
+
+    // 8. id 为空：POST 和 DELETE 都返回 400。
+    checkError(postLock(cli, kFlowLock + "?id=", zhang), 400, "InvalidArgument", "",
+               "post flow lock with empty id");
+    checkError(cli.Delete(kFlowLock + "?id=", bearer(zhang)), 400, "InvalidArgument", "",
+               "delete flow lock with empty id");
+    checkError(postLock(cli, kStationLock + "?id=", zhang), 400, "InvalidArgument", "",
+               "post station lock with empty id");
+    checkError(cli.Delete(kStationLock + "?id=", bearer(zhang)), 400, "InvalidArgument", "",
+               "delete station lock with empty id");
+
+    // 9. 工位文件的锁按编号续期、过期后 lock_lost、旧编号 DELETE 不动别人的锁。
+    res = postLock(cli, kStationLock, zhang);
+    CHECK(res && res->status == 200);
+    const std::string st_id = parseBody(res)["lock"].value("id", "");
+    CHECK(isLockId(st_id));
+    clock.advance(30 * kSec);
+    res = postLock(cli, kStationLock + "?id=" + st_id, zhang);
+    CHECK(res && res->status == 200 && parseBody(res)["lock"].value("id", "") == st_id);
+    clock.advance(121 * kSec);
+    res = postLock(cli, kStationLock + "?id=" + st_id, zhang);
+    checkError(res, 409, "FailedPrecondition", "lock_lost", "renew expired station lock by id");
+    res = postLock(cli, kStationLock, zhang2);
+    CHECK(res && res->status == 200);
+    const std::string st_id2 = parseBody(res)["lock"].value("id", "");
+    res = cli.Delete(kStationLock + "?id=" + st_id, bearer(li));
+    CHECK(res && res->status == 204);
+    CHECK(parseBody(cli.Get("/api/v1/locks"))["locks"].size() == 1);
+    res = cli.Delete(kStationLock + "?id=" + st_id2, bearer(zhang2));
+    CHECK(res && res->status == 204);
+    CHECK(parseBody(cli.Get("/api/v1/locks"))["locks"].empty());
+
+    server.stop();
 }
 
 void testOverHttp() {
@@ -418,7 +599,8 @@ void testOverHttp() {
     CHECK(res && res->status == 200);
     res = postLock(cli, flowLock("back"), zhang2);
     j = parseBody(res);
-    CHECK(res && res->status == 200 && j["lock"]["path"] == back_flow &&
+    const std::string back_lock_id = j["lock"].value("id", "");
+    CHECK(res && res->status == 200 && isLockId(back_lock_id) && j["lock"]["path"] == back_flow &&
           j["lock"]["stations"] == Json::array({"back"}));
 
     // 现在的锁，viewer 也能看，按锁定的先后。
@@ -451,6 +633,7 @@ void testOverHttp() {
         CHECK(entry["user"] == "li" && entry["role"] == "admin" && entry["target"] == back_flow &&
               entry["result"] == "ok" && entry["detail"]["target"] == "flow" &&
               entry["detail"]["stations"] == Json::array({"back"}) &&
+              entry["detail"]["lock_id"] == back_lock_id &&
               entry["detail"]["lock_user"] == "zhang" &&
               entry["detail"]["lock_client"] == "127.0.0.1");
     }
@@ -464,7 +647,7 @@ void testOverHttp() {
     CHECK(readUntil(*ws, &msg, std::chrono::steady_clock::now() + std::chrono::seconds(10)) ==
           httplib::ws::Text);
     j = parseText(msg);
-    CHECK(j["type"] == "welcome" && j["locks"].size() == 1 &&
+    CHECK(j["type"] == "welcome" && j["locks"].size() == 1 && isLockIdJson(j["locks"][0]["id"]) &&
           j["locks"][0]["path"] == shared_flow && j["locks"][0]["user"] == "zhang");
 
     // 退出登录：它的锁解开，推 lock null（不用订阅）。
@@ -478,9 +661,10 @@ void testOverHttp() {
     // 锁定推 lock 对象；续期不推，所以 121 秒后收到的下一条就是过期解开的 null。
     res = postLock(cli, flowLock("back"), zhang2);
     CHECK(res && res->status == 200);
+    const std::string ws_lock_id = parseBody(res)["lock"].value("id", "");
     j = nextMessageOfType(*ws, "lock");
-    CHECK(j["target"] == "flow" && j["path"] == back_flow && j["lock"]["user"] == "zhang" &&
-          j["lock"]["stations"] == Json::array({"back"}));
+    CHECK(j["target"] == "flow" && j["path"] == back_flow && j["lock"]["id"] == ws_lock_id &&
+          j["lock"]["user"] == "zhang" && j["lock"]["stations"] == Json::array({"back"}));
     res = postLock(cli, flowLock("back"), zhang2);
     CHECK(res && res->status == 200);
     clock.advance(121 * kSec);
@@ -499,7 +683,7 @@ void testOverHttp() {
                        [](const oi::station::UserAccount& u) { return u.name == "zhang"; }),
         users.users.end());
     CHECK(oi::station::saveUsersFile(users_path.u8string(), users).ok());  // 大小变了，一定看得出
-    clock.advance(2 * kSec);  // 账号文件最多每秒查一次
+    clock.advance(2 * kSec);                                               // 账号文件最多每秒查一次
     j = nextMessageOfType(*ws, "lock");
     CHECK(j["target"] == "station_file" && j["path"] == station_file && j.contains("lock") &&
           j["lock"].is_null());
@@ -569,6 +753,7 @@ int main() {
     testLockManager();
     testConfigFiles();
     testOverHttp();
+    testLockIdOverHttp();
     const int failures = g_failures.load();
     if (failures == 0) {
         std::cout << "all oi_station lock tests passed\n";

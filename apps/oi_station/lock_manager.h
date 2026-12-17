@@ -23,6 +23,7 @@ enum class LockTarget { kStationFile, kFlow };
 const char* lockTargetName(LockTarget target);
 
 struct LockInfo {
+    std::string id;  // 这次锁定的编号（32 位十六进制随机串）；续期不变
     LockTarget target = LockTarget::kFlow;
     std::string path;                   // 锁住的文件，见 displayPath()
     std::vector<std::string> stations;  // 用这个文件的工位；工位文件的锁为空
@@ -59,8 +60,9 @@ public:
 
     enum class Result {
         kOk,
-        kNotLocked,      // 没人锁着
-        kLockedByOther,  // 锁在别的令牌手里
+        kNotLocked,      // 没人锁着（或按编号操作时这一把已不在）
+        kLockedByOther,  // 锁在别的令牌手里（或按编号续期时现在是另一把锁）
+        kInternal,       // 生成锁编号的系统随机数调用失败
     };
 
     // 锁定，或者续期自己的锁（同一个令牌再锁一次，stations 换成新的）。锁在别人手里时返回
@@ -69,10 +71,22 @@ public:
                    const std::string& token, const std::string& user, const std::string& client,
                    LockInfo* out);
 
+    // 按编号续期：现在没过期的锁编号相同且令牌相同时续期（stations 换成新的），返回 kOk 和 *out；
+    // 现在有别的锁（不管是不是同一令牌）返回 kLockedByOther 和 *out；没有锁返回 kNotLocked。
+    // 不新建锁。
+    Result renew(LockTarget target, const std::string& path, std::vector<std::string> stations,
+                 const std::string& token, const std::string& id, LockInfo* out);
+
     // 解开自己的锁。没人锁着返回 kNotLocked；锁在别人手里返回 kLockedByOther，*holder 是那把锁，
     // 不解开。
     Result release(LockTarget target, const std::string& path, const std::string& token,
                    LockInfo* holder);
+
+    // 按编号解锁：现在没过期的锁编号相同时，自己的直接解开（*broken = false）；别人的在
+    // allow_break 为 true 时解开（*broken = true，*out 是被解开的锁），否则返回 kLockedByOther
+    // 和 *out。没有锁或编号对不上时返回 kNotLocked，不动现在的锁。
+    Result releaseById(LockTarget target, const std::string& path, const std::string& token,
+                       const std::string& id, bool allow_break, LockInfo* out, bool* broken);
 
     // 不管是谁的都解开（管理员用）。没人锁着时返回 false。
     bool breakLock(LockTarget target, const std::string& path, LockInfo* broken);
