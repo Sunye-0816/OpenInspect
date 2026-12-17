@@ -2,12 +2,30 @@
 // SPDX-License-Identifier: Apache-2.0
 #include "lock_manager.h"
 
+#include <cstdint>
 #include <utility>
 
+#include "secure_random.h"
 #include "time_text.h"
 
 namespace oi {
 namespace station {
+
+namespace {
+
+bool generateLockId(std::string* out) {
+    std::uint8_t bytes[16];
+    if (!secureRandomBytes(bytes, sizeof(bytes)).ok()) return false;
+    static constexpr char kHex[] = "0123456789abcdef";
+    out->resize(sizeof(bytes) * 2);
+    for (std::size_t i = 0; i < sizeof(bytes); ++i) {
+        (*out)[2 * i] = kHex[bytes[i] >> 4];
+        (*out)[2 * i + 1] = kHex[bytes[i] & 0x0f];
+    }
+    return true;
+}
+
+}  // namespace
 
 const char* lockTargetName(LockTarget target) {
     return target == LockTarget::kStationFile ? "station_file" : "flow";
@@ -15,6 +33,7 @@ const char* lockTargetName(LockTarget target) {
 
 Json lockToJson(const LockInfo& lock) {
     Json j;
+    j["id"] = lock.id;
     j["target"] = lockTargetName(lock.target);
     j["path"] = lock.path;
     j["stations"] = Json::array();
@@ -64,8 +83,11 @@ LockManager::Result LockManager::acquire(LockTarget target, const std::string& p
         return Result::kOk;
     }
     // 过期了还没被 sweep() 清掉的锁直接换成新的，推一次新锁就够了。
+    std::string id;
+    if (!generateLockId(&id)) return Result::kInternal;
     if (i < entries_.size()) entries_.erase(entries_.begin() + static_cast<std::ptrdiff_t>(i));
     Entry e;
+    e.info.id = std::move(id);
     e.info.target = target;
     e.info.path = path;
     e.info.stations = std::move(stations);
@@ -78,6 +100,25 @@ LockManager::Result LockManager::acquire(LockTarget target, const std::string& p
     const LockInfo& added = entries_.back().info;
     notify(added, &added, t);
     *out = added;
+    return Result::kOk;
+}
+
+LockManager::Result LockManager::renew(LockTarget target, const std::string& path,
+                                       std::vector<std::string> stations, const std::string& token,
+                                       const std::string& id, LockInfo* out) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    const TimePoint t = now();
+    const std::size_t i = indexOf(target, path);
+    if (i == entries_.size() || entries_[i].info.expires_at <= t) return Result::kNotLocked;
+    Entry& e = entries_[i];
+    if (e.info.id != id || e.token != token) {
+        *out = e.info;
+        return Result::kLockedByOther;
+    }
+    // 续期：编号和锁定时间不变，不推送。
+    e.info.stations = std::move(stations);
+    e.info.expires_at = t + options_.lifetime;
+    *out = e.info;
     return Result::kOk;
 }
 
@@ -95,6 +136,28 @@ LockManager::Result LockManager::release(LockTarget target, const std::string& p
     const LockInfo released = entries_[i].info;
     entries_.erase(entries_.begin() + static_cast<std::ptrdiff_t>(i));
     notify(released, nullptr, t);
+    return Result::kOk;
+}
+
+LockManager::Result LockManager::releaseById(LockTarget target, const std::string& path,
+                                             const std::string& token, const std::string& id,
+                                             bool allow_break, LockInfo* out, bool* broken) {
+    if (broken) *broken = false;
+    std::lock_guard<std::mutex> lock(mutex_);
+    const TimePoint t = now();
+    const std::size_t i = indexOf(target, path);
+    if (i == entries_.size() || entries_[i].info.expires_at <= t) return Result::kNotLocked;
+    if (entries_[i].info.id != id) return Result::kNotLocked;
+    const bool is_other = entries_[i].token != token;
+    if (is_other && !allow_break) {
+        if (out) *out = entries_[i].info;
+        return Result::kLockedByOther;
+    }
+    const LockInfo released = entries_[i].info;
+    entries_.erase(entries_.begin() + static_cast<std::ptrdiff_t>(i));
+    notify(released, nullptr, t);
+    if (out) *out = released;
+    if (broken) *broken = is_other;
     return Result::kOk;
 }
 

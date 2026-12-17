@@ -298,6 +298,19 @@ Json sampleJson(const Sample& sample) {
     return j;
 }
 
+// 锁的查询参数 id（3.7）：没带时 *has_id = false；带了但为空时写 400 并返回 false。
+bool parseLockIdQuery(const Request& req, Response& res, bool* has_id, std::string* id) {
+    *has_id = req.has_param("id");
+    id->clear();
+    if (!*has_id) return true;
+    *id = req.get_param_value("id");
+    if (id->empty()) {
+        sendError(res, {400, "InvalidArgument", "", "id must not be empty"});
+        return false;
+    }
+    return true;
+}
+
 // 整张缩小图的 max_side 参数（3.8、3.12），默认 1024。不对时写好错误返回 false。
 bool parseMaxSide(const Request& req, Response& res, int* max_side) {
     *max_side = kDefaultMaxSide;
@@ -591,10 +604,12 @@ struct StationServer::Impl {
     // 替换失败：返回错误，同时写审计日志（result 是错误码，detail 带 reason 和 message）。
     void failReplace(Response& res, const ApiError& e, AuditRecord* record);
     // 锁定（续期）、解锁（3.7）。what 是错误信息里锁住的东西，例如 "the station file"。
-    void acquireLock(Response& res, const Identity& who, LockTarget target, const std::string& path,
-                     std::vector<std::string> stations, const std::string& what);
-    void releaseLock(Response& res, const Identity& who, LockTarget target, const std::string& path,
+    void acquireLock(const Request& req, Response& res, const Identity& who, LockTarget target,
+                     const std::string& path, std::vector<std::string> stations,
                      const std::string& what);
+    void releaseLock(const Request& req, Response& res, const Identity& who, LockTarget target,
+                     const std::string& path, const std::string& what);
+    void writeLockBreakAudit(const Identity& who, const LockInfo& broken);
     Json locksJson() const;
     void sweepLocks();
 };
@@ -1256,22 +1271,70 @@ void StationServer::Impl::getLocks(const Request&, Response& res, const Identity
     sendJson(res, 200, j);
 }
 
-void StationServer::Impl::acquireLock(Response& res, const Identity& who, LockTarget target,
-                                      const std::string& path, std::vector<std::string> stations,
-                                      const std::string& what) {
-    LockInfo lock;
-    if (locks.acquire(target, path, std::move(stations), who.token, who.user, who.client, &lock) ==
-        LockManager::Result::kLockedByOther) {
-        sendLocked(res, 409, "FailedPrecondition", lock, lock.user + " is editing " + what);
-        return;
-    }
-    Json j;
-    j["lock"] = lockToJson(lock);
-    sendJson(res, 200, j);
+void StationServer::Impl::writeLockBreakAudit(const Identity& who, const LockInfo& broken) {
+    AuditRecord record = auditRecord(who, "lock.break", broken.path);
+    record.detail["target"] = lockTargetName(broken.target);
+    record.detail["stations"] = Json::array();
+    for (const auto& s : broken.stations) record.detail["stations"].push_back(s);
+    record.detail["lock_id"] = broken.id;
+    record.detail["lock_user"] = broken.user;
+    record.detail["lock_client"] = broken.client;
+    writeAudit(record);
 }
 
-void StationServer::Impl::releaseLock(Response& res, const Identity& who, LockTarget target,
-                                      const std::string& path, const std::string& what) {
+void StationServer::Impl::acquireLock(const Request& req, Response& res, const Identity& who,
+                                      LockTarget target, const std::string& path,
+                                      std::vector<std::string> stations, const std::string& what) {
+    bool has_id = false;
+    std::string id;
+    if (!parseLockIdQuery(req, res, &has_id, &id)) return;
+    LockInfo lock;
+    const LockManager::Result r =
+        has_id ? locks.renew(target, path, std::move(stations), who.token, id, &lock)
+               : locks.acquire(target, path, std::move(stations), who.token, who.user, who.client,
+                               &lock);
+    switch (r) {
+        case LockManager::Result::kOk: {
+            Json j;
+            j["lock"] = lockToJson(lock);
+            sendJson(res, 200, j);
+            return;
+        }
+        case LockManager::Result::kNotLocked:
+            sendError(res,
+                      {409, "FailedPrecondition", "lock_lost", "the lock on " + what + " is gone"});
+            return;
+        case LockManager::Result::kLockedByOther:
+            sendLocked(res, 409, "FailedPrecondition", lock, lock.user + " is editing " + what);
+            return;
+        case LockManager::Result::kInternal:
+            sendError(res, {500, "Internal", "", "failed to generate lock id"});
+            return;
+    }
+}
+
+void StationServer::Impl::releaseLock(const Request& req, Response& res, const Identity& who,
+                                      LockTarget target, const std::string& path,
+                                      const std::string& what) {
+    bool has_id = false;
+    std::string id;
+    if (!parseLockIdQuery(req, res, &has_id, &id)) return;
+    if (has_id) {
+        LockInfo info;
+        bool broken = false;
+        const bool allow_break = who.user_role == Role::kAdmin;
+        const LockManager::Result r =
+            locks.releaseById(target, path, who.token, id, allow_break, &info, &broken);
+        if (r == LockManager::Result::kLockedByOther) {
+            sendLocked(res, 403, "PermissionDenied", info,
+                       info.user + " is editing " + what +
+                           "; only an admin can unlock someone else's lock");
+            return;
+        }
+        if (r == LockManager::Result::kOk && broken) writeLockBreakAudit(who, info);
+        res.status = 204;
+        return;
+    }
     LockInfo holder;
     if (locks.release(target, path, who.token, &holder) == LockManager::Result::kLockedByOther) {
         if (who.user_role != Role::kAdmin) {
@@ -1281,27 +1344,20 @@ void StationServer::Impl::releaseLock(Response& res, const Identity& who, LockTa
             return;
         }
         LockInfo broken;
-        if (locks.breakLock(target, path, &broken)) {
-            AuditRecord record = auditRecord(who, "lock.break", broken.path);
-            record.detail["target"] = lockTargetName(broken.target);
-            record.detail["stations"] = Json::array();
-            for (const auto& s : broken.stations) record.detail["stations"].push_back(s);
-            record.detail["lock_user"] = broken.user;
-            record.detail["lock_client"] = broken.client;
-            writeAudit(record);
-        }
+        if (locks.breakLock(target, path, &broken)) writeLockBreakAudit(who, broken);
     }
     res.status = 204;  // 本来就没锁也是 204
 }
 
-void StationServer::Impl::postStationFileLock(const Request&, Response& res, const Identity& who) {
-    acquireLock(res, who, LockTarget::kStationFile, displayPath(options.station_file), {},
+void StationServer::Impl::postStationFileLock(const Request& req, Response& res,
+                                              const Identity& who) {
+    acquireLock(req, res, who, LockTarget::kStationFile, displayPath(options.station_file), {},
                 "the station file");
 }
 
-void StationServer::Impl::deleteStationFileLock(const Request&, Response& res,
+void StationServer::Impl::deleteStationFileLock(const Request& req, Response& res,
                                                 const Identity& who) {
-    releaseLock(res, who, LockTarget::kStationFile, displayPath(options.station_file),
+    releaseLock(req, res, who, LockTarget::kStationFile, displayPath(options.station_file),
                 "the station file");
 }
 
@@ -1309,7 +1365,7 @@ void StationServer::Impl::postFlowLock(const Request& req, Response& res, const 
     std::string station;
     FlowRef flow;
     if (!lookupFlow(req, res, &station, &flow)) return;
-    acquireLock(res, who, LockTarget::kFlow, flow.path, flow.stations,
+    acquireLock(req, res, who, LockTarget::kFlow, flow.path, flow.stations,
                 "the flow of station '" + station + "'");
 }
 
@@ -1317,7 +1373,8 @@ void StationServer::Impl::deleteFlowLock(const Request& req, Response& res, cons
     std::string station;
     FlowRef flow;
     if (!lookupFlow(req, res, &station, &flow)) return;
-    releaseLock(res, who, LockTarget::kFlow, flow.path, "the flow of station '" + station + "'");
+    releaseLock(req, res, who, LockTarget::kFlow, flow.path,
+                "the flow of station '" + station + "'");
 }
 
 void StationServer::Impl::failReplace(Response& res, const ApiError& e, AuditRecord* record) {
@@ -1361,6 +1418,9 @@ bool StationServer::Impl::checkReplace(const Request& req, Response& res, const 
             sendLocked(res, 409, "FailedPrecondition", holder, message);
             return false;
         }
+        case LockManager::Result::kInternal:
+            failReplace(res, {500, "Internal", "", "unexpected lock check error"}, record);
+            return false;
     }
     // 3. 新建：文件要不在（别人刚建好时要重新读一遍）。
     if (create) {
