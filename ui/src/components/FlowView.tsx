@@ -33,6 +33,9 @@ interface Props {
     runState: RunStateName | null;
     // 工程师、管理员才能改。
     canEdit: boolean;
+    // 登录已失效且暂存了未保存草稿，等待重新登录（只读、停发请求）。
+    authPaused?: boolean;
+    onRelogin?: () => void;
     // 有没有没保存的改动（离开流程页时要确认）。
     onDirtyChange(dirty: boolean): void;
 }
@@ -66,6 +69,8 @@ export function FlowView(props: Props) {
         locks,
         runState,
         canEdit,
+        authPaused = false,
+        onRelogin,
         onDirtyChange,
     } = props;
     const [dirty, setDirty] = useState(false);
@@ -157,8 +162,11 @@ export function FlowView(props: Props) {
     const ids = stations.state === "ready" ? stations.ids : [];
     const selected = station !== null && ids.includes(station) ? station : (ids[0] ?? null);
 
+    const authPausedRef = useRef(authPaused);
+    authPausedRef.current = authPaused;
+
     useEffect(() => {
-        if (selected === null) return;
+        if (selected === null || authPausedRef.current) return;
         let cancelled = false;
         setFlow({ state: "loading" });
         api.flow(selected).then(
@@ -310,6 +318,8 @@ export function FlowView(props: Props) {
                     welcomeCount={welcomeCount}
                     reloading={stale}
                     canEdit={canEdit}
+                    authPaused={authPaused}
+                    onRelogin={onRelogin}
                     onDirtyChange={reportDirty}
                     onEditingChange={handleEditingChange}
                     onSaved={markStale}

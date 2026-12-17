@@ -16,7 +16,7 @@ import {
 } from "react";
 import { api, getToken, onTokenRejected, setToken, subscribeToken } from "./api/client";
 import { ApiError, describeError } from "./api/errors";
-import type { LockInfo, Me, RunState, ServiceInfo } from "./api/types";
+import type { LockInfo, LoginResult, Me, RunState, ServiceInfo } from "./api/types";
 import { ConfirmDialog } from "./components/ConfirmDialog";
 import { InfoView } from "./components/InfoView";
 import { LoginDialog, LoginPage } from "./components/LoginForm";
@@ -38,8 +38,28 @@ type Phase = "loading" | "login" | "ready" | "offline";
 
 const RETRY_LOAD_MS = 3000;
 const SESSION_LOST = "登录已失效（服务可能重启过），请重新登录";
+const SESSION_LOST_DRAFT = "登录已失效（服务可能重启过）。重新登录后接着改，改动还留着。";
 // 订阅变了（格子大小变了、切换页面）以后等这么久再发，拖动窗口时不连着发。
 const SUBSCRIBE_DELAY_MS = 150;
+
+type LeaveAction =
+    { view: View } | { logout: true } | { switchLogin: LoginResult } | { cancelRelogin: true };
+
+function leaveDialogText(leave: LeaveAction): { title: string; message: string } {
+    if ("logout" in leave) {
+        return { title: "退出登录", message: "流程有改动还没保存，退出登录会丢掉这些改动。" };
+    }
+    if ("view" in leave) {
+        return { title: "离开流程页", message: "流程有改动还没保存，离开流程页会丢掉这些改动。" };
+    }
+    if ("switchLogin" in leave) {
+        return {
+            title: "换账号登录",
+            message: `流程有改动还没保存，换用 ${leave.switchLogin.user} 登录会丢掉这些改动。`,
+        };
+    }
+    return { title: "取消重新登录", message: "流程有改动还没保存，不重新登录会丢掉这些改动。" };
+}
 
 function subscribeVisibility(listener: () => void): () => void {
     document.addEventListener("visibilitychange", listener);
@@ -98,9 +118,20 @@ export function App() {
     const [welcomes, setWelcomes] = useState(0);
     // 服务上现在的锁：welcome 给全部，之后按 lock 消息改。
     const [locks, setLocks] = useState<readonly LockInfo[]>([]);
-    // 流程页有没保存的改动时，换页面、退出登录先确认：等确认的操作。
+    // 流程页有没保存的改动时，换页面、退出登录、换账号或取消重登先确认：等确认的操作。
     const [flowDirty, setFlowDirty] = useState(false);
-    const [leave, setLeave] = useState<{ view: View } | { logout: true } | null>(null);
+    const [leave, setLeave] = useState<LeaveAction | null>(null);
+    // 流程页实例代次：需要重建流程页（登录、退出、无改动失效、丢掉草稿）时加一；同账号重登保留草稿时不加。
+    const [flowEpoch, setFlowEpoch] = useState(0);
+    // 流程页有未保存改动时登录失效：记下原用户名，不重建流程页、不切登录页，等重新登录或确认丢掉。
+    const [authHold, setAuthHold] = useState<{ user: string } | null>(null);
+    const authHoldRef = useRef<{ user: string } | null>(null);
+    const loggingOutRef = useRef(false);
+    const flowDirtyRef = useRef(false);
+    const viewRef = useRef(view);
+    viewRef.current = view;
+    const meRef = useRef(me);
+    meRef.current = me;
     // 每件的结果和预览图来得快，不放进 React 的状态，由这两个对象攒着、每一帧画一次。
     const [liveStore] = useState(() => new LiveStore());
     const [previewStore] = useState(() => new PreviewStore());
@@ -109,13 +140,62 @@ export function App() {
 
     const reload = useCallback(() => setLoads((n) => n + 1), []);
 
-    // HTTP 请求的令牌被拒绝：client.ts 已经清掉令牌，下面的读取会按没登录重来。
-    useEffect(() => onTokenRejected((e) => setNotice(describeError(e))), []);
+    // 确认放弃暂存草稿后，按没登录重来（本机回到操作工，要求登录时切到登录页）。
+    const discardHeldAuth = useCallback(
+        (nextView?: View) => {
+            authHoldRef.current = null;
+            flowDirtyRef.current = false;
+            setAuthHold(null);
+            setFlowDirty(false);
+            setLoginOpen(false);
+            setLeave(null);
+            setNotice(null);
+            setFlowEpoch((n) => n + 1);
+            if (nextView !== undefined) setView(nextView);
+            setPhase("loading");
+            reload();
+        },
+        [reload],
+    );
+
+    const handleFlowDirtyChange = useCallback(
+        (dirty: boolean) => {
+            flowDirtyRef.current = dirty;
+            setFlowDirty(dirty);
+            if (!dirty && authHoldRef.current !== null) discardHeldAuth();
+        },
+        [discardHeldAuth],
+    );
+
+    // 令牌被拒绝（HTTP 401 或 WebSocket 4401）：流程页有未保存改动时留着草稿并弹登录框，否则按原样重置。
+    const handleSessionExpired = useCallback((fallbackNotice: string) => {
+        if (authHoldRef.current !== null || loggingOutRef.current) return;
+        const user = meRef.current?.user ?? null;
+        if (viewRef.current === "flow" && flowDirtyRef.current && user !== null) {
+            const hold = { user };
+            authHoldRef.current = hold;
+            setAuthHold(hold);
+            setLocks([]);
+            setLeave(null);
+            setNotice(null);
+            setLoginOpen(true);
+            return;
+        }
+        setNotice(fallbackNotice);
+        setFlowEpoch((n) => n + 1);
+    }, []);
+
+    // HTTP 请求的令牌被拒绝：client.ts 先通知这里（决定是否保留草稿），再清掉令牌。
+    useEffect(
+        () => onTokenRejected((e) => handleSessionExpired(describeError(e))),
+        [handleSessionExpired],
+    );
 
     useEffect(() => previewStore.onLongestSideChange(setPreviewSide), [previewStore]);
 
-    // 读服务信息和当前身份。令牌变了（登录、退出、被拒绝）也重新读。
+    // 读服务信息和当前身份。令牌变了（登录、退出、被拒绝）也重新读；暂存草稿等重登期间暂停。
     useEffect(() => {
+        if (authHold !== null && token === null) return;
         let cancelled = false;
         let timer: ReturnType<typeof setTimeout> | undefined;
         async function load() {
@@ -148,7 +228,7 @@ export function App() {
             cancelled = true;
             if (timer !== undefined) clearTimeout(timer);
         };
-    }, [loads, token, reload]);
+    }, [loads, token, authHold, reload]);
 
     const onMessage = useCallback(
         (m: ServerMessage) => {
@@ -196,17 +276,17 @@ export function App() {
         // 内容一样的订阅不重发，所以只看 subscriptionKey，不看每次新建的 subscription 对象。
     }, [subscriptionKey]);
 
-    // 能看了就连 WebSocket；令牌变了就用新令牌重连。
+    // 能看了就连 WebSocket；令牌变了就用新令牌重连；暂存草稿等重登期间断开不重连。
     useEffect(() => {
-        if (phase !== "ready") return;
+        if (phase !== "ready" || (authHold !== null && token === null)) return;
         const client = new LiveClient({
             onStatus: (status) => {
                 setConnection(status);
                 if (status.state !== "open") setRunConfirmed(false);
                 if (status.state !== "rejected") return;
-                // 连接期间令牌作废（服务重启过、过期、退出登录）：按没登录重来。
+                // 连接期间令牌作废（服务重启过、过期、退出登录）：有未保存改动时保留草稿，否则按没登录重来。
                 if (getToken() !== null) {
-                    setNotice(SESSION_LOST);
+                    handleSessionExpired(SESSION_LOST);
                     setToken(null);
                 } else {
                     reload();
@@ -224,13 +304,19 @@ export function App() {
             setConnection(null);
             setRunConfirmed(false);
         };
-    }, [phase, token, onMessage, reload, previewStore]);
+    }, [phase, token, authHold, handleSessionExpired, onMessage, reload, previewStore]);
 
     async function logout() {
+        loggingOutRef.current = true;
+        flowDirtyRef.current = false;
+        setFlowDirty(false);
         try {
             await api.logout();
         } catch {
             // 连不上服务时令牌也已经在本地清掉了。
+        } finally {
+            loggingOutRef.current = false;
+            setFlowEpoch((n) => n + 1);
         }
     }
 
@@ -251,17 +337,20 @@ export function App() {
     }
 
     const ready = phase === "ready" && info !== null && me !== null;
+    const authPaused = authHold !== null;
     // 和服务断开了：画面留着不清空，整页盖一层提示。
-    const disconnected = ready && connection?.state === "retrying";
+    const disconnected = ready && !authPaused && connection?.state === "retrying";
+    const leaveDialog = leave === null ? null : leaveDialogText(leave);
     return (
         <div className="app">
             <TopBar
                 info={info}
                 me={ready ? me : null}
                 run={ready ? run : null}
-                connection={ready ? connection : null}
+                connection={ready ? (authPaused ? { state: "rejected" } : connection) : null}
                 view={ready ? view : null}
                 pending={pending}
+                authExpired={authPaused}
                 onView={(v) => (flowDirty && v !== view ? setLeave({ view: v }) : setView(v))}
                 onRun={(action) => void control(action)}
                 onLogin={() => setLoginOpen(true)}
@@ -281,15 +370,22 @@ export function App() {
                     {phase === "offline" && (
                         <p className="error">连不上检测服务，过几秒自动再试。</p>
                     )}
-                    {phase === "login" && <LoginPage onDone={() => setNotice(null)} />}
+                    {phase === "login" && (
+                        <LoginPage
+                            onDone={() => {
+                                setNotice(null);
+                                setFlowEpoch((n) => n + 1);
+                            }}
+                        />
+                    )}
                     {ready && view === "run" && (
                         <RunView run={run} live={liveStore} previews={previewStore} />
                     )}
-                    {/* 令牌变了（登录、退出、被拒绝）就重新读。 */}
+                    {/* 仅在需要重置（登录、退出、无改动失效、放弃草稿）时换 key；同账号重登保留草稿。 */}
                     {ready && view === "flow" && (
                         <Suspense fallback={<p className="placeholder">正在加载流程页…</p>}>
                             <FlowView
-                                key={token ?? ""}
+                                key={flowEpoch}
                                 station={flowStation}
                                 onStation={setFlowStation}
                                 reloadKey={configChanges}
@@ -298,7 +394,9 @@ export function App() {
                                 locks={locks}
                                 runState={runConfirmed ? (run?.state ?? null) : null}
                                 canEdit={me.role !== "viewer"}
-                                onDirtyChange={setFlowDirty}
+                                authPaused={authPaused}
+                                onRelogin={() => setLoginOpen(true)}
+                                onDirtyChange={handleFlowDirtyChange}
                             />
                         </Suspense>
                     )}
@@ -312,28 +410,86 @@ export function App() {
             </div>
             {loginOpen && ready && (
                 <LoginDialog
-                    onDone={() => {
+                    message={authPaused ? SESSION_LOST_DRAFT : undefined}
+                    onDone={
+                        authPaused
+                            ? undefined
+                            : () => {
+                                  setLoginOpen(false);
+                                  setNotice(null);
+                                  setFlowEpoch((n) => n + 1);
+                              }
+                    }
+                    onAuthenticate={
+                        authHold !== null
+                            ? (result) => {
+                                  setLoginOpen(false);
+                                  if (result.user === authHold.user) {
+                                      authHoldRef.current = null;
+                                      setAuthHold(null);
+                                      setNotice(null);
+                                      setMe((prev) =>
+                                          prev === null
+                                              ? prev
+                                              : {
+                                                    ...prev,
+                                                    user: result.user,
+                                                    role: result.role,
+                                                    expires_at: result.expires_at,
+                                                },
+                                      );
+                                      setToken(result.token);
+                                  } else {
+                                      setLeave({ switchLogin: result });
+                                  }
+                              }
+                            : undefined
+                    }
+                    onCancel={() => {
                         setLoginOpen(false);
-                        setNotice(null);
+                        if (authHold !== null) setLeave({ cancelRelogin: true });
                     }}
-                    onCancel={() => setLoginOpen(false)}
                 />
             )}
-            {leave !== null && (
+            {leave !== null && leaveDialog !== null && (
                 <ConfirmDialog
-                    title={"logout" in leave ? "退出登录" : "离开流程页"}
-                    message={
-                        "logout" in leave
-                            ? "流程有改动还没保存，退出登录会丢掉这些改动。"
-                            : "流程有改动还没保存，离开流程页会丢掉这些改动。"
-                    }
+                    title={leaveDialog.title}
+                    message={leaveDialog.message}
                     confirmText="丢掉改动"
                     onConfirm={() => {
                         setLeave(null);
-                        if ("logout" in leave) void logout();
-                        else setView(leave.view);
+                        if ("logout" in leave) {
+                            void logout();
+                        } else if ("view" in leave) {
+                            if (authHoldRef.current !== null) discardHeldAuth(leave.view);
+                            else setView(leave.view);
+                        } else if ("switchLogin" in leave) {
+                            const next = leave.switchLogin;
+                            authHoldRef.current = null;
+                            flowDirtyRef.current = false;
+                            setAuthHold(null);
+                            setFlowDirty(false);
+                            setFlowEpoch((n) => n + 1);
+                            setNotice(null);
+                            setMe((prev) =>
+                                prev === null
+                                    ? prev
+                                    : {
+                                          ...prev,
+                                          user: next.user,
+                                          role: next.role,
+                                          expires_at: next.expires_at,
+                                      },
+                            );
+                            setToken(next.token);
+                        } else {
+                            discardHeldAuth();
+                        }
                     }}
-                    onCancel={() => setLeave(null)}
+                    onCancel={() => {
+                        if ("switchLogin" in leave) void api.revokeToken(leave.switchLogin.token);
+                        setLeave(null);
+                    }}
                 />
             )}
         </div>

@@ -8,7 +8,7 @@
 
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { api } from "../api/client";
-import { ApiError, describeError } from "../api/errors";
+import { ApiError, describeError, isTokenRejected } from "../api/errors";
 import type { FrameInfo, SampleInfo, TryImageRef, TryResult } from "../api/types";
 import {
     filterTryNodes,
@@ -50,6 +50,8 @@ interface Props {
     // 不能试跑的原因。只有工位启停会换帧，改错参数时不必重读图片列表。
     runNote: string | null;
     running: boolean;
+    // 登录已失效等待重新登录：不发列帧、列样图、取图、上传、删除或试跑请求。
+    authPaused?: boolean;
     // 参数或节点 ID 输入框里有还没写进流程的文字（不管合不合法）：暂停自动试跑。
     hasDraft: boolean;
     // 收到 welcome（含重连）的次数：重连后重读留帧，确认选中的帧还在。
@@ -150,6 +152,7 @@ export function TryPanel({
     nodeKeys,
     runNote,
     running,
+    authPaused = false,
     hasDraft,
     welcomeCount,
     onResult,
@@ -389,10 +392,11 @@ export function TryPanel({
     );
     const seenWelcome = useRef(welcomeCount);
     useLayoutEffect(() => {
+        if (authPaused) return;
         const reconnected = welcomeCount !== seenWelcome.current;
         seenWelcome.current = welcomeCount;
         void refresh(reconnected);
-    }, [refresh, running, welcomeCount]);
+    }, [refresh, running, welcomeCount, authPaused]);
 
     // 没选或者选的没了：选最新的一帧，没有帧时选最新的样图；
     // 留帧列表第一次读完（成功、404 或出错）之前不自动选样图，避免 /samples 先回来时抢走默认选最新帧；
@@ -419,6 +423,7 @@ export function TryPanel({
                 ? m
                 : new Map([...m].filter(([key]) => keys.has(key))),
         );
+        if (authPaused) return;
         for (const c of choices) {
             if (requested.current.has(c.key)) continue;
             requested.current.add(c.key);
@@ -430,7 +435,13 @@ export function TryPanel({
                 () => requested.current.delete(c.key),
             );
         }
-    }, [choices, station]);
+    }, [choices, station, authPaused]);
+
+    const authPausedRef = useRef(authPaused);
+    authPausedRef.current = authPaused;
+    useEffect(() => {
+        if (authPaused) setZoomOpen(false);
+    }, [authPaused]);
 
     // 选的图：取大一点的显示，换了图结果就不算了，放大看的也关掉。
     const chosenRef = chosen?.ref ?? null;
@@ -443,7 +454,7 @@ export function TryPanel({
         latest.current.onResult?.(null);
         latest.current.onFailedNode?.(null);
         lastAutoTarget.current = null;
-        if (chosenRef === null) return;
+        if (chosenRef === null || authPausedRef.current) return;
         let cancelled = false;
         loadImage(station, chosenRef, VIEW_SIDE).then(
             (image) => {
@@ -541,6 +552,7 @@ export function TryPanel({
                         latest.current.onResult?.({ result: r, nodeKeys });
                     } catch (e) {
                         if (version !== revision.current || again.current) continue;
+                        if (e instanceof ApiError && isTokenRejected(e)) break;
                         // 没连上服务（status === 0 或非 ApiError）不记入已完成目标，重连核对通过后自动补跑；
                         // 服务明确返回错误时照旧记，免得同一个错误反复发请求。
                         if (e instanceof ApiError && e.status > 0) lastAutoTarget.current = target;
@@ -591,6 +603,7 @@ export function TryPanel({
     }, []);
 
     async function upload(files: readonly File[]) {
+        if (authPaused) return;
         setNotice(null);
         for (const file of files) {
             const problem = sampleFileProblem(file);
@@ -615,6 +628,7 @@ export function TryPanel({
     }
 
     async function remove(sample: SampleInfo, title: string) {
+        if (authPaused) return;
         setNotice(null);
         try {
             await api.deleteSample(sample.id);
@@ -759,7 +773,7 @@ export function TryPanel({
                 </label>
                 <button
                     type="button"
-                    disabled={uploading}
+                    disabled={uploading || authPaused}
                     title="也可以把图片文件拖到这个面板上"
                     onClick={() => fileInput.current?.click()}
                     data-testid="try-upload"
@@ -796,6 +810,7 @@ export function TryPanel({
                             <button
                                 type="button"
                                 className="try-choice"
+                                disabled={authPaused}
                                 aria-pressed={c.key === chosenKey}
                                 title={c.tooltip}
                                 onClick={() => {
@@ -815,6 +830,7 @@ export function TryPanel({
                                 <button
                                     type="button"
                                     className="try-remove"
+                                    disabled={authPaused}
                                     aria-label={`删掉样图 ${c.title}`}
                                     title={`删掉样图 ${c.title}`}
                                     onClick={() => {

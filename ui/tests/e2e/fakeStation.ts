@@ -400,6 +400,11 @@ export class FakeStation {
     readonly imageReads: string[] = [];
     // 认得的令牌（页面放在 sessionStorage 里的），别的令牌按服务重启过处理（401）。
     readonly tokens = new Map<string, { user: string; role: Role }>();
+    // 可以用 POST /api/v1/auth/login 登录的账号。
+    readonly users = new Map<string, { password: string; role: Role }>();
+    // 模拟从别的电脑打开：没带有效令牌时 /info 报 login_required，其它接口返 401。
+    loginRequired = false;
+    private issuedTokens = 0;
     private readonly server: Server;
     private readonly sockets: FakeSocket[] = [];
     private readonly waiters: ((s: FakeSocket) => void)[] = [];
@@ -871,9 +876,11 @@ export class FakeStation {
 
     private readonly taken = new Set<FakeSocket>();
 
-    // 没带令牌按本机操作工；认得的令牌按登记的人；不认识的为 null。
+    // 没带令牌时：本机按操作工，要求登录时为 null；认得的令牌按登记的人；不认识的为 null。
     private who(token: string | null | undefined): { user: string | null; role: Role } | null {
-        if (token === null || token === undefined) return { user: null, role: "viewer" };
+        if (token === null || token === undefined) {
+            return this.loginRequired ? null : { user: null, role: "viewer" };
+        }
         return this.tokens.get(token) ?? null;
     }
 
@@ -908,29 +915,58 @@ export class FakeStation {
         if (url.pathname.startsWith("/api/")) {
             const auth = req.headers.authorization;
             const token = auth?.startsWith("Bearer ") ? auth.slice(7) : null;
+            if (url.pathname === "/api/v1/info") {
+                json(200, {
+                    service: "oi_station",
+                    service_version: "0.1.0",
+                    api_version: 1,
+                    plugin_abi_version: 5,
+                    started_at: TIME,
+                    station_file_name: "一号线",
+                    login_required:
+                        this.loginRequired && (token === null || !this.tokens.has(token)),
+                });
+                return;
+            }
+            if (url.pathname === "/api/v1/auth/login" && req.method === "POST") {
+                const body = (await readJson(req)) as { user?: unknown; password?: unknown } | null;
+                const user = typeof body?.user === "string" ? body.user : "";
+                const password = typeof body?.password === "string" ? body.password : "";
+                const account = this.users.get(user);
+                if (account === undefined || account.password !== password) {
+                    json(401, errorBody("Unauthenticated", "bad_credentials", "bad credentials"));
+                    return;
+                }
+                const issued = `tok-${user}-${++this.issuedTokens}`;
+                this.tokens.set(issued, { user, role: account.role });
+                json(200, { token: issued, user, role: account.role, expires_at: TIME });
+                return;
+            }
+            if (url.pathname === "/api/v1/auth/logout" && req.method === "POST") {
+                if (token !== null && this.tokens.delete(token)) {
+                    for (const [p, held] of [...this.flowLocks.entries()]) {
+                        if (held.token === token) {
+                            this.flowLocks.delete(p);
+                            for (const st of held.lock.stations) this.broadcastLock(st, null);
+                        }
+                    }
+                }
+                res.writeHead(204).end();
+                return;
+            }
             const who = this.who(token);
             if (who === null) {
+                const reason = token === null ? "login_required" : "token_invalid";
                 json(401, {
                     error: {
                         code: "Unauthenticated",
-                        reason: "token_invalid",
-                        message: "unknown token",
+                        reason,
+                        message: reason === "login_required" ? "login required" : "unknown token",
                     },
                 });
                 return;
             }
             switch (url.pathname) {
-                case "/api/v1/info":
-                    json(200, {
-                        service: "oi_station",
-                        service_version: "0.1.0",
-                        api_version: 1,
-                        plugin_abi_version: 5,
-                        started_at: TIME,
-                        station_file_name: "一号线",
-                        login_required: false,
-                    });
-                    return;
                 case "/api/v1/auth/me":
                     json(200, { ...who, expires_at: null, client: "127.0.0.1" });
                     return;
@@ -966,9 +1002,6 @@ export class FakeStation {
                         text: null,
                         problem: this.stationFileProblem,
                     });
-                    return;
-                case "/api/v1/auth/logout":
-                    res.writeHead(204).end();
                     return;
                 default: {
                     const lock = /^\/api\/v1\/stations\/([^/]+)\/flow\/lock$/.exec(url.pathname);

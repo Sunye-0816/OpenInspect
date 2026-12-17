@@ -11,7 +11,7 @@
 
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { api } from "../api/client";
-import { ApiError, describeError } from "../api/errors";
+import { ApiError, describeError, isTokenRejected } from "../api/errors";
 import type { FlowFileInfo, LockInfo, OperatorInfo, RunStateName } from "../api/types";
 import { flowProblems, flowWarnings } from "../flow/check";
 import {
@@ -47,6 +47,8 @@ import { TryPanel, type TryResultSnapshot } from "./TryPanel";
 type Json = Record<string, unknown>;
 
 const CONNECTING_NOTE = "正在连接检测服务，连上以后才能保存、试跑，可以先改着。";
+const AUTH_PAUSED_NOTE = "登录已失效，重新登录后才能保存、试跑，改动还留着。";
+const AUTH_PAUSED_STATUS = "登录已失效（服务可能重启过）。重新登录后接着改，改动还留着。";
 const RUNNING_NOTE =
     "正在运行：停止运行以后才能保存、试跑（试跑会和产线抢 CPU、显卡），可以先改着。";
 // 连续按方向键挪同一批节点，间隔不超过这个毫秒数时合成一步撤销。
@@ -70,6 +72,9 @@ interface Props {
     reloading?: boolean;
     // 工程师、管理员才能改。
     canEdit: boolean;
+    // 登录已失效且暂存未保存草稿，等待重新登录（只读、停发续期/保存/试跑）。
+    authPaused?: boolean;
+    onRelogin?: () => void;
     // 有没有没保存的改动（换工位、离开流程页时要确认）。
     onDirtyChange(dirty: boolean): void;
     // 是不是正在改（点了“编辑”到点“完成”）：正在改时流程页先不重新读流程，免得改到一半的东西没了。
@@ -123,6 +128,8 @@ export function FlowEditor(props: Props) {
         welcomeCount,
         reloading = false,
         canEdit,
+        authPaused = false,
+        onRelogin,
         creating,
     } = props;
     // 编辑期间工位文件变更后重读的最新共用名单、核对状态和改绑状态；草稿保留不动。
@@ -135,6 +142,7 @@ export function FlowEditor(props: Props) {
         station,
         current,
         checkingConfig || configError !== null || rebound,
+        authPaused,
     );
     const [session, setSession] = useState<Session | null>(null);
     const nextNodeToken = useRef(1);
@@ -166,7 +174,7 @@ export function FlowEditor(props: Props) {
         () => (content === null ? graph : graphOf(content, operators)),
         [content, graph, operators],
     );
-    const editable = edit.state === "held" && session !== null && !rebound;
+    const editable = edit.state === "held" && session !== null && !rebound && !authPaused;
     const dirty = session !== null && session.history.present.content !== session.original;
     const otherHolder = edit.state === "off" || edit.state === "acquiring" ? current : null;
 
@@ -177,13 +185,15 @@ export function FlowEditor(props: Props) {
     const onPendingChange = useCallback((delta: 1 | -1) => setPendingDrafts((n) => n + delta), []);
     const runUnknown = runState === null;
     const running = runState !== null && runState !== "stopped";
-    const runNote = runUnknown
-        ? CONNECTING_NOTE
-        : running
-          ? RUNNING_NOTE
-          : invalidDrafts > 0
-            ? "节点 ID 或参数填写有误。请改正或按 Esc 还原，再保存或试跑。"
-            : null;
+    const runNote = authPaused
+        ? AUTH_PAUSED_NOTE
+        : runUnknown
+          ? CONNECTING_NOTE
+          : running
+            ? RUNNING_NOTE
+            : invalidDrafts > 0
+              ? "节点 ID 或参数填写有误。请改正或按 Esc 还原，再保存或试跑。"
+              : null;
     const canSave =
         editable && dirty && !saving && !checkingConfig && configError === null && runNote === null;
     const problems = useMemo(
@@ -209,6 +219,8 @@ export function FlowEditor(props: Props) {
     confirmSaveRef.current = confirmSave;
     const reboundRef = useRef(rebound);
     reboundRef.current = rebound;
+    const authPausedRef = useRef(authPaused);
+    authPausedRef.current = authPaused;
 
     // 没在改时，直接用最新读到的共用名单，清掉上次改绑/核对状态。
     useEffect(() => {
@@ -225,7 +237,7 @@ export function FlowEditor(props: Props) {
     const seenStationFileKey = useRef(stationFileKey);
     const configReads = useRef(0);
     const verifyStationConfig = useCallback(() => {
-        if (reboundRef.current) return;
+        if (reboundRef.current || authPausedRef.current) return;
         setCheckingConfig(true);
         const n = ++configReads.current;
         void (async () => {
@@ -291,6 +303,18 @@ export function FlowEditor(props: Props) {
         if (!editing || reboundRef.current) return;
         verifyStationConfig();
     }, [stationFileKey, editing, verifyStationConfig]);
+
+    // 登录失效时关掉共用保存确认框；同账号重新登录后核对一次路径和共用名单（断线期间可能变过）。
+    const wasAuthPaused = useRef(authPaused);
+    useEffect(() => {
+        const prev = wasAuthPaused.current;
+        wasAuthPaused.current = authPaused;
+        if (authPaused) {
+            setConfirmSave(false);
+            return;
+        }
+        if (prev && editing && !reboundRef.current) verifyStationConfig();
+    }, [authPaused, editing, verifyStationConfig]);
 
     useEffect(() => report.current.onDirtyChange(dirty), [dirty]);
     useEffect(() => report.current.onEditingChange(editing), [editing]);
@@ -361,6 +385,7 @@ export function FlowEditor(props: Props) {
             );
             report.current.onSaved();
         } catch (e) {
+            if (e instanceof ApiError && isTokenRejected(e)) return;
             const error = saveErrorOf(e);
             setSaveError(error);
             if (saveNeedsReload(e)) report.current.onNeedsReload();
@@ -573,7 +598,9 @@ export function FlowEditor(props: Props) {
     const picked = pickedCount === 1 ? (selectedViews[0] ?? null) : null;
 
     let status = "";
-    if (rebound) {
+    if (authPaused) {
+        status = AUTH_PAUSED_STATUS;
+    } else if (rebound) {
         status =
             "这个工位改用别的流程文件了，现在只能看。改动还留着，点“完成”后重新读入新的流程文件。";
     } else if (edit.state === "held") {
@@ -613,11 +640,21 @@ export function FlowEditor(props: Props) {
                         {edit.state === "acquiring" ? "正在锁定…" : creating ? "新建流程" : "编辑"}
                     </button>
                 )}
-                {edit.state === "lost" && !rebound && (
+                {authPaused && onRelogin !== undefined && (
                     <button
                         type="button"
                         className="primary"
-                        disabled={checkingConfig || configError !== null}
+                        onClick={onRelogin}
+                        data-testid="flow-relogin"
+                    >
+                        重新登录
+                    </button>
+                )}
+                {edit.state === "lost" && !rebound && !authPaused && (
+                    <button
+                        type="button"
+                        className="primary"
+                        disabled={checkingConfig || configError !== null || !canEdit}
                         onClick={() => void start()}
                         data-testid="flow-relock"
                     >
@@ -681,7 +718,7 @@ export function FlowEditor(props: Props) {
                 )}
                 <span
                     className={
-                        rebound || edit.state === "lost"
+                        authPaused || rebound || edit.state === "lost"
                             ? "flow-lock-status lost"
                             : "flow-lock-status"
                     }
@@ -724,7 +761,7 @@ export function FlowEditor(props: Props) {
                     <p>{configError}</p>
                     <button
                         type="button"
-                        disabled={checkingConfig}
+                        disabled={checkingConfig || authPaused}
                         onClick={verifyStationConfig}
                         data-testid="flow-config-recheck"
                     >
@@ -803,15 +840,18 @@ export function FlowEditor(props: Props) {
                         content={content}
                         nodeKeys={nodeKeys}
                         runNote={
-                            rebound
-                                ? "这个工位改用别的流程文件了，不能继续按原草稿试跑。"
-                                : checkingConfig
-                                  ? "工位文件刚变，正在重新核对流程路径，请稍后再试跑。"
-                                  : configError !== null
-                                    ? "暂时没法核对这个工位的流程路径，核对通过后再试跑。"
-                                    : runNote
+                            authPaused
+                                ? AUTH_PAUSED_NOTE
+                                : rebound
+                                  ? "这个工位改用别的流程文件了，不能继续按原草稿试跑。"
+                                  : checkingConfig
+                                    ? "工位文件刚变，正在重新核对流程路径，请稍后再试跑。"
+                                    : configError !== null
+                                      ? "暂时没法核对这个工位的流程路径，核对通过后再试跑。"
+                                      : runNote
                         }
                         running={running}
+                        authPaused={authPaused}
                         hasDraft={pendingDrafts > 0}
                         welcomeCount={welcomeCount}
                         onResult={setTryResult}
