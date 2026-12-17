@@ -144,13 +144,22 @@ if(NOT EXISTS "${_oi_ort_root}/include/onnxruntime_c_api.h" OR NOT EXISTS "${_oi
 endif()
 message(STATUS "ONNX Runtime ${OI_ONNXRUNTIME_VERSION}: ${_oi_ort_root}")
 
-set(_oi_ort_runtime_files "${_oi_ort_library}")
+set(_oi_ort_license_files)
 foreach(item LICENSE ThirdPartyNotices.txt Privacy.md)
   if(EXISTS "${_oi_ort_root}/${item}")
-    list(APPEND _oi_ort_runtime_files "${_oi_ort_root}/${item}")
+    list(APPEND _oi_ort_license_files "${_oi_ort_root}/${item}")
   endif()
 endforeach()
-set(OI_ONNXRUNTIME_RUNTIME_FILES "${_oi_ort_runtime_files}")
+set(OI_ONNXRUNTIME_RUNTIME_FILES "${_oi_ort_library}" ${_oi_ort_license_files})
+
+# cmake --install（cmake/OiInstall.cmake）：和编译目录一样放在插件旁边的 onnxruntime/，许可证另放一份到
+# licenses/onnxruntime/。都属于组件 onnxruntime。
+if(OI_BUILD_PLUGINS)
+  install(FILES ${OI_ONNXRUNTIME_RUNTIME_FILES}
+          DESTINATION ${OI_INSTALL_PLUGIN_DIR}/onnxruntime COMPONENT onnxruntime)
+  install(FILES ${_oi_ort_license_files}
+          DESTINATION ${OI_INSTALL_LICENSE_DIR}/onnxruntime COMPONENT onnxruntime)
+endif()
 
 add_library(oi_onnxruntime_headers INTERFACE)
 add_library(oi::onnxruntime_headers ALIAS oi_onnxruntime_headers)

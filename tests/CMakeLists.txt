@@ -867,3 +867,49 @@ if(TARGET oi_station_server AND TARGET oi_plugin_example_threshold)
   add_test(NAME oi_station_server_tests COMMAND oi_station_server_tests)
   set_tests_properties(oi_station_server_tests PROPERTIES TIMEOUT 120)
 endif()
+
+# cmake --install 装出来的目录（cmake/OiInstall.cmake，任务 025）：文件都在、测试的东西没装进去，装好的 oi_cli 能加载
+# 装好的全部插件，推理后端能加载装好的运行库，装好的 oi_station 能启动。
+get_property(oi_installed_plugins GLOBAL PROPERTY OI_PLUGIN_TARGETS)
+set(oi_install_plugin_files)
+foreach(target IN LISTS oi_installed_plugins)
+  list(APPEND oi_install_plugin_files "$<TARGET_FILE_NAME:${target}>")
+endforeach()
+set(oi_install_ort_files)
+foreach(file IN LISTS OI_ONNXRUNTIME_RUNTIME_FILES)
+  get_filename_component(name "${file}" NAME)
+  list(APPEND oi_install_ort_files "${name}")
+endforeach()
+set(oi_install_ov_files)
+foreach(file IN LISTS OI_OPENVINO_RUNTIME_FILES)
+  get_filename_component(name "${file}" NAME)
+  list(APPEND oi_install_ov_files "${name}")
+endforeach()
+set(oi_install_not_installed lib bin/test_plugins "bin/oi_core_tests${CMAKE_EXECUTABLE_SUFFIX}")
+# 用 vcpkg 编时，带进去的 vcpkg 包的许可证也要在（cmake/OiInstall.cmake 按 dependencies.json 挑）。
+set(oi_install_vcpkg_licenses)
+if(DEFINED VCPKG_INSTALLED_DIR AND OI_WITH_OPENCV)
+  list(APPEND oi_install_vcpkg_licenses opencv4 zlib)
+endif()
+if(DEFINED VCPKG_INSTALLED_DIR AND OI_WITH_ARAVIS)
+  list(APPEND oi_install_vcpkg_licenses aravis glib)
+endif()
+# add_test 的参数按分号拆开，列表改用 | 分隔，check_install.cmake 再换回来。
+foreach(var oi_install_plugin_files oi_install_ort_files oi_install_ov_files oi_install_not_installed
+            oi_install_vcpkg_licenses)
+  string(REPLACE ";" "|" ${var} "${${var}}")
+endforeach()
+add_test(NAME oi_install_tree COMMAND ${CMAKE_COMMAND}
+  "-DBUILD_DIR=${CMAKE_BINARY_DIR}"
+  "-DPREFIX=${CMAKE_CURRENT_BINARY_DIR}/install_tree"
+  "-DCONFIG=$<CONFIG>"
+  "-DEXE_SUFFIX=${CMAKE_EXECUTABLE_SUFFIX}"
+  "-DCORE_FILE=$<TARGET_FILE_NAME:oi_core>"
+  "-DAPPS=${OI_BUILD_APPS}"
+  "-DPLUGINS=${oi_install_plugin_files}"
+  "-DORT_FILES=${oi_install_ort_files}"
+  "-DOV_FILES=${oi_install_ov_files}"
+  "-DNOT_INSTALLED=${oi_install_not_installed}"
+  "-DVCPKG_LICENSES=${oi_install_vcpkg_licenses}"
+  -P ${CMAKE_CURRENT_SOURCE_DIR}/install/check_install.cmake)
+set_tests_properties(oi_install_tree PROPERTIES TIMEOUT 600)

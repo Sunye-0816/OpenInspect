@@ -40,6 +40,8 @@ else()
 endif()
 
 list(APPEND CMAKE_MODULE_PATH ${CMAKE_CURRENT_SOURCE_DIR}/cmake)
+# 安装规则（cmake --install，任务 025）：要在建任何目标之前包含，RPATH 的设置才对所有目标起作用。
+include(OiInstall)
 include(OiPlugin)
 include(OiThirdParty)
 
@@ -78,6 +80,14 @@ endif()
 if(OI_BUILD_APPS)
   add_subdirectory(apps)
 endif()
+
+# cmake --install：核心、程序、许可证和界面；插件在 oi_add_plugin 里装（cmake/OiInstall.cmake）。
+oi_install_binary(oi_core ${OI_INSTALL_BIN_DIR} core)
+if(OI_BUILD_APPS)
+  oi_install_binary(oi_cli ${OI_INSTALL_BIN_DIR} core)
+  oi_install_binary(oi_station ${OI_INSTALL_BIN_DIR} core)
+endif()
+oi_install_project_files()
 
 if(OI_BUILD_TESTS)
   enable_testing()

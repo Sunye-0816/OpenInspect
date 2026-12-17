@@ -957,8 +957,40 @@ start msedge --app=http://127.0.0.1:8640/
 start msedge --kiosk http://127.0.0.1:8640/ --edge-kiosk-type=fullscreen
 ```
 
-原生外壳程序（套 WebView2 的窗口）和安装包一起再定：编译它要用的 WebView2 SDK 是微软的“专有免费”许可，
-不在白名单里（任务 023 的“不做”）。
+不做原生外壳程序（套 WebView2 的窗口）：编译它要用的 WebView2 SDK 是微软的“专有免费”许可，不在白名单里
+（任务 023、025 的“不做”）。Windows 安装包在开始菜单里放的也是 Edge 的应用模式。
+
+## 安装目录（`cmake --install`）
+
+`cmake --install <编译目录> --prefix <目录>`（Visual Studio 这类多配置生成器再加 `--config Release`）装出来的目录，
+规则在 `cmake/OiInstall.cmake`（任务 025）。Windows 安装包就从这里取文件：
+
+| 路径 | 内容 | 组件 |
+|---|---|---|
+| `bin/` | `oi_cli`、`oi_station`、`oi_core`；Windows 上还有它们要用的 vcpkg 的 DLL | `core` |
+| `bin/plugins/` | 插件；Windows 上还有插件要用的 vcpkg 的 DLL | 插件的 `COMPONENT`，默认 `core` |
+| `bin/plugins/onnxruntime/`、`bin/plugins/openvino/` | 推理运行库和它们的许可证，和编译目录里一样 | `onnxruntime`、`openvino` |
+| `ui/` | 界面：`OI_INSTALL_UI_DIR`（默认 `ui/dist`）里的文件，没编译界面时不装 | `core` |
+| `licenses/` | 许可证全文，每个组件一个子目录（见下） | 跟着各自的文件 |
+
+- 装出来的和编译目录里 `bin/` 一个样子，程序按同样的相对位置找插件和库。CTest 的 `oi_install_tree` 装一遍，检查
+  文件都在，测试程序、`bin/test_plugins/` 和导入库没装进去，装好的 `oi_cli` 能加载装好的全部插件（推理后端是
+  available），装好的 `oi_station --help` 能运行。
+- 组件：`core` 是核心、两个程序、其余插件、界面和许可证；`camera` 是 `acquire.aravis` 和 Aravis、GLib 等 DLL；
+  `onnxruntime`、`openvino` 是推理后端插件和运行库。安装包按组件取（`cmake --install ... --component camera`）。
+  同一个 DLL 可能几个组件都有（例如 OpenCV 和 zlib 的 DLL，用它们的插件分在不同组件里），装的是同一个文件。
+  Windows 的导入库（`.lib`）在组件 `devel`，默认不装。
+- Windows：vcpkg 的 DLL 由 vcpkg 的 `x_vcpkg_install_local_dependencies` 按每个程序、插件实际用到的找齐，装在它旁边，
+  和编译时 vcpkg 复制进编译目录的一样。插件按完整路径加载，它要的 DLL 先在插件自己的目录里找，不找 `bin/`，所以
+  `bin/plugins/` 里也有一份。VC++ 运行库不装，安装包带微软的 `vc_redist.x64.exe`（`third_party/dependencies.json`）。
+- macOS、Linux：RPATH 是相对的（`@loader_path`、`$ORIGIN`；插件另加上一级目录），整个目录挪走也能用。只有相机插件
+  还按绝对路径找编译目录里 vcpkg 编成动态库的 Aravis、GLib；出 macOS、Linux 的发行版时再把它们带上。
+- `licenses/` 下：`OpenInspect/`（本仓库的 LICENSE、NOTICE）；`third_party/` 下每个带源码的组件一个目录；
+  `vcpkg/<包>/copyright`；`onnxruntime/`、`openvino/`；`ui/licenses.txt`（界面打包进去的 npm 包）。
+  `vcpkg/` 只收 `third_party/dependencies.json` 里登记为随程序带的包（`kind` 为 `cpp`，`use` 为 `link-static` 或
+  `link-dynamic`，`name` 就是 vcpkg 的包名）。只在编译机上用的包不收，例如 pkgconf、GLib 编译时用的 gettext
+  命令行工具、vcpkg-cmake：Windows 上它们和要带的包装在 vcpkg 的同一个目录里。
+- 安装包的版本就是根 `CMakeLists.txt` 里 `project()` 的版本（现在 0.1.0）。
 
 ## 待定（后续任务单）
 
