@@ -857,6 +857,26 @@ if(TARGET oi_station_server)
     add_test(NAME oi_station_log_tests COMMAND oi_station_log_tests)
     set_tests_properties(oi_station_log_tests PROPERTIES TIMEOUT 120)
 
+    # Windows 服务命令行参数转义与服务名校验（三平台都跑）。
+    add_executable(oi_station_service_args_tests oi_station/test_service_args.cpp)
+    target_link_libraries(oi_station_service_args_tests PRIVATE oi_station_server)
+    add_test(NAME oi_station_service_args_tests COMMAND oi_station_service_args_tests)
+    set_tests_properties(oi_station_service_args_tests PROPERTIES TIMEOUT 60)
+
+    # Windows 服务集成测试：仅 Windows 编译，无管理员权限时以退出码 77 跳过。
+    if(WIN32)
+      add_executable(oi_station_windows_service_tests oi_station/test_windows_service.cpp)
+      target_link_libraries(oi_station_windows_service_tests PRIVATE oi_station_server advapi32)
+      add_dependencies(oi_station_windows_service_tests oi_station oi_plugin_example_threshold)
+      target_compile_definitions(oi_station_windows_service_tests PRIVATE
+        OI_STATION_EXE_PATH="$<TARGET_FILE:oi_station>"
+        OI_TEST_PLUGINS_DIR="$<TARGET_FILE_DIR:oi_plugin_example_threshold>")
+      add_test(NAME oi_station_windows_service_tests COMMAND oi_station_windows_service_tests)
+      set_tests_properties(oi_station_windows_service_tests PROPERTIES
+        SKIP_RETURN_CODE 77
+        TIMEOUT 180)
+    endif()
+
     # 起真的 oi_station 程序：用测试插件启动，--check 请求一次服务信息就退出，检查退出码和输出。
     add_test(NAME oi_station_check COMMAND ${CMAKE_COMMAND}
       "-DOI_STATION=$<TARGET_FILE:oi_station>"

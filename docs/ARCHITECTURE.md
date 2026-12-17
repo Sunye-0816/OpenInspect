@@ -773,6 +773,10 @@ while (running) {
 | `--log-file <路径>` | 日志写进这个文件（UTF-8 路径，每行开头带精确到毫秒的本地时间），超过 10 MiB 改名轮转（`oi_station.log` → `oi_station.1.log` → …），最多留 10 个文件；不给时照旧写标准错误和标准输出 |
 | `--auto-start` | 服务启动以后马上开始运行；开始失败时服务照常运行，改好以后可以从接口再开始 |
 | `--check` | 启动以后自己按 HTTP 请求一次服务信息，打印出来就停止，不开始运行。给测试（`oi_station_check`）和装好以后的检查用 |
+| `--service` | Windows 服务模式（由 Windows 服务管理器启动，`StartServiceCtrlDispatcherW`）。收到停止或关机通知时与 `Ctrl+C` 一样先停止运行、写完存图队列再退出；启动失败时返回非 0 服务退出码触发自动重启。非 Windows 平台报错退出 |
+| `--install-service` | 在 Windows 上用 `CreateServiceW` 注册（或更新已有）同名服务（默认 `OpenInspect`，显示名“OpenInspect 检测服务”，自动启动、LocalSystem、失败 5s/5s/60s 自动重启、一天清零计数），其余启动参数原样写进服务命令行并在末尾加上 `--service`；需要管理员权限 |
+| `--uninstall-service` | 在 Windows 上停止（若正在运行）并删除服务；需要管理员权限 |
+| `--service-name <名字>` | 配合 `--service`、`--install-service`、`--uninstall-service` 指定 Windows 服务名，默认 `OpenInspect` |
 
 - `Ctrl+C` 或 `SIGTERM` 停止：先停止运行（等工位停下、存图队列写完），再退出；再按一次 `Ctrl+C` 强制退出。
 - 退出码：0 正常停止（`--check` 时是检查通过），1 参数错误、启动失败或者检查没通过。启动失败的情况：工位文件、界面
