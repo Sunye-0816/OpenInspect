@@ -428,8 +428,7 @@ void testLockIdOverHttp() {
     checkError(res, 409, "FailedPrecondition", "locked", "renew wrong id with holder token");
     CHECK(parseBody(res)["lock"] == other_lock);
 
-    // 5. 锁过期、别人又锁上以后，DELETE
-    // ?id=旧编号：204，别人的锁还在；管理员发旧编号也一样，不写审计。
+    // 5. 锁过期后别人再锁上：发旧编号 DELETE ?id= 返回 204 不动新锁（管理员同，不写审计）。
     res = cli.Delete(kFlowLock + "?id=" + zhang_id, bearer(zhang));
     CHECK(res && res->status == 204);
     CHECK(parseBody(cli.Get("/api/v1/locks"))["locks"].size() == 1);

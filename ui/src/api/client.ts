@@ -162,12 +162,21 @@ export const api = {
     flow: (station: string) =>
         request<FlowFileInfo>("GET", `/stations/${encodeURIComponent(station)}/flow`),
 
-    // 3.7：锁定和续期一样，每 30 秒续一次；别人锁着时是 409 locked，ApiError 的 body 里有 lock。
-    // 解锁时本来没锁也算成功。要 engineer。
-    lockFlow: (station: string) =>
-        request<{ lock: LockInfo }>("POST", `/stations/${encodeURIComponent(station)}/flow/lock`),
-    unlockFlow: (station: string) =>
-        request<null>("DELETE", `/stations/${encodeURIComponent(station)}/flow/lock`),
+    // 3.7：锁定（不带 id）和按编号续期（带 id），每 30 秒续一次；别人锁着时是 409 locked，
+    // ApiError 的 body 里有 lock；按编号续期时锁已不在为 409 lock_lost。
+    // 按编号解锁：这一把已不在也返回 204，不动现在的锁；管理员带别人锁的编号可强制解锁。要 engineer。
+    lockFlow: (station: string, id?: string) =>
+        request<{ lock: LockInfo }>(
+            "POST",
+            `/stations/${encodeURIComponent(station)}/flow/lock${
+                id === undefined ? "" : `?id=${encodeURIComponent(id)}`
+            }`,
+        ),
+    unlockFlow: (station: string, id: string) =>
+        request<null>(
+            "DELETE",
+            `/stations/${encodeURIComponent(station)}/flow/lock?id=${encodeURIComponent(id)}`,
+        ),
 
     // 3.5：替换流程，要先锁定。If-Match 带读到的版本：别人改过时 412 revision_mismatch；运行中 409 running；
     // 服务加载不了时多为 400，能对应到节点时 ApiError 的 body.error.node 是那个节点。要 engineer。

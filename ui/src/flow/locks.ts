@@ -22,9 +22,9 @@ export function flowLockOf(locks: readonly LockInfo[], path: string): LockInfo |
     return locks.find((l) => l.target === "flow" && l.path === path) ?? null;
 }
 
-// 同一次锁定：续期不变，过期以后重新锁上就是另一次。
+// 同一次锁定：续期编号不变，过期以后重新锁上会换新编号。
 export function sameLock(a: LockInfo | null, b: LockInfo | null): boolean {
-    return a !== null && b !== null && a.acquired_at === b.acquired_at && a.user === b.user;
+    return a !== null && b !== null && a.id === b.id;
 }
 
 // “zhang 正在改这个流程（从 2026-12-10 13:00:00 开始，192.168.1.50）”

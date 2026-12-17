@@ -394,6 +394,7 @@ export function App() {
                                 locks={locks}
                                 runState={runConfirmed ? (run?.state ?? null) : null}
                                 canEdit={me.role !== "viewer"}
+                                isAdmin={me.role === "admin"}
                                 authPaused={authPaused}
                                 onRelogin={() => setLoginOpen(true)}
                                 onDirtyChange={handleFlowDirtyChange}

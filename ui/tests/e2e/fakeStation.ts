@@ -364,8 +364,9 @@ export class FakeStation {
     readonly cameraInputs = new Map<string, string>();
     // 流程的锁，按流程文件的路径。token 为 null 的是测试放的别人的锁。
     readonly flowLocks = new Map<string, { lock: LockInfo; token: string | null }>();
-    // 收到的锁定、续期、解锁请求，例如 "POST top"、"DELETE top"。
+    // 收到的锁定、续期、解锁请求，例如 "POST top"、"DELETE top"，以及完整明细（含查询参数 id）。
     readonly lockRequests: string[] = [];
+    readonly lockCalls: { method: string; station: string; id: string | null }[] = [];
     private lockCount = 0;
     // 收到的保存流程的请求。
     readonly flowSaves: FlowSave[] = [];
@@ -782,6 +783,7 @@ export class FakeStation {
         const n = ++this.lockCount;
         const second = String(n % 60).padStart(2, "0");
         return {
+            id: `lock-${String(n).padStart(4, "0")}`,
             target: "flow",
             path: this.pathOf(station),
             stations: [station],
@@ -805,34 +807,78 @@ export class FakeStation {
         }
     }
 
-    // 3.7 锁定（续期）和解锁。
+    // 3.7 锁定（续期）和解锁，支持按查询参数 ?id= 续期和解锁。
     private onFlowLock(
         method: string,
+        url: URL,
         station: string,
         token: string | null,
         who: { user: string | null; role: Role },
         json: (status: number, body: unknown) => void,
         res: ServerResponse,
     ): void {
+        const hasId = url.searchParams.has("id");
+        const id = hasId ? (url.searchParams.get("id") ?? "") : null;
         this.lockRequests.push(`${method} ${station}`);
+        this.lockCalls.push({ method, station, id });
         if (who.role === "viewer" || who.user === null) {
             json(403, {
                 error: { code: "PermissionDenied", reason: "", message: "engineer required" },
             });
             return;
         }
+        if (hasId && id === "") {
+            json(400, errorBody("InvalidArgument", "", "id must not be empty"));
+            return;
+        }
         const path = this.pathOf(station);
         const held = this.flowLocks.get(path);
         const mine = held !== undefined && held.token === token;
         if (method === "DELETE") {
-            if (held !== undefined && !mine) {
+            if (hasId) {
+                if (held === undefined || held.lock.id !== id) {
+                    res.writeHead(204).end();
+                    return;
+                }
+                if (!mine && who.role !== "admin") {
+                    json(403, {
+                        ...(errorBody("PermissionDenied", "locked", "not your lock") as object),
+                        lock: held.lock,
+                    });
+                    return;
+                }
+                this.releaseFlowLock(station);
+                res.writeHead(204).end();
+                return;
+            }
+            if (held !== undefined && !mine && who.role !== "admin") {
                 json(403, {
-                    error: { code: "PermissionDenied", reason: "", message: "not your lock" },
+                    ...(errorBody("PermissionDenied", "locked", "not your lock") as object),
+                    lock: held.lock,
                 });
                 return;
             }
             if (held !== undefined) this.releaseFlowLock(station);
             res.writeHead(204).end();
+            return;
+        }
+        if (hasId) {
+            if (held === undefined) {
+                json(409, errorBody("FailedPrecondition", "lock_lost", "the lock is gone"));
+                return;
+            }
+            if (held.lock.id !== id || !mine) {
+                json(409, {
+                    ...(errorBody(
+                        "FailedPrecondition",
+                        "locked",
+                        `${held.lock.user} is editing this flow`,
+                    ) as object),
+                    lock: held.lock,
+                });
+                return;
+            }
+            json(200, { lock: held.lock });
             return;
         }
         if (held !== undefined && !mine) {
@@ -1007,7 +1053,7 @@ export class FakeStation {
                     const lock = /^\/api\/v1\/stations\/([^/]+)\/flow\/lock$/.exec(url.pathname);
                     if (lock !== null) {
                         const station = decodeURIComponent(lock[1] ?? "");
-                        this.onFlowLock(req.method ?? "", station, token, who, json, res);
+                        this.onFlowLock(req.method ?? "", url, station, token, who, json, res);
                         return;
                     }
                     if (await this.onTryRoutes(req, url, who, json, res)) return;

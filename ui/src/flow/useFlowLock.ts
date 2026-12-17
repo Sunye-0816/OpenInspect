@@ -1,11 +1,10 @@
 // Copyright 2026 The OpenInspect Authors
 // SPDX-License-Identifier: Apache-2.0
 //
-// 改流程用的锁（接口文档 3.7）：点“编辑”先锁定，每 30 秒续期，点“完成”解锁，离开流程页时也解锁
-// （用这个钩子的组件按工位和流程文件加 key，换工位就是换一个组件）。
-// 锁丢了（过期、被管理员解开、别人锁上了）时变成只读，界面上没保存的改动留着，重新锁上还能接着改。
-// 锁丢没丢看 WebSocket 推来的 lock 消息和续期的结果：服务在过期后的续期里会直接给一把新锁，所以续期拿到的
-// 不是原来那把也算丢过（期间别人可能改过文件）。
+// 改流程用的锁（接口文档 3.7）：点“编辑”先锁定（拿编号），每 30 秒按编号续期，点“完成”、换工位、
+// 离开流程页时按最后拿到的编号解锁（用这个钩子的组件按工位和流程文件加 key，换工位就是换一个组件）。
+// 按编号续期时锁已不在（409 lock_lost）不会悄悄建新锁；按编号解锁碰不到别人的锁，所以锁丢过、改绑、
+// 暂停后也可以放心发。锁丢了变成只读，界面上没保存的改动留着，“重新锁上”发不带编号的 POST 拿新锁。
 
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { api } from "../api/client";
@@ -39,8 +38,8 @@ function failureText(e: unknown): string {
 }
 
 // station：要改的工位；current：WebSocket 上这个工位的流程文件现在的锁；
-// suspended：工位文件刚变正在核对或工位已改绑到别的流程文件，暂停续期、停止自动解锁，防止误解别人的锁；
-// authPaused：登录已失效且暂存草稿，原锁随旧令牌消失，按丢锁转为只读并停止续期和解锁。
+// suspended：工位文件刚变正在核对或工位已改绑到别的流程文件，暂停续期；
+// authPaused：登录已失效且暂存草稿，原锁随旧令牌消失，按丢锁转为只读并停发请求。
 export function useFlowLock(
     station: string,
     current: LockInfo | null,
@@ -53,13 +52,12 @@ export function useFlowLock(
     const held = edit.state === "held" ? edit.lock : null;
     const heldRef = useRef<LockInfo | null>(null);
     heldRef.current = held;
+    // 最后一次拿到的锁编号：结束或离开时按这个编号解锁，不会误解别人后来锁上的锁。
+    const lastIdRef = useRef<string | null>(null);
     const pausedRef = useRef(paused);
     pausedRef.current = paused;
     const authPausedRef = useRef(authPaused);
     authPausedRef.current = authPaused;
-    // 接口 3.7 的管理员 DELETE 能强制解锁。只在仍持有原锁且未改绑/未暂停时自动释放，丢锁或改绑后不能再发。
-    const canRelease = useRef(false);
-    canRelease.current = !paused && held !== null && (current === null || sameLock(current, held));
 
     useLayoutEffect(() => {
         if (!authPaused) return;
@@ -71,7 +69,7 @@ export function useFlowLock(
         setError(null);
     }, [authPaused]);
 
-    // 锁上了返回 true。
+    // 锁定或“重新锁上”（不带 id，拿新编号）。锁上了返回 true。
     const start = useCallback(async (): Promise<boolean> => {
         if (pausedRef.current) return false;
         const before = edit;
@@ -79,6 +77,7 @@ export function useFlowLock(
         setError(null);
         try {
             const { lock } = await api.lockFlow(station);
+            lastIdRef.current = lock.id;
             if (pausedRef.current) return false;
             setEdit({ state: "held", lock });
             return true;
@@ -92,28 +91,35 @@ export function useFlowLock(
     }, [station, edit]);
 
     const finish = useCallback(async () => {
-        const release = canRelease.current;
-        canRelease.current = false;
+        const id = lastIdRef.current;
+        lastIdRef.current = null;
         setEdit({ state: "off" });
         setError(null);
-        if (release) await api.unlockFlow(station).catch(() => undefined);
+        if (id !== null && !authPausedRef.current) {
+            await api.unlockFlow(station, id).catch(() => undefined);
+        }
     }, [station]);
 
-    // 续期。拿到的不是原来那把锁，或者别人锁着，都算锁丢了；连不上时等下一次再续。暂停或改绑后立即停止。
+    // 按编号续期。409 lock_lost（锁没了）或 409 locked（换人了）都按丢锁转只读；连不上时等下一次再续。
     useEffect(() => {
         if (held === null || paused) return;
+        const id = held.id;
         const timer = setInterval(() => {
             if (pausedRef.current) return;
-            api.lockFlow(station).then(
+            api.lockFlow(station, id).then(
                 ({ lock }) => {
                     if (pausedRef.current) return;
                     if (sameLock(lock, heldRef.current)) setEdit({ state: "held", lock });
                     else if (heldRef.current !== null) setEdit({ state: "lost", reason: RELEASED });
                 },
                 (e: unknown) => {
-                    if (pausedRef.current) return;
+                    if (pausedRef.current || heldRef.current === null) return;
+                    if (e instanceof ApiError && e.reason === "lock_lost") {
+                        setEdit({ state: "lost", reason: RELEASED });
+                        return;
+                    }
                     const holder = lockOfError(e);
-                    if (holder !== null && heldRef.current !== null) {
+                    if (holder !== null) {
                         setEdit({
                             state: "lost",
                             reason: `${lockHolderText(holder)}，现在只能看。`,
@@ -140,10 +146,14 @@ export function useFlowLock(
         }
     }, [current]);
 
-    // 离开流程页、换工位时解开自己的锁。
+    // 离开流程页、换工位时按最后拿到的编号解锁（锁丢过、改绑、暂停也发，不会碰到别人的锁）。
     useEffect(() => {
         return () => {
-            if (canRelease.current) api.unlockFlow(station).catch(() => undefined);
+            const id = lastIdRef.current;
+            lastIdRef.current = null;
+            if (id !== null && !authPausedRef.current) {
+                api.unlockFlow(station, id).catch(() => undefined);
+            }
         };
     }, [station]);
 

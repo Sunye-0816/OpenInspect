@@ -120,7 +120,7 @@ test("别人在改：写明是谁、从什么时候开始，解开以后能改�
     await expect(page.getByTestId("flow-lock-status")).toHaveText("");
 
     // 页面还没收到推送时别人先锁上了：锁定失败，说明是谁。
-    const racer = { lock: { ...other, user: "wang" }, token: null };
+    const racer = { lock: { ...other, id: "lock-racer", user: "wang" }, token: null };
     fake.flowLocks.set(flowPath("top"), racer);
     await page.getByTestId("flow-edit").click();
     await expect(page.getByTestId("flow-lock-error")).toHaveText(
@@ -173,30 +173,120 @@ test("锁丢了变成只读，可以重新锁上；换工位、离开流程页�
     expect(fake.flowLocks.size).toBe(0);
 });
 
-test("管理员丢锁后点完成或切换工位，不发送会强制解开别人锁的请求", async ({ page }) => {
-    fake.tokens.set("tok-eng", { user: "admin", role: "admin" });
+test("锁过期以后续期：发带编号的 POST，收到 lock_lost 变成只读且服务上没有新锁", async ({
+    page,
+}) => {
+    await page.clock.install();
     await openAsEngineer(page);
-    for (const station of ["top", "side"]) {
-        await page.getByTestId("flow-edit").click();
-        await expect(page.getByTestId("flow-lock-status")).toHaveText(HELD);
-        fake.flowLocks.delete(flowPath(station));
-        fake.lockFlowAsOther(station, "lin");
-        await expect(page.getByTestId("flow-relock")).toBeVisible();
-        if (station === "top") {
-            await page.getByTestId("flow-finish").click();
-            await expect(page.getByTestId("flow-edit")).toBeDisabled();
-            await page.getByTestId("flow-station").selectOption("side");
-        } else {
-            await page.getByTestId("flow-station").selectOption("top");
-            await expect(page.getByTestId("flow-lock-status")).toContainText("lin 正在改");
-        }
-    }
-    expect(fake.lockRequests).toEqual(["POST top", "POST side"]);
+
+    await page.getByTestId("flow-edit").click();
+    await expect(page.getByTestId("flow-lock-status")).toHaveText(HELD);
+    const firstId = fake.flowLocks.get(flowPath("top"))?.lock.id;
+    expect(firstId).toBeTruthy();
+
+    // 模拟服务上锁过期且界面尚未收到推送，30 秒后触发续期。
+    fake.flowLocks.delete(flowPath("top"));
+    await page.clock.fastForward(30_000);
+    await expect(page.getByTestId("flow-relock")).toBeVisible();
+    await expect(page.getByTestId("flow-lock-status")).toContainText("锁已经解开了");
+    expect(fake.lockCalls).toEqual([
+        { method: "POST", station: "top", id: null },
+        { method: "POST", station: "top", id: firstId },
+    ]);
+    // 续期遇到 lock_lost 不会悄悄新建一把锁。
+    expect(fake.flowLocks.size).toBe(0);
 });
 
-test("真的检测服务：锁定、解锁", async ({ page }) => {
+test("锁丢过、别人锁上以后点完成或切换工位：发的 DELETE 带旧编号，别人的锁还在（工程师和管理员）", async ({
+    page,
+}) => {
+    for (const account of [
+        { user: "eng", role: "engineer" as const },
+        { user: "admin", role: "admin" as const },
+    ]) {
+        fake.lockRequests.length = 0;
+        fake.lockCalls.length = 0;
+        fake.flowLocks.clear();
+        fake.tokens.set("tok-eng", account);
+        await openAsEngineer(page);
+        const oldIds: Record<string, string> = {};
+        const otherIds: Record<string, string> = {};
+        for (const station of ["top", "side"]) {
+            await page.getByTestId("flow-edit").click();
+            await expect(page.getByTestId("flow-lock-status")).toHaveText(HELD);
+            oldIds[station] = fake.flowLocks.get(flowPath(station))?.lock.id ?? "";
+            expect(oldIds[station]).not.toBe("");
+            fake.flowLocks.delete(flowPath(station));
+            otherIds[station] = fake.lockFlowAsOther(station, "lin").id;
+            await expect(page.getByTestId("flow-relock")).toBeVisible();
+            if (station === "top") {
+                await page.getByTestId("flow-finish").click();
+                await expect(page.getByTestId("flow-edit")).toBeDisabled();
+                await page.getByTestId("flow-station").selectOption("side");
+            } else {
+                await page.getByTestId("flow-station").selectOption("top");
+                await expect(page.getByTestId("flow-lock-status")).toContainText("lin 正在改");
+            }
+        }
+        await expect.poll(() => fake.lockCalls.length).toBe(4);
+        expect(fake.lockCalls).toEqual([
+            { method: "POST", station: "top", id: null },
+            { method: "DELETE", station: "top", id: oldIds.top },
+            { method: "POST", station: "side", id: null },
+            { method: "DELETE", station: "side", id: oldIds.side },
+        ]);
+        expect(fake.flowLocks.get(flowPath("top"))?.lock.id).toBe(otherIds.top);
+        expect(fake.flowLocks.get(flowPath("side"))?.lock.id).toBe(otherIds.side);
+    }
+});
+
+test("管理员强制解锁：确认按编号解开，取消不发请求，期间换人不动新锁；工程师看不到按钮", async ({
+    page,
+}) => {
+    // 1. 工程师看不到“强制解锁”。
+    const linLock = fake.lockFlowAsOther("top", "lin");
+    await openAsEngineer(page);
+    await expect(page.getByTestId("flow-lock-status")).toContainText("lin 正在改");
+    await expect(page.getByTestId("flow-break-lock")).toHaveCount(0);
+
+    // 2. 管理员看到“强制解锁”：取消不发请求，确认按编号解开。
+    fake.tokens.set("tok-eng", { user: "admin", role: "admin" });
+    await openAsEngineer(page);
+    await expect(page.getByTestId("flow-break-lock")).toBeVisible();
+    await page.getByTestId("flow-break-lock").click();
+    const confirm = page.getByTestId("confirm-dialog");
+    await expect(confirm).toContainText(
+        "解开 lin 的锁？他没保存的改动将保存不了，他那边会变成只读。",
+    );
+    await confirm.getByRole("button", { name: "取消" }).click();
+    expect(fake.lockCalls).toEqual([]);
+    expect(fake.flowLocks.get(flowPath("top"))?.lock.id).toBe(linLock.id);
+
+    await page.getByTestId("flow-break-lock").click();
+    await confirm.getByRole("button", { name: "强制解锁" }).click();
+    await expect(page.getByTestId("flow-edit")).toBeEnabled();
+    await expect(page.getByTestId("flow-break-lock")).toHaveCount(0);
+    expect(fake.lockCalls).toEqual([{ method: "DELETE", station: "top", id: linLock.id }]);
+    expect(fake.flowLocks.size).toBe(0);
+
+    // 3. 确认对话框打开期间锁换了人：确认发的仍是旧编号，不解开新锁，界面照常显示新的人。
+    const linLock2 = fake.lockFlowAsOther("top", "lin");
+    await expect(page.getByTestId("flow-break-lock")).toBeVisible();
+    await page.getByTestId("flow-break-lock").click();
+    await expect(confirm).toContainText("解开 lin 的锁？");
+    fake.releaseFlowLock("top");
+    const wangLock = fake.lockFlowAsOther("top", "wang");
+    await confirm.getByRole("button", { name: "强制解锁" }).click();
+    await expect.poll(() => fake.lockCalls.length).toBe(2);
+    expect(fake.lockCalls[1]).toEqual({ method: "DELETE", station: "top", id: linLock2.id });
+    expect(fake.flowLocks.get(flowPath("top"))?.lock.id).toBe(wangLock.id);
+    await expect(page.getByTestId("flow-lock-status")).toContainText("wang 正在改");
+});
+
+test("真的检测服务：锁定、按编号续期不变、完成后解锁", async ({ page }) => {
     const station = await TestStation.start();
     try {
+        await page.clock.install();
         const token = await station.login();
         const locks = async () => {
             const res = await fetch(`${station.url()}api/v1/locks`, {
@@ -216,8 +306,30 @@ test("真的检测服务：锁定、解锁", async ({ page }) => {
         expect(held.map((l) => [l.target, l.user, l.stations])).toEqual([
             ["flow", "eng", ["gray"]],
         ]);
+        const id = held[0]?.id ?? "";
+        expect(id).toMatch(/^[0-9a-f]{32}$/);
 
+        // 30 秒续期：发带 ?id= 的 POST，续期后编号不变。
+        const renewResp = page.waitForResponse(
+            (r) =>
+                r.request().method() === "POST" &&
+                r.url().includes(`/api/v1/stations/gray/flow/lock?id=${id}`),
+        );
+        await page.clock.fastForward(30_000);
+        const resp = await renewResp;
+        expect(resp.status()).toBe(200);
+        const renewed = (await resp.json()) as { lock: LockInfo };
+        expect(renewed.lock.id).toBe(id);
+        expect((await locks())[0]?.id).toBe(id);
+
+        // 完成后按编号解锁，锁解开。
+        const unlockResp = page.waitForResponse(
+            (r) =>
+                r.request().method() === "DELETE" &&
+                r.url().includes(`/api/v1/stations/gray/flow/lock?id=${id}`),
+        );
         await page.getByTestId("flow-finish").click();
+        expect((await unlockResp).status()).toBe(204);
         await expect(page.getByTestId("flow-edit")).toBeEnabled();
         await expect.poll(locks).toEqual([]);
     } finally {
@@ -225,7 +337,7 @@ test("真的检测服务：锁定、解锁", async ({ page }) => {
     }
 });
 
-test("04：编辑中工位改绑到别的流程文件，保留草稿变只读、停止续期和保存，完成和切页不发解锁请求", async ({
+test("04：编辑中工位改绑到别的流程文件，保留草稿变只读、停止续期和保存，完成和切页按旧编号解锁不动别人的锁", async ({
     page,
 }) => {
     await page.clock.install();
@@ -237,6 +349,8 @@ test("04：编辑中工位改绑到别的流程文件，保留草稿变只读、
 
     await page.getByTestId("flow-edit").click();
     await expect(page.getByTestId("flow-lock-status")).toHaveText(HELD);
+    const topLockId = fake.flowLocks.get(flowPath("top"))?.lock.id ?? "";
+    expect(topLockId).not.toBe("");
     // 做一点草稿改动（加一个节点），确认改绑后草稿留着。
     await page.getByTestId("flow-palette").locator('[data-op="locate.shape_match"]').click();
     await expect(page.getByTestId("rf__node-shape_match")).toBeVisible();
@@ -246,7 +360,7 @@ test("04：编辑中工位改绑到别的流程文件，保留草稿变只读、
     let releaseRenew!: () => void;
     const renewGate = new Promise<void>((resolve) => (releaseRenew = resolve));
     await page.route(
-        "**/api/v1/stations/top/flow/lock",
+        "**/api/v1/stations/top/flow/lock*",
         async (route) => {
             if (route.request().method() !== "POST") {
                 await route.continue();
@@ -294,14 +408,18 @@ test("04：编辑中工位改绑到别的流程文件，保留草稿变只读、
     await page.waitForTimeout(200);
     expect(fake.lockRequests).toEqual(["POST top", "POST top"]);
 
-    // 点“完成”丢掉改动：不发 DELETE top，林工对 side.json 的锁完好保留。
+    // 点“完成”丢掉改动：发带旧编号的 DELETE top，林工对 side.json 的锁完好保留。
     await page.getByTestId("flow-finish").click();
     await page.getByTestId("confirm-dialog").getByRole("button", { name: "丢掉改动" }).click();
     await expect(page.getByTestId("flow-lock-status")).toContainText("lin 正在改");
-    expect(fake.lockRequests).toEqual(["POST top", "POST top"]);
-    expect(fake.flowLocks.get(flowPath("side"))?.lock.user).toBe(otherLock.user);
+    expect(fake.lockCalls).toEqual([
+        { method: "POST", station: "top", id: null },
+        { method: "POST", station: "top", id: topLockId },
+        { method: "DELETE", station: "top", id: topLockId },
+    ]);
+    expect(fake.flowLocks.get(flowPath("side"))?.lock.id).toBe(otherLock.id);
 
-    // 再测离开页面场景：给 side 换成别的流程文件，改绑后直接切到运行页也不发 DELETE。
+    // 再测离开页面场景：给 side 换成别的流程文件，改绑后切到运行页也发带旧编号的 DELETE，林工的锁还在。
     const thirdPath = "D:/OpenInspect/一号线/flows/extra.json";
     fake.flows.set("side", {
         status: 200,
@@ -310,6 +428,8 @@ test("04：编辑中工位改绑到别的流程文件，保留草稿变只读、
     await page.getByTestId("flow-station").selectOption("side");
     await page.getByTestId("flow-edit").click();
     await expect(page.getByTestId("flow-lock-status")).toHaveText(HELD);
+    const extraLockId = fake.flowLocks.get(thirdPath)?.lock.id ?? "";
+    expect(extraLockId).not.toBe("");
     fake.flows.set("side", {
         status: 200,
         body: { ...(flowFile("side", FLOW).body as object), path: flowPath("side") },
@@ -317,9 +437,9 @@ test("04：编辑中工位改绑到别的流程文件，保留草稿变只读、
     fake.changeStationFile("other");
     await expect(page.getByTestId("flow-lock-status")).toContainText("这个工位改用别的流程文件了");
     await page.getByRole("button", { name: "运行", exact: true }).click();
-    await page.waitForTimeout(200);
-    expect(fake.lockRequests).toEqual(["POST top", "POST top", "POST side"]);
-    expect(fake.flowLocks.get(flowPath("side"))?.lock.user).toBe(otherLock.user);
+    await expect.poll(() => fake.lockCalls.length).toBe(5);
+    expect(fake.lockCalls.at(-1)).toEqual({ method: "DELETE", station: "side", id: extraLockId });
+    expect(fake.flowLocks.get(flowPath("side"))?.lock.id).toBe(otherLock.id);
 });
 
 test("04：工位文件一时有错或核对出错时暂停续期和保存，不锁死成改绑；改好或点重新核对后恢复保存", async ({
