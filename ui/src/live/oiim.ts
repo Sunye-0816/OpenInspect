@@ -67,10 +67,13 @@ function parseHeader(json: unknown): ImageHeader {
     for (const key of ["seq", "frame_id", "x", "y"]) {
         if (!isCount(h[key], 0)) throw new ImageFormatError(`bad ${key} in the image header`);
     }
-    for (const key of ["width", "height", "source_width", "source_height"]) {
+    for (const key of ["width", "height"]) {
         const v = h[key];
         if (!isCount(v, 1) || v > MAX_SIDE)
             throw new ImageFormatError(`bad ${key} in the image header`);
+    }
+    for (const key of ["source_width", "source_height"]) {
+        if (!isCount(h[key], 1)) throw new ImageFormatError(`bad ${key} in the image header`);
     }
     if (h.channels !== 1 && h.channels !== 3) {
         throw new ImageFormatError(`unsupported channel count ${String(h.channels)}`);
@@ -79,6 +82,19 @@ function parseHeader(json: unknown): ImageHeader {
         throw new ImageFormatError(`unsupported sample depth ${String(h.depth)}`);
     }
     return h as unknown as ImageHeader;
+}
+
+// 缩小图相对原图的整数缩小倍数 k（docs/api/service-api.md 第 5 节）。
+// 服务端取最小整数 k 使 ⌈max(sw, sh) / k⌉ ≤ max_side，客户端按 ⌈max(sw, sh) / max(w, h)⌉ 算回 k；
+// region 类型原样裁图，缩小倍数为 1。
+export function downscaleFactor(
+    header: Pick<ImageHeader, "type" | "width" | "height" | "source_width" | "source_height">,
+): number {
+    if (header.type === "region") return 1;
+    const srcLong = Math.max(header.source_width, header.source_height);
+    const dstLong = Math.max(header.width, header.height);
+    if (srcLong <= 0 || dstLong <= 0) return 1;
+    return Math.max(1, Math.ceil(srcLong / dstLong));
 }
 
 export function decodeImage(buffer: ArrayBuffer): DecodedImage {

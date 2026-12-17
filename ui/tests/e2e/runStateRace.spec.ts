@@ -155,9 +155,10 @@ test("13：未收到 welcome 或断线重连期间不知道运行状态时，保
         const note = page.getByTestId("flow-run-note");
         await expect(save).toBeDisabled();
         await expect(tryRun).toBeDisabled();
-        await expect(note).toContainText("正在连接检测服务");
-        await expect(save).toHaveAttribute("title", /正在连接检测服务/);
-        await expect(tryRun).toHaveAttribute("title", /正在连接检测服务/);
+        const connecting = "正在连接检测服务，连上以后才能保存、试跑，可以先改着。";
+        await expect(note).toHaveText(connecting);
+        await expect(save).toHaveAttribute("title", connecting);
+        await expect(tryRun).toHaveAttribute("title", connecting);
 
         // 快捷键保存与自动试跑都零请求。
         await page.keyboard.press("Control+s");
@@ -186,7 +187,7 @@ test("13：未收到 welcome 或断线重连期间不知道运行状态时，保
         await expect(page.getByTestId("disconnected")).toBeVisible();
         await expect(save).toBeDisabled();
         await expect(tryRun).toBeDisabled();
-        await expect(note).toContainText("正在连接检测服务");
+        await expect(note).toHaveText(connecting);
         await delayed.accept();
         await expect(page.getByTestId("disconnected")).toHaveCount(0);
         await expect(note).toContainText("正在运行");

@@ -54,6 +54,7 @@ export function paramProblem(def: ParamInfo, value: unknown): string | null {
         return kind === "int" ? "要是整数" : "要是数字";
     }
     if (kind === "int" && !Number.isInteger(value)) return "要是整数";
+    if (kind === "int" && !Number.isSafeInteger(value)) return "超过 2^53 的整数，浏览器读不准";
     const range = rangeText(def);
     if (range !== null && (value < (def.min as number) || value > (def.max as number))) {
         return `超出范围 ${range}`;

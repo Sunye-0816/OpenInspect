@@ -1502,3 +1502,76 @@ test("11：卡尺 value 为 null 且 fail 时显示“没测到”不写“超�
         .locator('[data-port="measurements"] .try-output-brief');
     await expect(brief).toHaveText("宽度 — mm 没测到；长度 25 mm 超限");
 });
+
+test("15：原图边长超过 65535 的超宽样图可在试跑面板正常显示", async ({ page }) => {
+    fake.samples.push(sample(1, "超宽线扫.png", 70000, 64));
+    await openTry(page);
+    await expect(choices(page)).toHaveText(["超宽线扫.png"]);
+    await expect(page.getByTestId("try-view-error")).toHaveCount(0);
+    await expect(page.getByTestId("try-image")).toBeVisible();
+});
+
+test("10：原图 8191 宽非整除缩小后，放大到右边缘时结果与缩小图像素对齐", async ({ page }) => {
+    // 8191 × 64 按 max_side=4096 缩小 2 倍得 4096 × 32：缩小图 (4094, 15) 对应原图 [8188, 8190) × [30, 32)，
+    // 中心在原图坐标 (8188.5, 30.5)（加上半像素偏移即画布边界坐标 (8189, 31)）。
+    const image: FakeImage = {
+        width: 8191,
+        height: 64,
+        channels: 1,
+        render(w, h) {
+            const pixels = new Uint8Array(w * h);
+            if (w === 4096 && h === 32) pixels[15 * w + 4094] = 255;
+            return pixels;
+        },
+    };
+    keepFrames({ seq: 3, second: 3, width: 8191, height: 64, image });
+    fake.tryReply = (_station, body) => ({
+        status: 200,
+        body: tryResult(body, image, {
+            locate: { pose: { type: "Pose2D", value: { x_px: 8188.5, y_px: 30.5, angle_deg: 0 } } },
+        }),
+    });
+    await openTry(page);
+    await page.getByTestId("try-run").click();
+    await expect(page.getByTestId("try-image")).toHaveAttribute("data-shapes", "1");
+    await page.getByTestId("try-zoom-open").click();
+    const zoomed = page.getByTestId("try-zoom-image");
+    await expect(zoomed).toHaveAttribute("data-image", "4096x32");
+
+    // 放大到最大并把右边缘拖进画布中央，使原图坐标 (8189, 30.5) 落在视野里。
+    const box = (await zoomed.boundingBox())!;
+    const pt = await zoomPoint(page, 8189, 30.5);
+    await page.mouse.move(pt.x, pt.y);
+    for (let i = 0; i < 18; i++) await page.mouse.wheel(0, -1000);
+    await expect.poll(async () => Number(await zoomed.getAttribute("data-zoom"))).toBe(32);
+    await page.mouse.move(box.x + box.width - 40, box.y + box.height / 2);
+    await page.mouse.down();
+    await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+    await page.mouse.up();
+
+    // 定位十字中心在 (8188.5, 30.5)；关掉叠加后，列 4094 应覆盖 [8188, 8190)：
+    // 像素 8189（中心 8189.5）应为白色 255，像素 8187（中心 8187.5）应为黑色 0。
+    expect(poseDistanceOf(await zoomPixels(page, 8188.5, 30.5))).toBeLessThan(60);
+    await page.getByTestId("try-zoom").getByLabel("locate").uncheck();
+    await expect(zoomed).toHaveAttribute("data-shapes", "0");
+    const rightHalf = await zoomPixels(page, 8189, 30.5);
+    const leftOutside = await zoomPixels(page, 8187, 30.5);
+    expect(rightHalf.every((p) => p[0] === 255 && p[1] === 255 && p[2] === 255)).toBe(true);
+    expect(leftOutside.every((p) => p[0] === 0 && p[1] === 0 && p[2] === 0)).toBe(true);
+});
+
+test("建议 #140-2：自动试跑因断网失败不记入已完成，重连核对通过后自动补跑", async ({ page }) => {
+    keepFrames({ seq: 1, second: 1, width: 320, height: 240 });
+    await page.route("**/api/v1/stations/top/flow/try", (route) => route.abort(), { times: 1 });
+
+    const socket = await openTry(page);
+    await page.getByTestId("try-auto").check();
+    await expect(page.getByTestId("try-error")).toContainText("连不上检测服务");
+    expect(fake.tryRequests).toHaveLength(0);
+
+    // 断线重连、核对留帧通过后，同一张图和流程自动补跑一次并成功。
+    socket.close(1001);
+    await fake.accept();
+    await expect(page.getByTestId("try-status")).toContainText("跑完了");
+    expect(fake.tryRequests).toHaveLength(1);
+});

@@ -8,7 +8,7 @@
 import { type ReactNode, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { ApiError, describeError } from "../api/errors";
 import { observeDeviceSize } from "../deviceSize";
-import type { DecodedImage } from "../live/oiim";
+import { type DecodedImage, downscaleFactor } from "../live/oiim";
 import { drawShapes, type Shape } from "../live/overlay";
 import { imageCanvas } from "./TryImageView";
 
@@ -179,15 +179,20 @@ export function TryZoom({ title, image, load, shapes, children, onClose }: Props
         const k = current.zoom * ratio; // 一个原图像素占多少个画布像素
         const x = canvas.width / 2 - current.cx * k;
         const y = canvas.height / 2 - current.cy * k;
-        // 整张图对着原图的 sw × sh；只画看得见的那一块（放得很大时也快）。
-        const fx = source.width / sw;
-        const fy = source.height / sh;
+        // 服务按整数倍 factor 缩小（1 个缩小图像素盖 factor 个原图像素）；裁到 sw × sh 以内免得末块超出原图边界。
+        const factor = downscaleFactor(shown.header);
+        const fx = 1 / factor;
+        const fy = 1 / factor;
         const ix0 = Math.max(0, Math.floor((-x / k) * fx));
         const iy0 = Math.max(0, Math.floor((-y / k) * fy));
         const ix1 = Math.min(source.width, Math.ceil(((canvas.width - x) / k) * fx));
         const iy1 = Math.min(source.height, Math.ceil(((canvas.height - y) / k) * fy));
         ctx.imageSmoothingEnabled = k / fx < 2;
         if (ix1 > ix0 && iy1 > iy0) {
+            ctx.save();
+            ctx.beginPath();
+            ctx.rect(x, y, sw * k, sh * k);
+            ctx.clip();
             ctx.drawImage(
                 source,
                 ix0,
@@ -199,6 +204,7 @@ export function TryZoom({ title, image, load, shapes, children, onClose }: Props
                 ((ix1 - ix0) / fx) * k,
                 ((iy1 - iy0) / fy) * k,
             );
+            ctx.restore();
         }
         drawShapes(ctx, shapes, { x, y, scaleX: k, scaleY: k }, ratio);
         // 给端到端测试算位置。
@@ -207,7 +213,7 @@ export function TryZoom({ title, image, load, shapes, children, onClose }: Props
         canvas.dataset.zoom = String(current.zoom);
         canvas.dataset.cx = String(current.cx);
         canvas.dataset.cy = String(current.cy);
-    }, [size, source, shapes, current.zoom, current.cx, current.cy, sw, sh]);
+    }, [size, source, shown.header, shapes, current.zoom, current.cx, current.cy, sw, sh]);
 
     function endDrag() {
         drag.current = null;

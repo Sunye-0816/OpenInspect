@@ -10,6 +10,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { api } from "../api/client";
 import { ApiError, describeError } from "../api/errors";
 import type { FlowFileInfo, LockInfo, OperatorInfo, RunStateName } from "../api/types";
+import { editProblems } from "../flow/edit";
 import { cameraInputs, newFlowContent, parseFlow, stationIds } from "../flow/flowFile";
 import { buildGraph } from "../flow/graph";
 import { type MissingFlowMeta, missingFlowMeta } from "../flow/saveErrors";
@@ -202,6 +203,10 @@ export function FlowView(props: Props) {
     }, [selected, file]);
     const shownSharedWith = liveSharedWith ?? file?.shared_with ?? [];
     const parsed = useMemo(() => (file?.content == null ? null : parseFlow(file.content)), [file]);
+    const editBlockers = useMemo(
+        () => (parsed?.ok === true && file !== null ? editProblems(file.content) : []),
+        [parsed, file],
+    );
     const graph = useMemo(
         () =>
             parsed?.ok === true && operators !== null ? buildGraph(parsed.flow, operators) : null,
@@ -221,8 +226,11 @@ export function FlowView(props: Props) {
     if (selected === null) return <p className="placeholder">工位文件里没有工位。</p>;
 
     const problems = [
-        ...(parsed?.ok === true ? parsed.flow.problems : []),
-        ...(graph?.problems ?? []),
+        ...new Set([
+            ...(parsed?.ok === true ? parsed.flow.problems : []),
+            ...editBlockers,
+            ...(graph?.problems ?? []),
+        ]),
     ];
     return (
         <section className="flow-view">
