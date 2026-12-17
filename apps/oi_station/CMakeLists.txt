@@ -58,7 +58,8 @@ add_library(oi_station_server STATIC
   station_server.cpp
   time_text.cpp
   users_file.cpp
-  utf8_text.cpp)
+  utf8_text.cpp
+  windows_service.cpp)
 target_include_directories(oi_station_server PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 # 工位的运行和存图用 oi_cli live 的 LiveRunner、LiveImageSaver，样图的 PGM、PPM 用 oi_cli 读
 # PGM、PPM 的代码（都在 apps/oi_cli）。
@@ -67,8 +68,8 @@ target_link_libraries(oi_station_server
   PRIVATE oi_cli_netpbm)
 target_compile_definitions(oi_station_server PUBLIC OI_STATION_VERSION="${PROJECT_VERSION}")
 if(WIN32)
-  # 系统随机数 BCryptGenRandom（secure_random.cpp）。
-  target_link_libraries(oi_station_server PRIVATE bcrypt)
+  # 系统随机数 BCryptGenRandom（secure_random.cpp）与 Windows 服务管理器（windows_service.cpp）。
+  target_link_libraries(oi_station_server PRIVATE bcrypt advapi32)
 endif()
 if(TARGET oi::cv_imgio)
   # 带 OpenCV 编译时能存图（image_file.cpp），同 oi_cli live；样图认 PNG、JPEG、BMP（image_decode.cpp）。

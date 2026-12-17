@@ -125,5 +125,13 @@ file(READ "${log_file}" log_text_after)
 if(NOT log_text_after MATCHES "error: station file not found")
   message(FATAL_ERROR "missing error in log file:\n${log_text_after}")
 endif()
-check(help 0 "" "--ui-dir <dir>.*--log-file <path>.*--check" --help)
+if(NOT WIN32)
+  check(service_not_windows 1 "" "only supported on Windows"
+    "${station}" --plugins "${PLUGINS}" --service)
+  check(install_not_windows 1 "" "only supported on Windows"
+    --install-service "${station}" --plugins "${PLUGINS}")
+  check(uninstall_not_windows 1 "" "only supported on Windows"
+    --uninstall-service)
+endif()
+check(help 0 "" "--ui-dir <dir>.*--log-file <path>.*--service.*--install-service.*--uninstall-service" --help)
 message(STATUS "oi_station --check OK")
