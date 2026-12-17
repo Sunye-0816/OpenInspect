@@ -1,0 +1,257 @@
+name: Package
+
+# Windows 安装包（任务 025）。在 windows-latest 上编 Release（相机、ONNX Runtime、OpenVINO 都打开），先检查
+# cmake --install 装出来的目录能用，再用 NSIS 打安装包、在这台机器上真的装一遍做冒烟测试，安装包上传为 artifact。
+# 打包脚本在 packaging/windows/（agy/025-installer）：还没有时只编译和检查装出来的目录，打包和冒烟测试跳过。
+#
+# 和打包脚本的约定：
+#   pwsh -File packaging/windows/build_installer.ps1 -BuildDir <编译目录> -Config Release
+#        -VcRedist <vc_redist.x64.exe> -Makensis <makensis.exe> -OutDir <目录>
+#   自己按组件 cmake --install，成功时退出码 0，在 OutDir 里生成 OpenInspect-<版本>-win64-setup.exe，
+#   版本是根 CMakeLists.txt 里 project() 的版本。冒烟测试要安装包满足的约定写在 .github/scripts/test_installer.ps1。
+
+on:
+  workflow_dispatch:
+  push:
+    tags: ["v*"]
+  pull_request:
+    paths:
+      - "packaging/**"
+      - "tools/collect_licenses.py"
+      - "cmake/OiInstall.cmake"
+      - ".github/workflows/package.yml"
+      - ".github/scripts/test_installer.ps1"
+
+concurrency:
+  group: package-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  installer:
+    name: installer (windows-latest)
+    runs-on: windows-latest
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Read the version
+        id: version
+        run: |
+          $m = Select-String -Path CMakeLists.txt -Pattern 'project\(OpenInspect VERSION ([0-9]+\.[0-9]+\.[0-9]+)'
+          if (-not $m) { throw 'cannot find the project() version in CMakeLists.txt' }
+          $v = $m.Matches[0].Groups[1].Value
+          if ($env:GITHUB_REF_TYPE -eq 'tag' -and $env:GITHUB_REF_NAME -ne "v$v") {
+            throw "tag $env:GITHUB_REF_NAME does not match the project() version $v"
+          }
+          "version=$v" >> $env:GITHUB_OUTPUT
+          Write-Output "OpenInspect $v"
+
+      # 界面：cmake --install 从 ui/dist 取（OI_INSTALL_UI_DIR）。依赖包的安装脚本不运行（ui/.npmrc 里也这样设了）。
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "26"
+          cache: npm
+          cache-dependency-path: ui/package-lock.json
+      - run: npm ci --ignore-scripts
+        working-directory: ui
+      - run: npm run build
+        working-directory: ui
+
+      # 打包脚本用 tools/collect_licenses.py 汇总许可证。
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      # ONNX Runtime、OpenVINO 的下载包和 vcpkg 的二进制包：缓存的键和 ci.yml 一样，能用上 main 上已经存好的。
+      - name: Inference runtime download directories
+        shell: bash
+        run: |
+          echo "OI_ORT_DIR=$(cygpath -m "$RUNNER_TEMP/onnxruntime")" >> "$GITHUB_ENV"
+          echo "OI_OV_DIR=$(cygpath -m "$RUNNER_TEMP/openvino")" >> "$GITHUB_ENV"
+      - name: Cache ONNX Runtime package
+        uses: actions/cache@v4
+        with:
+          path: ${{ env.OI_ORT_DIR }}
+          key: onnxruntime-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('cmake/OiOnnxRuntime.cmake') }}
+      - name: Cache OpenVINO wheel
+        uses: actions/cache@v4
+        with:
+          path: ${{ env.OI_OV_DIR }}
+          key: openvino-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('cmake/OiOpenVINO.cmake') }}
+      - name: Fetch vcpkg at the builtin-baseline
+        shell: bash
+        run: |
+          set -euo pipefail
+          root="$(cygpath -m "$RUNNER_TEMP/vcpkg")"
+          cache="$(cygpath -m "$RUNNER_TEMP/vcpkg-archives")"
+          baseline="$(sed -n 's/.*"builtin-baseline": *"\([0-9a-f]*\)".*/\1/p' vcpkg.json)"
+          test -n "$baseline"
+          git init -q "$root"
+          git -C "$root" fetch -q --depth 1 https://github.com/microsoft/vcpkg.git "$baseline"
+          git -C "$root" checkout -q FETCH_HEAD
+          mkdir -p "$cache"
+          echo "VCPKG_ROOT=$root" >> "$GITHUB_ENV"
+          echo "VCPKG_DEFAULT_BINARY_CACHE=$cache" >> "$GITHUB_ENV"
+      - name: Bootstrap vcpkg
+        run: '& "$env:VCPKG_ROOT/bootstrap-vcpkg.bat" -disableMetrics'
+      - name: Cache vcpkg binary packages
+        uses: actions/cache@v4
+        with:
+          path: ${{ env.VCPKG_DEFAULT_BINARY_CACHE }}
+          key: vcpkg-camera-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('vcpkg.json', 'cmake/vcpkg-triplets/*.cmake') }}
+          restore-keys: |
+            vcpkg-camera-${{ runner.os }}-${{ runner.arch }}-
+            vcpkg-${{ runner.os }}-${{ runner.arch }}-
+
+      - name: Configure
+        run: >-
+          cmake --preset windows-msvc-camera -DOI_BUILD_TESTS=OFF
+          -DOI_WITH_ONNXRUNTIME=ON -DOI_ONNXRUNTIME_DOWNLOAD_DIR=${{ env.OI_ORT_DIR }}
+          -DOI_WITH_OPENVINO=ON -DOI_OPENVINO_DOWNLOAD_DIR=${{ env.OI_OV_DIR }}
+      - name: Build
+        run: cmake --build --preset windows-msvc-camera
+
+      # 装出整套目录检查一遍（CTest 的 oi_install_tree 在 ci.yml 里分别查了相机和推理后端，这里是三样都打开的组合）：
+      # 装好的 oi_cli 能加载全部插件，两个推理后端都 available，再用 Aravis 的模拟相机 Fake_1 连续跑 3 件。
+      - name: Check the install tree
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          [Console]::OutputEncoding = [Text.Encoding]::UTF8
+          $stage = Join-Path $env:RUNNER_TEMP 'install-check'
+          cmake --install build/windows-msvc-camera --config Release --prefix $stage
+          foreach ($name in 'acquire_aravis', 'infer_onnxruntime', 'infer_openvino') {
+            $dll = Join-Path $stage "bin/plugins/oi_plugin_$name.dll"
+            if (-not (Test-Path -LiteralPath $dll)) { throw "missing $dll" }
+          }
+          $cli = Join-Path $stage 'bin/oi_cli.exe'
+          $plugins = Join-Path $stage 'bin/plugins'
+          $list = & $cli $plugins | Out-String
+          Write-Output $list
+          foreach ($backend in 'infer.onnxruntime', 'infer.openvino') {
+            if ($list -notmatch "(?m)^\s+$([regex]::Escape($backend)) .* available ") {
+              throw "$backend is not available in the install tree"
+            }
+          }
+          $live = & $cli live tests/data/cli/live_fake.json --plugins $plugins --cycles 3 --stats-interval 0 | Out-String
+          Write-Output $live
+          if ($live -notmatch 'cycles=3') { throw 'oi_cli live with the fake camera did not finish 3 cycles' }
+
+      # 下面几步要有打包脚本（packaging/windows/build_installer.ps1）。
+      # VC++ 运行库用编译这次 Release 的那个 Visual Studio 带的，不会比编译器旧（third_party/dependencies.json）。
+      - name: Find vc_redist.x64.exe
+        if: hashFiles('packaging/windows/build_installer.ps1') != ''
+        run: |
+          $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio\Installer\vswhere.exe'
+          $vs = & $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+          if (-not $vs) { throw 'no Visual Studio with the C++ tools found' }
+          $redist = $null
+          $default = Join-Path $vs 'VC\Auxiliary\Build\Microsoft.VCRedistVersion.default.txt'
+          if (Test-Path -LiteralPath $default) {
+            $ver = (Get-Content -LiteralPath $default -TotalCount 1).Trim()
+            $redist = Join-Path $vs "VC\Redist\MSVC\$ver\vc_redist.x64.exe"
+          }
+          if (-not $redist -or -not (Test-Path -LiteralPath $redist)) {
+            $redist = Get-ChildItem -Path (Join-Path $vs 'VC\Redist\MSVC') -Filter vc_redist.x64.exe -Recurse |
+              Sort-Object { [version]$_.VersionInfo.FileVersion } -Descending |
+              Select-Object -First 1 -ExpandProperty FullName
+          }
+          if (-not $redist) { throw "vc_redist.x64.exe not found under $vs" }
+          Write-Output "vc_redist.x64.exe $((Get-Item -LiteralPath $redist).VersionInfo.FileVersion): $redist"
+          "OI_VC_REDIST=$redist" >> $env:GITHUB_ENV
+
+      # NSIS 3.13 官方的 zip（third_party/dependencies.json）。SHA256 和 Homebrew 的 makensis 配方里写的一样，
+      # MD5、SHA-1 也和 SourceForge、Scoop 列的一样（2026-12-17 核对）。下好的 zip 缓存起来，少找 SourceForge 的镜像。
+      - name: Cache NSIS
+        if: hashFiles('packaging/windows/build_installer.ps1') != ''
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/nsis-download
+          key: nsis-3.13-ba63dffc4410ee89193e1cb5a41989991bd77c61068da17e3156d136b7b0b3d8
+      - name: Fetch NSIS
+        if: hashFiles('packaging/windows/build_installer.ps1') != ''
+        env:
+          NSIS_URL: https://downloads.sourceforge.net/project/nsis/NSIS%203/3.13/nsis-3.13.zip
+          NSIS_SHA256: ba63dffc4410ee89193e1cb5a41989991bd77c61068da17e3156d136b7b0b3d8
+        run: |
+          $dir = Join-Path $env:RUNNER_TEMP 'nsis-download'
+          $zip = Join-Path $dir 'nsis-3.13.zip'
+          New-Item -ItemType Directory -Force -Path $dir | Out-Null
+          if (-not (Test-Path -LiteralPath $zip)) {
+            curl.exe --fail --location --silent --show-error --retry 5 --retry-all-errors --output $zip $env:NSIS_URL
+            if ($LASTEXITCODE -ne 0) { throw "cannot download $env:NSIS_URL" }
+          }
+          $hash = (Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash.ToLowerInvariant()
+          if ($hash -ne $env:NSIS_SHA256) {
+            Remove-Item -LiteralPath $zip
+            throw "nsis-3.13.zip has SHA256 $hash, expected $env:NSIS_SHA256"
+          }
+          Expand-Archive -LiteralPath $zip -DestinationPath $env:RUNNER_TEMP -Force
+          $makensis = Join-Path $env:RUNNER_TEMP 'nsis-3.13\makensis.exe'
+          & $makensis /VERSION
+          "OI_MAKENSIS=$makensis" >> $env:GITHUB_ENV
+
+      - name: Build the installer
+        id: installer
+        if: hashFiles('packaging/windows/build_installer.ps1') != ''
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          $out = Join-Path $env:RUNNER_TEMP 'installer'
+          pwsh -NoProfile -File packaging/windows/build_installer.ps1 -BuildDir build/windows-msvc-camera `
+            -Config Release -VcRedist $env:OI_VC_REDIST -Makensis $env:OI_MAKENSIS -OutDir $out
+          $setup = Join-Path $out 'OpenInspect-${{ steps.version.outputs.version }}-win64-setup.exe'
+          if (-not (Test-Path -LiteralPath $setup)) { throw "build_installer.ps1 did not produce $setup" }
+          Write-Output "$setup ($((Get-Item -LiteralPath $setup).Length) bytes)"
+          "setup=$setup" >> $env:GITHUB_OUTPUT
+
+      # 静默安装、覆盖安装、卸载、装到带空格和中文的目录再卸载，逐项检查（见脚本开头）。
+      - name: Smoke-test the installer
+        if: steps.installer.outputs.setup != ''
+        run: >-
+          pwsh -NoProfile -File .github/scripts/test_installer.ps1
+          -Setup "${{ steps.installer.outputs.setup }}" -Version "${{ steps.version.outputs.version }}"
+
+      - uses: actions/upload-artifact@v4
+        if: steps.installer.outputs.setup != ''
+        with:
+          name: OpenInspect-${{ steps.version.outputs.version }}-win64-setup
+          path: ${{ steps.installer.outputs.setup }}
+          retention-days: 30
+          if-no-files-found: error
+      # 失败时把服务的日志传上来。
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: installer-logs
+          path: C:/ProgramData/OpenInspect/logs
+          retention-days: 30
+          if-no-files-found: ignore
+
+  # 打 v* 标签时把安装包附到一个草稿 Release 上：写什么、什么时候公开由 Max 在 GitHub 上决定。
+  release:
+    needs: installer
+    if: github.ref_type == 'tag'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: OpenInspect-*-win64-setup
+          merge-multiple: true
+          path: dist
+      - name: Attach the installer to a draft release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          ls -l dist
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" dist/*.exe --clobber
+          else
+            gh release create "$TAG" dist/*.exe --draft --verify-tag --title "OpenInspect ${TAG#v}" \
+              --notes "Windows 安装包由打包工作流生成。还没有代码签名，SmartScreen 会提示未知发布者。"
+          fi
