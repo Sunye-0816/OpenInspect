@@ -31,8 +31,9 @@ interface Props {
     locks: readonly LockInfo[];
     // 运行状态（WebSocket 推来的）；还不知道时为 null。
     runState: RunStateName | null;
-    // 工程师、管理员才能改。
+    // 工程师、管理员才能改；管理员能强制解开别人的锁。
     canEdit: boolean;
+    isAdmin?: boolean;
     // 登录已失效且暂存了未保存草稿，等待重新登录（只读、停发请求）。
     authPaused?: boolean;
     onRelogin?: () => void;
@@ -69,6 +70,7 @@ export function FlowView(props: Props) {
         locks,
         runState,
         canEdit,
+        isAdmin = false,
         authPaused = false,
         onRelogin,
         onDirtyChange,
@@ -318,6 +320,7 @@ export function FlowView(props: Props) {
                     welcomeCount={welcomeCount}
                     reloading={stale}
                     canEdit={canEdit}
+                    isAdmin={isAdmin}
                     authPaused={authPaused}
                     onRelogin={onRelogin}
                     onDirtyChange={reportDirty}

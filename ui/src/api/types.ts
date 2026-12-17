@@ -120,8 +120,9 @@ export interface FlowSaved {
     shared_with: string[];
 }
 
-// 3.7 锁。锁属于一次登录：同一个人在两个页面上登录也算两个人。
+// 3.7 锁。锁属于一次登录：同一个人在两个页面上登录也算两个人。每次锁定有唯一编号 id。
 export interface LockInfo {
+    id: string;
     target: "flow" | "station_file";
     path: string;
     stations: string[];

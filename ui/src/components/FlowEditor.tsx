@@ -34,7 +34,7 @@ import { parseFlow, type XY } from "../flow/flowFile";
 import { buildGraph, type FlowGraph } from "../flow/graph";
 import { type History, record, redo, startHistory, undo } from "../flow/history";
 import { freeSpot, HEAD_HEIGHT, NODE_WIDTH, nodeSize, placeNodes } from "../flow/layout";
-import { flowLockOf, lockHolderText } from "../flow/locks";
+import { flowLockOf, lockHolderText, sameLock } from "../flow/locks";
 import { missingFlowMeta, type SaveError, saveErrorOf, saveNeedsReload } from "../flow/saveErrors";
 import { filterTryNodes, reuseNodeKeys } from "../flow/tryRun";
 import { useFlowLock } from "../flow/useFlowLock";
@@ -70,8 +70,9 @@ interface Props {
     welcomeCount: number;
     // 快照已标记过期，等重新读完新版本前不让直接点“编辑”。
     reloading?: boolean;
-    // 工程师、管理员才能改。
+    // 工程师、管理员才能改；管理员能强制解开别人的锁。
     canEdit: boolean;
+    isAdmin?: boolean;
     // 登录已失效且暂存未保存草稿，等待重新登录（只读、停发续期/保存/试跑）。
     authPaused?: boolean;
     onRelogin?: () => void;
@@ -128,6 +129,7 @@ export function FlowEditor(props: Props) {
         welcomeCount,
         reloading = false,
         canEdit,
+        isAdmin = false,
         authPaused = false,
         onRelogin,
         creating,
@@ -148,6 +150,10 @@ export function FlowEditor(props: Props) {
     const nextNodeToken = useRef(1);
     const [notice, setNotice] = useState<string | null>(null);
     const [confirmFinish, setConfirmFinish] = useState(false);
+    // 管理员点击“强制解锁”时记下当时那把锁的快照（含编号），确认后按该编号发 DELETE。
+    const [confirmBreak, setConfirmBreak] = useState<LockInfo | null>(null);
+    const [breaking, setBreaking] = useState(false);
+    const [breakError, setBreakError] = useState<string | null>(null);
     // 画布上选中的节点，参数面板显示只选了一个时的那个。
     const [selected, setSelected] = useState<ReadonlySet<string>>(new Set());
     // 这次编辑里保存过以后文件的版本，下次保存的 If-Match 用它；没保存过时用读到的 file.revision，
@@ -177,6 +183,15 @@ export function FlowEditor(props: Props) {
     const editable = edit.state === "held" && session !== null && !rebound && !authPaused;
     const dirty = session !== null && session.history.present.content !== session.original;
     const otherHolder = edit.state === "off" || edit.state === "acquiring" ? current : null;
+    // 别人正锁着这个流程文件、当前用户是管理员且未改绑/暂停认证时，显示“强制解锁”。
+    const breakTarget =
+        isAdmin &&
+        !authPaused &&
+        !rebound &&
+        current !== null &&
+        (edit.state !== "held" || !sameLock(current, edit.lock))
+            ? current
+            : null;
 
     const editing = session !== null;
     const [invalidDrafts, setInvalidDrafts] = useState(0);
@@ -311,10 +326,29 @@ export function FlowEditor(props: Props) {
         wasAuthPaused.current = authPaused;
         if (authPaused) {
             setConfirmSave(false);
+            setConfirmBreak(null);
             return;
         }
         if (prev && editing && !reboundRef.current) verifyStationConfig();
     }, [authPaused, editing, verifyStationConfig]);
+
+    useEffect(() => {
+        setBreakError(null);
+    }, [breakTarget?.id]);
+
+    async function breakLock(target: LockInfo) {
+        setConfirmBreak(null);
+        setBreaking(true);
+        setBreakError(null);
+        try {
+            await api.unlockFlow(station, target.id);
+        } catch (e) {
+            if (e instanceof ApiError && isTokenRejected(e)) return;
+            setBreakError(`强制解锁失败：${e instanceof ApiError ? describeError(e) : String(e)}`);
+        } finally {
+            setBreaking(false);
+        }
+    }
 
     useEffect(() => report.current.onDirtyChange(dirty), [dirty]);
     useEffect(() => report.current.onEditingChange(editing), [editing]);
@@ -727,9 +761,22 @@ export function FlowEditor(props: Props) {
                 >
                     {status}
                 </span>
-                {error !== null && (
+                {breakTarget !== null && (
+                    <button
+                        type="button"
+                        disabled={breaking || checkingConfig || configError !== null}
+                        onClick={() => {
+                            setBreakError(null);
+                            setConfirmBreak(breakTarget);
+                        }}
+                        data-testid="flow-break-lock"
+                    >
+                        {breaking ? "正在解锁…" : "强制解锁"}
+                    </button>
+                )}
+                {(error ?? breakError) !== null && (
                     <span className="error" role="alert" data-testid="flow-lock-error">
-                        {error}
+                        {error ?? breakError}
                     </span>
                 )}
                 {notice !== null && (
@@ -913,6 +960,15 @@ export function FlowEditor(props: Props) {
                     confirmText="丢掉改动"
                     onConfirm={() => void end()}
                     onCancel={() => setConfirmFinish(false)}
+                />
+            )}
+            {confirmBreak !== null && (
+                <ConfirmDialog
+                    title="强制解锁"
+                    message={`解开 ${confirmBreak.user} 的锁？他没保存的改动将保存不了，他那边会变成只读。`}
+                    confirmText="强制解锁"
+                    onConfirm={() => void breakLock(confirmBreak)}
+                    onCancel={() => setConfirmBreak(null)}
                 />
             )}
         </>
