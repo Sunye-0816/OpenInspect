@@ -85,6 +85,11 @@ void testMinimalDefaults() {
     CHECK(s.save_when == oi::SaveImagesWhen::kNever);
     CHECK(s.save_dir.empty());
     CHECK(s.save_max_files == 1000);
+    CHECK(s.save_ok_every == 0);
+    // 没写 records 时按任务 026 的默认值：记录 90 天，图 30 天、总共 20 GiB。
+    CHECK(file.records.keep_days == 90);
+    CHECK(file.records.image_keep_days == 30);
+    CHECK(file.records.image_max_gb == 20);
     CHECK(s.cameras.size() == 1);
     if (s.cameras.size() != 1) return;
     const oi::StationCamera& c = s.cameras[0];
@@ -108,6 +113,7 @@ void testFullFile() {
   "name": "一号线",
   "description": "顶面和侧面",
   "ui": {"anything": [1, 2, 3]},
+  "records": {"keep_days": 365, "image_keep_days": 0, "image_max_gb": 100},
   "stations": [
     {
       "id": "top",
@@ -134,7 +140,7 @@ void testFullFile() {
       ],
       "grab_timeout_ms": 500,
       "reconnect_interval_ms": 5000,
-      "save_images": {"when": "ng", "dir": "图片/顶面", "max_files": 0}
+      "save_images": {"when": "ng", "dir": "图片/顶面", "max_files": 0, "ok_every": 100}
     },
     {
       "id": "side_2",
@@ -162,6 +168,9 @@ void testFullFile() {
         return;
     }
     CHECK(file.name == u8"一号线");
+    CHECK(file.records.keep_days == 365);
+    CHECK(file.records.image_keep_days == 0);
+    CHECK(file.records.image_max_gb == 100);
     CHECK(file.stations.size() == 3);
     if (file.stations.size() != 3) return;
 
@@ -174,6 +183,7 @@ void testFullFile() {
     CHECK(top.save_when == oi::SaveImagesWhen::kNg);
     CHECK(samePath(top.save_dir, base / fs::u8path(u8"图片") / fs::u8path(u8"顶面")));
     CHECK(top.save_max_files == 0);
+    CHECK(top.save_ok_every == 100);
     CHECK(top.cameras.size() == 1);
     if (top.cameras.size() == 1) {
         const oi::StationCamera& c = top.cameras[0];
@@ -199,6 +209,7 @@ void testFullFile() {
     CHECK(side.save_when == oi::SaveImagesWhen::kAll);
     CHECK(side.save_dir == abs_dir);
     CHECK(side.save_max_files == 1000);
+    CHECK(side.save_ok_every == 0);
     CHECK(side.cameras.size() == 1 && side.cameras[0].software_trigger_interval_ms == 200);
 
     // 不同驱动下相同的 ID 不算同一台相机。
@@ -350,6 +361,66 @@ void testSaveImagesErrors() {
                  "\"dir\" must be a non-empty string");
     EXPECT_ERROR(withStationKeys(R"(, "save_images": {"when": "ng", "dir": "x", "max_files": -1})"),
                  "[0, 100000000]");
+
+    // OK 件抽样只对 "ng" 有意义。
+    EXPECT_ERROR(withStationKeys(R"(, "save_images": {"when": "ng", "dir": "x", "ok_every": -1})"),
+                 "\"ok_every\" must be an integer in [0, 1000000]");
+    EXPECT_ERROR(
+        withStationKeys(R"(, "save_images": {"when": "ng", "dir": "x", "ok_every": 1000001})"),
+        "[0, 1000000]");
+    EXPECT_ERROR(
+        withStationKeys(R"(, "save_images": {"when": "ng", "dir": "x", "ok_every": "100"})"),
+        "[0, 1000000]");
+    EXPECT_ERROR(withStationKeys(R"(, "save_images": {"when": "all", "dir": "x", "ok_every": 10})"),
+                 "\"ok_every\" needs \"when\": \"ng\"");
+    EXPECT_ERROR(withStationKeys(R"(, "save_images": {"when": "never", "ok_every": 10})"),
+                 "\"ok_every\" needs \"when\": \"ng\"");
+    // 写 0 和不写一样，哪种 when 都可以。
+    CHECK(parseError(withStationKeys(
+              R"(, "save_images": {"when": "all", "dir": "x", "ok_every": 0})")) == "");
+    CHECK(parseError(withStationKeys(R"(, "save_images": {"when": "never", "ok_every": 0})")) ==
+          "");
+}
+
+// 用顶层 records 的内容（JSON 文本）拼出工位文件。
+std::string withRecords(const std::string& records) {
+    return R"({"format": "openinspect.station", "version": 1, "records": )" + records +
+           R"(, "stations": [{"id": "top", "flow": "top.json", "cameras": [)" + kCamera + "]}]}";
+}
+
+void testRecords() {
+    // 只写一部分时，没写的用默认值。
+    oi::StationFile file;
+    oi::Status st = oi::parseStationFile(withRecords(R"({"image_max_gb": 5})"), "", &file);
+    CHECK(st.ok());
+    CHECK(file.records.keep_days == 90);
+    CHECK(file.records.image_keep_days == 30);
+    CHECK(file.records.image_max_gb == 5);
+
+    // 空对象也可以；上限都能写到。
+    st = oi::parseStationFile(withRecords("{}"), "", &file);
+    CHECK(st.ok());
+    CHECK(file.records.keep_days == 90 && file.records.image_keep_days == 30 &&
+          file.records.image_max_gb == 20);
+    st = oi::parseStationFile(
+        withRecords(R"({"keep_days": 36500, "image_keep_days": 36500, "image_max_gb": 1000000})"),
+        "", &file);
+    CHECK(st.ok());
+    CHECK(file.records.keep_days == 36500 && file.records.image_keep_days == 36500 &&
+          file.records.image_max_gb == 1000000);
+
+    EXPECT_ERROR(withRecords("[]"), "\"records\" must be an object");
+    EXPECT_ERROR(withRecords(R"({"keep": 30})"), "unknown key \"keep\" in \"records\"");
+    EXPECT_ERROR(withRecords(R"({"keep_days": -1})"),
+                 "\"records\" \"keep_days\" must be an integer in [0, 36500]");
+    EXPECT_ERROR(withRecords(R"({"keep_days": 36501})"), "[0, 36500]");
+    EXPECT_ERROR(withRecords(R"({"image_keep_days": 1.5})"),
+                 "\"image_keep_days\" must be an integer in [0, 36500]");
+    EXPECT_ERROR(withRecords(R"({"image_max_gb": 1000001})"),
+                 "\"image_max_gb\" must be an integer in [0, 1000000]");
+    EXPECT_ERROR(withRecords(R"({"image_max_gb": "20"})"), "[0, 1000000]");
+    // records 只能写在顶层。
+    EXPECT_ERROR(withStationKeys(R"(, "records": {})"), "unknown key \"records\" in a station");
 }
 
 void testLoadFile() {
@@ -401,6 +472,7 @@ int main() {
     testCameraErrors();
     testFeatureErrors();
     testSaveImagesErrors();
+    testRecords();
     testLoadFile();
     if (g_failures == 0) std::cout << "all station file tests passed\n";
     return g_failures;
