@@ -19,6 +19,7 @@ interface Props {
     connection: ConnectionStatus | null; // null：还没开始连
     view: View | null; // null：不显示页面切换（还没登录时）
     pending: RunAction | null; // 点了开始或停止、请求还没返回
+    authExpired?: boolean; // 流程页暂存未保存草稿、等待重新登录
     onView(view: View): void;
     onRun(action: RunAction): void;
     onLogin(): void;
@@ -94,8 +95,20 @@ function RunControls({
 }
 
 export function TopBar(props: Props) {
-    const { info, me, run, connection, view, pending, onView, onRun, onLogin, onLogout } = props;
-    const canControl = me !== null && me.role !== "viewer" && run !== null;
+    const {
+        info,
+        me,
+        run,
+        connection,
+        view,
+        pending,
+        authExpired = false,
+        onView,
+        onRun,
+        onLogin,
+        onLogout,
+    } = props;
+    const canControl = !authExpired && me !== null && me.role !== "viewer" && run !== null;
     return (
         <header className="top-bar">
             <div className="title">
@@ -142,8 +155,12 @@ export function TopBar(props: Props) {
             </div>
             {canControl && <RunControls run={run} pending={pending} onRun={onRun} />}
             <div className="account">
-                {me !== null && <span data-testid="user">{userText(me)}</span>}
-                {me?.user != null ? (
+                {me !== null && (
+                    <span data-testid="user">
+                        {authExpired ? `${me.user ?? "本机"} · 登录已失效` : userText(me)}
+                    </span>
+                )}
+                {me?.user != null && !authExpired ? (
                     <button type="button" onClick={onLogout}>
                         退出登录
                     </button>

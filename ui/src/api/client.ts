@@ -97,7 +97,9 @@ async function send(
         payload = body.file;
     }
     const sent = token;
-    if (sent !== null) headers.Authorization = `Bearer ${sent}`;
+    if (sent !== null && headers.Authorization === undefined) {
+        headers.Authorization = `Bearer ${sent}`;
+    }
     let res: Response;
     try {
         res = await fetch(API_ROOT + path, { method, headers, body: payload, cache: "no-store" });
@@ -107,10 +109,15 @@ async function send(
     if (!res.ok) {
         const json = parseJson(await res.text().catch(() => ""));
         const error = toApiError(res.status, json, res.headers.get("Retry-After"));
-        // 只处理这次请求带的令牌：期间已经换了令牌（重新登录过）时不动新的。
-        if (sent !== null && sent === token && isTokenRejected(error)) {
-            setToken(null);
+        // 只处理这次请求带的当前令牌：先通知监听者（让界面决定是否暂存未保存草稿），再清掉令牌。
+        if (
+            sent !== null &&
+            headers.Authorization === `Bearer ${sent}` &&
+            sent === token &&
+            isTokenRejected(error)
+        ) {
             for (const listener of rejectListeners) listener(error);
+            setToken(null);
         }
         throw error;
     }
@@ -216,10 +223,21 @@ export const api = {
     startRun: () => request<RunState>("POST", "/run/start"),
     stopRun: () => request<RunState>("POST", "/run/stop"),
 
+    // 只换令牌，不立即写入 sessionStorage：用于登录失效后先确认是不是同一个账号。
+    authenticate: (user: string, password: string) =>
+        request<LoginResult>("POST", "/auth/login", { user, password }),
+
     async login(user: string, password: string): Promise<LoginResult> {
-        const result = await request<LoginResult>("POST", "/auth/login", { user, password });
+        const result = await api.authenticate(user, password);
         setToken(result.token);
         return result;
+    },
+
+    // 作废指定令牌（例如换账号登录后取消丢掉草稿），不影响当前页面的登录状态。
+    async revokeToken(t: string): Promise<void> {
+        await request<null>("POST", "/auth/logout", undefined, {
+            Authorization: `Bearer ${t}`,
+        }).catch(() => undefined);
     },
 
     // 服务那边作废令牌、解开它持有的锁。连不上服务也在本地清掉。

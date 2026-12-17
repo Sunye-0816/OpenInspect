@@ -7,6 +7,7 @@
 import { type FormEvent, useEffect, useRef, useState } from "react";
 import { api } from "../api/client";
 import { ApiError, describeError } from "../api/errors";
+import type { LoginResult } from "../api/types";
 
 function loginErrorText(e: unknown): string {
     if (!(e instanceof ApiError)) return "登录出错";
@@ -16,11 +17,12 @@ function loginErrorText(e: unknown): string {
 }
 
 interface FormProps {
-    onDone(): void;
+    onDone?: () => void;
+    onAuthenticate?: (result: LoginResult) => void;
     onCancel?: () => void;
 }
 
-function LoginForm({ onDone, onCancel }: FormProps) {
+function LoginForm({ onDone, onAuthenticate, onCancel }: FormProps) {
     const [user, setUser] = useState("");
     const [password, setPassword] = useState("");
     const [busy, setBusy] = useState(false);
@@ -31,9 +33,15 @@ function LoginForm({ onDone, onCancel }: FormProps) {
         setBusy(true);
         setError(null);
         try {
-            await api.login(user.trim(), password);
-            setPassword("");
-            onDone();
+            if (onAuthenticate !== undefined) {
+                const result = await api.authenticate(user.trim(), password);
+                setPassword("");
+                onAuthenticate(result);
+            } else {
+                await api.login(user.trim(), password);
+                setPassword("");
+                onDone?.();
+            }
         } catch (e) {
             setError(loginErrorText(e));
         } finally {
@@ -94,7 +102,17 @@ export function LoginPage({ onDone }: { onDone(): void }) {
     );
 }
 
-export function LoginDialog({ onDone, onCancel }: { onDone(): void; onCancel(): void }) {
+export function LoginDialog({
+    message,
+    onDone,
+    onAuthenticate,
+    onCancel,
+}: {
+    message?: string;
+    onDone?: () => void;
+    onAuthenticate?: (result: LoginResult) => void;
+    onCancel(): void;
+}) {
     const dialog = useRef<HTMLDialogElement>(null);
     useEffect(() => {
         const d = dialog.current;
@@ -111,7 +129,8 @@ export function LoginDialog({ onDone, onCancel }: { onDone(): void; onCancel(): 
             }}
         >
             <h2>登录</h2>
-            <LoginForm onDone={onDone} onCancel={onCancel} />
+            {message !== undefined && <p className="login-note">{message}</p>}
+            <LoginForm onDone={onDone} onAuthenticate={onAuthenticate} onCancel={onCancel} />
         </dialog>
     );
 }
