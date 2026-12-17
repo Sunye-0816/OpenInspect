@@ -49,6 +49,7 @@ add_library(oi_station_server STATIC
   lock_manager.cpp
   output_json.cpp
   password_hash.cpp
+  recorder.cpp
   run_manager.cpp
   sample_store.cpp
   secure_random.cpp

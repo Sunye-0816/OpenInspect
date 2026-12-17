@@ -331,6 +331,20 @@ void testQueueFullDropsWithoutBlockingAndNgFilter() {
     CHECK(iv1.size() == 1 && iv1[0].saved == 3 && iv1[0].dropped == 3);
     const auto iv2 = saver.takeIntervalCounts();
     CHECK(iv2.size() == 1 && iv2[0].saved == 0 && iv2[0].dropped == 0);
+
+    // 再次运行从第一件开始抽样，FAIL 不占 PASS 和 NONE 的名额。
+    using oi::cli::CycleOutcome;
+    sf.stations[0].save_ok_every = 10;
+    for (int run = 0; run < 2; ++run) {
+        CHECK(saver.init(sf, &dummyWriteFile).ok());
+        for (int i = 1; i <= 21; ++i) {
+            saver.enqueue(0, makeResult("ng_st", 2 * i - 1,
+                                        i == 1 ? CycleOutcome::kNone : CycleOutcome::kPass));
+            saver.enqueue(0, makeResult("ng_st", 2 * i, CycleOutcome::kFail));
+        }
+        saver.stop();
+        CHECK(saver.totalCounts()[0].saved == 24);
+    }
 }
 
 void testByteCapDropsBeforeCountCapAndPendingCount() {

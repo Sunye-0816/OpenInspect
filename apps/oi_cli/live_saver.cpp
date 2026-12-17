@@ -171,6 +171,7 @@ Status LiveImageSaver::init(const StationFile& station_file, WriteFn writer, Err
         st.when = cfg.save_when;
         st.dir_utf8 = cfg.save_dir;
         st.max_files = cfg.save_max_files;
+        st.ok_every = cfg.save_ok_every;
 
         if (st.when != SaveImagesWhen::kNever) {
             any_saving = true;
@@ -242,8 +243,13 @@ Status LiveImageSaver::init(const StationFile& station_file, WriteFn writer, Err
 void LiveImageSaver::enqueue(std::size_t station_index, const CycleResult& result,
                              std::chrono::system_clock::time_point tp) {
     if (station_index >= stations_.size()) return;
-    const StationSaveState& st = stations_[station_index];
-    if (!shouldSaveImage(st.when, result.outcome) || result.image.empty()) return;
+    auto& st = stations_[station_index];
+    if (!shouldSaveImage(st.when, result.outcome)) {
+        if (st.when != SaveImagesWhen::kNg || !st.ok_every) return;
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (st.ok_count++ % st.ok_every != 0) return;
+    }
+    if (result.image.empty()) return;
 
     const std::size_t job_bytes = imageByteSize(result.image);
     std::string fname = formatLiveImageFileName(tp, st.station_id, result.seq, result.outcome);
@@ -267,7 +273,7 @@ void LiveImageSaver::enqueue(std::size_t station_index, const CycleResult& resul
             }
         }
         queued_bytes_ += job_bytes;
-        queue_.push_back({station_index, std::move(fname), result.image, job_bytes});
+        queue_.push_back({station_index, result.seq, std::move(fname), result.image, job_bytes});
     }
     cv_.notify_one();
 }
@@ -340,12 +346,23 @@ void LiveImageSaver::writerLoop() {
             ++total_counts_[job.station_index].saved;
         }
 
+        if (on_file) {
+            std::error_code ec;
+            const auto bytes = fs::file_size(full_path, ec);
+            if (!ec) on_file(job.station_index, job.seq, full_utf8, bytes);
+        }
         if (st.max_files > 0) {
             st.tracked_files.push_back(full_utf8);
             const std::size_t limit = static_cast<std::size_t>(st.max_files);
             while (st.tracked_files.size() > limit) {
                 std::error_code ec;
-                fs::remove(fs::u8path(st.tracked_files.front()), ec);
+                const auto& path = st.tracked_files.front();
+                if (fs::remove(fs::u8path(path), ec) && on_file)
+                    on_file(job.station_index, 0, path, 0);
+                if (ec) {
+                    if (on_error_) on_error_(st.station_id, ec.message());
+                    break;
+                }
                 st.tracked_files.pop_front();
             }
         }

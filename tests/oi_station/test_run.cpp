@@ -14,6 +14,7 @@
 
 #include <atomic>
 #include <cstdint>
+#include <future>
 #include <iostream>
 #include <memory>
 #include <string>
@@ -21,6 +22,7 @@
 
 #include "api_json.h"
 #include "image_file.h"
+#include "output_json.h"
 #include "run_manager.h"
 #include "run_test_support.h"
 #include "station_server.h"
@@ -41,6 +43,7 @@ void testStartAndStop() {
     oi::station::RunManagerOptions options;
     options.station_file = station_path.u8string();
     options.keep_frames = 3;
+    options.data_dir = dir.path.u8string();
     oi::station::RunManager run(testRegistry(), options);
 
     // 还没运行过：按磁盘上的工位文件列出，统计全为 0。
@@ -94,6 +97,9 @@ void testStartAndStop() {
     const std::uint64_t cycles = cyclesOf(j, 0);
     CHECK(j["state"] == "stopped" && j["stations"][0]["state"] == "stopped" &&
           j["stations"][1]["state"] == "stopped" && cycles >= 5);
+    CHECK(j["stations"][0]["total"]["recorded"] == cycles &&
+          j["stations"][0]["total"]["record_dropped"] == 0 &&
+          j["stations"][1]["total"]["recorded"] == 0);
     CHECK(j["stations"][0]["total"]["pass_count"] == cycles &&
           j["stations"][0]["total"]["timing_count"] == cycles &&
           j["stations"][0]["total"]["flow_ms"]["max"].get<double>() > 0.0);
@@ -430,6 +436,146 @@ void testAutoStart() {
     }
 }
 
+// 运行记录（3.13），测试相机每四帧一个 FAIL。无 OpenCV 时用定长文件测试清理。
+using namespace oi::station;
+using namespace std::chrono_literals;
+
+struct RecordFixture : RunListener {
+    std::vector<Json> events;
+    void onRunState(RunState, const std::string&, const oi::Status*,
+                    FakeClock::TimePoint) override {}
+    void onCamera(const oi::cli::CameraEvent&, const std::string&, FakeClock::TimePoint) override {}
+    void onCycle(const oi::cli::CycleResult& r, FakeClock::TimePoint t) override {
+        events.push_back(cycleFields(r, t));
+        events.back()["outputs"] = outputsToJson(r.outputs);
+    }
+    TempDir dir;
+    FakeClock clock;
+    RunManagerOptions opts;
+    fs::path db = dir.path / "records" / "records.db", images = dir.path / "images";
+    Json config =
+        Json::parse(fileText(fs::u8path(OI_CLI_TEST_DATA_DIR) / "live_test_pattern.json"));
+    RecordFixture() {
+        opts.station_file = (dir.path / "station.json").u8string();
+        opts.data_dir = dir.path.u8string();
+        opts.clock = clock.fn();
+        auto& s = config["stations"][0];
+        s["flow"] = station("x", "x")["flow"];
+        s["cameras"][0]["features"][2]["value"] = "200";
+        s["save_images"] = {{"when", "all"}, {"dir", "images"}, {"max_files", 0}};
+        opts.write_image = [](const std::string& p, const oi::Image&) {
+            writeFile(fs::u8path(p), "abc");
+            return oi::Status::Ok();
+        };
+    }
+    Json run(int n = 5, std::promise<void>* release = nullptr) {
+        writeFile(fs::u8path(opts.station_file), config.dump());
+        RunManager manager(testRegistry(), opts);
+        bool flag = false;
+        CHECK(manager.start("", &flag).ok());
+        CHECK(waitUntil([&] { return cyclesOf(manager.toJson(), 0) >= static_cast<unsigned>(n); }));
+        if (release) release->set_value();
+        Json stats;
+        CHECK(manager.takeStats(&stats) && stats[0]["interval"].contains("recorded") &&
+              stats[0]["total"].contains("record_dropped"));
+        CHECK(manager.stop("", &flag).ok());
+        return manager.toJson()["stations"][0]["total"];
+    }
+    void checkImages(int keep) {
+        auto rows = RecordStore::read(db);
+        CHECK(static_cast<int>(rows.size()) > keep);
+        for (const auto& row : rows) CHECK(row["image"].is_null() == (keep-- <= 0));
+    }
+};
+
+void testCycles() {
+    RecordFixture f;
+    f.opts.listener = &f;
+    if (canSaveImages()) f.opts.write_image = saveImageFile;
+    f.config["stations"][0]["save_images"] = {{"when", "ng"}, {"ok_every", 10}, {"dir", "images"}};
+    auto total = f.run(300);
+    CHECK(total["recorded"] == f.events.size() && total["record_dropped"] == 0);
+    int ok = 0;
+    for (auto& event : f.events) {
+        auto id = event["seq"].get<int>();
+        auto row = RecordStore::read(f.db, id).at(0);
+        bool save = event["outcome"] == "fail" || ok++ % 10 == 0;
+        auto verdict = event["outcome"] == "fail" ? oi::cli::CycleOutcome::kFail
+                                                  : oi::cli::CycleOutcome::kPass;
+        auto name = oi::cli::formatLiveImageFileName(f.clock.now(), "pattern", id, verdict);
+        CHECK(fs::exists(f.images / name) == save);
+        event["id"] = id;
+        event["image"] =
+            save ? Json{{"width", 160}, {"height", 120}, {"channels", 1}, {"depth", "u8"}}
+                 : Json(nullptr);
+        for (auto it = event.begin(); it != event.end(); ++it)
+            CHECK(row.at(it.key()) == it.value());
+    }
+}
+
+void testRetention() {
+    for (bool by_size : {false, true}) {
+        RecordFixture f;
+        if (by_size)
+            f.opts.records.image_max_bytes = 6;
+        else
+            f.config["stations"][0]["save_images"]["max_files"] = 2;
+        f.run();
+        f.checkImages(2);
+        CHECK(std::distance(fs::directory_iterator(f.images), fs::directory_iterator()) == 2);
+    }
+    RecordFixture f;
+    auto first = f.run()["cycles"].get<int>();
+    f.config["stations"][0].erase("save_images");
+    f.clock.advance(31 * 24h);
+    auto second = f.run()["cycles"].get<int>();
+    f.checkImages(0);
+    CHECK(fs::is_empty(f.images) && RecordStore::read(f.db, 1).size() == 1);
+    f.clock.advance(91 * 24h);
+    f.run();
+    CHECK(RecordStore::read(f.db).back()["id"] == first + second + 1);
+}
+
+void testRecordRecovery() {
+    RecordFixture f;
+    fs::create_directories(f.db.parent_path());
+    const std::string bad(256, '?');
+    for (auto ext : {"", "-wal", "-shm"}) writeFile(fs::u8path(f.db.u8string() + ext), bad);
+    f.run();
+    int preserved = 0;
+    for (auto& p : fs::directory_iterator(f.db.parent_path()))
+        if (p.path().filename().u8string().find(".corrupt-") != std::string::npos &&
+            fileText(p.path()) == bad)
+            ++preserved;
+    CHECK(preserved == 3 && RecordStore::read(f.db).back()["id"] == 1);
+    RecordFixture blocked;
+    blocked.config["stations"][0].erase("save_images");
+#ifdef _WIN32
+    writeFile(blocked.db.parent_path(), "blocked");
+#else
+    fs::permissions(blocked.dir.path, fs::perms::owner_read | fs::perms::owner_exec);
+    blocked.opts.station_file = (f.dir.path / "other.json").u8string();
+#endif
+    auto t = blocked.run();
+    CHECK(t["cycles"] == t["record_dropped"] && t["recorded"] == 0);
+#ifndef _WIN32
+    fs::permissions(blocked.dir.path, fs::perms::owner_all);
+#endif
+}
+
+void testFullRecordQueue() {
+    RecordFixture f;
+    f.config["stations"][0].erase("save_images");
+    f.opts.records.capacity = 2;
+    std::promise<void> release;
+    auto gate = release.get_future().share();
+    f.opts.records.before_write = [gate] { gate.wait(); };
+    auto t = f.run(30, &release);
+    CHECK(t["recorded"] == RecordStore::read(f.db).size() && t["recorded"] > 0 &&
+          t["record_dropped"] > 0 &&
+          t["cycles"] == t["record_dropped"].get<int>() + t["recorded"].get<int>());
+}
+
 }  // namespace
 
 int main() {
@@ -440,6 +586,12 @@ int main() {
     testSaveImageFile();
     testRunOverHttp();
     testAutoStart();
+    oi::PluginLoader loader;
+    CHECK(loader.load(OI_TEST_PATTERN_PLUGIN_PATH, testRegistry()).ok());
+    testCycles();
+    testRetention();
+    testRecordRecovery();
+    testFullRecordQueue();
     const int failures = g_failures.load();
     if (failures == 0) {
         std::cout << "all oi_station run tests passed\n";

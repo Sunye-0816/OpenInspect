@@ -779,8 +779,9 @@ if(TARGET oi_station_server)
   if(TARGET oi_plugin_example_threshold)
     add_executable(oi_station_run_tests oi_station/test_run.cpp)
     target_link_libraries(oi_station_run_tests PRIVATE oi_station_server)
-    add_dependencies(oi_station_run_tests oi_plugin_example_threshold)
+    add_dependencies(oi_station_run_tests oi_test_plugins)
     target_compile_definitions(oi_station_run_tests PRIVATE
+      OI_TEST_PATTERN_PLUGIN_PATH="$<TARGET_FILE:oi_plugin_test_pattern>"
       OI_TEST_PLUGIN_PATH="$<TARGET_FILE:oi_plugin_example_threshold>"
       OI_CLI_TEST_DATA_DIR="${CMAKE_CURRENT_SOURCE_DIR}/data/cli")
     add_test(NAME oi_station_run_tests COMMAND oi_station_run_tests)
