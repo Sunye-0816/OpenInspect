@@ -19,6 +19,7 @@
 
 #include <chrono>
 #include <cstdint>
+#include <cwchar>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
@@ -56,6 +57,15 @@ std::wstring utf8ToWide(const std::string& s) {
     return out;
 }
 
+std::string wideToUtf8(const wchar_t* s, int len) {
+    if (s == nullptr || len <= 0) return {};
+    const int n = WideCharToMultiByte(CP_UTF8, 0, s, len, nullptr, 0, nullptr, nullptr);
+    if (n <= 0) return {};
+    std::string out(static_cast<std::size_t>(n), '\0');
+    WideCharToMultiByte(CP_UTF8, 0, s, len, &out[0], n, nullptr, nullptr);
+    return out;
+}
+
 bool hasServiceAdminPrivilege() {
     SC_HANDLE scm =
         OpenSCManagerW(nullptr, nullptr, SC_MANAGER_CONNECT | SC_MANAGER_CREATE_SERVICE);
@@ -64,18 +74,20 @@ bool hasServiceAdminPrivilege() {
     return true;
 }
 
-int runProcess(const std::string& exe, const std::vector<std::string>& args) {
+int runProcess(const std::string& exe, const std::vector<std::string>& args,
+               const fs::path& cwd = {}) {
     std::string cmd = oi::station::quoteWindowsArg(exe);
     for (const auto& a : args) {
         cmd.push_back(' ');
         cmd.append(oi::station::quoteWindowsArg(a));
     }
     std::wstring cmd_w = utf8ToWide(cmd);
+    const std::wstring cwd_w = cwd.empty() ? std::wstring{} : cwd.wstring();
     STARTUPINFOW si{};
     si.cb = sizeof(si);
     PROCESS_INFORMATION pi{};
-    if (!CreateProcessW(nullptr, &cmd_w[0], nullptr, nullptr, FALSE, 0, nullptr, nullptr, &si,
-                        &pi)) {
+    if (!CreateProcessW(nullptr, &cmd_w[0], nullptr, nullptr, FALSE, 0, nullptr,
+                        cwd_w.empty() ? nullptr : cwd_w.c_str(), &si, &pi)) {
         std::cerr << "CreateProcessW failed for: " << cmd << " (err=" << GetLastError() << ")\n";
         return -1;
     }
@@ -115,13 +127,31 @@ bool queryServiceState(const std::string& name, DWORD* state, bool* exists) {
     return ok != 0;
 }
 
-void verifyRecoverySettings(const std::string& name) {
+void verifyServiceConfig(const std::string& name, const std::string& expected_station_abs,
+                         const std::string& expected_log_abs) {
     SC_HANDLE scm = OpenSCManagerW(nullptr, nullptr, SC_MANAGER_CONNECT);
     CHECK(scm != nullptr);
     if (scm == nullptr) return;
     SC_HANDLE svc = OpenServiceW(scm, utf8ToWide(name).c_str(), SERVICE_QUERY_CONFIG);
     CHECK(svc != nullptr);
     if (svc != nullptr) {
+        DWORD cfg_needed = 0;
+        QueryServiceConfigW(svc, nullptr, 0, &cfg_needed);
+        std::vector<BYTE> cfg_buf(cfg_needed);
+        CHECK(cfg_needed > 0 &&
+              QueryServiceConfigW(svc, reinterpret_cast<LPQUERY_SERVICE_CONFIGW>(cfg_buf.data()),
+                                  cfg_needed, &cfg_needed));
+        if (cfg_needed >= sizeof(QUERY_SERVICE_CONFIGW)) {
+            const auto* cfg = reinterpret_cast<const QUERY_SERVICE_CONFIGW*>(cfg_buf.data());
+            const std::string bin_path =
+                cfg->lpBinaryPathName != nullptr
+                    ? wideToUtf8(cfg->lpBinaryPathName,
+                                 static_cast<int>(std::wcslen(cfg->lpBinaryPathName)))
+                    : std::string{};
+            CHECK(bin_path.find(expected_station_abs) != std::string::npos);
+            CHECK(bin_path.find(expected_log_abs) != std::string::npos);
+        }
+
         DWORD needed = 0;
         QueryServiceConfig2W(svc, SERVICE_CONFIG_FAILURE_ACTIONS, nullptr, 0, &needed);
         std::vector<BYTE> buf(needed);
@@ -215,14 +245,21 @@ int main() {
     const int port = pickFreePort();
     CHECK(port > 0);
 
-    // 1. --install-service 注册临时服务（再调一次验证覆盖更新不报错）。
+    // 1. --install-service 注册临时服务；第二次以 work_dir
+    // 为当前目录传相对路径，验证覆盖更新不报错， 且写入 SCM
+    // 服务命令行的是工位文件和日志文件的绝对路径（避免服务以 System32 为工作目录时失效）。
     const std::vector<std::string> install_args = {
         "--install-service", "--service-name",   service_name, station_file.u8string(),
         "--plugins",         plugins_dir,        "--port",     std::to_string(port),
         "--log-file",        log_file.u8string()};
+    const std::vector<std::string> rel_install_args = {
+        "--install-service", "--service-name",      service_name, "工位.json",
+        "--plugins",         plugins_dir,           "--port",     std::to_string(port),
+        "--log-file",        "日志\\oi_station.log"};
     CHECK(runProcess(oi_station, install_args) == 0);
-    CHECK(runProcess(oi_station, install_args) == 0);
-    verifyRecoverySettings(service_name);
+    CHECK(runProcess(oi_station, rel_install_args, work_dir) == 0);
+    verifyServiceConfig(service_name, fs::absolute(station_file).lexically_normal().u8string(),
+                        fs::absolute(log_file).lexically_normal().u8string());
 
     // 2. sc start 启动服务，轮询 GET /api/v1/info 直到回复 200。
     CHECK(runProcess("sc.exe", {"start", service_name}) == 0);
@@ -262,13 +299,14 @@ int main() {
     }
     CHECK(stopped);
 
-    // 4. --uninstall-service 删除服务，确认服务没了。
+    // 4. --uninstall-service 删除服务，确认服务没了；重复执行也返回 0。
     CHECK(runProcess(oi_station, {"--uninstall-service", "--service-name", service_name}) == 0);
     {
         DWORD state = 0;
         bool exists = true;
         CHECK(queryServiceState(service_name, &state, &exists) && !exists);
     }
+    CHECK(runProcess(oi_station, {"--uninstall-service", "--service-name", service_name}) == 0);
 
     // 5. 检查日志文件里有带毫秒时间戳的启动和停止记录。
     CHECK(fs::exists(log_file));

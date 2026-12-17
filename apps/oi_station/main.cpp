@@ -157,6 +157,14 @@ const AccountOption* findAccountOption(const std::string& flag) {
     return nullptr;
 }
 
+// UTF-8 路径换成绝对路径；换不了（几乎不会）时照原样用。
+fs::path absolutePath(const std::string& utf8_path) {
+    if (utf8_path.empty()) return {};
+    std::error_code ec;
+    const fs::path path = fs::absolute(fs::u8path(utf8_path), ec);
+    return ec ? fs::u8path(utf8_path) : path.lexically_normal();
+}
+
 // 十进制整数，在 min_value~max_value 之间。
 bool parseIntInRange(const std::string& text, int min_value, int max_value, int* out) {
     int value = 0;
@@ -219,11 +227,11 @@ bool parseArgs(const std::vector<std::string>& args, Options* opts, std::string*
         } else if (a == "--users" && has_value) {
             opts->users_file = args[++i];
             opts->service_startup_args.push_back(a);
-            opts->service_startup_args.push_back(opts->users_file);
+            opts->service_startup_args.push_back(absolutePath(opts->users_file).u8string());
         } else if (a == "--data-dir" && has_value) {
             opts->data_dir = args[++i];
             opts->service_startup_args.push_back(a);
-            opts->service_startup_args.push_back(opts->data_dir);
+            opts->service_startup_args.push_back(absolutePath(opts->data_dir).u8string());
         } else if (a == "--role" && has_value) {
             if (!oi::station::parseRole(args[++i], &opts->account.role)) {
                 *error = "--role must be viewer, engineer or admin";
@@ -233,7 +241,7 @@ bool parseArgs(const std::vector<std::string>& args, Options* opts, std::string*
         } else if (a == "--plugins" && has_value) {
             opts->plugin_dir = args[++i];
             opts->service_startup_args.push_back(a);
-            opts->service_startup_args.push_back(opts->plugin_dir);
+            opts->service_startup_args.push_back(absolutePath(opts->plugin_dir).u8string());
             has_plugins = true;
             if (service_flag.empty()) service_flag = a;
         } else if (a == "--listen" && has_value) {
@@ -286,7 +294,7 @@ bool parseArgs(const std::vector<std::string>& args, Options* opts, std::string*
         } else if (a == "--ui-dir" && has_value) {
             opts->ui_dir = args[++i];
             opts->service_startup_args.push_back(a);
-            opts->service_startup_args.push_back(opts->ui_dir);
+            opts->service_startup_args.push_back(absolutePath(opts->ui_dir).u8string());
             if (service_flag.empty()) service_flag = a;
         } else if (a == "--log-file" && has_value) {
             opts->log_file = args[++i];
@@ -295,7 +303,7 @@ bool parseArgs(const std::vector<std::string>& args, Options* opts, std::string*
                 return false;
             }
             opts->service_startup_args.push_back(a);
-            opts->service_startup_args.push_back(opts->log_file);
+            opts->service_startup_args.push_back(absolutePath(opts->log_file).u8string());
             if (service_flag.empty()) service_flag = a;
         } else if (a == "--check") {
             opts->check = true;
@@ -305,7 +313,7 @@ bool parseArgs(const std::vector<std::string>& args, Options* opts, std::string*
             return false;
         } else {
             positional.push_back(a);
-            opts->service_startup_args.push_back(a);
+            opts->service_startup_args.push_back(absolutePath(a).u8string());
         }
     }
 
@@ -375,13 +383,6 @@ void handleStopSignal(int signum) {
     g_stop_signal.store(true, std::memory_order_relaxed);
     // 第二次 Ctrl+C 直接按默认方式结束进程。
     std::signal(signum, SIG_DFL);
-}
-
-// UTF-8 路径换成绝对路径；换不了（几乎不会）时照原样用。
-fs::path absolutePath(const std::string& utf8_path) {
-    std::error_code ec;
-    const fs::path path = fs::absolute(fs::u8path(utf8_path), ec);
-    return ec ? fs::u8path(utf8_path) : path;
 }
 
 // 数据目录：给了 --data-dir 就用它，否则是文件 beside 旁边的 oi_station_data。
@@ -533,6 +534,11 @@ int main(int argc, char** argv) {
     }
     if (opts.service_mode == ServiceMode::kUninstall) {
         const oi::Status st = oi::station::uninstallWindowsService(opts.service_name);
+        if (st.code() == oi::StatusCode::kNotFound) {
+            // 卸载程序重复运行或服务已被用户删掉时视为正常情况，退出 0。
+            std::cout << st.message() << "\n";
+            return kExitOk;
+        }
         if (!st.ok()) {
             std::cerr << "error: " << st.message() << "\n";
             return kExitError;

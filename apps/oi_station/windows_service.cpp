@@ -252,7 +252,10 @@ VOID WINAPI serviceMain(DWORD argc, LPWSTR* argv) {
     if (svc == nullptr) return;
     svc->handle = RegisterServiceCtrlHandlerExW(svc->name_w.c_str(), &serviceControlHandler, svc);
     if (svc->handle == nullptr) {
-        logError("error: RegisterServiceCtrlHandlerExW failed: " + win32Message(GetLastError()));
+        const std::string msg =
+            "RegisterServiceCtrlHandlerExW failed: " + win32Message(GetLastError());
+        logError("error: " + msg);
+        svc->start_status = Status(StatusCode::kInternal, msg);
         return;
     }
     reportStatus(svc, SERVICE_START_PENDING, NO_ERROR, 0, kWaitHintMs);
@@ -415,7 +418,8 @@ Status uninstallWindowsService(const std::string& service_name) {
         }
         if (ssp.dwCurrentState != SERVICE_STOPPED) {
             return Status(StatusCode::kDeadlineExceeded,
-                          "timed out waiting for service '" + service_name + "' to stop");
+                          "timed out waiting for service '" + service_name +
+                              "' to stop (the service may still be stopping; try again later)");
         }
     }
 
