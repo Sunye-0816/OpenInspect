@@ -20,6 +20,7 @@ import { FlowEditor } from "./FlowEditor";
 interface Props {
     // 选中的工位；null 或者工位文件里没有时用第一个。
     station: string | null;
+    recordId?: number;
     onStation(id: string): void;
     // 变了就重新读工位文件和流程（收到 config_changed：有人改了文件）；正在改时等改完再读。
     reloadKey: number;
@@ -233,6 +234,12 @@ export function FlowView(props: Props) {
             </p>
         );
     }
+    if (props.recordId !== undefined && selected !== station)
+        return (
+            <p className="error">
+                当前工位文件里没有这条记录的工位 {station}，请回记录页重新选择。
+            </p>
+        );
     if (selected === null) return <p className="placeholder">工位文件里没有工位。</p>;
 
     const problems = [
@@ -311,6 +318,7 @@ export function FlowView(props: Props) {
                 <FlowEditor
                     key={`${selected}\n${file.path}`}
                     station={selected}
+                    recordId={selected === station ? props.recordId : undefined}
                     file={file}
                     graph={graph}
                     operators={operators}

@@ -6,6 +6,7 @@
 // 按钮（键盘 + - 0 1 也行）；Esc 或“关闭”回到面板。放大到一个图像素占两个以上屏幕像素时不做平滑，看得清每个像素。
 
 import { type ReactNode, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { api } from "../api/client";
 import { ApiError, describeError } from "../api/errors";
 import { observeDeviceSize } from "../deviceSize";
 import { type DecodedImage, downscaleFactor } from "../live/oiim";
@@ -29,6 +30,7 @@ interface Props {
     shapes: readonly Shape[];
     // 工具栏里再放的东西（“图上画”的开关）。
     children?: ReactNode;
+    onOffline?: (v: boolean) => void;
     onClose(): void;
 }
 
@@ -55,7 +57,7 @@ function errorText(e: unknown): string {
     return e instanceof ApiError ? describeError(e) : String(e);
 }
 
-export function TryZoom({ title, image, load, shapes, children, onClose }: Props) {
+export function TryZoom({ title, image, load, shapes, children, onClose, onOffline }: Props) {
     const dialog = useRef<HTMLDialogElement>(null);
     const boxRef = useRef<HTMLDivElement>(null);
     const canvasRef = useRef<HTMLCanvasElement>(null);
@@ -80,6 +82,58 @@ export function TryZoom({ title, image, load, shapes, children, onClose }: Props
             : Math.min(size.cssWidth / sw, size.cssHeight / sh);
     const fitView: View = { zoom: fit, cx: sw / 2, cy: sh / 2 };
     const current: View = view ?? fitView;
+
+    // 记录图放大到 1:1 后只取当前可见像素。每块不超过接口的 1048576 像素。
+    const { record } = image.header;
+    const [tiles, setTiles] = useState<{ x: number; y: number; canvas: HTMLCanvasElement }[]>([]);
+    const [regionError, setRegionError] = useState("");
+    const { zoom, cx, cy } = current;
+    useEffect(() => {
+        if (record === undefined || !size || zoom < 1 || dragging) return;
+        const dx = size.cssWidth / (2 * zoom),
+            dy = size.cssHeight / (2 * zoom);
+        const right = Math.min(sw, Math.ceil(cx + dx)),
+            bottom = Math.min(sh, Math.ceil(cy + dy));
+        let cancelled = false;
+        async function fetchVisible(id: number) {
+            const visible = [];
+            for (let y = Math.max(0, Math.floor(cy - dy)); y < bottom; y += 1024) {
+                for (let x = Math.max(0, Math.floor(cx - dx)); x < right; x += 1024) {
+                    const part = await api.recordRegion(
+                        id,
+                        x,
+                        y,
+                        Math.min(1024, right - x),
+                        Math.min(1024, bottom - y),
+                    );
+                    if (cancelled) return;
+                    const h = part.header;
+                    if (
+                        h.record !== id ||
+                        h.type !== "region" ||
+                        h.source_width !== sw ||
+                        h.source_height !== sh
+                    )
+                        throw new Error("原图局部和记录不符");
+                    visible.push({ x: h.x, y: h.y, canvas: imageCanvas(part) });
+                }
+            }
+            setRegionError("");
+            setTiles(visible);
+        }
+        const timer = window.setTimeout(() => {
+            void fetchVisible(record).catch((e: unknown) => {
+                if (cancelled) return;
+                setTiles([]);
+                if (e instanceof ApiError && e.reason === "records_unavailable") onOffline?.(true);
+                setRegionError(errorText(e));
+            });
+        }, 80);
+        return () => {
+            cancelled = true;
+            clearTimeout(timer);
+        };
+    }, [record, size, zoom, cx, cy, dragging, sw, sh, onOffline]);
 
     // 事件里要用最新的（一帧里来好几个滚轮、拖动事件时，按上一个改完的再改）。
     const latest = useRef({ size, fitView });
@@ -132,13 +186,15 @@ export function TryZoom({ title, image, load, shapes, children, onClose }: Props
                 if (!cancelled) setFull(big);
             },
             (e: unknown) => {
-                if (!cancelled) setFullError(errorText(e));
+                if (cancelled) return;
+                if (e instanceof ApiError && e.reason === "records_unavailable") onOffline?.(true);
+                setFullError(errorText(e));
             },
         );
         return () => {
             cancelled = true;
         };
-    }, [needFull, load, side]);
+    }, [needFull, load, side, onOffline]);
 
     useEffect(() => {
         const box = boxRef.current;
@@ -206,6 +262,19 @@ export function TryZoom({ title, image, load, shapes, children, onClose }: Props
             );
             ctx.restore();
         }
+        canvas.dataset.region = "";
+        if (current.zoom >= 1 && tiles.length) {
+            ctx.imageSmoothingEnabled = false;
+            for (const tile of tiles)
+                ctx.drawImage(
+                    tile.canvas,
+                    x + tile.x * k,
+                    y + tile.y * k,
+                    tile.canvas.width * k,
+                    tile.canvas.height * k,
+                );
+            canvas.dataset.region = String(record);
+        }
         drawShapes(ctx, shapes, { x, y, scaleX: k, scaleY: k }, ratio);
         // 给端到端测试算位置。
         canvas.dataset.image = `${source.width}x${source.height}`;
@@ -213,7 +282,19 @@ export function TryZoom({ title, image, load, shapes, children, onClose }: Props
         canvas.dataset.zoom = String(current.zoom);
         canvas.dataset.cx = String(current.cx);
         canvas.dataset.cy = String(current.cy);
-    }, [size, source, shown.header, shapes, current.zoom, current.cx, current.cy, sw, sh]);
+    }, [
+        size,
+        source,
+        shown.header,
+        shapes,
+        tiles,
+        record,
+        current.zoom,
+        current.cx,
+        current.cy,
+        sw,
+        sh,
+    ]);
 
     function endDrag() {
         drag.current = null;
@@ -287,6 +368,9 @@ export function TryZoom({ title, image, load, shapes, children, onClose }: Props
                     <span className="try-zoom-note" data-testid="try-zoom-loading">
                         正在取原图…
                     </span>
+                )}
+                {regionError && current.zoom >= 1 && (
+                    <span className="try-zoom-note error">读取原图局部失败，{regionError}</span>
                 )}
                 {fullError !== null && (
                     <span className="try-zoom-note error" data-testid="try-zoom-error">

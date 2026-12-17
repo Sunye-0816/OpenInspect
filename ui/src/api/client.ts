@@ -233,6 +233,8 @@ export const api = {
     records: (params: URLSearchParams) =>
         request<{ records: RecordSummary[]; more: boolean }>("GET", "/records?" + params),
     record: (id: number) => request<{ record: RecordDetail }>("GET", "/records/" + id),
+    recordRegion: (id: number, x: number, y: number, w: number, h: number) =>
+        requestImage(`/records/${id}/region?x=${x}&y=${y}&w=${w}&h=${h}`),
     recordImage: (id: number, side: number) =>
         requestImage(`/records/${id}/image?max_side=${side}`),
 

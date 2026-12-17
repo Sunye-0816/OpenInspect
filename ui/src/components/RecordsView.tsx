@@ -1,7 +1,7 @@
 // Copyright 2026 The OpenInspect Authors
 // SPDX-License-Identifier: Apache-2.0
 
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { api } from "../api/client";
 import { ApiError, describeError } from "../api/errors";
 import type { RecordDetail, RecordSummary } from "../api/types";
@@ -36,7 +36,10 @@ function checks(labels: Record<string, string>, values: string[], set: (v: strin
     ));
 }
 
-export function RecordsView() {
+interface Actions {
+    onTry?: (row: RecordDetail) => void;
+}
+export function RecordsView({ onTry }: Actions) {
     const [when, setWhen] = useState("今天");
     const [from, setFrom] = useState(""),
         [to, setTo] = useState("");
@@ -110,7 +113,12 @@ export function RecordsView() {
             {badRange ? (
                 <p className="error">结束时间要晚于开始时间</p>
             ) : (
-                <Results key={refresh + ":" + query} query={query} onOffline={setOffline} />
+                <Results
+                    key={refresh + ":" + query}
+                    query={query}
+                    onOffline={setOffline}
+                    onTry={onTry}
+                />
             )}
         </section>
     );
@@ -119,7 +127,7 @@ export function RecordsView() {
 type Offline = (v: boolean) => void;
 
 // 每组条件单独挂载，翻页只追加，切换条件或刷新时丢弃旧请求。
-function Results({ query, onOffline }: { query: string; onOffline: Offline }) {
+function Results({ query, onOffline, onTry }: Actions & { query: string; onOffline: Offline }) {
     const [rows, setRows] = useState<RecordSummary[]>([]);
     const [selected, select] = useState<number>();
     const [error, setError] = useState("");
@@ -188,16 +196,17 @@ function Results({ query, onOffline }: { query: string; onOffline: Offline }) {
             {selected === undefined ? (
                 <p className="placeholder">选择一件查看详情</p>
             ) : (
-                <Detail key={selected} id={selected} onOffline={onOffline} />
+                <Detail key={selected} id={selected} onOffline={onOffline} onTry={onTry} />
             )}
         </div>
     );
 }
 
-function Detail({ id, onOffline }: { id: number; onOffline: Offline }) {
+function Detail({ id, onOffline, onTry }: Actions & { id: number; onOffline: Offline }) {
     const [detail, setDetail] = useState<RecordDetail>();
     const [image, setImage] = useState<DecodedImage>();
     const [zoom, setZoom] = useState(false);
+    const loadImage = useCallback((side: number) => api.recordImage(id, side), [id]);
     const [error, setError] = useState("");
     useEffect(() => {
         let active = true;
@@ -245,12 +254,18 @@ function Detail({ id, onOffline }: { id: number; onOffline: Offline }) {
                     {error || (detail.image ? "正在取图…" : "这件没存图")}
                 </p>
             )}
+            {image && onTry && (
+                <button className="primary" onClick={() => onTry(detail)}>
+                    在流程页试跑这张
+                </button>
+            )}
             {image && zoom && (
                 <TryZoom
                     title={"记录 #" + id}
                     image={image}
                     shapes={shapes}
-                    load={(side) => api.recordImage(id, side)}
+                    load={loadImage}
+                    onOffline={onOffline}
                     onClose={() => setZoom(false)}
                 />
             )}

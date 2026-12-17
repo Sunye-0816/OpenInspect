@@ -110,6 +110,10 @@ export function App() {
     const [pending, setPending] = useState<RunAction | null>(null);
     const [loads, setLoads] = useState(0); // 加一就重新读服务信息和身份
     // 流程页选中的工位，切换页面后还记着。
+    const [flowRecord, setFlowRecord] = useState<number>();
+    useEffect(() => {
+        if (view !== "flow") setFlowRecord(undefined);
+    }, [view]);
     const [flowStation, setFlowStation] = useState<string | null>(null);
     // 收到 config_changed（别人改了工位文件或流程）就加一，流程页重新读。
     const [configChanges, setConfigChanges] = useState(0);
@@ -388,7 +392,11 @@ export function App() {
                             <FlowView
                                 key={flowEpoch}
                                 station={flowStation}
-                                onStation={setFlowStation}
+                                recordId={me.role !== "viewer" ? flowRecord : undefined}
+                                onStation={(id) => {
+                                    setFlowRecord(undefined);
+                                    setFlowStation(id);
+                                }}
                                 reloadKey={configChanges}
                                 stationFileKey={stationFileChanges}
                                 welcomeCount={welcomes}
@@ -402,7 +410,20 @@ export function App() {
                             />
                         </Suspense>
                     )}
-                    {ready && view === "records" && <RecordsView key={token ?? ""} />}
+                    {ready && view === "records" && (
+                        <RecordsView
+                            key={token ?? ""}
+                            onTry={
+                                me.role === "viewer"
+                                    ? undefined
+                                    : (record) => {
+                                          setFlowStation(record.station);
+                                          setFlowRecord(record.id);
+                                          setView("flow");
+                                      }
+                            }
+                        />
+                    )}
                     {ready && view === "info" && <InfoView key={token ?? ""} info={info} />}
                 </main>
                 {disconnected && (

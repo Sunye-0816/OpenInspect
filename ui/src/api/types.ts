@@ -214,8 +214,8 @@ export interface SampleInfo {
     time: string;
 }
 
-// 3.11 试跑用哪张图：这个工位留着的一帧，或者一张样图。
-export type TryImageRef = { frame: number } | { sample: number };
+// 3.11 试跑用哪张图：这个工位留着的一帧，样图或运行记录。
+export type TryImageRef = { frame: number } | { sample: number } | { record: number };
 
 export interface TryRequest {
     // 要试的流程（可以是还没保存的）；不带时跑磁盘上的流程文件。
@@ -240,10 +240,11 @@ export interface TryNodeResult {
 }
 
 export interface TryResult {
-    // 请求里的 frame 或 sample，加上图的尺寸。
+    // 请求里的 frame、sample 或 record，加上图的尺寸。
     image: {
         frame?: number;
         sample?: number;
+        record?: number;
         width: number;
         height: number;
         channels: number;

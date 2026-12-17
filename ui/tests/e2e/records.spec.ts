@@ -84,3 +84,37 @@ test("假服务显示图、叠加和缺失提示，操作工看不到试跑按�
         await fake.dispose();
     }
 });
+
+test("切换判定后丢掉迟到的旧页，工位文件有错时仍可查询", async ({ page }) => {
+    const fake = await FakeStation.start(["top"]);
+    fake.stationFileProblem = { code: "InvalidArgument", message: "bad file" };
+    let release = () => {};
+    const gate = new Promise<void>((resolve) => {
+        release = resolve;
+    });
+    try {
+        await page.route("**/api/v1/records?*", async (route) => {
+            if (route.request().url().includes("outcome=fail")) {
+                await route.fulfill({ json: { records: [], more: false } });
+            } else {
+                await gate;
+                await route.continue();
+            }
+        });
+        await page.goto(fake.url());
+        await fake.accept();
+        const initial = page.waitForRequest("**/api/v1/records?*");
+        await openRecords(page);
+        await initial;
+        await page.getByLabel("不通过").check();
+        await expect(page.getByText("没有符合条件的记录")).toBeVisible();
+        const response = page.waitForResponse("**/api/v1/records?*");
+        release();
+        await (await response).finished();
+        await expect(page.getByLabel("top", { exact: true })).toHaveCount(0);
+        await expect(page.locator("[data-record]")).toHaveCount(0);
+    } finally {
+        release();
+        await fake.dispose();
+    }
+});

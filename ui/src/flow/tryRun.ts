@@ -197,6 +197,7 @@ export function tryContent(content: Readonly<Record<string, unknown>>): Record<s
 
 // 试跑用的图在列表里的键，比较两次选的是不是同一张。
 export function imageKey(ref: TryImageRef): string {
+    if ("record" in ref) return `record:${ref.record}`;
     return "frame" in ref ? `frame:${ref.frame}` : `sample:${ref.sample}`;
 }
 

@@ -42,6 +42,7 @@ export interface TryResultSnapshot {
 }
 
 interface Props {
+    recordId?: number;
     station: string;
     // 正在改的流程。
     content: Json;
@@ -103,6 +104,7 @@ function sampleKey(s: SampleInfo): string {
 }
 
 function loadImage(station: string, ref: TryImageRef, maxSide: number): Promise<DecodedImage> {
+    if ("record" in ref) return api.recordImage(ref.record, maxSide);
     return "frame" in ref
         ? api.frameImage(station, ref.frame, maxSide)
         : api.sampleImage(ref.sample, maxSide);
@@ -147,6 +149,7 @@ function NodeLink(props: { node: string; onSelect(node: string): void; text?: st
 }
 
 export function TryPanel({
+    recordId,
     station,
     content,
     nodeKeys,
@@ -194,15 +197,25 @@ export function TryPanel({
     const [zoomOpen, setZoomOpen] = useState(false);
     const blocked = runNote !== null;
 
-    const choices = useMemo(() => choicesOf(frames, samples), [frames, samples]);
+    const choices = useMemo(() => {
+        const list = choicesOf(frames, samples);
+        if (recordId !== undefined) {
+            const ref = { record: recordId },
+                title = "记录 #" + recordId;
+            list.unshift({ ref, key: imageKey(ref), title, tooltip: title, sample: null });
+        }
+        return list;
+    }, [frames, samples, recordId]);
     const framesSettled = framesSettledFor === station;
     const chosen = choices.find((c) => c.key === chosenKey) ?? null;
     const verifying =
         chosen === null
             ? verifyingFrames && verifyingSamples
-            : chosen.sample === null
-              ? verifyingFrames
-              : verifyingSamples;
+            : "record" in chosen.ref
+              ? false
+              : chosen.sample === null
+                ? verifyingFrames
+                : verifyingSamples;
     const sent = useMemo(() => JSON.stringify(tryContent(content)), [content]);
 
     // 滤掉改名、删掉重建或换算子后不再匹配的节点结果，图层与画布节点结果同步清除。
@@ -299,7 +312,7 @@ export function TryPanel({
                     const prev = latest.current.chosen;
                     if (
                         prev !== null &&
-                        prev.sample === null &&
+                        "frame" in prev.ref &&
                         !choicesOf(f.frames, []).some((c) => c.key === prev.key)
                     ) {
                         clearExpiredSelection(
@@ -320,7 +333,7 @@ export function TryPanel({
                     if (
                         wasVerifying &&
                         latest.current.chosen !== null &&
-                        latest.current.chosen.sample === null
+                        "frame" in latest.current.chosen.ref
                     ) {
                         clearExpiredSelection(
                             "重新连上服务以后，刚才选的帧已经不在了，请重新选一张图。",
@@ -332,7 +345,7 @@ export function TryPanel({
                 setFramesError(errorText(e));
                 if (wasVerifying) {
                     setFrames([]);
-                    if (latest.current.chosen !== null && latest.current.chosen.sample === null) {
+                    if (latest.current.chosen !== null && "frame" in latest.current.chosen.ref) {
                         clearExpiredSelection("重新连上服务以后没读到留帧列表，请重新选一张图。");
                     }
                 }
@@ -475,7 +488,7 @@ export function TryPanel({
             cancelled = true;
         };
         // chosenRef 每次渲染都是新对象，按键比较。
-    }, [chosenKey, station, refresh]);
+    }, [chosenKey, station, refresh, recordId === undefined ? 0 : welcomeCount]);
 
     // 放大看时按长边不超过 maxSide 再取一次选的图。
     const loadChosen = useCallback(

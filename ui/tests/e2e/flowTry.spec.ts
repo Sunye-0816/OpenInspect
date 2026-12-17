@@ -1575,3 +1575,41 @@ test("建议 #140-2：自动试跑因断网失败不记入已完成，重连核�
     await expect(page.getByTestId("try-status")).toContainText("跑完了");
     expect(fake.tryRequests).toHaveLength(1);
 });
+
+test("从记录看原图局部，带到流程页后等工程师点试跑", async ({ page }) => {
+    fake.run.stations.unshift({ ...fake.run.stations[0]!, id: "side" });
+    fake.recordImage = gradient(800, 600);
+    keepFrames({ seq: 17, second: 3, width: 80, height: 60 });
+    await page.addInitScript(() => sessionStorage.setItem("openinspect.token", "tok-eng"));
+    await page.goto(fake.url());
+    await fake.accept();
+    await page.getByRole("button", { name: "记录", exact: true }).click();
+    await page.locator("[data-record='42']").click();
+    const inspect = async () => {
+        await page.getByTestId("try-zoom-open").click();
+        const canvas = page.getByTestId("try-zoom-image");
+        await expect(canvas).toHaveAttribute("data-image", "800x600");
+        await page.keyboard.press("1");
+        await expect(canvas).toHaveAttribute("data-region", "42", { timeout: 3000 });
+        await page.keyboard.press("Escape");
+    };
+    await inspect();
+    await page.getByRole("button", { name: "在流程页试跑这张" }).click();
+    await expect(page.getByTestId("flow-station")).toHaveValue("top");
+    await expect(
+        page.getByTestId("try-choices").getByRole("button", { name: "记录 #42" }),
+    ).toHaveAttribute("aria-pressed", "true");
+    await expect(page.getByTestId("try-image")).toHaveAttribute("data-image", "800x600");
+    await inspect();
+    expect(fake.imageReads.filter((r) => r === "region 42").length).toBeGreaterThanOrEqual(2);
+    expect(fake.tryRequests).toHaveLength(0);
+    expect(fake.lockRequests).toHaveLength(0);
+    await page.getByTestId("try-run").click();
+    await expect.poll(() => fake.tryRequests.length).toBe(1);
+    expect(fake.tryRequests[0]?.body.image).toEqual({ record: 42 });
+    expect(fake.tryRequests[0]?.station).toBe("top");
+    await page.getByTestId("flow-edit").click();
+    await expect(page.getByTestId("try-choices").locator('[aria-pressed="true"]')).toHaveText(
+        "记录 #42",
+    );
+});

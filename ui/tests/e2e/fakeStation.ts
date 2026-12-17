@@ -682,7 +682,55 @@ export class FakeStation {
                 json(404, errorBody("NotFound", "record_not_found", "gone"));
             else if (url.pathname.endsWith("/42")) json(200, { record: { ...row, outputs } });
             else if (!this.recordImage) json(404, errorBody("NotFound", "image_gone", "gone"));
-            else sendImage({ station: "top", seq: 7, frame_id: 7, record: 42 }, this.recordImage);
+            else if (url.pathname.endsWith("/region")) {
+                const read = (k: string) => Number(url.searchParams.get(k));
+                const x = read("x"),
+                    y = read("y"),
+                    width = read("w"),
+                    height = read("h");
+                const src = this.recordImage;
+                if (
+                    width * height > 1048576 ||
+                    width < 1 ||
+                    height < 1 ||
+                    x < 0 ||
+                    y < 0 ||
+                    x + width > src.width ||
+                    y + height > src.height
+                ) {
+                    json(400, errorBody("InvalidArgument", "out_of_image", "bad crop"));
+                    return true;
+                }
+                const pixels = src.render(src.width, src.height);
+                const stride = width * src.channels,
+                    part = new Uint8Array(stride * height);
+                for (let i = 0; i < height; ++i) {
+                    const offset = ((i + y) * src.width + x) * src.channels;
+                    part.set(pixels.subarray(offset, offset + stride), i * stride);
+                }
+                this.imageReads.push("region 42");
+                res.writeHead(200, { "Content-Type": "application/octet-stream" });
+                res.end(
+                    encodeOiim(
+                        {
+                            station: "top",
+                            seq: 7,
+                            frame_id: 7,
+                            record: 42,
+                            type: "region",
+                            x,
+                            y,
+                            width,
+                            height,
+                            channels: src.channels,
+                            depth: "u8",
+                            source_width: src.width,
+                            source_height: src.height,
+                        },
+                        part,
+                    ),
+                );
+            } else sendImage({ station: "top", seq: 7, frame_id: 7, record: 42 }, this.recordImage);
             return true;
         }
         let m = /^\/api\/v1\/stations\/([^/]+)\/frames$/.exec(url.pathname);

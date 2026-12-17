@@ -55,6 +55,7 @@ const RUNNING_NOTE =
 const ARROW_MERGE_MS = 1000;
 
 interface Props {
+    recordId?: number;
     station: string;
     file: FlowFileInfo;
     // 文件里的流程画成的图（还没改时画的就是它）。
@@ -169,13 +170,17 @@ export function FlowEditor(props: Props) {
     // 点保存时查出了问题：列出来（改着的时候跟着更新），改好再保存。
     const [checked, setChecked] = useState(false);
     // 开着试跑面板；最近一次试跑的结果（带当时各节点的身份快照）和加载出错的节点（和保存出错分开记）。
-    const [tryOpen, setTryOpen] = useState(false);
+    // 从记录页进来先用当前文件试跑。只有点“编辑”才申请锁、创建草稿。
+    const [tryOpen, setTryOpen] = useState(props.recordId !== undefined && !creating);
+    const trialFile =
+        props.recordId !== undefined && canEdit && !creating ? (file.content as Json) : null;
     const [tryResult, setTryResult] = useState<TryResultSnapshot | null>(null);
     const [tryFailedNode, setTryFailedNode] = useState<string | null>(null);
     const canvas = useRef<CanvasHandle>(null);
 
     const blockers = useMemo(() => editProblems(file.content), [file.content]);
     const content = session?.history.present.content ?? null;
+    const trialContent = content ?? trialFile;
     const shown = useMemo(
         () => (content === null ? graph : graphOf(content, operators)),
         [content, graph, operators],
@@ -695,6 +700,19 @@ export function FlowEditor(props: Props) {
                         重新锁上
                     </button>
                 )}
+                {trialFile && !session && (
+                    <button
+                        type="button"
+                        aria-pressed={tryOpen}
+                        onClick={() => {
+                            setTryOpen(!tryOpen);
+                            setTryResult(null);
+                            setTryFailedNode(null);
+                        }}
+                    >
+                        试跑面板
+                    </button>
+                )}
                 {session !== null && (edit.state === "held" || edit.state === "lost") && (
                     <>
                         <button
@@ -881,10 +899,11 @@ export function FlowEditor(props: Props) {
                         results={nodeResults}
                     />
                 </div>
-                {content !== null && tryOpen && (
+                {trialContent && tryOpen && (
                     <TryPanel
                         station={station}
-                        content={content}
+                        recordId={props.recordId}
+                        content={trialContent}
                         nodeKeys={nodeKeys}
                         runNote={
                             authPaused

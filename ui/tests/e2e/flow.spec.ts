@@ -295,10 +295,21 @@ test("写了位置的照用，没写的放到下面；共用的流程写明；�
     await expect(node(page, "locate").locator(".flow-output-mark")).toHaveCount(2);
 
     // 写了的位置之间的距离按文件（画面缩放了，按比例比）。
-    const input = await box(node(page, "input.image"));
-    const locate = await box(node(page, "locate"));
-    const gauge = await box(node(page, "gauge"));
-    const added = await box(node(page, "added"));
+    // 切工位后画布会自动适应窗口。四个坐标要取自同一帧，避免跨越缩放前后。
+    const { input, locate, gauge, added } = await page.evaluate(() => {
+        function bounds(id: string) {
+            const el = document.querySelector(`[data-testid="rf__node-${id}"]`);
+            if (!el || el.getClientRects().length === 0) throw new Error("missing node " + id);
+            const { x, y, width, height } = el.getBoundingClientRect();
+            return { x, y, width, height };
+        }
+        return {
+            input: bounds("input.image"),
+            locate: bounds("locate"),
+            gauge: bounds("gauge"),
+            added: bounds("added"),
+        };
+    });
     const scale = locate.width / 240;
     expect(Math.abs(locate.x - input.x - 400 * scale)).toBeLessThan(2);
     expect(Math.abs(locate.y - input.y + 150 * scale)).toBeLessThan(2);
