@@ -364,3 +364,38 @@ def test_real_dependencies_registry(tmp_path: Path) -> None:
     assert "MIPP (bundled in shape_based_matching)" in text
     assert "zlib" in text
     assert "Microsoft Visual C++ Redistributable" in text
+
+
+def test_cp1252_fallback_and_isolated_python(tmp_path: Path) -> None:
+    registry = _write_registry(tmp_path / "deps.json", _sample_registry())
+    stage = tmp_path / "stage"
+    # cp1252 字节：版权符号 0xA9（©）、短破折号 0x96（–）、右单引号 0x92（’），都不是合法 UTF-8。
+    cp1252_bytes = b"Copyright \xa9 2020\x962026 Author\x92s License\n"
+    _write_file(stage / "licenses/vcpkg/zlib/copyright", cp1252_bytes)
+
+    out = tmp_path / "notices.txt"
+    # 同时验证 -I（隔离模式，不把脚本目录放进 sys.path）也能正常导入 check_licenses.norm。
+    proc = subprocess.run(
+        [
+            sys.executable,
+            "-I",
+            str(REPO_ROOT / "tools/collect_licenses.py"),
+            "--version",
+            "0.1.0",
+            "--out",
+            str(out),
+            "--registry",
+            str(registry),
+            str(stage),
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert proc.returncode == 0, proc.stderr
+    assert "licenses/vcpkg/zlib/copyright" in proc.stderr
+    assert "cp1252" in proc.stderr
+
+    text = out.read_bytes().decode("utf-8")
+    assert "Copyright © 2020–2026 Author’s License" in text
+    assert "\ufffd" not in text

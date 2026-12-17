@@ -1,0 +1,24 @@
+{
+  "format": "openinspect.flow",
+  "version": 1,
+  "name": "亮点计数示例",
+  "description": "统计灰度高于 200 的像素个数，落在 [0, 64700] 内判为 PASS，超出上限判为 FAIL（模拟相机图像随帧号轻微变化，大多数件 PASS、偶尔 FAIL）。",
+  "inputs": [
+    {"name": "image", "type": "Image"}
+  ],
+  "nodes": [
+    {
+      "id": "count",
+      "op": "example.threshold_count",
+      "params": {
+        "threshold": 200,
+        "min_count": 0,
+        "max_count": 64700
+      },
+      "inputs": {
+        "image": "input.image"
+      }
+    }
+  ],
+  "outputs": ["count.measurements"]
+}
