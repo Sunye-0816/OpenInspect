@@ -465,6 +465,7 @@ struct StationServer::Impl {
     static RunManagerOptions runOptionsFor(const StationServerOptions& o, RunListener* listener) {
         RunManagerOptions r;
         r.station_file = o.station_file;
+        r.data_dir = o.data_dir;
         r.keep_frames = o.keep_frames;
         r.write_image = o.write_image;
         r.listener = listener;

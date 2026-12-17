@@ -1,0 +1,322 @@
+// Copyright 2026 The OpenInspect Authors
+// SPDX-License-Identifier: Apache-2.0
+#include "recorder.h"
+
+#include <sqlite3.h>
+
+#include <fstream>
+#include <iostream>
+#include <stdexcept>
+
+#include "output_json.h"
+#include "run_manager.h"
+#include "time_text.h"
+
+namespace oi::station {
+namespace fs = std::filesystem;
+namespace {
+using namespace std::chrono;
+using std::to_string;
+
+struct Error : std::runtime_error {
+    int code;
+    Error() : std::runtime_error("invalid SQLite header"), code(SQLITE_NOTADB) {}
+    explicit Error(sqlite3* db)
+        : std::runtime_error(sqlite3_errmsg(db)), code(sqlite3_errcode(db)) {}
+};
+
+auto openDb(const fs::path& path, int flags) {
+    sqlite3* raw = nullptr;
+    int rc = sqlite3_open_v2(path.u8string().c_str(), &raw, flags, nullptr);
+    std::shared_ptr<sqlite3> db(raw, sqlite3_close);
+    if (rc != SQLITE_OK) throw Error(raw);
+    sqlite3_busy_timeout(raw, 3000);
+    return db;
+}
+
+void exec(sqlite3* db, const char* sql) {
+    if (sqlite3_exec(db, sql, nullptr, nullptr, nullptr) != SQLITE_OK) throw Error(db);
+}
+
+struct Query {
+    sqlite3* db;
+    std::unique_ptr<sqlite3_stmt, decltype(&sqlite3_finalize)> stmt{nullptr, sqlite3_finalize};
+    Query(sqlite3* d, const char* sql, std::initializer_list<std::string> args = {}) : db(d) {
+        sqlite3_stmt* raw = nullptr;
+        if (sqlite3_prepare_v2(db, sql, -1, &raw, nullptr) != SQLITE_OK) throw Error(db);
+        stmt.reset(raw);
+        int i = 0;
+        for (auto& arg : args)
+            if (sqlite3_bind_text(raw, ++i, arg.c_str(), -1, SQLITE_TRANSIENT) != SQLITE_OK)
+                throw Error(db);
+    }
+    bool next() {
+        int rc = sqlite3_step(stmt.get());
+        if (rc != SQLITE_DONE && rc != SQLITE_ROW) throw Error(db);
+        return rc == SQLITE_ROW;
+    }
+    std::string text(int i) {
+        auto p = sqlite3_column_text(stmt.get(), i);
+        return p ? reinterpret_cast<const char*>(p) : "";
+    }
+    std::int64_t num(int i = 0) { return sqlite3_column_int64(stmt.get(), i); }
+};
+
+auto scalar(sqlite3* db, const char* sql) {
+    Query q(db, sql);
+    if (!q.next()) throw Error(db);
+    return q.num();
+}
+
+void initialize(sqlite3* db) {
+    if (scalar(db, "PRAGMA user_version") > 1) throw std::runtime_error("newer records schema");
+    {
+        Query wal(db, "PRAGMA journal_mode=WAL");
+        if (!wal.next() || wal.text(0) != "wal") throw std::runtime_error("WAL unavailable");
+    }
+    exec(db, R"(PRAGMA synchronous=NORMAL;
+        BEGIN;
+        CREATE TABLE IF NOT EXISTS records(
+            id INTEGER PRIMARY KEY AUTOINCREMENT,time_ms INTEGER,station TEXT,seq INTEGER,
+            outcome TEXT,summary TEXT,outputs TEXT,image TEXT,path TEXT,bytes INTEGER DEFAULT 0);
+        CREATE INDEX IF NOT EXISTS station_id ON records(station,id);
+        CREATE INDEX IF NOT EXISTS by_time ON records(time_ms);
+        CREATE INDEX IF NOT EXISTS by_cycle ON records(station,seq,id);
+        CREATE INDEX IF NOT EXISTS by_path ON records(path) WHERE path IS NOT NULL;
+        CREATE INDEX IF NOT EXISTS images ON records(time_ms,id) WHERE path IS NOT NULL;
+        CREATE TABLE IF NOT EXISTS usage(bytes INTEGER);
+        INSERT INTO usage SELECT 0 WHERE NOT EXISTS(SELECT 1 FROM usage);
+        CREATE TRIGGER IF NOT EXISTS resize AFTER UPDATE OF bytes ON records
+            BEGIN UPDATE usage SET bytes=bytes+new.bytes-old.bytes; END;
+        CREATE TRIGGER IF NOT EXISTS discard AFTER DELETE ON records WHEN old.bytes>0
+            BEGIN UPDATE usage SET bytes=bytes-old.bytes; END;
+        PRAGMA user_version=1; COMMIT;)");
+    scalar(db, "SELECT max(id) FROM records");
+}
+
+auto millis(Recorder::Time time) {
+    return duration_cast<milliseconds>(time.time_since_epoch()).count();
+}
+
+// 每次至多清理 500 条。删除失败保留关联，下次定时清理重试。
+enum class Prune { kRecords, kImages, kSize };
+bool prune(sqlite3* db, Prune kind, std::int64_t bound, const RecordOptions& options) {
+    bool records = kind == Prune::kRecords;
+    bool age = kind != Prune::kSize;
+    auto excess = age ? 0 : scalar(db, "SELECT bytes FROM usage") - bound;
+    if (!age && excess <= 0) return false;
+    // 记录和图片分别在时间索引、只含图片的部分索引上做范围查找。先固定候选集再删除。
+    const std::string source = records ? "WHERE" : "INDEXED BY images WHERE path IS NOT NULL AND";
+    auto sql = "WITH batch AS MATERIALIZED (SELECT id,path,bytes,time_ms FROM records " + source +
+               " time_ms<? ORDER BY time_ms,id LIMIT 500) SELECT * FROM batch ORDER BY time_ms,id";
+    exec(db, "BEGIN IMMEDIATE");
+    Query q(db, sql.c_str());
+    if (sqlite3_bind_int64(q.stmt.get(), 1, age ? bound : INT64_MAX) != SQLITE_OK) throw Error(db);
+    int changed = 0;
+    while ((age || excess > 0) && q.next()) {
+        if (!q.text(1).empty()) {
+            auto path = fs::u8path(q.text(1));
+            std::error_code ec;
+            if (!cli::isLiveSavedImageName(path.filename().u8string())) continue;
+            fs::remove(path, ec);
+            if (ec) {
+                std::cerr << "[records] remove: " << ec.message() << "\n";
+                continue;
+            }
+        }
+        excess -= q.num(2);
+        Query(db,
+              records ? "DELETE FROM records WHERE id=?"
+                      : "UPDATE records SET path=NULL,bytes=0 WHERE id=?",
+              {to_string(q.num())})
+            .next();
+        ++changed;
+    }
+    exec(db, "COMMIT");
+    if (age && options.age_scan)
+        options.age_scan(sqlite3_stmt_status(q.stmt.get(), SQLITE_STMTSTATUS_FULLSCAN_STEP, 0));
+    return changed == 500;
+}
+}  // namespace
+
+void RecordStore::ensureOpen(const std::string& dir) {
+    if (available() || dir.empty()) return;
+    db_.reset();
+    try {
+        auto path = fs::u8path(dir) / "records" / "records.db";
+        fs::create_directories(path.parent_path());
+        auto connect = [&] {
+            db_ = openDb(path, SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE);
+            // 检查成功前禁止关闭连接时自动合并、删除坏库的 WAL 和 SHM。
+            sqlite3_db_config(db_.get(), SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE, 1,
+                              static_cast<int*>(nullptr));
+            initialize(db_.get());
+            sqlite3_db_config(db_.get(), SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE, 0,
+                              static_cast<int*>(nullptr));
+        };
+        try {
+            // 无效文件头直接隔离，避免 SQLite 打开时重建旧的共享内存索引。
+            char magic[16];
+            if (std::ifstream(path, std::ios::binary).read(magic, sizeof magic) &&
+                std::string(magic, 16) != std::string("SQLite format 3", 16))
+                throw Error();
+            connect();
+        } catch (const Error& e) {
+            if (e.code != SQLITE_CORRUPT && e.code != SQLITE_NOTADB) throw;
+            db_.reset();
+            auto suffix =
+                ".corrupt-" + std::to_string(system_clock::now().time_since_epoch().count());
+            std::cerr << "[records] " << e.what() << ", preserving database as " << suffix << "\n";
+            for (auto ext : {"-wal", "-shm", ""}) {
+                auto file = fs::u8path(path.u8string() + ext);
+                if (fs::exists(file)) fs::rename(file, fs::u8path(file.u8string() + suffix));
+            }
+            connect();
+        }
+        ready_ = true;
+    } catch (const std::exception& e) {
+        db_.reset();
+        std::cerr << "[records] unavailable: " << e.what() << "\n";
+    }
+}
+Json RecordStore::read(const fs::path& path, std::int64_t id, std::int64_t before, int limit) {
+    auto db = openDb(path, SQLITE_OPEN_READONLY);
+    if (!before) before = INT64_MAX;
+    Query q(db.get(),
+            id ? "SELECT id,summary,image,path,outputs FROM records WHERE id=?1 LIMIT ?2"
+               : "SELECT id,summary,image,path FROM records WHERE id<?1 ORDER BY id DESC LIMIT ?2",
+            {to_string(id ? id : before), to_string(limit)});
+    Json rows = Json::array();
+    while (q.next()) {
+        auto row = Json::parse(q.text(1));
+        row["id"] = q.num();
+        row["image"] = q.text(3).empty() ? Json(nullptr) : Json::parse(q.text(2));
+        if (id) row["outputs"] = Json::parse(q.text(4));
+        rows.push_back(std::move(row));
+    }
+    return rows;
+}
+
+Recorder::Recorder(RecordStore& store, const StationFile& config, RecordOptions options,
+                   std::function<Time()> clock)
+    : store_(store),
+      config_(config),
+      options_(std::move(options)),
+      clock_(clock ? clock : system_clock::now),
+      total_(config.stations.size()),
+      interval_(total_) {
+    if (store.available()) worker_ = std::thread([this] { loop(); });
+}
+
+void Recorder::stop() {
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        stopping_ = true;
+    }
+    cv_.notify_one();
+    if (worker_.joinable()) worker_.join();
+}
+
+std::vector<cli::SaveCounts> Recorder::counts(bool interval) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (!interval) return total_;
+    return std::exchange(interval_, std::vector<cli::SaveCounts>(total_.size()));
+}
+
+void Recorder::enqueue(std::size_t i, const cli::CycleResult& r, Time t, const std::string& path,
+                       std::uintmax_t bytes) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    // 留出存图队列所有在途图的写成、轮转两种通知的位置。
+    auto extra = path.empty() ? 0 : 2 * (cli::LiveImageSaver::kDefaultMaxQueueSize + 1);
+    if (!store_.available() && !path.empty()) return;
+    if (!store_.available() || queue_.size() >= options_.capacity + extra) {
+        ++total_[i].dropped;
+        ++interval_[i].dropped;
+        return;
+    }
+    queue_.push_back({i, t, r, path, bytes});
+    queue_.back().cycle.image.data.reset();  // 只需尺寸，尽早归还相机缓冲区
+    cv_.notify_one();
+}
+
+void Recorder::loop() {
+    auto db = store_.db_.get();
+    const auto& cfg = config_.records;
+    auto limit =
+        options_.image_max_bytes ? options_.image_max_bytes : cfg.image_max_gb * 1073741824LL;
+    auto next = Time::min();
+    std::deque<Job> batch;
+    auto count = [&](const auto& jobs, auto field) {
+        for (const auto& job : jobs)
+            if (job.path.empty()) {
+                ++(total_[job.index].*field);
+                ++(interval_[job.index].*field);
+            }
+    };
+    try {
+        // 每次运行的序号从 1 重新开始，迟到的存图通知不能改上次的记录。
+        auto floor = to_string(scalar(db, "SELECT max(id) FROM records"));
+        for (;;) {
+            auto now = clock_();
+            bool more = false;
+            if (now >= next) {
+                auto expire = [&](Prune kind, int days) {
+                    return days && prune(db, kind, millis(now) - days * 86400000LL, options_);
+                };
+                more = expire(Prune::kRecords, cfg.keep_days) ||
+                       expire(Prune::kImages, cfg.image_keep_days);
+                if (!more) next = now + minutes(3);
+            }
+            if (!more && limit) more = prune(db, Prune::kSize, limit, options_);
+            {
+                std::unique_lock<std::mutex> lock(mutex_);
+                if (!more)
+                    cv_.wait_for(lock, seconds(1), [&] { return stopping_ || !queue_.empty(); });
+                if (queue_.empty()) {
+                    if (stopping_) break;  // 停机只排空队列，历史清理下次继续
+                    continue;
+                }
+                batch.swap(queue_);
+            }
+            if (options_.before_write) options_.before_write();
+            exec(db, "BEGIN");
+            for (auto& job : batch) {
+                auto& r = job.cycle;
+                if (job.path.empty()) {
+                    Query(db,
+                          "INSERT INTO records(time_ms,station,seq,outcome,summary,outputs,image)"
+                          " VALUES(?,?,?,?,?,?,?)",
+                          {to_string(millis(job.time)), r.station_id, to_string(r.seq),
+                           cycleOutcomeName(r.outcome), dumpJson(cycleFields(r, job.time)),
+                           dumpJson(outputsToJson(r.outputs)), dumpJson(imageSizeJson(r.image))})
+                        .next();
+                } else if (r.seq) {
+                    Query(db,
+                          "UPDATE records SET path=?,bytes=? WHERE station=? AND seq=? AND id>?",
+                          {fs::absolute(fs::u8path(job.path)).u8string(), to_string(job.bytes),
+                           config_.stations[job.index].id, to_string(r.seq), floor})
+                        .next();
+                } else {
+                    Query(db, "UPDATE records SET path=NULL,bytes=0 WHERE path=?",
+                          {fs::absolute(fs::u8path(job.path)).u8string()})
+                        .next();
+                }
+            }
+            exec(db, "COMMIT");
+            {
+                std::lock_guard<std::mutex> lock(mutex_);
+                count(batch, &cli::SaveCounts::saved);
+            }
+            batch.clear();
+        }
+    } catch (const std::exception& e) {
+        sqlite3_exec(db, "ROLLBACK", nullptr, nullptr, nullptr);
+        std::cerr << "[records] unavailable: " << e.what() << "\n";
+        std::lock_guard<std::mutex> lock(mutex_);
+        store_.ready_ = false;
+        count(batch, &cli::SaveCounts::dropped);
+        count(queue_, &cli::SaveCounts::dropped);
+        queue_.clear();
+    }
+}
+}  // namespace oi::station

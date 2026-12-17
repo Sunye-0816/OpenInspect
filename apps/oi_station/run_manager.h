@@ -23,6 +23,7 @@
 #include "oi/registry.h"
 #include "oi/status.h"
 #include "oi/types.h"
+#include "recorder.h"
 
 namespace oi {
 namespace station {
@@ -38,7 +39,7 @@ struct KeptFrame {
     std::uint64_t seq = 0;                       // 这个工位从 1 开始的检测序号
     std::uint64_t frame_id = 0;                  // 相机帧号，0 表示相机不提供
     std::chrono::system_clock::time_point time;  // 流程跑完的时间
-    Image image;  // 和相机给的帧共享缓冲区，不拷贝像素
+    Image image;                                 // 和相机给的帧共享缓冲区，不拷贝像素
 };
 
 enum class FrameLookup {
@@ -70,7 +71,12 @@ const char* cameraEventName(cli::CameraEventKind kind);
 // "pass"、"fail"、"none"、"error"（4.3 的 cycle 消息）。
 const char* cycleOutcomeName(cli::CycleOutcome outcome);
 
+// WebSocket 和记录库共用的单件摘要。
+Json cycleFields(const cli::CycleResult& r, std::chrono::system_clock::time_point time);
+
 struct RunManagerOptions {
+    std::string data_dir;
+    RecordOptions records;
     // 工位文件（UTF-8 路径）。每次开始都重新读。
     std::string station_file;
     // 每个工位留着最近几帧，0 表示不留。留着的帧占着内存；驱动零拷贝交出缓冲区时也占着驱动的
@@ -109,6 +115,7 @@ public:
     Status stop(const std::string& by, bool* stopped_here);
 
     RunState state() const;
+    bool recordsAvailable() const { return store_.available(); }
 
     // GET /api/v1/run 的正文（3.6）。
     Json toJson() const;
@@ -144,6 +151,7 @@ private:
 
     const Registry& registry_;
     const RunManagerOptions options_;
+    RecordStore store_;
 
     mutable std::mutex mutex_;
     std::condition_variable state_changed_;
@@ -154,8 +162,9 @@ private:
 };
 
 // 一个工位的统计（3.6 的 total，也是 WebSocket stats 消息的 interval、total）：字段名同
-// StationStatsSnapshot，再加上存图线程的 saved_images、save_dropped。
-Json stationStatsJson(const cli::StationStatsSnapshot& stats, const cli::SaveCounts& saves);
+// StationStatsSnapshot，再加上存图和记录线程各自的成功、丢弃计数。
+Json stationStatsJson(const cli::StationStatsSnapshot& stats, const cli::SaveCounts& saves,
+                      const cli::SaveCounts& records = {});
 
 }  // namespace station
 }  // namespace oi

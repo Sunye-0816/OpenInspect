@@ -25,9 +25,6 @@ constexpr double kMaxPreviewFps = 30.0;
 // 还没发 welcome 时，连接线程每次等它多久。
 constexpr std::chrono::milliseconds kWelcomeWait{10};
 
-// JSON 没有 NaN 和无穷大。
-Json number(double v) { return std::isfinite(v) ? Json(v) : Json(nullptr); }
-
 std::shared_ptr<const std::string> textOf(const Json& j) {
     return std::make_shared<const std::string>(dumpJson(j));
 }
@@ -526,20 +523,7 @@ void EventHub::dispatchCycle(const Event& event,
             if (!cycle_text) {
                 Json j;
                 j["type"] = "cycle";
-                j["time"] = formatLocalTime(event.time);
-                j["station"] = r.station_id;
-                j["seq"] = r.seq;
-                j["frame_id"] = r.frame_id;
-                j["outcome"] = cycleOutcomeName(r.outcome);
-                // 和 run_state 的 error 一样写成 {"code", "message"}。
-                if (r.outcome == cli::CycleOutcome::kError) {
-                    j["error"] = {{"code", statusCodeName(r.error_code)},
-                                  {"message", r.error_message}};
-                } else {
-                    j["error"] = nullptr;
-                }
-                j["flow_ms"] = number(r.flow_ms);
-                j["latency_ms"] = number(r.latency_ms);
+                j.update(cycleFields(r, event.time));
                 j["outputs"] = outputsToJson(r.outputs);
                 cycle_text = textOf(j);
             }

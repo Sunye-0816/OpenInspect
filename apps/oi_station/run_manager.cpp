@@ -96,7 +96,24 @@ const char* cycleOutcomeName(cli::CycleOutcome outcome) {
     return "error";
 }
 
-Json stationStatsJson(const cli::StationStatsSnapshot& stats, const cli::SaveCounts& saves) {
+Json cycleFields(const cli::CycleResult& r, std::chrono::system_clock::time_point time) {
+    Json j;
+    j["time"] = formatLocalTime(time);
+    j["station"] = r.station_id;
+    j["seq"] = r.seq;
+    j["frame_id"] = r.frame_id;
+    j["outcome"] = cycleOutcomeName(r.outcome);
+    j["error"] = nullptr;
+    if (r.outcome == cli::CycleOutcome::kError) {
+        j["error"] = {{"code", statusCodeName(r.error_code)}, {"message", r.error_message}};
+    }
+    j["flow_ms"] = number(r.flow_ms);
+    j["latency_ms"] = number(r.latency_ms);
+    return j;
+}
+
+Json stationStatsJson(const cli::StationStatsSnapshot& stats, const cli::SaveCounts& saves,
+                      const cli::SaveCounts& records) {
     Json j;
     j["elapsed_sec"] = number(stats.elapsed_sec);
     j["cycles"] = stats.cycles;
@@ -113,6 +130,8 @@ Json stationStatsJson(const cli::StationStatsSnapshot& stats, const cli::SaveCou
     j["rate_per_sec"] = number(stats.rate_per_sec);
     j["saved_images"] = saves.saved;
     j["save_dropped"] = saves.dropped;
+    j["recorded"] = records.saved;
+    j["record_dropped"] = records.dropped;
     return j;
 }
 
@@ -137,6 +156,7 @@ struct RunManager::Session {
     bool finished = false;
     std::vector<cli::StationStatsSnapshot> final_stats;
     std::vector<cli::SaveCounts> final_saves;
+    std::unique_ptr<Recorder> recorder;
     // 运行中有，停止以后放掉（释放流程和模型占的内存）。读统计的线程先复制一份 shared_ptr，
     // 不会碰到已经析构的对象。
     std::shared_ptr<cli::LiveImageSaver> saver;
@@ -153,7 +173,9 @@ struct RunManager::Session {
 };
 
 RunManager::RunManager(const Registry& registry, RunManagerOptions options)
-    : registry_(registry), options_(std::move(options)) {}
+    : registry_(registry), options_(std::move(options)) {
+    store_.ensureOpen(options_.data_dir);
+}
 
 RunManager::~RunManager() {
     {
@@ -234,6 +256,11 @@ Status RunManager::startSession(Session* session, const std::string& by) {
     }
 
     auto saver = std::make_shared<cli::LiveImageSaver>();
+    saver->on_file = [session](auto i, auto seq, const auto& path, auto bytes) {
+        cli::CycleResult image;
+        image.seq = seq;
+        session->recorder->enqueue(i, image, {}, path, bytes);
+    };
     st = saver->init(station_file, options_.write_image,
                      [](const std::string& station_id, const std::string& message) {
                          logError("[oi_station] [" + station_id + "] save image error: " + message);
@@ -259,13 +286,19 @@ Status RunManager::startSession(Session* session, const std::string& by) {
         if (options_.listener != nullptr) options_.listener->onCamera(event, station_state, now());
     };
     cli::LiveRunOptions run_options;
-    run_options.collect_outputs = options_.listener != nullptr;
+    run_options.collect_outputs = true;
     auto runner = std::make_shared<cli::LiveRunner>();
     st = runner->init(station_file, registry_, std::move(callbacks), run_options);
-    if (st.ok()) st = runner->start();
+    if (st.ok()) {
+        store_.ensureOpen(options_.data_dir);
+        session->recorder =
+            std::make_unique<Recorder>(store_, station_file, options_.records, options_.clock);
+        st = runner->start();
+    }
     if (!st.ok()) {
         runner.reset();  // 关掉已经打开的相机
         saver->stop();
+        if (session->recorder) session->recorder->stop();
         return st;
     }
 
@@ -285,6 +318,7 @@ void RunManager::onCycle(Session* session, cli::LiveImageSaver* saver,
     const auto it = session->index.find(result.station_id);
     if (it == session->index.end()) return;
     const auto time = now();
+    session->recorder->enqueue(it->second, result, time);
     saver->enqueue(it->second, result, time);
     if (options_.keep_frames != 0 && !result.image.empty()) {
         KeptFrame dropped;  // 在锁外放掉最旧的一帧
@@ -333,6 +367,7 @@ Status RunManager::stop(const std::string& by, bool* stopped_here) {
     runner->requestStop();
     runner->wait();
     saver->stop();  // 写完队列里的图
+    session->recorder->stop();
     std::vector<cli::StationStatsSnapshot> stats = runner->totalStats();
     std::vector<cli::SaveCounts> saves = saver->totalCounts();
     {
@@ -375,7 +410,9 @@ bool RunManager::takeStats(Json* stations) {
     if (!runner || !saver) return false;  // 已经停下来了
     const std::vector<cli::StationStatsSnapshot> interval = runner->takeIntervalStats();
     const std::vector<cli::SaveCounts> interval_saves = saver->takeIntervalCounts();
+    auto interval_records = session->recorder->counts(true);
     if (stations == nullptr) return true;
+    auto total_records = session->recorder->counts(false);
     const std::vector<cli::StationStatsSnapshot> total = runner->totalStats();
     const std::vector<cli::SaveCounts> total_saves = saver->totalCounts();
     const auto statsAt = [](const std::vector<cli::StationStatsSnapshot>& v, std::size_t i) {
@@ -389,8 +426,9 @@ bool RunManager::takeStats(Json* stations) {
         Json j;
         j["id"] = rows[i].first;
         j["state"] = rows[i].second;
-        j["interval"] = stationStatsJson(statsAt(interval, i), savesAt(interval_saves, i));
-        j["total"] = stationStatsJson(statsAt(total, i), savesAt(total_saves, i));
+        j["interval"] =
+            stationStatsJson(statsAt(interval, i), savesAt(interval_saves, i), interval_records[i]);
+        j["total"] = stationStatsJson(statsAt(total, i), savesAt(total_saves, i), total_records[i]);
         list.push_back(std::move(j));
     }
     *stations = std::move(list);
@@ -470,11 +508,12 @@ Json RunManager::toJson() const {
     // 统计在锁外取：要复制和排序耗时样本。
     if (runner) stats = runner->totalStats();
     if (saver) saves = saver->totalCounts();
+    auto records = session->recorder->counts(false);
     Json stations = Json::array();
     for (std::size_t i = 0; i < rows.size(); ++i) {
         rows[i]["total"] =
             stationStatsJson(i < stats.size() ? stats[i] : cli::StationStatsSnapshot{},
-                             i < saves.size() ? saves[i] : cli::SaveCounts{});
+                             i < saves.size() ? saves[i] : cli::SaveCounts{}, records[i]);
         stations.push_back(std::move(rows[i]));
     }
     j["stations"] = std::move(stations);

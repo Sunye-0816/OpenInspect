@@ -60,6 +60,9 @@ public:
     static constexpr std::size_t kDefaultMaxQueueSize = 64;
     static constexpr std::size_t kDefaultMaxQueueBytes = std::size_t{512} * 1024 * 1024;
 
+    // 在 init 前设置。写成后报告序号、路径和字节数，轮转删除后序号为 0。
+    std::function<void(std::size_t, std::uint64_t, const std::string&, std::uintmax_t)> on_file;
+
     LiveImageSaver() = default;
     ~LiveImageSaver();
 
@@ -94,12 +97,15 @@ private:
         SaveImagesWhen when = SaveImagesWhen::kNever;
         std::string dir_utf8;
         int max_files = 0;
+        int ok_every = 0;
+        std::uint64_t ok_count = 0;
         // 仅由后台写盘线程访问（init() 在启动写盘线程前初始化）。
         std::deque<std::string> tracked_files;
     };
 
     struct SaveJob {
         std::size_t station_index = 0;
+        std::uint64_t seq = 0;
         std::string filename;
         Image image;
         std::size_t bytes = 0;
