@@ -10,10 +10,12 @@
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
+#include <filesystem>
 #include <fstream>
 #include <functional>
 #include <mutex>
 #include <string>
+#include <system_error>
 
 #include "oi/status.h"
 
@@ -24,9 +26,12 @@ namespace station {
 class LogFile {
 public:
     using Clock = std::function<std::chrono::system_clock::time_point()>;
+    using RenameFn =
+        std::function<std::error_code(const std::filesystem::path&, const std::filesystem::path&)>;
 
     static constexpr std::uintmax_t kDefaultMaxBytes = std::uintmax_t{10} * 1024 * 1024;
     static constexpr std::size_t kDefaultMaxFiles = 10;
+    static constexpr std::chrono::seconds kRotateRetryInterval{60};
 
     LogFile(std::string utf8_path, std::uintmax_t max_bytes = kDefaultMaxBytes,
             std::size_t max_files = kDefaultMaxFiles, Clock clock = nullptr);
@@ -44,17 +49,34 @@ public:
     // 第 index 个轮转文件路径（0 是当前文件，1 是 .1.ext，以此类推）。
     static std::string rotatedPath(const std::string& utf8_base_path, std::size_t index);
 
+    // 轮转时先把当前文件改名到的临时路径（<base>.rotating）。
+    static std::string rotatingPath(const std::string& utf8_base_path);
+
+    // 仅测试用：替换底层改名操作，用于复现“只有当前文件改名失败”以及统计重试次数。
+    void setRenameForTest(RenameFn fn);
+
 private:
     Status openStreamLocked();
-    void rotateLocked();
+    std::error_code renamePathLocked(const std::filesystem::path& src,
+                                     const std::filesystem::path& dst) const;
+    bool shiftHistoryIntoSlotOneLocked(const std::filesystem::path& staging,
+                                       std::error_code* out_ec);
+    bool rotateLocked(std::chrono::system_clock::time_point now);
+    void recordRotateFailureLocked(std::chrono::system_clock::time_point now,
+                                   const std::string& what, const std::error_code& ec);
+    void clearRotateFailureLocked();
 
     std::string path_;
     std::uintmax_t max_bytes_;
     std::size_t max_files_;
     Clock clock_;
+    RenameFn rename_fn_;
     mutable std::mutex mutex_;
     std::ofstream out_;
     std::uintmax_t current_size_ = 0;
+    bool rotate_failing_ = false;
+    bool has_rotate_failure_ = false;
+    std::chrono::system_clock::time_point last_rotate_failure_{};
 };
 
 // 启用全局日志文件（--log-file）；打开失败时保持原样并返回错误。

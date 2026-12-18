@@ -78,6 +78,22 @@ std::string LogFile::rotatedPath(const std::string& utf8_base_path, std::size_t 
     return (base.parent_path() / fs::u8path(name)).u8string();
 }
 
+std::string LogFile::rotatingPath(const std::string& utf8_base_path) {
+    return utf8_base_path + ".rotating";
+}
+
+void LogFile::setRenameForTest(RenameFn fn) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    rename_fn_ = std::move(fn);
+}
+
+std::error_code LogFile::renamePathLocked(const fs::path& src, const fs::path& dst) const {
+    if (rename_fn_) return rename_fn_(src, dst);
+    std::error_code ec;
+    fs::rename(src, dst, ec);
+    return ec;
+}
+
 Status LogFile::openStreamLocked() {
     const fs::path file = fs::u8path(path_);
     const fs::path parent = file.parent_path();
@@ -95,32 +111,113 @@ Status LogFile::openStreamLocked() {
     if (!out_) {
         return Status(StatusCode::kInternal, "cannot open log file " + file.u8string());
     }
-    ec.clear();
-    const std::uintmax_t sz = fs::file_size(file, ec);
-    current_size_ = ec ? 0 : sz;
+    // 用 tellp() 取真实流长度，避免 Windows NTFS 句柄未全关闭时 file_size() 读到旧目录缓存。
+    out_.seekp(0, std::ios::end);
+    const std::streampos pos = out_.tellp();
+    if (pos >= 0) {
+        current_size_ = static_cast<std::uintmax_t>(pos);
+    } else {
+        out_.clear();
+        ec.clear();
+        const std::uintmax_t sz = fs::file_size(file, ec);
+        current_size_ = ec ? 0 : sz;
+    }
     return Status::Ok();
 }
 
-void LogFile::rotateLocked() {
+void LogFile::recordRotateFailureLocked(std::chrono::system_clock::time_point now,
+                                        const std::string& what, const std::error_code& ec) {
+    has_rotate_failure_ = true;
+    last_rotate_failure_ = now;
+    if (!rotate_failing_) {
+        rotate_failing_ = true;
+        std::cerr << "warning: log rotation failed (" << what << ": " << ec.message()
+                  << "); continuing to append to " << path_ << "\n"
+                  << std::flush;
+    }
+}
+
+void LogFile::clearRotateFailureLocked() {
+    rotate_failing_ = false;
+    has_rotate_failure_ = false;
+}
+
+bool LogFile::shiftHistoryIntoSlotOneLocked(const fs::path& staging, std::error_code* out_ec) {
+    auto fail = [&](std::error_code e) {
+        if (out_ec != nullptr) *out_ec = e ? e : std::make_error_code(std::errc::file_exists);
+        return false;
+    };
+    auto slot = [&](std::size_t i) { return fs::u8path(rotatedPath(path_, i)); };
+    std::error_code ec;
+    // 从 .1 起找第一个空位；只有 .1 到 .(n-1) 全满时才删最老的一份腾位置，删不掉就停。
+    std::size_t gap = 1;
+    while (gap < max_files_) {
+        ec.clear();
+        const bool present = fs::exists(slot(gap), ec);
+        if (ec) return fail(ec);
+        if (!present) break;
+        ++gap;
+    }
+    if (gap == max_files_) {
+        gap = max_files_ - 1;
+        ec.clear();
+        fs::remove(slot(gap), ec);
+        std::error_code check_ec;
+        if (fs::exists(slot(gap), check_ec) || check_ec) return fail(ec ? ec : check_ec);
+    }
+    // 目标一定是空位：.(gap-1) -> .gap, ..., .1 -> .2，挪不动就停，不删也不覆盖别的文件。
+    for (std::size_t i = gap; i >= 2; --i) {
+        if (const auto e = renamePathLocked(slot(i - 1), slot(i))) return fail(e);
+    }
+    if (const auto e = renamePathLocked(staging, slot(1))) return fail(e);
+    return true;
+}
+
+bool LogFile::rotateLocked(std::chrono::system_clock::time_point now) {
     out_.close();
+    const fs::path current = fs::u8path(path_);
     std::error_code ec;
     if (max_files_ <= 1) {
-        fs::remove(fs::u8path(path_), ec);
+        fs::remove(current, ec);
+        if (ec) {
+            recordRotateFailureLocked(now, "cannot remove " + path_, ec);
+            return false;
+        }
+        clearRotateFailureLocked();
         current_size_ = 0;
-        return;
+        return true;
     }
-    // 先删最老的一份，再从大到小依次改名：.(n-2) -> .(n-1), ..., .1 -> .2, base -> .1。
-    fs::remove(fs::u8path(rotatedPath(path_, max_files_ - 1)), ec);
-    for (std::size_t i = max_files_ - 1; i >= 1; --i) {
-        const fs::path src = fs::u8path(rotatedPath(path_, i - 1));
-        const fs::path dst = fs::u8path(rotatedPath(path_, i));
-        ec.clear();
-        if (!fs::exists(src, ec) || ec) continue;
-        fs::remove(dst, ec);
-        ec.clear();
-        fs::rename(src, dst, ec);
+
+    const fs::path staging = fs::u8path(rotatingPath(path_));
+    // 上次轮转到一半退出留下的临时常规文件：先收容进 .1，不删掉。
+    if (fs::is_regular_file(staging, ec) && !ec) {
+        std::error_code recover_ec;
+        if (!shiftHistoryIntoSlotOneLocked(staging, &recover_ec)) {
+            recordRotateFailureLocked(now, "cannot move leftover " + staging.u8string(),
+                                      recover_ec);
+            return false;
+        }
     }
+
+    // 先把当前文件改名到临时位置；失败时完全不动任何历史日志。
+    const std::error_code stage_ec = renamePathLocked(current, staging);
+    if (stage_ec) {
+        recordRotateFailureLocked(now, "cannot rename " + path_ + " to " + staging.u8string(),
+                                  stage_ec);
+        return false;
+    }
+
+    std::error_code shift_ec;
+    if (!shiftHistoryIntoSlotOneLocked(staging, &shift_ec)) {
+        // 当前文件已挪走，临时文件保留在磁盘上等下次收容；当前路径重新打开写新日志。
+        current_size_ = 0;
+        recordRotateFailureLocked(now, "cannot finalize " + staging.u8string(), shift_ec);
+        return false;
+    }
+
+    clearRotateFailureLocked();
     current_size_ = 0;
+    return true;
 }
 
 Status LogFile::open() {
@@ -133,15 +230,22 @@ Status LogFile::open() {
 
 Status LogFile::write(const std::string& message) {
     std::lock_guard<std::mutex> lock(mutex_);
-    const std::string text = formatLines(formatLogTime(clock_()), message);
+    const auto now = clock_();
+    const std::string text = formatLines(formatLogTime(now), message);
     if (!out_.is_open()) {
         const Status st = openStreamLocked();
         if (!st.ok()) return st;
     }
     if (current_size_ > 0 && current_size_ + text.size() > max_bytes_) {
-        rotateLocked();
-        const Status st = openStreamLocked();
-        if (!st.ok()) return st;
+        const bool in_backoff = has_rotate_failure_ && now >= last_rotate_failure_ &&
+                                (now - last_rotate_failure_) < kRotateRetryInterval;
+        if (!in_backoff) {
+            (void)rotateLocked(now);
+            if (!out_.is_open()) {
+                const Status st = openStreamLocked();
+                if (!st.ok()) return st;
+            }
+        }
     }
     out_.write(text.data(), static_cast<std::streamsize>(text.size()));
     out_.flush();
