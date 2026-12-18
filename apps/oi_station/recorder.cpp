@@ -302,7 +302,10 @@ Json filteredPage(sqlite3* db, const RecordFilter& f) {
     if (f.stations.size() <= 64 && (!f.stations.empty() || !f.outcomes.empty())) {
         // 稀有条件优先沿工位、判定索引找。旧区间可能要跳过大量新件，
         // 用 SQLite 指令数限制尝试成本，超限时丢掉本次结果，从头按时间查。
-        sqlite3_progress_handler(db, 50000, [](void*) { return 1; }, nullptr);
+        // 按判定取大批记录时，给稀有判定留足索引扫描时间，避免退回去扫整段历史。
+        // 普通列表页和不筛判定的查询仍尽早转按时间查。
+        const int budget = f.limit > 100 && !f.outcomes.empty() ? 200000 : 50000;
+        sqlite3_progress_handler(db, budget, [](void*) { return 1; }, nullptr);
         Json page;
         try {
             page = readPage(db, f, false);
