@@ -9,6 +9,7 @@ import { stationIds } from "../flow/flowFile";
 import { outputBrief } from "../flow/tryRun";
 import type { DecodedImage } from "../live/oiim";
 import { overlayShapes } from "../live/overlay";
+import { checks, stamp } from "../recordControls";
 import { appendUnique, recordQuery } from "../records";
 import { OUTCOME_TEXT, formatFixed } from "../text";
 import { TryImageView } from "./TryImageView";
@@ -19,26 +20,6 @@ import "../records.css";
 const VERDICTS = { pass: "通过", fail: "不通过", none: "无判定", error: "出错" };
 const message = (e: unknown) => (e instanceof ApiError ? describeError(e) : "读取记录失败");
 const unavailable = (e: unknown) => e instanceof ApiError && e.reason === "records_unavailable";
-export const stamp = (time: string) => time.slice(0, 23).replace("T", " ");
-
-export function checks(
-    labels: Record<string, string>,
-    values: string[],
-    set: (v: string[]) => void,
-) {
-    return Object.entries(labels).map(([id, name]) => (
-        <label key={id}>
-            <input
-                type="checkbox"
-                checked={values.includes(id)}
-                onChange={(e) =>
-                    set(e.target.checked ? [...values, id] : values.filter((v) => v !== id))
-                }
-            />
-            {name}
-        </label>
-    ));
-}
 
 interface Actions {
     onTry?: (row: RecordDetail) => void;
