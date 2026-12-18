@@ -1613,3 +1613,29 @@ test("从记录看原图局部，带到流程页后等工程师点试跑", async
         "记录 #42",
     );
 });
+
+test("记录工位已移除时，留在流程页直接选择另一个工位", async ({ page }) => {
+    fake.run.stations[0]!.id = "side";
+    fake.flows.set("side", flowFile("side", FLOW));
+    fake.recordImage = gradient(800, 600);
+    await page.addInitScript(() => sessionStorage.setItem("openinspect.token", "tok-eng"));
+    await page.goto(fake.url());
+    await fake.accept();
+    await page.getByRole("button", { name: "记录", exact: true }).click();
+    await page.locator("[data-record='42']").click();
+    await page.getByRole("button", { name: "在流程页试跑这张" }).click();
+
+    const warning = page.getByText(/没有这条记录的工位 top/);
+    const selector = page.getByTestId("flow-station");
+    await expect(warning).toBeVisible();
+    await expect(selector).toHaveValue("");
+    await expect(page.getByTestId("try-panel")).toHaveCount(0);
+    await selector.selectOption("side");
+    await expect(warning).toHaveCount(0);
+    await expect(selector).toHaveValue("side");
+    await expect(page.getByTestId("flow-path")).toHaveText("side.json");
+    await expect(page.getByTestId("flow-edit")).toBeEnabled();
+    await expect(page.getByTestId("try-panel")).toHaveCount(0);
+    expect(fake.tryRequests).toHaveLength(0);
+    expect(fake.lockRequests).toHaveLength(0);
+});

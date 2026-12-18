@@ -163,7 +163,13 @@ export function FlowView(props: Props) {
     }, [loads]);
 
     const ids = stations.state === "ready" ? stations.ids : [];
-    const selected = station !== null && ids.includes(station) ? station : (ids[0] ?? null);
+    // 记录所属工位已移除时先不选中任何工位，不能把旧图交给默认工位试跑。
+    const selected =
+        station !== null && ids.includes(station)
+            ? station
+            : props.recordId !== undefined
+              ? null
+              : (ids[0] ?? null);
 
     const authPausedRef = useRef(authPaused);
     authPausedRef.current = authPaused;
@@ -234,13 +240,38 @@ export function FlowView(props: Props) {
             </p>
         );
     }
-    if (props.recordId !== undefined && selected !== station)
+    if (ids.length === 0) return <p className="placeholder">工位文件里没有工位。</p>;
+
+    const stationSelect = (
+        <label>
+            工位
+            <select
+                value={selected ?? ""}
+                onChange={(e) => (dirty ? setSwitchTo(e.target.value) : onStation(e.target.value))}
+                data-testid="flow-station"
+            >
+                {selected === null && (
+                    <option value="" disabled>
+                        请选择工位
+                    </option>
+                )}
+                {ids.map((id) => (
+                    <option key={id} value={id}>
+                        {id}
+                    </option>
+                ))}
+            </select>
+        </label>
+    );
+    if (selected === null)
         return (
-            <p className="error">
-                当前工位文件里没有这条记录的工位 {station}，请回记录页重新选择。
-            </p>
+            <div className="flow-bar">
+                {stationSelect}
+                <span className="error">
+                    当前工位文件里没有这条记录的工位 {station}，请选择其他工位。
+                </span>
+            </div>
         );
-    if (selected === null) return <p className="placeholder">工位文件里没有工位。</p>;
 
     const problems = [
         ...new Set([
@@ -252,22 +283,7 @@ export function FlowView(props: Props) {
     return (
         <section className="flow-view">
             <div className="flow-bar">
-                <label>
-                    工位
-                    <select
-                        value={selected}
-                        onChange={(e) =>
-                            dirty ? setSwitchTo(e.target.value) : onStation(e.target.value)
-                        }
-                        data-testid="flow-station"
-                    >
-                        {ids.map((id) => (
-                            <option key={id} value={id}>
-                                {id}
-                            </option>
-                        ))}
-                    </select>
-                </label>
+                {stationSelect}
                 {file !== null && (
                     <>
                         {parsed?.ok === true && parsed.flow.name !== "" && (
