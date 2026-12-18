@@ -1577,7 +1577,12 @@ oi::Status runCaliperExt(oi::Registry& reg, const char* op_name, const oi::Param
 // 时直接输出毫米（正对相机、倾斜带畸变、错误核对、视线无交点与中文目录流程）。
 void testCalibrationMillimetres(oi::Registry& reg) {
     namespace fs = std::filesystem;
-    const fs::path dir = fs::temp_directory_path() / fs::u8path("oi_卡尺毫米测试");
+    std::random_device rd;
+    const std::uint64_t nonce =
+        (static_cast<std::uint64_t>(rd()) << 32) ^ static_cast<std::uint64_t>(rd()) ^
+        static_cast<std::uint64_t>(std::chrono::steady_clock::now().time_since_epoch().count());
+    const fs::path dir =
+        fs::temp_directory_path() / fs::u8path("oi_卡尺毫米测试_" + std::to_string(nonce));
     std::error_code ec;
     fs::remove_all(dir, ec);
     fs::create_directories(dir);

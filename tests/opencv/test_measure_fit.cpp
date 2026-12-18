@@ -1536,7 +1536,12 @@ int main(int argc, char** argv) {
     CHECK(load.ok());
     if (!load.ok()) return g_failures;
 
-    const fs::path dir = fs::temp_directory_path() / fs::u8path("oi_找线找圆测试");
+    std::random_device rd;
+    const std::uint64_t nonce =
+        (static_cast<std::uint64_t>(rd()) << 32) ^ static_cast<std::uint64_t>(rd()) ^
+        static_cast<std::uint64_t>(std::chrono::steady_clock::now().time_since_epoch().count());
+    const fs::path dir =
+        fs::temp_directory_path() / fs::u8path("oi_找线找圆测试_" + std::to_string(nonce));
     std::error_code ec;
     fs::remove_all(dir, ec);
     fs::create_directories(dir);

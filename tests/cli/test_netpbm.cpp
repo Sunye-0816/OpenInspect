@@ -3,10 +3,12 @@
 //
 // oi_cli 读取 PGM/PPM 的代码（apps/oi_cli/netpbm.h）的测试：读文件、解码内存里的内容、只读头，
 // 8 位和 16 位。退出码 = 失败的检查数。
+#include <chrono>
 #include <cstdint>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
+#include <random>
 #include <string>
 
 #include "netpbm.h"
@@ -28,7 +30,16 @@ bool contains(const std::string& s, const std::string& sub) {
 }
 
 // 测试文件放在临时目录下的中文目录里，顺便检查中文路径。
-fs::path testDir() { return fs::temp_directory_path() / fs::u8path("oi_cli_图片测试"); }
+const fs::path& testDir() {
+    static const fs::path dir = [] {
+        std::random_device rd;
+        const std::uint64_t nonce =
+            (static_cast<std::uint64_t>(rd()) << 32) ^ static_cast<std::uint64_t>(rd()) ^
+            static_cast<std::uint64_t>(std::chrono::steady_clock::now().time_since_epoch().count());
+        return fs::temp_directory_path() / fs::u8path("oi_cli_图片测试_" + std::to_string(nonce));
+    }();
+    return dir;
+}
 
 // 把 bytes 写成测试目录里的文件，返回它的 UTF-8 路径。
 std::string writeFile(const std::string& name, const std::string& bytes) {

@@ -256,7 +256,7 @@ test("管理员强制解锁：确认按编号解开，取消不发请求，期�
     await page.getByTestId("flow-break-lock").click();
     const confirm = page.getByTestId("confirm-dialog");
     await expect(confirm).toContainText(
-        "解开 lin 的锁？他没保存的改动将保存不了，他那边会变成只读。",
+        "解开 lin 的锁？对方没保存的改动将保存不了，对方那边会变成只读。",
     );
     await confirm.getByRole("button", { name: "取消" }).click();
     expect(fake.lockCalls).toEqual([]);
@@ -281,6 +281,28 @@ test("管理员强制解锁：确认按编号解开，取消不发请求，期�
     expect(fake.lockCalls[1]).toEqual({ method: "DELETE", station: "top", id: linLock2.id });
     expect(fake.flowLocks.get(flowPath("top"))?.lock.id).toBe(wangLock.id);
     await expect(page.getByTestId("flow-lock-status")).toContainText("wang 正在改");
+});
+
+test("管理员点编辑正在锁定期间，不显示强制解锁按钮", async ({ page }) => {
+    fake.tokens.set("tok-eng", { user: "admin", role: "admin" });
+    await openAsEngineer(page);
+
+    let releaseLock!: () => void;
+    fake.lockReplyGate = new Promise<void>((resolve) => {
+        releaseLock = resolve;
+    });
+    try {
+        await page.getByTestId("flow-edit").click();
+        await expect(page.getByTestId("flow-edit")).toHaveText("正在锁定…");
+        // WebSocket 已推来刚拿到的这把锁，但 POST /lock 的 HTTP 回复还在路上（acquiring）。
+        await expect(page.getByTestId("flow-lock-status")).toContainText("admin 正在改");
+        await expect(page.getByTestId("flow-break-lock")).toHaveCount(0);
+    } finally {
+        fake.lockReplyGate = null;
+        releaseLock();
+    }
+    await expect(page.getByTestId("flow-lock-status")).toHaveText(HELD);
+    await expect(page.getByTestId("flow-break-lock")).toHaveCount(0);
 });
 
 test("真的检测服务：锁定、按编号续期不变、完成后解锁", async ({ page }) => {

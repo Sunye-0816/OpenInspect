@@ -4,12 +4,14 @@
 // 检查 OpenCV 的 PNG、JPEG 编解码（vcpkg.json 里的 png、jpeg 特性）和 oi/cv_imgio.h：
 // 用中文文件名读写图片，确认 Windows 上的 UTF-8 路径也能用；解码内存里的内容。
 // 退出码 = 失败的检查数。
+#include <chrono>
 #include <cstdint>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
 #include <opencv2/core.hpp>
 #include <opencv2/imgcodecs.hpp>
+#include <random>
 #include <string>
 #include <vector>
 
@@ -136,7 +138,12 @@ void testErrors(const std::filesystem::path& dir) {
 
 int main() {
     namespace fs = std::filesystem;
-    const fs::path dir = fs::temp_directory_path() / fs::u8path("oi_图片读写测试");
+    std::random_device rd;
+    const std::uint64_t nonce =
+        (static_cast<std::uint64_t>(rd()) << 32) ^ static_cast<std::uint64_t>(rd()) ^
+        static_cast<std::uint64_t>(std::chrono::steady_clock::now().time_since_epoch().count());
+    const fs::path dir =
+        fs::temp_directory_path() / fs::u8path("oi_图片读写测试_" + std::to_string(nonce));
     std::error_code ec;
     fs::remove_all(dir, ec);
     fs::create_directories(dir);

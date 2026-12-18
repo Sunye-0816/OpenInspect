@@ -3,6 +3,7 @@
 //
 // detect.rf_detr 插件测试：使用假推理后端（无需真实模型）验证预处理、解码、坐标换算、
 // 许可证闸门与各类错误处理。退出码 = 失败的检查数。
+#include <chrono>
 #include <cmath>
 #include <cstdint>
 #include <filesystem>
@@ -10,6 +11,7 @@
 #include <iostream>
 #include <memory>
 #include <opencv2/imgproc.hpp>
+#include <random>
 #include <string>
 #include <system_error>
 #include <vector>
@@ -757,7 +759,12 @@ int main() {
 
     CHECK(reg.addBackend(&makeFakeBackend).ok());
 
-    const fs::path root = fs::temp_directory_path() / fs::u8path("oi_检测算子测试");
+    std::random_device rd;
+    const std::uint64_t nonce =
+        (static_cast<std::uint64_t>(rd()) << 32) ^ static_cast<std::uint64_t>(rd()) ^
+        static_cast<std::uint64_t>(std::chrono::steady_clock::now().time_since_epoch().count());
+    const fs::path root =
+        fs::temp_directory_path() / fs::u8path("oi_检测算子测试_" + std::to_string(nonce));
     std::error_code ec;
     fs::remove_all(root, ec);
     fs::create_directories(root);
