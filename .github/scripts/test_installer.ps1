@@ -6,20 +6,28 @@
 #
 #   pwsh -File .github/scripts/test_installer.ps1 -Setup <OpenInspect-<版本>-win64-setup.exe> -Version <版本>
 #
-# 依次做四件事：静默安装；再装一遍（升级）；静默卸载；装到带空格和中文的目录再卸载。安装包要满足的约定
+# 依次做这几件事：静默安装；再装一遍（升级）；换端口并打开局域网访问（先在没有账号时，再建一个账号）；
+# 选项不对时不装；改回默认；静默卸载；装到带空格和中文的目录再卸载。安装包要满足的约定
 # （packaging/windows/，任务单 025）：
 #   - 静默安装 /S，可以用 /D=<目录> 改安装目录（放在最后、不加引号），默认 C:\Program Files\OpenInspect。
+#   - /PORT=<1024~65535> 改端口，默认 8640；/LAN=1 允许局域网里别的电脑打开界面，默认 0。账号文件里一个账号都没有时，
+#     静默安装的 /LAN=1 退回只允许本机，照样成功。/PORT=、/LAN= 的值不对时不装，退出码 2。
+#   - 这两项和所选组件记在 64 位注册表视图的 HKLM\SOFTWARE\OpenInspect：Lan（实际生效的 0 或 1）、Port、
+#     Components（逗号分隔，全选时是 camera,onnxruntime,openvino）。再次安装时命令行没给的选项用记下的值。
 #   - 服务 OpenInspect：自动启动，LocalSystem，跑的是安装目录里的 bin\oi_station.exe，带 --auto-start，装完已经在跑。
-#     数据目录 C:\ProgramData\OpenInspect：第一次安装放示例工位 station.json（Aravis 的模拟相机 Fake_1，流程有判定），
-#     服务的日志写在 logs\ 下。接口在 http://127.0.0.1:8640/。
+#     端口不是 8640 时带 --port <端口>；打开局域网访问时带 --listen 0.0.0.0 --allow-host <计算机名>，否则两个都不带。
+#     数据目录 C:\ProgramData\OpenInspect：第一次安装放示例工位 station.json（Aravis 的模拟相机 Fake_1，流程有判定）
+#     和没有账号的 users.json，服务的日志写在 logs\ 下。接口在 http://127.0.0.1:<端口>/。
 #   - 数据目录只有管理员和 SYSTEM 能写（账号文件里有密码哈希）。
 #   - 防火墙一条入站规则，名字 OpenInspect，允许安装目录里的 oi_station.exe，只开专用网络和域网络。
 #   - “程序和功能”：64 位注册表视图的 HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\OpenInspect，
 #     有 DisplayName、DisplayVersion（= 版本）、Publisher、UninstallString（安装目录里的卸载程序）。
-#   - 开始菜单（所有用户）的 OpenInspect 文件夹里有 OpenInspect.lnk，参数里有 --app=http://127.0.0.1:8640/。
-#   - 安装目录里有 ui\index.html、licenses\OpenInspect\LICENSE、licenses\THIRD-PARTY-NOTICES.txt。
+#   - 开始菜单（所有用户）的 OpenInspect 文件夹里有 OpenInspect.lnk，参数里有 --app=http://127.0.0.1:<端口>/；
+#     还有“添加账号.lnk”，用 Windows PowerShell 带 -ExecutionPolicy Bypass 运行安装目录里的 bin\add-user.ps1。
+#   - 安装目录里有 bin\add-user.ps1、ui\index.html、licenses\OpenInspect\LICENSE、licenses\THIRD-PARTY-NOTICES.txt。
 #   - 覆盖安装不动数据目录里的任何文件。
-#   - 静默卸载删掉服务、防火墙规则、注册表项、开始菜单和程序目录，不删数据目录。
+#   - 覆盖安装先等旧服务停下、旧进程退出再换文件，装完安装目录里不留 bin.old。
+#   - 静默卸载删掉服务、防火墙规则、两个注册表项、开始菜单和程序目录，不删数据目录。
 #Requires -Version 7.2
 #Requires -RunAsAdministrator
 
@@ -38,7 +46,10 @@ $DefaultDir = Join-Path $env:ProgramFiles 'OpenInspect'
 $DataDir = Join-Path $env:ProgramData 'OpenInspect'
 $StartMenuDir = Join-Path $env:ProgramData 'Microsoft\Windows\Start Menu\Programs\OpenInspect'
 $UninstallKey = 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\OpenInspect'
-$BaseUrl = 'http://127.0.0.1:8640'
+$AppKey = 'HKLM:\SOFTWARE\OpenInspect'
+$DefaultPort = 8640
+# 开始菜单里的“添加账号.lnk”：中文用码位写，不管这个脚本按什么编码读都一样。
+$AddUserLink = "$([char]0x6DFB)$([char]0x52A0)$([char]0x8D26)$([char]0x53F7).lnk"
 
 # 每秒查一次，直到 $Condition 为真；超时就报错，带上最后一次的出错信息。
 function Wait-Until([scriptblock] $Condition, [string] $What, [int] $Seconds = 90) {
@@ -66,11 +77,17 @@ function Invoke-Exe([string] $Path, [string] $Arguments) {
     return $p.ExitCode
 }
 
-function Assert-Installed([string] $Dir) {
+# $Port、$Lan：这次安装实际生效的端口和局域网访问开关。
+function Assert-Installed([string] $Dir, [int] $Port = $DefaultPort, [int] $Lan = 0) {
     $exe = Join-Path $Dir 'bin\oi_station.exe'
-    foreach ($rel in 'bin\oi_station.exe', 'ui\index.html', 'licenses\OpenInspect\LICENSE',
+    $baseUrl = "http://127.0.0.1:$Port"
+    foreach ($rel in 'bin\oi_station.exe', 'bin\add-user.ps1', 'ui\index.html', 'licenses\OpenInspect\LICENSE',
         'licenses\THIRD-PARTY-NOTICES.txt') {
         if (-not (Test-Path -LiteralPath (Join-Path $Dir $rel))) { throw "missing $rel in $Dir" }
+    }
+    # 换文件时旧程序还在跑，bin.old 就删不干净（Windows 允许给正在运行的 exe 所在的目录改名）。
+    if (Test-Path -LiteralPath (Join-Path $Dir 'bin.old')) {
+        throw "bin.old is still in ${Dir}: the old version was still running when the files were replaced"
     }
 
     # 服务：自动启动、LocalSystem、跑的是装好的 oi_station，装完已经在跑。
@@ -82,17 +99,57 @@ function Assert-Installed([string] $Dir) {
     }
     if ($svc.StartMode -ne 'Auto') { throw "service start mode is $($svc.StartMode), expected Auto" }
     if ($svc.StartName -ne 'LocalSystem') { throw "service account is $($svc.StartName), expected LocalSystem" }
+
+    # 命令行里的端口和局域网访问参数（值加不加引号都认）。
+    $cmd = $svc.PathName
+    $ports = [regex]::Matches($cmd, '(?:^|\s)--port\s+"?(\d+)"?(?=\s|$)')
+    $cmdPort = if ($ports.Count -eq 0) { $DefaultPort } elseif ($ports.Count -eq 1) { [int]$ports[0].Groups[1].Value } else { -1 }
+    if ($cmdPort -ne $Port) { throw "the service command line does not give port $Port" }
+    $listenAll = $cmd -match '(?:^|\s)--listen\s+"?0\.0\.0\.0"?(?=\s|$)'
+    $allowName = $cmd -match ('(?:^|\s)--allow-host\s+"?' + [regex]::Escape($env:COMPUTERNAME) + '"?(?=\s|$)')
+    $anyLan = $cmd -match '(?:^|\s)--(?:listen|allow-host)(?=\s|$)'
+    if ($Lan -eq 1 -and -not ($listenAll -and $allowName)) {
+        throw "the service command line has no --listen 0.0.0.0 --allow-host $env:COMPUTERNAME"
+    }
+    if ($Lan -eq 0 -and $anyLan) { throw 'the service command line has --listen or --allow-host, expected neither' }
     Wait-Until { (Get-Service -Name $ServiceName).Status -eq 'Running' } "service $ServiceName to run"
 
     # 接口：版本对，界面首页能打开，示例工位在检测、有判定、没出错。
-    Wait-Until { (Invoke-RestMethod -Uri "$BaseUrl/api/v1/info" -TimeoutSec 5).service_version -eq $Version } `
+    Wait-Until { (Invoke-RestMethod -Uri "$baseUrl/api/v1/info" -TimeoutSec 5).service_version -eq $Version } `
         "GET /api/v1/info to report version $Version"
-    $page = Invoke-WebRequest -Uri "$BaseUrl/" -TimeoutSec 10
+
+    # 监听的地址：打开局域网访问时是 0.0.0.0，否则只有 127.0.0.1。
+    $listening = @(Get-NetTCPConnection -State Listen -LocalPort $Port -ErrorAction SilentlyContinue |
+        ForEach-Object { $_.LocalAddress } | Sort-Object -Unique) -join ','
+    $expectedAddress = if ($Lan -eq 1) { '0.0.0.0' } else { '127.0.0.1' }
+    if ($listening -ne $expectedAddress) {
+        throw "listening on port $Port at '$listening', expected $expectedAddress"
+    }
+
+    # Host 头是计算机名时：打开局域网访问（--allow-host）才放行，否则 403。
+    $hostHeader = "$($env:COMPUTERNAME):$Port"
+    $client = [System.Net.Http.HttpClient]::new()
+    try {
+        $client.Timeout = [TimeSpan]::FromSeconds(10)
+        $request = [System.Net.Http.HttpRequestMessage]::new([System.Net.Http.HttpMethod]::Get, "$baseUrl/api/v1/info")
+        $request.Headers.Host = $hostHeader
+        $response = $client.Send($request)
+        $status = [int]$response.StatusCode
+        $response.Dispose()
+    } finally {
+        $client.Dispose()
+    }
+    $expectedStatus = if ($Lan -eq 1) { 200 } else { 403 }
+    if ($status -ne $expectedStatus) {
+        throw "GET /api/v1/info with Host $hostHeader returned $status, expected $expectedStatus"
+    }
+
+    $page = Invoke-WebRequest -Uri "$baseUrl/" -TimeoutSec 10
     if ($page.StatusCode -ne 200 -or "$($page.Headers['Content-Type'])" -notmatch 'text/html') {
         throw "GET / returned $($page.StatusCode) $($page.Headers['Content-Type'])"
     }
     Wait-Until {
-        $run = Invoke-RestMethod -Uri "$BaseUrl/api/v1/run" -TimeoutSec 5
+        $run = Invoke-RestMethod -Uri "$baseUrl/api/v1/run" -TimeoutSec 5
         $total = $run.stations[0].total
         if ($total.error_count -gt 0) { throw "the example station has errors: $($run | ConvertTo-Json -Depth 8 -Compress)" }
         $run.state -eq 'running' -and ($total.pass_count + $total.fail_count) -gt 0
@@ -139,12 +196,35 @@ function Assert-Installed([string] $Dir) {
     }
     if ($entry.DisplayVersion -ne $Version) { throw "the uninstall entry says version $($entry.DisplayVersion)" }
 
+    # 记下的选项：实际生效的局域网开关、端口，默认全选的组件。
+    $app = Get-ItemProperty -LiteralPath $AppKey -ErrorAction SilentlyContinue
+    if (-not $app) { throw "no $AppKey (64-bit registry view)" }
+    foreach ($name in 'Lan', 'Port', 'Components') {
+        if (-not $app.PSObject.Properties[$name]) { throw "$AppKey has no $name" }
+    }
+    $components = 'camera,onnxruntime,openvino'
+    if ($app.Lan -ne $Lan -or $app.Port -ne $Port -or $app.Components -ne $components) {
+        throw "$AppKey has Lan=$($app.Lan) Port=$($app.Port) Components=$($app.Components), expected Lan=$Lan Port=$Port Components=$components"
+    }
+
     # 开始菜单。
     $lnk = Join-Path $StartMenuDir 'OpenInspect.lnk'
     if (-not (Test-Path -LiteralPath $lnk)) { throw "missing start menu shortcut $lnk" }
     $shortcut = (New-Object -ComObject WScript.Shell).CreateShortcut($lnk)
-    if ($shortcut.Arguments -notmatch '--app=http://127\.0\.0\.1:8640/') {
+    if ($shortcut.Arguments -notmatch "--app=http://127\.0\.0\.1:$Port/") {
         throw "start menu shortcut runs '$($shortcut.TargetPath) $($shortcut.Arguments)'"
+    }
+    # 中文名的快捷方式用 Shell.Application 读：WScript.Shell 打不开它，读出来的目标和参数都是空的。
+    $item = (New-Object -ComObject Shell.Application).Namespace($StartMenuDir).ParseName($AddUserLink)
+    if (-not $item -or -not $item.IsLink) { throw "missing start menu shortcut $AddUserLink in $StartMenuDir" }
+    $link = $item.GetLink
+    $target = "$($link.Path)"
+    $arguments = "$($link.Arguments)"
+    $script = Join-Path $Dir 'bin\add-user.ps1'
+    if (-not $target.EndsWith('\WindowsPowerShell\v1.0\powershell.exe', [StringComparison]::OrdinalIgnoreCase) -or
+        $arguments -notmatch '-ExecutionPolicy\s+Bypass' -or
+        -not $arguments.Contains($script, [StringComparison]::OrdinalIgnoreCase)) {
+        throw "start menu shortcut $AddUserLink runs '$target $arguments'"
     }
     Write-Host "installed in ${Dir}: OK"
 }
@@ -164,9 +244,62 @@ function Invoke-Uninstall([string] $Dir) {
         throw "firewall rule $RuleName is still there"
     }
     if (Test-Path -LiteralPath $UninstallKey) { throw "uninstall entry $UninstallKey is still there" }
+    if (Test-Path -LiteralPath $AppKey) { throw "$AppKey is still there" }
     if (Test-Path -LiteralPath $StartMenuDir) { throw "start menu folder $StartMenuDir is still there" }
     if (-not (Test-Path -LiteralPath (Join-Path $DataDir 'station.json'))) { throw 'the uninstaller removed the data directory' }
     Write-Host "uninstalled from ${Dir}: OK"
+}
+
+# 出错时把看得到的状态都打出来再报错：静默安装不留日志，只能从服务、进程、注册表、防火墙、开始菜单和事件日志
+# 推断安装程序停在了哪一步（比如服务命令行里已经有新端口，就是注册服务那步做完了）。
+function Write-Diagnostics([datetime] $Since) {
+    Write-Host '---- diagnostics ----'
+    $sections = [ordered]@{
+        'service' = {
+            sc.exe queryex $ServiceName
+            (Get-CimInstance -ClassName Win32_Service -Filter "Name='$ServiceName'").PathName
+        }
+        'oi_station processes' = {
+            Get-CimInstance -ClassName Win32_Process -Filter "Name='oi_station.exe'" |
+                Format-List ProcessId, CreationDate, CommandLine
+        }
+        "registry $AppKey" = { Get-ItemProperty -LiteralPath $AppKey | Format-List Version, Lan, Port, Components }
+        'firewall rules' = {
+            Get-NetFirewallRule -DisplayName $RuleName -ErrorAction SilentlyContinue | Format-List DisplayName, Enabled, Profile
+        }
+        'start menu shortcut OpenInspect.lnk' = {
+            (New-Object -ComObject WScript.Shell).CreateShortcut((Join-Path $StartMenuDir 'OpenInspect.lnk')).Arguments
+        }
+        'install directory' = { Get-ChildItem -LiteralPath $DefaultDir -Force | Format-Table Mode, LastWriteTime, Name }
+        'service control manager events' = {
+            Get-WinEvent -FilterHashtable @{ LogName = 'System'; ProviderName = 'Service Control Manager'; StartTime = $Since } `
+                -ErrorAction SilentlyContinue | Sort-Object TimeCreated | Format-Table TimeCreated, Id, Message -Wrap
+        }
+        'application errors' = {
+            Get-WinEvent -FilterHashtable @{ LogName = 'Application'; StartTime = $Since } -ErrorAction SilentlyContinue |
+                Where-Object { $_.Level -in 1, 2 -or $_.ProviderName -eq 'Windows Error Reporting' } |
+                Sort-Object TimeCreated | Format-Table TimeCreated, ProviderName, Id, Message -Wrap
+        }
+        'service log (last 60 lines)' = {
+            Get-ChildItem -LiteralPath (Join-Path $DataDir 'logs') -File |
+                ForEach-Object { "[$($_.Name)]"; Get-Content -LiteralPath $_.FullName -Tail 60 }
+        }
+    }
+    foreach ($title in $sections.Keys) {
+        Write-Host "-- $title"
+        try {
+            & $sections[$title] 2>&1 | Out-String -Width 300 | Write-Host
+        } catch {
+            Write-Host "(failed: $($_.Exception.Message))"
+        }
+    }
+}
+
+# 任何一步出错都先打出上面的诊断信息，再照常报错退出。
+$ScriptStart = Get-Date
+trap {
+    Write-Diagnostics $ScriptStart
+    break
 }
 
 if (-not (Test-Path -LiteralPath $Setup)) { throw "installer not found: $Setup" }
@@ -192,12 +325,38 @@ Assert-Installed $DefaultDir
 if ((Get-FileHash -LiteralPath $station).Hash -ne $stationHash) { throw 'the upgrade overwrote station.json' }
 if (-not (Test-Path -LiteralPath $marker)) { throw 'the upgrade deleted a file in the data directory' }
 
-Write-Host '== 3. silent uninstall'
+Write-Host '== 3. /PORT=8641 /LAN=1 while there is no account: port 8641, this computer only'
+$code = Invoke-Exe $Setup '/S /PORT=8641 /LAN=1'
+if ($code -ne 0) { throw "the installer exited with $code for /PORT=8641 /LAN=1" }
+Assert-Installed $DefaultDir -Port 8641 -Lan 0
+
+Write-Host '== 4. add an admin, then /LAN=1 alone: LAN access is on and port 8641 is kept'
+# 标准输入不是终端时，oi_station 只读一行当密码，不再要求输第二遍。
+'ci-password-1' | & (Join-Path $DefaultDir 'bin\oi_station.exe') --users (Join-Path $DataDir 'users.json') `
+    --data-dir (Join-Path $DataDir 'data') --add-user ci-admin --role admin
+if ($LASTEXITCODE -ne 0) { throw "oi_station --add-user exited with $LASTEXITCODE" }
+$code = Invoke-Exe $Setup '/S /LAN=1'
+if ($code -ne 0) { throw "the installer exited with $code for /LAN=1" }
+Assert-Installed $DefaultDir -Port 8641 -Lan 1
+
+Write-Host '== 5. bad /PORT= and /LAN= values: exit code 2, the installed copy stays as it is'
+foreach ($bad in '/S /PORT=80', '/S /PORT=65536', '/S /LAN=2') {
+    $code = Invoke-Exe $Setup $bad
+    if ($code -ne 2) { throw "the installer exited with $code for '$bad', expected 2" }
+}
+Assert-Installed $DefaultDir -Port 8641 -Lan 1
+
+Write-Host '== 6. /LAN=0 /PORT=8640: back to the defaults'
+$code = Invoke-Exe $Setup '/S /LAN=0 /PORT=8640'
+if ($code -ne 0) { throw "the installer exited with $code for /LAN=0 /PORT=8640" }
+Assert-Installed $DefaultDir
+
+Write-Host '== 7. silent uninstall'
 Invoke-Uninstall $DefaultDir
 
 # C:\OI 测试\OpenInspect：中文用码位写，不管这个脚本按什么编码读都一样。
 $custom = "$env:SystemDrive\OI $([char]0x6D4B)$([char]0x8BD5)\OpenInspect"
-Write-Host "== 4. silent install into $custom, then uninstall"
+Write-Host "== 8. silent install into $custom, then uninstall"
 $code = Invoke-Exe $Setup "/S /D=$custom"
 if ($code -ne 0) { throw "the installer exited with $code for /D=$custom" }
 Assert-Installed $custom
