@@ -93,6 +93,7 @@ Var HasAnyUsers
 Var NetworkDialog
 Var CtlLanCheck
 Var CtlPortInput
+Var ServiceStopped
 
 ; 去掉路径末尾多余的反斜杠（保留盘符根如 C:\），便于升级时比对目录。
 Function StripTrailingSlash
@@ -286,7 +287,8 @@ FunctionEnd
 !macroend
 
 ; 等 bin\ 下的文件都没人占着：整个目录能改名才算。改名成功后删掉 bin.old；
-; 超时就报错退出，这时旧版本原样不动。
+; 超时就报错退出，这时旧版本原样不动。正在运行的 exe 挡不住改名（Windows 允许给它所在的目录改名），
+; 所以服务要先用 StopServiceAndWait 等它真的停下。
 !macro WAIT_BIN_RELEASED ERR_MSG
   RMDir /r "$INSTDIR\bin.old"
   StrCpy $0 0
@@ -310,6 +312,80 @@ FunctionEnd
   ${EndIf}
   RMDir /r "$INSTDIR\bin.old"
 !macroend
+
+; 停下服务 ${SERVICE_NAME}，等 SCM 报 STOPPED、服务进程也退出以后再返回，这时 $ServiceStopped 为 1（没装这个服务
+; 也算停好了）；2 分钟还没停下、或者停下以后进程 30 秒还没退出时为 0。只发停止命令不等不行：CI 上见过旧服务还在
+; STOP_PENDING（正在写完日志、关掉运行），安装程序已经换好文件，接着 sc start 就失败了。
+Function StopServiceAndWait
+  Push $R0
+  Push $R1
+  Push $R2
+  Push $R3
+  Push $R4
+  Push $R5
+  Push $R6
+  StrCpy $ServiceStopped 1
+  StrCpy $R5 0 ; 服务进程号，停下以后 SCM 就不报了，所以停的过程中记下来
+  System::Call 'advapi32::OpenSCManagerW(p 0, p 0, i 0x1) p.R0' ; SC_MANAGER_CONNECT
+  ${If} $R0 != 0
+    ; SERVICE_QUERY_STATUS | SERVICE_STOP
+    System::Call 'advapi32::OpenServiceW(p R0, w "${SERVICE_NAME}", i 0x24) p.R1'
+    ${If} $R1 != 0
+      ; SERVICE_STATUS_PROCESS：9 个 DWORD。ControlService 往里写的 SERVICE_STATUS 是它的前 7 个。
+      System::Alloc 36
+      Pop $R2
+      StrCpy $R3 0
+      ${Do}
+        System::Call 'advapi32::QueryServiceStatusEx(p R1, i 0, p R2, i 36, *i .R6) i.R4'
+        ${If} $R4 = 0
+          ${ExitDo} ; 查不了（比如服务刚被删掉）：当作停了
+        ${EndIf}
+        IntPtrOp $R6 $R2 + 28 ; dwProcessId
+        System::Call '*$R6(i .R6)'
+        ${If} $R6 <> 0
+          StrCpy $R5 $R6
+        ${EndIf}
+        IntPtrOp $R4 $R2 + 4 ; dwCurrentState
+        System::Call '*$R4(i .R4)'
+        ${If} $R4 = 1 ; SERVICE_STOPPED
+          ${ExitDo}
+        ${EndIf}
+        ; 不在 STOP_PENDING 就发 SERVICE_CONTROL_STOP：正在启动（START_PENDING）时服务不收，下一轮再发。
+        ${If} $R4 <> 3
+          System::Call 'advapi32::ControlService(p R1, i 1, p R2) i.R4'
+        ${EndIf}
+        ${If} $R3 >= 480 ; 每次 250 毫秒，共 2 分钟
+          StrCpy $ServiceStopped 0
+          ${ExitDo}
+        ${EndIf}
+        Sleep 250
+        IntOp $R3 $R3 + 1
+      ${Loop}
+      System::Free $R2
+      System::Call 'advapi32::CloseServiceHandle(p R1)'
+    ${EndIf}
+    System::Call 'advapi32::CloseServiceHandle(p R0)'
+  ${EndIf}
+  ; 报了 STOPPED 以后进程还要收尾（卸载插件、关文件）：按进程号等它退出（SYNCHRONIZE），最多 30 秒。
+  ${If} $ServiceStopped = 1
+  ${AndIf} $R5 <> 0
+    System::Call 'kernel32::OpenProcess(i 0x100000, i 0, i R5) p.R0'
+    ${If} $R0 != 0
+      System::Call 'kernel32::WaitForSingleObject(p R0, i 30000) i.R4'
+      System::Call 'kernel32::CloseHandle(p R0)'
+      ${If} $R4 <> 0 ; 不是 WAIT_OBJECT_0
+        StrCpy $ServiceStopped 0
+      ${EndIf}
+    ${EndIf}
+  ${EndIf}
+  Pop $R6
+  Pop $R5
+  Pop $R4
+  Pop $R3
+  Pop $R2
+  Pop $R1
+  Pop $R0
+FunctionEnd
 
 ; ---------------------------------------------------------------------------
 ; 1. 隐藏 Section（最先执行）：检查并按需安装 VC++ 运行库
@@ -365,13 +441,13 @@ SectionEnd
 Section "-StopOldVersion"
   ${If} $IsUpgrade == 1
     SetRegView 64
-    ClearErrors
-    ReadRegStr $0 HKLM "SYSTEM\CurrentControlSet\Services\${SERVICE_NAME}" "ImagePath"
-    ${IfNot} ${Errors}
-      DetailPrint "正在停止旧版 ${SERVICE_NAME} 服务..."
-      nsExec::ExecToStack '"$WINDIR\Sysnative\sc.exe" stop ${SERVICE_NAME}'
-      Pop $0
-      Pop $1
+    DetailPrint "正在停止旧版 ${SERVICE_NAME} 服务..."
+    Call StopServiceAndWait
+    ${If} $ServiceStopped != 1
+      DetailPrint "旧版 ${SERVICE_NAME} 服务没有按时停下。"
+      MessageBox MB_OK|MB_ICONSTOP "OpenInspect 服务 2 分钟内没有停下来，过一会儿再装。" /SD IDOK
+      SetErrorLevel 2
+      Abort
     ${EndIf}
 
     DetailPrint "正在等待旧版进程退出..."
