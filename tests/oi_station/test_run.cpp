@@ -714,6 +714,67 @@ void testRecordsUnavailable() {
                    "records_unavailable", q);
 }
 
+void testRecordPlan() {
+    TempDir dir;
+    RecordStore store;
+    store.ensureOpen(dir.path.u8string());
+    const auto path = dir.path / "records" / "records.db";
+    sqlite3* db = nullptr;
+    CHECK(sqlite3_open(path.u8string().c_str(), &db) == SQLITE_OK);
+    // 编号与时间顺序故意相反。跨月区间含首尾两个不完整的小时，穿过 Unix 纪元。
+    constexpr std::int64_t day = 86400000;
+    RecordFilter f;
+    f.from = -10 * day + 10;
+    f.to = 20 * day + 20;
+    f.limit = 2;
+    const char* seed = R"(
+        INSERT INTO records(time_ms,station,outcome,summary) VALUES
+          (1728000019,'a','error','{}'),(-863999990,'b','error','{}'),
+          (-863999991,'a','error','{}'),(1728000020,'b','error','{}'),
+          (0,'a','error','{}'),(1,'b','pass','{}');
+        WITH RECURSIVE n(x) AS (VALUES(1) UNION ALL SELECT x+1 FROM n WHERE x<20000)
+        INSERT INTO records(time_ms,station,outcome,summary)
+          SELECT 3000000000+x,'a','pass','{}' FROM n;
+    )";
+    CHECK(sqlite3_exec(db, seed, nullptr, nullptr, nullptr) == SQLITE_OK);
+    auto expect = [&](std::initializer_list<int> ids, bool more) {
+        auto page = RecordStore::list(path, f);
+        std::vector<int> got;
+        for (auto& row : page.at("records")) got.push_back(row.at("id").get<int>());
+        CHECK(got == std::vector<int>(ids));
+        CHECK(page.at("more") == more);
+    };
+    expect({6, 5}, true);
+    f.before = 5;
+    expect({2, 1}, false);
+    f.before = 0;
+    f.stations = {"a", "b"};
+    f.outcomes = {"error"};
+    expect({5, 2}, true);
+    f.outcomes = {"pass"};
+    expect({6}, false);  // 先遇到两万条区间外的 pass，切换计划后仍只有一个结果。
+    f.from = 2999999999;
+    f.to = 3000030000;
+    f.outcomes = {"error"};
+    expect({}, false);
+    f.from = -day;
+    f.to = day;
+    f.outcomes.clear();
+    CHECK(sqlite3_exec(db, "UPDATE records SET summary='{' WHERE id=6", nullptr, nullptr,
+                       nullptr) == SQLITE_OK);
+    // 损坏的记录不能占满一页，也不能让最后一页的 more 变成 true。
+    expect({5}, false);
+    f.from = -11 * day;
+    expect({5, 3}, true);
+    f.before = 3;
+    expect({2}, false);
+    CHECK(sqlite3_exec(db, "UPDATE records SET summary='null' WHERE id=2", nullptr, nullptr,
+                       nullptr) == SQLITE_OK);
+    sqlite3_close(db);
+    f.before = 0;
+    expect({5, 3}, false);
+}
+
 void testIdleCleanup() {
     RecordFixture f;
     f.run();
@@ -813,6 +874,7 @@ int main() {
     testRecordsApi();
     testRecordsUnavailable();
     testRotatedRecord();
+    testRecordPlan();
     testIdleCleanup();
     testRetention();
     testRecordRecovery();

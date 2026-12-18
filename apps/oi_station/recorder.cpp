@@ -83,6 +83,7 @@ void initialize(sqlite3* db) {
         CREATE INDEX IF NOT EXISTS station_outcome ON records(station,outcome,id);
         CREATE INDEX IF NOT EXISTS outcome_id ON records(outcome,id);
         CREATE INDEX IF NOT EXISTS by_hour ON records(time_ms/3600000,id);
+        CREATE INDEX IF NOT EXISTS by_day ON records(time_ms/86400000,id);
         CREATE INDEX IF NOT EXISTS by_time ON records(time_ms);
         CREATE INDEX IF NOT EXISTS by_cycle ON records(station,seq,id);
         CREATE INDEX IF NOT EXISTS by_path ON records(path) WHERE path IS NOT NULL;
@@ -185,8 +186,10 @@ void RecordStore::ensureOpen(const std::string& dir) {
 namespace {
 Json summary(Query& q) {
     auto row = Json::parse(q.text(1));
-    row["id"] = q.num();
-    row["image"] = q.text(3).empty() ? Json(nullptr) : Json::parse(q.text(2));
+    // 先确认是对象，避免 operator[] 把损坏的 null 摘要变成只有 id 和 image 的记录。
+    auto& fields = row.get_ref<Json::object_t&>();
+    fields["id"] = q.num();
+    fields["image"] = q.text(3).empty() ? Json(nullptr) : Json::parse(q.text(2));
     return row;
 }
 }  // namespace
@@ -205,27 +208,21 @@ Json RecordStore::find(const fs::path& path, std::int64_t id, std::string* file)
     return row;
 }
 
-Json RecordStore::list(const fs::path& path, const RecordFilter& f) {
-    auto db = openDb(path, SQLITE_OPEN_READONLY);
-    if (f.from >= f.to) return Json{{"records", Json::array()}, {"more", false}};
-    // 每个分支沿编号倒序读，SQLite 归并到 limit+1 条就停。工位和判定都已去重。
+namespace {
+Json readPage(sqlite3* db, const RecordFilter& f, bool by_time) {
+    // 各分支按编号倒序，SQLite 归并。每个分支都按毫秒精确比较，不假设时间随编号递增。
     std::string sql;
     std::vector<std::string> args;
     auto bind = [&](const std::string& value) {
         args.push_back(value);
-        return "?" + to_string(4 + args.size());
+        return "?" + to_string(3 + args.size());
     };
     auto term = [&](const std::string& index, const std::string& filter) {
         if (!sql.empty()) sql += " UNION ALL ";
         sql += "SELECT id,summary,image,path FROM records " + index +
                " WHERE id<=?1 AND time_ms>=?2 AND time_ms<?3" + filter;
     };
-    const auto begin = f.from / 3600000;
-    const auto end = (f.to - 1) / 3600000;
-    // 整天查询按小时分段，仍精确比较毫秒，不假设时间随编号递增。
-    // 限制 UNION 分支数。更长的时段或过多工位仍按原条件逐条判断。
-    const bool hours = end - begin <= 168;
-    if (hours || f.stations.size() > 64) {
+    if (by_time || f.stations.size() > 64) {
         std::string where;
         auto include = [&](const char* col, const auto& values) {
             if (values.empty()) return;
@@ -235,9 +232,21 @@ Json RecordStore::list(const fs::path& path, const RecordFilter& f) {
         };
         include("station", f.stations);
         include("outcome", f.outcomes);
-        if (hours) {
-            for (auto h = begin; h <= end; ++h)
-                term("INDEXED BY by_hour", " AND time_ms/3600000=" + to_string(h) + where);
+        if (by_time) {
+            const auto begin = f.from / 3600000;
+            const auto end = (f.to - 1) / 3600000;
+            // 长区间只在两端按小时找，避免为了跳过结束时刻之后的数据扫半天。
+            // 与 SQLite 一样整数除法向零截断，跨纪元时第 0 天也只会选一次。
+            for (auto h = begin; h <= end;) {
+                auto day = h / 24;
+                if (end - begin > 168 && day != begin / 24 && day != end / 24) {
+                    term("INDEXED BY by_day", " AND time_ms/86400000=" + to_string(day) + where);
+                    h = day < 0 ? day * 24 + 1 : (day + 1) * 24;
+                } else {
+                    term("INDEXED BY by_hour", " AND time_ms/3600000=" + to_string(h) + where);
+                    ++h;
+                }
+            }
         } else
             term("NOT INDEXED", where);
     } else {
@@ -251,29 +260,59 @@ Json RecordStore::list(const fs::path& path, const RecordFilter& f) {
         if (f.stations.empty()) add("");
         for (const auto& station : f.stations) add(" AND station=" + bind(station));
     }
-    sql += " ORDER BY id DESC LIMIT ?4";
-    Query q(db.get(), sql.c_str());
+    sql += " ORDER BY id DESC";
+    Query q(db, sql.c_str());
     auto* stmt = q.stmt.get();
     int i = 0;
-    for (std::int64_t n : {f.before ? f.before - 1 : INT64_MAX, f.from, f.to, f.limit + 1})
-        if (sqlite3_bind_int64(stmt, ++i, n) != SQLITE_OK) throw Error(db.get());
+    for (std::int64_t n : {f.before ? f.before - 1 : INT64_MAX, f.from, f.to})
+        if (sqlite3_bind_int64(stmt, ++i, n) != SQLITE_OK) throw Error(db);
     for (const auto& value : args)
         if (sqlite3_bind_text(stmt, ++i, value.data(), static_cast<int>(value.size()),
                               SQLITE_TRANSIENT) != SQLITE_OK)
-            throw Error(db.get());
+            throw Error(db);
     Json rows = Json::array();
     bool more = false;
     while (q.next()) {
+        // 多读一条有效记录再停。坏数据不占名额，也不影响最后一页的 more。
+        Json row;
+        try {
+            row = summary(q);
+        } catch (const Json::exception&) {
+            std::cerr << "[records] skipping invalid summary or image for record " << q.num()
+                      << "\n";
+            continue;
+        }
         if (rows.size() == static_cast<std::size_t>(f.limit)) {
             more = true;
             break;
         }
-        rows.push_back(summary(q));
+        rows.push_back(std::move(row));
     }
     Json page;
     page["records"] = std::move(rows);
     page["more"] = more;
     return page;
+}
+}  // namespace
+
+Json RecordStore::list(const fs::path& path, const RecordFilter& f) {
+    auto db = openDb(path, SQLITE_OPEN_READONLY);
+    if (f.from >= f.to) return Json{{"records", Json::array()}, {"more", false}};
+    // 限制 UNION 分支总数在 SQLite 默认的 500 以内，含首尾不完整的天。
+    const bool bounded = (f.to - 1) / 86400000 - f.from / 86400000 <= 366;
+    if (!bounded) return readPage(db.get(), f, false);
+    if (f.stations.size() <= 64 && (!f.stations.empty() || !f.outcomes.empty())) {
+        // 稀有条件优先沿工位、判定索引找。旧区间可能要跳过大量新件，
+        // 用 SQLite 指令数限制尝试成本，超限时丢掉本次结果，从头按时间查。
+        sqlite3_progress_handler(db.get(), 50000, [](void*) { return 1; }, nullptr);
+        try {
+            return readPage(db.get(), f, false);
+        } catch (const Error& e) {
+            if (e.code != SQLITE_INTERRUPT) throw;
+        }
+        sqlite3_progress_handler(db.get(), 0, nullptr, nullptr);
+    }
+    return readPage(db.get(), f, true);
 }
 
 Recorder::Recorder(RecordStore& store, const StationFile& config, RecordOptions options,
