@@ -20,6 +20,11 @@ test("用未保存的参数重跑，工程师对比两边，操作工只看结�
             const config = JSON.parse(readFileSync(file, "utf8"));
             config.stations[0].save_images = { when: "all", dir: "png", max_files: 100 };
             writeFileSync(file, JSON.stringify(config));
+            // 两个节点都能测量，但流程仅声明 count.measurements。
+            const pathFlow = path.join(server.dir, "count_bright.json");
+            const flow = JSON.parse(readFileSync(pathFlow, "utf8"));
+            flow.nodes.push({ ...flow.nodes[0], id: "intermediate" });
+            writeFileSync(pathFlow, JSON.stringify(flow));
             await server.launch();
         }
         const token = await server.login();
@@ -73,7 +78,8 @@ test("用未保存的参数重跑，工程师对比两边，操作工只看结�
             expect(body.image.record).toBeGreaterThan(0);
             const dialog = page.getByRole("dialog", { name: "重跑对比" });
             await expect(dialog.getByTestId("try-image")).toHaveCount(2);
-            await expect(dialog.getByText("count.measurements")).toHaveCount(2);
+            for (const side of await dialog.locator("section").all())
+                await expect(side.locator("code")).toHaveText(["count.measurements"]);
             await expect(dialog.locator("section").first()).toContainText("超限");
             await expect(dialog.locator("section").last()).toContainText("合格");
         }

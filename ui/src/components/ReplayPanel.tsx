@@ -4,12 +4,13 @@
 import { useEffect, useRef, useState } from "react";
 import { api, getToken } from "../api/client";
 import { ApiError, describeError } from "../api/errors";
-import type { ReplayRow, RecordDetail, TryResult } from "../api/types";
+import type { ReplayRow, RecordDetail } from "../api/types";
 import { differences, publishReplay, useReplay } from "../flow/replay";
 import { outputBrief } from "../flow/tryRun";
 import type { DecodedImage } from "../live/oiim";
 import { overlayShapes } from "../live/overlay";
 import { recordQuery } from "../records";
+import { OUTCOME_TEXT as labels } from "../text";
 import { checks, stamp } from "./RecordsView";
 import { TryImageView } from "./TryImageView";
 import { RawOutput } from "./TryOutputs";
@@ -21,7 +22,6 @@ const states = {
     cancelled: "重跑已取消",
     failed: "重跑失败",
 };
-const labels = { pass: "OK", fail: "NG", none: "无判定", error: "出错" };
 function problem(e: unknown) {
     if (!(e instanceof ApiError)) return "连接失败，请检查网络。";
     if (e.reason === "running") return "先停止运行。";
@@ -41,7 +41,7 @@ interface Props {
 export function ReplayPanel({ station, sent, blocked, review }: Props) {
     const latest = useReplay(),
         run = latest?.station === station ? latest : undefined;
-    const [open, setOpen] = useState(!sent);
+    const [open, setOpen] = useState(!sent || !!run);
     const [outcome, setOutcome] = useState(["fail", "error"]);
     const [when, setWhen] = useState("今天"),
         [from, setFrom] = useState(""),
@@ -52,7 +52,7 @@ export function ReplayPanel({ station, sent, blocked, review }: Props) {
     const active = run?.state === "running";
     const bad = when === "自定义" && ((!from && !to) || (from && to && from >= to));
 
-    // 推送断了才轮询。收到终态后立刻取一次结果，迟到的响应不能盖掉新的推送。
+    // 三秒没有进度推送就补查，收到终态立即取结果。迟到的响应不能盖掉新的推送。
     useEffect(() => {
         if (!run || (!active && run.results)) return;
         let disposed = false;
@@ -70,7 +70,7 @@ export function ReplayPanel({ station, sent, blocked, review }: Props) {
                 else timer = setTimeout(poll, 1500);
             }
         };
-        let timer = setTimeout(poll, active ? 1000 : 0);
+        let timer = setTimeout(poll, active ? 3000 : 0);
         return () => {
             disposed = true;
             clearTimeout(timer);
@@ -197,13 +197,15 @@ export function ReplayPanel({ station, sent, blocked, review }: Props) {
     );
 }
 
+type Pair = [RecordDetail, DecodedImage, Pick<RecordDetail, "outputs" | "error">];
+
 // 重跑结果只有编号，按可见范围补记录时间，避免一次发出上千个请求。
 function Row({ row, station, sent, blocked }: Props & { row: ReplayRow }) {
     const host = useRef<HTMLDivElement>(null);
     const [time, setTime] = useState("");
     const [error, setError] = useState("");
     const [busy, setBusy] = useState(false);
-    const [pair, setPair] = useState<[RecordDetail, DecodedImage, TryResult]>();
+    const [pair, setPair] = useState<Pair>();
     const id = row.record;
     useEffect(() => {
         const observer = new IntersectionObserver(([entry]) => {
@@ -222,12 +224,21 @@ function Row({ row, station, sent, blocked }: Props & { row: ReplayRow }) {
         setBusy(true);
         setError("");
         try {
+            const content = JSON.parse(sent) as { outputs?: string[] };
             const [{ record }, image, result] = await Promise.all([
                 api.record(id),
                 api.recordImage(id, 1024),
-                api.tryFlow(station, { content: JSON.parse(sent), image: { record: id } }),
+                api.tryFlow(station, { content, image: { record: id } }),
             ]);
-            setPair([record, image, result]);
+            // 同流程输出规则，没写 outputs 时取全部，空数组则没有输出。
+            const keys = Array.isArray(content.outputs) ? new Set(content.outputs) : null;
+            const outputs: RecordDetail["outputs"] = {};
+            for (const node of result.nodes)
+                for (const [name, value] of Object.entries(node.outputs)) {
+                    const key = node.id + "." + name;
+                    if (!keys || keys.has(key)) outputs[key] = value;
+                }
+            setPair([record, image, { outputs, error: result.error }]);
         } catch (e) {
             setError(problem(e));
         } finally {
@@ -254,24 +265,16 @@ function Row({ row, station, sent, blocked }: Props & { row: ReplayRow }) {
     );
 }
 
-function Compare({
-    pair: [record, image, result],
-    close,
-}: {
-    pair: [RecordDetail, DecodedImage, TryResult];
-    close: () => void;
-}) {
+function Compare({ pair, close }: { pair: Pair; close: () => void }) {
+    const [record, image, after] = pair;
     const modal = useRef<HTMLDialogElement>(null);
     useEffect(() => {
         modal.current?.showModal();
     }, []);
-    const after: RecordDetail["outputs"] = Object.fromEntries(
-        result.nodes.flatMap((n) => Object.entries(n.outputs).map(([k, v]) => [n.id + "." + k, v])),
-    );
     const [zoom, setZoom] = useState<number>();
     const sides = [
         { title: "改之前", outputs: record.outputs, error: record.error },
-        { title: "改之后", outputs: after, error: result.error },
+        { title: "改之后", ...after },
     ];
     return (
         <dialog ref={modal} aria-label="重跑对比" className="replay-compare" onClose={close}>
