@@ -35,13 +35,23 @@
 - **命令行**（以管理员身份运行）：
 
   ```powershell
-  "C:\Program Files\OpenInspect\bin\oi_station.exe" `
+  & "C:\Program Files\OpenInspect\bin\oi_station.exe" `
     --users "C:\ProgramData\OpenInspect\users.json" `
     --data-dir "C:\ProgramData\OpenInspect\data" `
     --add-user zhang --role engineer
   ```
 
   务必加上 `--data-dir`，确保账号变更记入与服务相同的 `audit.jsonl`。
+
+  批量装机需要免交互输入密码时，可通过管道传入：
+
+  ```powershell
+  '<密码>' | & "C:\Program Files\OpenInspect\bin\oi_station.exe" --users "C:\ProgramData\OpenInspect\users.json" --data-dir "C:\ProgramData\OpenInspect\data" --add-user <名> --role admin
+  ```
+
+  注意：
+  - 密码会留在脚本和 PowerShell 历史里，请妥善保管或及时清理；
+  - Windows PowerShell 5.1 经管道传给程序时按 ASCII 编码，密码里不要有中文。
 
 ## 3. 修改端口与开启局域网访问
 
@@ -52,6 +62,8 @@
 1. 向导会自动回填上次选过的组件、端口和局域网开关。
 2. 在“网络设置”页修改端口或勾选“允许局域网里别的电脑用浏览器打开界面”。
 3. 勾选局域网访问时，系统要求至少已存在一个账号；若尚无账号，向导会询问是否立即创建第一个管理员账号。启用后服务会自动带上 `--listen 0.0.0.0 --allow-host <计算机名>`，其它电脑可通过 IP 或计算机名访问。
+
+注意：防火墙规则只对“专用网络”和“域网络”生效。网口被识别成“公用网络”时别的电脑打不开界面；没有网关的网口常显示“未识别的网络”，默认也算公用。遇到这种情况，请先在 Windows 网络设置里把该网络改成专用网络。
 
 ## 4. 示例工位与切换真实相机
 
@@ -70,21 +82,31 @@ Restart-Service OpenInspect
 
 ## 6. 静默安装与静默卸载
 
-适合批量装机与自动化脚本（需以管理员身份运行）：
+适合批量装机与自动化脚本（需以管理员身份运行）。安装程序和卸载程序都是窗口程序，PowerShell 直接运行不会等它结束，也拿不到退出码；脚本里请用 `Start-Process -Wait -PassThru`：
 
 ```powershell
-# 默认选项静默安装
-.\OpenInspect-0.1.0-win64-setup.exe /S
+# 静默安装并等待完成、检查退出码（/D= 必须放在最后且不加引号）
+$p = Start-Process -FilePath .\OpenInspect-0.1.0-win64-setup.exe -ArgumentList '/S /PORT=9000' -Wait -PassThru
+$p.ExitCode   # 0 是装好了；2 是没装成（参数不对、不满足安装条件或某一步失败）
 
-# 指定端口、局域网开关与自定义目录（/D= 必须放在最后且不加引号）
-.\OpenInspect-0.1.0-win64-setup.exe /S /PORT=9000 /LAN=1 /D=D:\OpenInspect
+# 自定义目录与局域网开关示例（/D= 放在最后且不加引号）
+$p = Start-Process -FilePath .\OpenInspect-0.1.0-win64-setup.exe -ArgumentList '/S /PORT=9000 /LAN=1 /D=D:\OpenInspect' -Wait -PassThru
 
 # 静默卸载（不删除数据目录）
-"C:\Program Files\OpenInspect\uninstall.exe" /S
+& "C:\Program Files\OpenInspect\uninstall.exe" /S
 ```
 
+- 卸载程序会先把自己复制到临时目录再运行，原来的进程马上就会退出；脚本里若要紧接着重装，请先轮询等到 Windows 服务 `OpenInspect` 不存在后再继续。
 - 再次静默运行安装程序时，未在命令行指定的 `/LAN=`、`/PORT=` 会沿用上次安装记住的值。
-- 若第一次静默安装就需要开启局域网访问（`/LAN=1`），请先用 `oi_station --users "C:\ProgramData\OpenInspect\users.json" --data-dir "C:\ProgramData\OpenInspect\data" --add-user <名> --role admin` 建好账号再装；若安装时尚无账号，静默模式会自动退回仅本机监听（`Lan=0`），建好账号后再执行一次 `/S /LAN=1` 即可生效。
+- 第一次静默安装就需要开启局域网访问时，请按以下三步操作：
+  1. 先静默安装（此时尚无账号，即使带了 `/LAN=1` 也会自动退回只允许本机访问）。
+  2. 用装好的程序建第一个管理员账号：
+
+     ```powershell
+     & "<安装目录>\bin\oi_station.exe" --users "C:\ProgramData\OpenInspect\users.json" --data-dir "C:\ProgramData\OpenInspect\data" --add-user <名> --role admin
+     ```
+
+  3. 再执行一次静默安装开启局域网访问：`/S /LAN=1`。
 
 ## 7. 排障与日志位置
 
