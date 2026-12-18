@@ -497,6 +497,235 @@ void testWindowsLockedCurrentLogPreservesHistory() {
 }
 #endif
 
+// 历史槽位 .2 被占住（不可改名也不可删除）：轮转时不能删掉或覆盖 .1，多次重试后内容完好，
+// 放开并拨过 60 秒后完整收容 .rotating 并轮转完。
+void testBlockedMiddleHistoryPreservesSlotOne() {
+    TempDir dir;
+    const fs::path base = dir.path / "oi_station.log";
+    const fs::path slot1 = fs::u8path(LogFile::rotatedPath(base.u8string(), 1));
+    const fs::path slot2 = fs::u8path(LogFile::rotatedPath(base.u8string(), 2));
+    const fs::path slot3 = fs::u8path(LogFile::rotatedPath(base.u8string(), 3));
+    const fs::path slot4 = fs::u8path(LogFile::rotatedPath(base.u8string(), 4));
+    const fs::path staging = fs::u8path(LogFile::rotatingPath(base.u8string()));
+
+    const std::string hist1_line = "2026-12-19 00:00:01.000 hist-slot-1";
+    const std::string hist2_line = "2026-12-19 00:00:02.000 hist-slot-2";
+    {
+        std::ofstream f(slot1, std::ios::binary);
+        f << hist1_line << "\n";
+    }
+    // 用非空目录让 fs::remove(slot2) 也失败，配合改名钩子模拟 Windows 上被占住的 .2 文件。
+    fs::create_directories(slot2);
+    {
+        std::ofstream f(slot2 / "locked", std::ios::binary);
+        f << "busy";
+    }
+
+    auto now = std::chrono::system_clock::time_point(std::chrono::seconds(1766003000));
+    LogFile log(base.u8string(), 50, 10, [&now] { return now; });
+    CHECK(log.open().ok());
+
+    bool block_slot2 = true;
+    log.setRenameForTest([&](const fs::path& src, const fs::path& dst) -> std::error_code {
+        if (block_slot2 && (src == slot2 || dst == slot2)) {
+            return std::make_error_code(std::errc::permission_denied);
+        }
+        std::error_code ec;
+        fs::rename(src, dst, ec);
+        return ec;
+    });
+
+    {
+        CerrCapture cap;
+        CHECK(log.write("mid-0 payload-0123456789abcdef").ok());
+        // 触发第一次轮转（cur -> .rotating，但 .2 挪不动）。
+        CHECK(log.write("mid-1 payload-0123456789abcdef").ok());
+        // 拨过 61 秒再写两行触发重试。
+        now += std::chrono::seconds(61);
+        CHECK(log.write("mid-2 payload-0123456789abcdef").ok());
+        now += std::chrono::seconds(61);
+        CHECK(log.write("mid-3 payload-0123456789abcdef").ok());
+        CHECK(countLines(cap.buf.str()) == 1);
+    }
+
+    // .1 内容必须还在，.rotating 留着 mid-0，当前文件里是 mid-1..mid-3。
+    CHECK(readLines(slot1) == std::vector<std::string>{hist1_line});
+    const auto staged = readLines(staging);
+    CHECK(staged.size() == 1 && staged[0].find("mid-0 ") != std::string::npos);
+    const auto cur_while_blocked = readLines(base);
+    CHECK(cur_while_blocked.size() == 3);
+    if (cur_while_blocked.size() == 3) {
+        CHECK(cur_while_blocked[0].find("mid-1 ") != std::string::npos);
+        CHECK(cur_while_blocked[1].find("mid-2 ") != std::string::npos);
+        CHECK(cur_while_blocked[2].find("mid-3 ") != std::string::npos);
+    }
+
+    // 放开 .2（换回普通历史文件），拨过 60 秒再写一行，所有文件完整顺延。
+    block_slot2 = false;
+    fs::remove_all(slot2);
+    {
+        std::ofstream f(slot2, std::ios::binary);
+        f << hist2_line << "\n";
+    }
+    now += std::chrono::seconds(60);
+    CHECK(log.write("mid-4 payload-0123456789abcdef").ok());
+    log.close();
+
+    CHECK(!fs::exists(staging));
+    const auto cur_after = readLines(base);
+    CHECK(cur_after.size() == 1 && cur_after[0].find("mid-4 ") != std::string::npos);
+    const auto r1 = readLines(slot1);
+    CHECK(r1.size() == 3 && r1[0].find("mid-1 ") != std::string::npos &&
+          r1[2].find("mid-3 ") != std::string::npos);
+    const auto r2 = readLines(slot2);
+    CHECK(r2.size() == 1 && r2[0].find("mid-0 ") != std::string::npos);
+    CHECK(readLines(slot3) == std::vector<std::string>{hist1_line});
+    CHECK(readLines(slot4) == std::vector<std::string>{hist2_line});
+}
+
+// .1~.9 全满且 .3 被占住：每 61 秒写一行连写 12 行，除首次腾空位删掉最老的 .9 外，
+// 其余 7 份历史（.1/.2/.4~.8）一份不丢，且不丢写入行；放开并拨过 60 秒后能轮转完。
+void testBlockedHistoryFullSlotsPreservesRemainingHistory() {
+    TempDir dir;
+    const fs::path base = dir.path / "oi_station.log";
+    auto slot = [&](std::size_t i) { return fs::u8path(LogFile::rotatedPath(base.u8string(), i)); };
+    const fs::path staging = fs::u8path(LogFile::rotatingPath(base.u8string()));
+
+    std::vector<std::string> hist(10);
+    for (std::size_t i = 1; i <= 9; ++i) {
+        hist[i] = "2026-12-19 00:00:0" + std::to_string(i) + ".000 full-hist-" + std::to_string(i);
+        if (i == 3) {
+            fs::create_directories(slot(3));
+            std::ofstream f(slot(3) / "locked", std::ios::binary);
+            f << "busy";
+        } else {
+            std::ofstream f(slot(i), std::ios::binary);
+            f << hist[i] << "\n";
+        }
+    }
+
+    auto now = std::chrono::system_clock::time_point(std::chrono::seconds(1766004000));
+    LogFile log(base.u8string(), 50, 10, [&now] { return now; });
+    CHECK(log.open().ok());
+
+    bool block_slot3 = true;
+    log.setRenameForTest([&](const fs::path& src, const fs::path& dst) -> std::error_code {
+        if (block_slot3 && (src == slot(3) || dst == slot(3))) {
+            return std::make_error_code(std::errc::permission_denied);
+        }
+        std::error_code ec;
+        fs::rename(src, dst, ec);
+        return ec;
+    });
+
+    {
+        CerrCapture cap;
+        for (int i = 0; i < 12; ++i) {
+            if (i > 0) now += std::chrono::seconds(61);
+            CHECK(log.write("full-" + std::to_string(i) + " payload-0123456789abcdef").ok());
+        }
+        CHECK(countLines(cap.buf.str()) == 1);
+    }
+
+    // 首次轮转时 .9 被删腾空位，.4~.8 挪到 .5~.9，.4 成空位后 .3 挪不动停下；
+    // 后续 10 次重试都找到 .4 空位、不删 .9，7 份历史和 .rotating、cur 全在。
+    CHECK(readLines(slot(1)) == std::vector<std::string>{hist[1]});
+    CHECK(readLines(slot(2)) == std::vector<std::string>{hist[2]});
+    CHECK(!fs::exists(slot(4)));
+    CHECK(readLines(slot(5)) == std::vector<std::string>{hist[4]});
+    CHECK(readLines(slot(6)) == std::vector<std::string>{hist[5]});
+    CHECK(readLines(slot(7)) == std::vector<std::string>{hist[6]});
+    CHECK(readLines(slot(8)) == std::vector<std::string>{hist[7]});
+    CHECK(readLines(slot(9)) == std::vector<std::string>{hist[8]});
+    const auto staged = readLines(staging);
+    CHECK(staged.size() == 1 && staged[0].find("full-0 ") != std::string::npos);
+    const auto cur_blocked = readLines(base);
+    CHECK(cur_blocked.size() == 11);
+    if (cur_blocked.size() == 11) {
+        CHECK(cur_blocked.front().find("full-1 ") != std::string::npos);
+        CHECK(cur_blocked.back().find("full-11 ") != std::string::npos);
+    }
+
+    // 放开 .3（恢复普通历史文件），拨过 60 秒写一行，完整轮转并保持顺序。
+    block_slot3 = false;
+    fs::remove_all(slot(3));
+    {
+        std::ofstream f(slot(3), std::ios::binary);
+        f << hist[3] << "\n";
+    }
+    now += std::chrono::seconds(60);
+    CHECK(log.write("full-after payload-0123456789abcdef").ok());
+    log.close();
+
+    CHECK(!fs::exists(staging));
+    const auto cur_after = readLines(base);
+    CHECK(cur_after.size() == 1 && cur_after[0].find("full-after ") != std::string::npos);
+    const auto r1 = readLines(slot(1));
+    CHECK(r1.size() == 11 && r1.front().find("full-1 ") != std::string::npos &&
+          r1.back().find("full-11 ") != std::string::npos);
+    const auto r2 = readLines(slot(2));
+    CHECK(r2.size() == 1 && r2[0].find("full-0 ") != std::string::npos);
+    CHECK(readLines(slot(3)) == std::vector<std::string>{hist[1]});
+    CHECK(readLines(slot(4)) == std::vector<std::string>{hist[2]});
+    CHECK(readLines(slot(5)) == std::vector<std::string>{hist[3]});
+    CHECK(readLines(slot(6)) == std::vector<std::string>{hist[4]});
+    CHECK(readLines(slot(7)) == std::vector<std::string>{hist[5]});
+    CHECK(readLines(slot(8)) == std::vector<std::string>{hist[6]});
+    CHECK(readLines(slot(9)) == std::vector<std::string>{hist[7]});
+}
+
+// 最老一份 .3（max_files=4 时槽位 1~3 全满）删不掉时：所有历史不动，放开并拨过 60 秒后恢复。
+void testBlockedOldestHistoryPreservesAllHistory() {
+    TempDir dir;
+    const fs::path base = dir.path / "oi_station.log";
+    auto slot = [&](std::size_t i) { return fs::u8path(LogFile::rotatedPath(base.u8string(), i)); };
+    const fs::path staging = fs::u8path(LogFile::rotatingPath(base.u8string()));
+
+    const std::string h1 = "2026-12-19 00:00:01.000 oldest-h1";
+    const std::string h2 = "2026-12-19 00:00:02.000 oldest-h2";
+    {
+        std::ofstream(slot(1), std::ios::binary) << h1 << "\n";
+        std::ofstream(slot(2), std::ios::binary) << h2 << "\n";
+    }
+    fs::create_directories(slot(3));
+    std::ofstream(slot(3) / "locked", std::ios::binary) << "busy";
+
+    auto now = std::chrono::system_clock::time_point(std::chrono::seconds(1766005000));
+    LogFile log(base.u8string(), 50, 4, [&now] { return now; });
+    CHECK(log.open().ok());
+
+    {
+        CerrCapture cap;
+        CHECK(log.write("old-0 payload-0123456789abcdef").ok());
+        CHECK(log.write("old-1 payload-0123456789abcdef").ok());
+        now += std::chrono::seconds(61);
+        CHECK(log.write("old-2 payload-0123456789abcdef").ok());
+        CHECK(countLines(cap.buf.str()) == 1);
+    }
+
+    CHECK(readLines(slot(1)) == std::vector<std::string>{h1});
+    CHECK(readLines(slot(2)) == std::vector<std::string>{h2});
+    CHECK(fs::is_directory(slot(3)));
+    const auto staged = readLines(staging);
+    CHECK(staged.size() == 1 && staged[0].find("old-0 ") != std::string::npos);
+
+    fs::remove_all(slot(3));
+    std::ofstream(slot(3), std::ios::binary) << "2026-12-19 00:00:03.000 oldest-h3\n";
+    now += std::chrono::seconds(60);
+    CHECK(log.write("old-3 payload-0123456789abcdef").ok());
+    log.close();
+
+    CHECK(!fs::exists(staging));
+    const auto cur = readLines(base);
+    CHECK(cur.size() == 1 && cur[0].find("old-3 ") != std::string::npos);
+    const auto r1 = readLines(slot(1));
+    CHECK(r1.size() == 2 && r1[0].find("old-1 ") != std::string::npos &&
+          r1[1].find("old-2 ") != std::string::npos);
+    const auto r2 = readLines(slot(2));
+    CHECK(r2.size() == 1 && r2[0].find("old-0 ") != std::string::npos);
+    CHECK(readLines(slot(3)) == std::vector<std::string>{h1});
+}
+
 }  // namespace
 
 int main() {
@@ -508,6 +737,9 @@ int main() {
     testBlockedCurrentRenamePreservesHistoryAndBacksOff();
     testBlockedByNonEmptyStagingDir();
     testLeftoverRotatingFilePreserved();
+    testBlockedMiddleHistoryPreservesSlotOne();
+    testBlockedHistoryFullSlotsPreservesRemainingHistory();
+    testBlockedOldestHistoryPreservesAllHistory();
 #if defined(_WIN32)
     testWindowsLockedCurrentLogPreservesHistory();
 #endif

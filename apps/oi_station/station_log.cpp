@@ -143,25 +143,33 @@ void LogFile::clearRotateFailureLocked() {
 }
 
 bool LogFile::shiftHistoryIntoSlotOneLocked(const fs::path& staging, std::error_code* out_ec) {
-    // 删掉最老的一份，再从大到小依次往后挪：.(n-2) -> .(n-1), ..., .1 -> .2，最后 staging -> .1。
-    std::error_code ec;
-    fs::remove(fs::u8path(rotatedPath(path_, max_files_ - 1)), ec);
-    for (std::size_t i = max_files_ - 1; i >= 2; --i) {
-        const fs::path src = fs::u8path(rotatedPath(path_, i - 1));
-        const fs::path dst = fs::u8path(rotatedPath(path_, i));
-        ec.clear();
-        if (!fs::exists(src, ec) || ec) continue;
-        fs::remove(dst, ec);
-        (void)renamePathLocked(src, dst);
-    }
-    const fs::path first = fs::u8path(rotatedPath(path_, 1));
-    ec.clear();
-    fs::remove(first, ec);
-    const std::error_code final_ec = renamePathLocked(staging, first);
-    if (final_ec) {
-        if (out_ec != nullptr) *out_ec = final_ec;
+    auto fail = [&](std::error_code e) {
+        if (out_ec != nullptr) *out_ec = e ? e : std::make_error_code(std::errc::file_exists);
         return false;
+    };
+    auto slot = [&](std::size_t i) { return fs::u8path(rotatedPath(path_, i)); };
+    std::error_code ec;
+    // 从 .1 起找第一个空位；只有 .1 到 .(n-1) 全满时才删最老的一份腾位置，删不掉就停。
+    std::size_t gap = 1;
+    while (gap < max_files_) {
+        ec.clear();
+        const bool present = fs::exists(slot(gap), ec);
+        if (ec) return fail(ec);
+        if (!present) break;
+        ++gap;
     }
+    if (gap == max_files_) {
+        gap = max_files_ - 1;
+        ec.clear();
+        fs::remove(slot(gap), ec);
+        std::error_code check_ec;
+        if (fs::exists(slot(gap), check_ec) || check_ec) return fail(ec ? ec : check_ec);
+    }
+    // 目标一定是空位：.(gap-1) -> .gap, ..., .1 -> .2，挪不动就停，不删也不覆盖别的文件。
+    for (std::size_t i = gap; i >= 2; --i) {
+        if (const auto e = renamePathLocked(slot(i - 1), slot(i))) return fail(e);
+    }
+    if (const auto e = renamePathLocked(staging, slot(1))) return fail(e);
     return true;
 }
 
