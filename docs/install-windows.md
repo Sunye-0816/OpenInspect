@@ -1,0 +1,115 @@
+# Windows 安装与运维指南
+
+本指南适用于 64 位 Windows 10 / 11 工控机（推荐使用 Windows 10 1903 / 内部版本 18362 及以上；更早版本不支持中文安装路径）。
+
+## 1. 安装与目录结构
+
+双击 `OpenInspect-<版本>-win64-setup.exe`，按向导完成安装（需要管理员权限）。
+
+> **SmartScreen 提示**：当前安装包尚未购买代码签名证书，Windows Defender SmartScreen 可能会弹出“Windows 已保护你的电脑 / 未知发布者”。确认安装包来源可信后，点击 **更多信息 → 仍要运行** 即可。
+
+安装过程会自动检查并按需静默安装配套的 Microsoft Visual C++ 运行库（如系统缺少或版本较旧），随后注册并启动 Windows 服务 `OpenInspect`（自动启动、LocalSystem 账号、异常退出后自动重启），并添加专用网络与域网络的防火墙入站规则。
+
+装好后分为两个目录：
+
+- **程序目录**（默认 `C:\Program Files\OpenInspect\`，安装时可改）：
+  - `bin\`：`oi_station.exe`、`oi_cli.exe`、`oi_core.dll`、`add-user.ps1` 及运行所需的 DLL。
+  - `bin\plugins\`：算子、相机驱动插件，以及 `onnxruntime\`、`openvino\` 推理运行库。
+  - `ui\`：网页界面静态文件。
+  - `licenses\`：OpenInspect 与所有随包分发第三方组件的许可证全文及汇总 `THIRD-PARTY-NOTICES.txt`。
+  - `examples\`：示例工位与流程模板。
+- **数据目录**（固定为 `C:\ProgramData\OpenInspect\`，仅 SYSTEM 与管理员可写、普通用户只读）：
+  - `station.json`：工位配置（首次安装自动放入模拟相机示例）。
+  - `flows\`、`models\`：流程文件与深度学习模型目录。
+  - `users.json`：登录账号文件（只存 Argon2id 密码哈希）。
+  - `data\`：审计日志 `audit.jsonl`、配置备份与存图。
+  - `logs\`：Windows 服务运行日志 `oi_station.log`。
+
+装完后在开始菜单点击 **OpenInspect → OpenInspect** 即可用 Microsoft Edge 打开界面（默认 `http://127.0.0.1:8640/`）。
+
+## 2. 添加登录账号
+
+首次安装且尚无账号时，完成页默认勾选“现在建第一个管理员账号”，点“完成”后会弹出命令行窗口引导创建。之后随时可通过以下两种方式添加账号（角色可选 `admin` 管理员、`engineer` 工程师、`viewer` 操作工，密码至少 8 位）：
+
+- **开始菜单**：点击 **OpenInspect → 添加账号**（自动请求管理员权限，按提示输入账号名、角色和两遍密码）。
+- **命令行**（以管理员身份运行）：
+
+  ```powershell
+  & "C:\Program Files\OpenInspect\bin\oi_station.exe" `
+    --users "C:\ProgramData\OpenInspect\users.json" `
+    --data-dir "C:\ProgramData\OpenInspect\data" `
+    --add-user zhang --role engineer
+  ```
+
+  务必加上 `--data-dir`，确保账号变更记入与服务相同的 `audit.jsonl`。
+
+  批量装机需要免交互输入密码时，可通过管道传入：
+
+  ```powershell
+  '<密码>' | & "C:\Program Files\OpenInspect\bin\oi_station.exe" --users "C:\ProgramData\OpenInspect\users.json" --data-dir "C:\ProgramData\OpenInspect\data" --add-user <名> --role admin
+  ```
+
+  注意：
+  - 密码会留在脚本和 PowerShell 历史里，请妥善保管或及时清理；
+  - Windows PowerShell 5.1 经管道传给程序时按 ASCII 编码，密码里不要有中文。
+
+## 3. 修改端口与开启局域网访问
+
+默认仅监听 `127.0.0.1:8640`（仅本机浏览器可访问；GigE 相机的图像流不受此选项影响，专用/域网络防火墙规则总是会添加）。
+
+需要修改端口（范围 `1024~65535`）或允许局域网内其它电脑访问界面时，**再运行一次当前版本的安装程序**：
+
+1. 向导会自动回填上次选过的组件、端口和局域网开关。
+2. 在“网络设置”页修改端口或勾选“允许局域网里别的电脑用浏览器打开界面”。
+3. 勾选局域网访问时，系统要求至少已存在一个账号；若尚无账号，向导会询问是否立即创建第一个管理员账号。启用后服务会自动带上 `--listen 0.0.0.0 --allow-host <计算机名>`，其它电脑可通过 IP 或计算机名访问。
+
+注意：防火墙规则只对“专用网络”和“域网络”生效。网口被识别成“公用网络”时别的电脑打不开界面；没有网关的网口常显示“未识别的网络”，默认也算公用。遇到这种情况，请先在 Windows 网络设置里把该网络改成专用网络。
+
+## 4. 示例工位与切换真实相机
+
+首次安装放入的 `station.json` 使用 Aravis 模拟相机 `Fake_1`（640×480、每秒 2 帧）与亮点计数示例流程，不接实体相机也能立即在运行画面看到检测结果与判定。
+
+换成自己的产线工位时，可直接在网页界面编辑流程并保存，或修改 `C:\ProgramData\OpenInspect\station.json`（改好真实相机和流程路径）后重启服务：
+
+```powershell
+Restart-Service OpenInspect
+```
+
+## 5. 升级与卸载
+
+- **升级**：直接运行新版本的安装程序即可。安装程序会先停止旧服务、等待 `bin\` 下文件释放、只替换程序目录下的程序与界面文件，再更新并启动服务。**数据目录中的工位文件、流程、模型、账号和记录都不会被覆盖或删除。**（若要更换安装目录，需先卸载旧版本。）
+- **卸载**：从开始菜单点击 **OpenInspect → 卸载 OpenInspect** 或在系统“应用和功能”中卸载。卸载会停止并删除服务、移除防火墙规则、开始菜单快捷方式、注册表项与程序目录。交互卸载时会询问是否同时删除数据目录（默认“否”）；静默卸载一律保留数据目录。
+
+## 6. 静默安装与静默卸载
+
+适合批量装机与自动化脚本（需以管理员身份运行）。安装程序和卸载程序都是窗口程序，PowerShell 直接运行不会等它结束，也拿不到退出码；脚本里请用 `Start-Process -Wait -PassThru`：
+
+```powershell
+# 静默安装并等待完成、检查退出码（/D= 必须放在最后且不加引号）
+$p = Start-Process -FilePath .\OpenInspect-0.1.0-win64-setup.exe -ArgumentList '/S /PORT=9000' -Wait -PassThru
+$p.ExitCode   # 0 是装好了；2 是没装成（参数不对、不满足安装条件或某一步失败）
+
+# 自定义目录与局域网开关示例（/D= 放在最后且不加引号）
+$p = Start-Process -FilePath .\OpenInspect-0.1.0-win64-setup.exe -ArgumentList '/S /PORT=9000 /LAN=1 /D=D:\OpenInspect' -Wait -PassThru
+
+# 静默卸载（不删除数据目录）
+& "C:\Program Files\OpenInspect\uninstall.exe" /S
+```
+
+- 卸载程序会先把自己复制到临时目录再运行，原来的进程马上就会退出；脚本里若要紧接着重装，请先轮询等到 Windows 服务 `OpenInspect` 不存在后再继续。
+- 再次静默运行安装程序时，未在命令行指定的 `/LAN=`、`/PORT=` 会沿用上次安装记住的值。
+- 第一次静默安装就需要开启局域网访问时，请按以下三步操作：
+  1. 先静默安装（此时尚无账号，即使带了 `/LAN=1` 也会自动退回只允许本机访问）。
+  2. 用装好的程序建第一个管理员账号：
+
+     ```powershell
+     & "<安装目录>\bin\oi_station.exe" --users "C:\ProgramData\OpenInspect\users.json" --data-dir "C:\ProgramData\OpenInspect\data" --add-user <名> --role admin
+     ```
+
+  3. 再执行一次静默安装开启局域网访问：`/S /LAN=1`。
+
+## 7. 排障与日志位置
+
+- **服务运行日志**：`C:\ProgramData\OpenInspect\logs\oi_station.log`（每行带精确到毫秒的本地时间；单个文件超过 10 MiB 自动轮转为 `oi_station.1.log` …，最多保留 10 个文件）。
+- **审计日志**：`C:\ProgramData\OpenInspect\data\audit.jsonl`（记录服务启停、登录、账号与配置修改）。
+- **VC++ 运行库安装失败**：查看 `%TEMP%\dd_vcredist_*.log`。

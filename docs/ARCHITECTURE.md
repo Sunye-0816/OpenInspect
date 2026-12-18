@@ -1024,6 +1024,11 @@ start msedge --kiosk http://127.0.0.1:8640/ --edge-kiosk-type=fullscreen
   逐项检查服务、接口、防火墙、开始菜单、数据目录权限。安装包上传为 artifact；打标签时附到一个草稿 Release 上。
   NSIS 用官方的 zip，校验 SHA256；VC++ 运行库用编译这次 Release 的 Visual Studio 带的 `vc_redist.x64.exe`。
 
+## Windows 安装包
+
+Windows 10/11（64 位）工控机上的安装、程序目录与数据目录分工、登录账号管理、端口与局域网访问配置、升级卸载、
+静默安装参数（`/S`、`/D=`、`/LAN=`、`/PORT=`）、SmartScreen 提示与排障日志位置，见 `docs/install-windows.md`。
+
 ## 待定（后续任务单）
 
 - Python 插件宿主（pybind11 嵌入式解释器）

@@ -40,6 +40,7 @@ OutFile "${OUTFILE}"
 !define REG_APP_KEY "Software\OpenInspect"
 !define REG_UNINST_KEY "SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\OpenInspect"
 !define REG_VC_KEY "SOFTWARE\Microsoft\VisualStudio\14.0\VC\Runtimes\x64"
+!define DEFAULT_PORT "8640"
 
 !include "MUI2.nsh"
 !include "LogicLib.nsh"
@@ -47,17 +48,24 @@ OutFile "${OUTFILE}"
 !include "WinVer.nsh"
 !include "FileFunc.nsh"
 !include "WordFunc.nsh"
+!include "Sections.nsh"
+!include "nsDialogs.nsh"
 
 !define MUI_ABORTWARNING
 !define MUI_COMPONENTSPAGE_SMALLDESC
 
-; 页面顺序：许可证 -> 组件 -> 目录 -> 安装 -> 完成（网络页和建账号在后续 PR 中添加）。
+; 页面顺序：许可证 -> 组件 -> 目录 -> 网络 -> 安装 -> 完成。
 !insertmacro MUI_PAGE_LICENSE "${STAGE}\core\licenses\OpenInspect\LICENSE"
 !insertmacro MUI_PAGE_COMPONENTS
 !define MUI_PAGE_CUSTOMFUNCTION_PRE DirectoryPagePre
 !define MUI_PAGE_CUSTOMFUNCTION_LEAVE DirectoryPageLeave
 !insertmacro MUI_PAGE_DIRECTORY
+Page custom NetworkPageCreate NetworkPageLeave
 !insertmacro MUI_PAGE_INSTFILES
+!define MUI_FINISHPAGE_RUN
+!define MUI_FINISHPAGE_RUN_TEXT "现在建第一个管理员账号"
+!define MUI_FINISHPAGE_RUN_FUNCTION FinishRunAddAdmin
+!define MUI_PAGE_CUSTOMFUNCTION_SHOW FinishPageShow
 !insertmacro MUI_PAGE_FINISH
 
 !insertmacro MUI_UNPAGE_CONFIRM
@@ -78,6 +86,13 @@ Var IsUpgrade
 Var PrevInstallDir
 Var DataDir
 Var EdgePath
+Var OptLan
+Var OptPort
+Var EffectiveLan
+Var HasAnyUsers
+Var NetworkDialog
+Var CtlLanCheck
+Var CtlPortInput
 
 ; 去掉路径末尾多余的反斜杠（保留盘符根如 C:\），便于升级时比对目录。
 Function StripTrailingSlash
@@ -120,6 +135,64 @@ Function HasNonAscii
   Pop $2
   Pop $1
   Exch $0
+FunctionEnd
+
+; 校验端口文本是否为 1024~65535 的纯十进制整数，返回 1（有效）或 0（无效）。
+Function IsValidPort
+  Exch $0
+  Push $1
+  IntOp $1 $0 + 0
+  ${If} $0 != ""
+  ${AndIf} "$1" == "$0"
+  ${AndIf} $1 >= 1024
+  ${AndIf} $1 <= 65535
+    StrCpy $0 1
+  ${Else}
+    StrCpy $0 0
+  ${EndIf}
+  Pop $1
+  Exch $0
+FunctionEnd
+
+; 判断子串（栈顶）是否出现在源串（次栈顶）中：返回 1 或 0。
+Function StrContains
+  Exch $1 ; needle
+  Exch
+  Exch $0 ; haystack
+  Push $2
+  Push $3
+  Push $4
+  Push $5
+  Push $6
+  StrLen $2 $0
+  StrLen $3 $1
+  StrCpy $4 0
+  IntOp $5 $2 - $3
+  ${If} $3 == 0
+    StrCpy $0 1
+  ${ElseIf} $5 < 0
+    StrCpy $0 0
+  ${Else}
+    ${DoWhile} $4 <= $5
+      StrCpy $6 $0 $3 $4
+      ${If} $6 == $1
+        StrCpy $0 1
+        ${ExitDo}
+      ${EndIf}
+      IntOp $4 $4 + 1
+    ${Loop}
+    ${If} $4 > $5
+      StrCpy $0 0
+    ${EndIf}
+  ${EndIf}
+  Pop $6
+  Pop $5
+  Pop $4
+  Pop $3
+  Pop $2
+  Exch $0
+  Exch
+  Pop $1
 FunctionEnd
 
 ; 读取当前注册表视图下 VC++ 14.0 x64 运行库版本号；未安装或读取失败返回 "0.0.0.0"。
@@ -177,6 +250,28 @@ Function FindEdge
   ${EndIf}
 FunctionEnd
 
+; 调用 oi_station --users ... --list-users 检查数据目录里是否已有账号（写入 $HasAnyUsers）。
+; 注意：账号列表为空时 --list-users 仍返回 0，但输出以 "no users in " 开头。
+Function CheckHasUsers
+  StrCpy $HasAnyUsers 0
+  ${IfNot} ${FileExists} "$DataDir\users.json"
+    Return
+  ${EndIf}
+  nsExec::ExecToStack '"$INSTDIR\bin\oi_station.exe" --users "$DataDir\users.json" --list-users'
+  Pop $0
+  Pop $1
+  ${If} $0 == "0"
+  ${AndIf} $1 != ""
+    Push $1
+    Push "no users in"
+    Call StrContains
+    Pop $2
+    ${If} $2 == 0
+      StrCpy $HasAnyUsers 1
+    ${EndIf}
+  ${EndIf}
+FunctionEnd
+
 ; 执行命令行并在失败时写日志、弹窗（静默时跳过）并以退出码 2 中止。
 !macro EXEC_OR_ABORT CMD FAIL_LABEL
   nsExec::ExecToStack '${CMD}'
@@ -215,101 +310,6 @@ FunctionEnd
   ${EndIf}
   RMDir /r "$INSTDIR\bin.old"
 !macroend
-
-Function .onInit
-  SetRegView 64
-  SetShellVarContext all
-
-  ${IfNot} ${RunningX64}
-    MessageBox MB_OK|MB_ICONSTOP "OpenInspect 只支持 64 位 Windows。" /SD IDOK
-    SetErrorLevel 2
-    Abort
-  ${EndIf}
-  ${IfNot} ${AtLeastWin10}
-    MessageBox MB_OK|MB_ICONSTOP "OpenInspect 需要 Windows 10 或更高版本。" /SD IDOK
-    SetErrorLevel 2
-    Abort
-  ${EndIf}
-
-  UserInfo::GetAccountType
-  Pop $0
-  ${If} $0 != "Admin"
-    MessageBox MB_OK|MB_ICONSTOP "安装 OpenInspect 需要管理员权限，请以管理员身份运行。" /SD IDOK
-    SetErrorLevel 2
-    Abort
-  ${EndIf}
-
-  StrCpy $IsUpgrade 0
-  ClearErrors
-  ReadRegStr $PrevInstallDir HKLM "${REG_APP_KEY}" "InstallDir"
-  ${If} ${Errors}
-    StrCpy $PrevInstallDir ""
-  ${EndIf}
-
-  ${If} $PrevInstallDir != ""
-    Push $PrevInstallDir
-    Call StripTrailingSlash
-    Pop $PrevInstallDir
-    ${If} ${FileExists} "$PrevInstallDir\bin\oi_station.exe"
-      StrCpy $IsUpgrade 1
-    ${EndIf}
-  ${EndIf}
-
-  ${If} $IsUpgrade == 1
-    ${If} $INSTDIR == ""
-      StrCpy $INSTDIR $PrevInstallDir
-    ${Else}
-      Push $INSTDIR
-      Call StripTrailingSlash
-      Pop $0
-      ${If} $0 != $PrevInstallDir
-        MessageBox MB_OK|MB_ICONSTOP "本机已安装 OpenInspect 到 $PrevInstallDir。要更换安装目录，请先卸载旧版本。" /SD IDOK
-        SetErrorLevel 2
-        Abort
-      ${EndIf}
-      StrCpy $INSTDIR $PrevInstallDir
-    ${EndIf}
-  ${Else}
-    ${If} $INSTDIR == ""
-      ${If} $PrevInstallDir != ""
-        StrCpy $INSTDIR $PrevInstallDir
-      ${Else}
-        StrCpy $INSTDIR "$PROGRAMFILES64\${APP_NAME}"
-      ${EndIf}
-    ${EndIf}
-  ${EndIf}
-
-  ; Windows 10 1903（18362）起才支持清单中的 UTF-8 活动代码页；静默安装时在此提前校验。
-  ${If} ${Silent}
-    ${IfNot} ${AtLeastBuild} 18362
-      Push $INSTDIR
-      Call HasNonAscii
-      Pop $0
-      ${If} $0 == 1
-        SetErrorLevel 2
-        Abort
-      ${EndIf}
-    ${EndIf}
-  ${EndIf}
-FunctionEnd
-
-Function DirectoryPagePre
-  ${If} $IsUpgrade == 1
-    Abort
-  ${EndIf}
-FunctionEnd
-
-Function DirectoryPageLeave
-  ${IfNot} ${AtLeastBuild} 18362
-    Push $INSTDIR
-    Call HasNonAscii
-    Pop $0
-    ${If} $0 == 1
-      MessageBox MB_OK|MB_ICONSTOP "当前 Windows 版本低于 1903，安装目录不能包含中文或其它非 ASCII 字符。" /SD IDOK
-      Abort
-    ${EndIf}
-  ${EndIf}
-FunctionEnd
 
 ; ---------------------------------------------------------------------------
 ; 1. 隐藏 Section（最先执行）：检查并按需安装 VC++ 运行库
@@ -421,7 +421,7 @@ SectionEnd
 !insertmacro MUI_FUNCTION_DESCRIPTION_END
 
 ; ---------------------------------------------------------------------------
-; 4. 隐藏 Section（收尾）：数据目录权限、示例、服务、防火墙、开始菜单、注册表
+; 4. 隐藏 Section（收尾）：数据目录权限、示例、账号/局域网、服务、防火墙、开始菜单、注册表
 ; ---------------------------------------------------------------------------
 Section "-Finalize"
   SetRegView 64
@@ -458,40 +458,96 @@ Section "-Finalize"
     FileClose $0
   ${EndIf}
 
-  ; 4.2 注册并启动 Windows 服务
+  ; 4.2 检查账号状态并决定局域网监听是否生效（必须在注册服务前确认，监听 0.0.0.0 需要至少一个账号）
+  Call CheckHasUsers
+  StrCpy $EffectiveLan $OptLan
+  ${If} $EffectiveLan == 1
+  ${AndIf} $HasAnyUsers == 0
+    ${If} ${Silent}
+      DetailPrint "静默安装时尚无登录账号，局域网访问改为仅限本机。"
+      StrCpy $EffectiveLan 0
+    ${Else}
+      MessageBox MB_YESNO|MB_ICONQUESTION "允许别的电脑访问之前，要先建一个管理员账号。现在建吗？" /SD IDNO IDYES lan_create_admin
+      Goto lan_check_again
+      lan_create_admin:
+        DetailPrint "正在打开窗口创建第一个管理员账号..."
+        ExecWait '"$WINDIR\Sysnative\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -ExecutionPolicy Bypass -File "$INSTDIR\bin\add-user.ps1" -FirstAdmin'
+        Call CheckHasUsers
+      lan_check_again:
+      ${If} $HasAnyUsers == 0
+        MessageBox MB_OK|MB_ICONINFORMATION "这次先只允许本机访问。建好账号以后再运行一次安装程序，把这一项勾上。" /SD IDOK
+        DetailPrint "尚未创建登录账号，本次先只允许本机访问。"
+        StrCpy $EffectiveLan 0
+      ${EndIf}
+    ${EndIf}
+  ${EndIf}
+
+  ; 4.3 拼装网络附加参数并注册、启动 Windows 服务
+  StrCpy $R5 ""
+  ${If} $EffectiveLan == 1
+    StrCpy $R5 "$R5 --listen 0.0.0.0"
+    ReadEnvStr $0 "COMPUTERNAME"
+    ${If} $0 != ""
+      StrCpy $R5 '$R5 --allow-host "$0"'
+    ${EndIf}
+  ${EndIf}
+  ${If} $OptPort != "${DEFAULT_PORT}"
+    StrCpy $R5 "$R5 --port $OptPort"
+  ${EndIf}
+
   DetailPrint "正在注册 Windows 服务 ${SERVICE_NAME}..."
-  !insertmacro EXEC_OR_ABORT '"$INSTDIR\bin\oi_station.exe" --install-service "$DataDir\station.json" --plugins "$INSTDIR\bin\plugins" --ui-dir "$INSTDIR\ui" --users "$DataDir\users.json" --data-dir "$DataDir\data" --log-file "$DataDir\logs\oi_station.log" --auto-start' "注册 OpenInspect Windows 服务失败"
+  !insertmacro EXEC_OR_ABORT '"$INSTDIR\bin\oi_station.exe" --install-service "$DataDir\station.json" --plugins "$INSTDIR\bin\plugins" --ui-dir "$INSTDIR\ui" --users "$DataDir\users.json" --data-dir "$DataDir\data" --log-file "$DataDir\logs\oi_station.log"$R5 --auto-start' "注册 OpenInspect Windows 服务失败"
 
   DetailPrint "正在启动服务 ${SERVICE_NAME}..."
   !insertmacro EXEC_OR_ABORT '"$WINDIR\Sysnative\sc.exe" start ${SERVICE_NAME}' "启动 OpenInspect 服务失败"
 
-  ; 4.3 防火墙规则（先删同名旧规则再建，保证正好一条，仅专用网络和域网络）
+  ; 4.4 防火墙规则（先删同名旧规则再建，保证正好一条，仅专用网络和域网络）
   DetailPrint "正在配置 Windows 防火墙规则..."
   nsExec::ExecToStack '"$WINDIR\Sysnative\netsh.exe" advfirewall firewall delete rule name="${FIREWALL_RULE}"'
   Pop $0
   Pop $1
   !insertmacro EXEC_OR_ABORT '"$WINDIR\Sysnative\netsh.exe" advfirewall firewall add rule name="${FIREWALL_RULE}" dir=in action=allow program="$INSTDIR\bin\oi_station.exe" enable=yes profile=private,domain' "添加防火墙规则失败"
 
-  ; 4.4 开始菜单快捷方式（所有用户）
+  ; 4.5 开始菜单快捷方式（所有用户）
   DetailPrint "正在创建开始菜单快捷方式..."
   CreateDirectory "$SMPROGRAMS\${APP_NAME}"
   Call FindEdge
   SetOutPath "$INSTDIR"
   ${If} $EdgePath != ""
     Delete "$SMPROGRAMS\${APP_NAME}\OpenInspect.url"
-    CreateShortCut "$SMPROGRAMS\${APP_NAME}\OpenInspect.lnk" "$EdgePath" "--app=http://127.0.0.1:8640/"
+    CreateShortCut "$SMPROGRAMS\${APP_NAME}\OpenInspect.lnk" "$EdgePath" "--app=http://127.0.0.1:$OptPort/"
   ${Else}
     Delete "$SMPROGRAMS\${APP_NAME}\OpenInspect.lnk"
     FileOpen $0 "$SMPROGRAMS\${APP_NAME}\OpenInspect.url" w
-    FileWrite $0 "[InternetShortcut]$\r$\nURL=http://127.0.0.1:8640/$\r$\n"
+    FileWrite $0 "[InternetShortcut]$\r$\nURL=http://127.0.0.1:$OptPort/$\r$\n"
     FileClose $0
   ${EndIf}
+  CreateShortCut "$SMPROGRAMS\${APP_NAME}\添加账号.lnk" "$WINDIR\System32\WindowsPowerShell\v1.0\powershell.exe" '-NoProfile -ExecutionPolicy Bypass -File "$INSTDIR\bin\add-user.ps1"'
   SetOutPath "$DataDir"
   CreateShortCut "$SMPROGRAMS\${APP_NAME}\打开数据目录.lnk" "$DataDir"
   SetOutPath "$INSTDIR"
   CreateShortCut "$SMPROGRAMS\${APP_NAME}\卸载 OpenInspect.lnk" "$INSTDIR\uninstall.exe"
 
-  ; 4.5 写注册表（64 位视图）
+  ; 4.6 记录所选可选组件并写注册表（64 位视图）
+  StrCpy $R6 ""
+  ${If} ${SectionIsSelected} ${SecCamera}
+    StrCpy $R6 "camera"
+  ${EndIf}
+  ${If} ${SectionIsSelected} ${SecOnnxRuntime}
+    ${If} $R6 != ""
+      StrCpy $R6 "$R6,onnxruntime"
+    ${Else}
+      StrCpy $R6 "onnxruntime"
+    ${EndIf}
+  ${EndIf}
+  ${If} ${SectionIsSelected} ${SecOpenVino}
+    ${If} $R6 != ""
+      StrCpy $R6 "$R6,openvino"
+    ${Else}
+      StrCpy $R6 "openvino"
+    ${EndIf}
+  ${EndIf}
+
   DetailPrint "正在写入卸载与应用配置注册表..."
   ${GetSize} "$INSTDIR" "/S=0K" $0 $1 $2
   WriteRegStr HKLM "${REG_UNINST_KEY}" "DisplayName" "${APP_NAME}"
@@ -508,8 +564,256 @@ Section "-Finalize"
 
   WriteRegStr HKLM "${REG_APP_KEY}" "InstallDir" "$INSTDIR"
   WriteRegStr HKLM "${REG_APP_KEY}" "Version" "${VERSION}"
+  WriteRegDWORD HKLM "${REG_APP_KEY}" "Lan" $EffectiveLan
+  WriteRegDWORD HKLM "${REG_APP_KEY}" "Port" $OptPort
+  WriteRegStr HKLM "${REG_APP_KEY}" "Components" "$R6"
   DetailPrint "安装完成。"
 SectionEnd
+
+; ---------------------------------------------------------------------------
+; 安装初始化与自定义页面回调（放在各 Section 之后以便引用组件 ID）
+; ---------------------------------------------------------------------------
+Function .onInit
+  SetRegView 64
+  SetShellVarContext all
+
+  ${IfNot} ${RunningX64}
+    MessageBox MB_OK|MB_ICONSTOP "OpenInspect 只支持 64 位 Windows。" /SD IDOK
+    SetErrorLevel 2
+    Abort
+  ${EndIf}
+  ${IfNot} ${AtLeastWin10}
+    MessageBox MB_OK|MB_ICONSTOP "OpenInspect 需要 Windows 10 或更高版本。" /SD IDOK
+    SetErrorLevel 2
+    Abort
+  ${EndIf}
+
+  UserInfo::GetAccountType
+  Pop $0
+  ${If} $0 != "Admin"
+    MessageBox MB_OK|MB_ICONSTOP "安装 OpenInspect 需要管理员权限，请以管理员身份运行。" /SD IDOK
+    SetErrorLevel 2
+    Abort
+  ${EndIf}
+
+  StrCpy $IsUpgrade 0
+  StrCpy $OptLan 0
+  StrCpy $OptPort "${DEFAULT_PORT}"
+  StrCpy $HasAnyUsers 0
+
+  ClearErrors
+  ReadRegStr $PrevInstallDir HKLM "${REG_APP_KEY}" "InstallDir"
+  ${If} ${Errors}
+    StrCpy $PrevInstallDir ""
+  ${EndIf}
+
+  ${If} $PrevInstallDir != ""
+    Push $PrevInstallDir
+    Call StripTrailingSlash
+    Pop $PrevInstallDir
+    ${If} ${FileExists} "$PrevInstallDir\bin\oi_station.exe"
+      StrCpy $IsUpgrade 1
+    ${EndIf}
+  ${EndIf}
+
+  ; 读上次记住的选项（局域网访问、端口、所选组件）
+  ClearErrors
+  ReadRegDWORD $0 HKLM "${REG_APP_KEY}" "Lan"
+  ${IfNot} ${Errors}
+    ${If} $0 == 0
+    ${OrIf} $0 == 1
+      StrCpy $OptLan $0
+    ${EndIf}
+  ${EndIf}
+
+  ClearErrors
+  ReadRegDWORD $0 HKLM "${REG_APP_KEY}" "Port"
+  ${IfNot} ${Errors}
+    Push $0
+    Call IsValidPort
+    Pop $1
+    ${If} $1 == 1
+      StrCpy $OptPort $0
+    ${EndIf}
+  ${EndIf}
+
+  ClearErrors
+  ReadRegStr $1 HKLM "${REG_APP_KEY}" "Components"
+  ${IfNot} ${Errors}
+    Push ",$1,"
+    Push ",camera,"
+    Call StrContains
+    Pop $2
+    ${If} $2 == 1
+      !insertmacro SelectSection ${SecCamera}
+    ${Else}
+      !insertmacro UnselectSection ${SecCamera}
+    ${EndIf}
+
+    Push ",$1,"
+    Push ",onnxruntime,"
+    Call StrContains
+    Pop $2
+    ${If} $2 == 1
+      !insertmacro SelectSection ${SecOnnxRuntime}
+    ${Else}
+      !insertmacro UnselectSection ${SecOnnxRuntime}
+    ${EndIf}
+
+    Push ",$1,"
+    Push ",openvino,"
+    Call StrContains
+    Pop $2
+    ${If} $2 == 1
+      !insertmacro SelectSection ${SecOpenVino}
+    ${Else}
+      !insertmacro UnselectSection ${SecOpenVino}
+    ${EndIf}
+  ${EndIf}
+
+  ; 命令行覆盖：/LAN=0|1、/PORT=<1024..65535>
+  ${GetParameters} $R0
+  ClearErrors
+  ${GetOptions} $R0 "/LAN=" $0
+  ${IfNot} ${Errors}
+    ${If} $0 == "0"
+    ${OrIf} $0 == "1"
+      StrCpy $OptLan $0
+    ${Else}
+      MessageBox MB_OK|MB_ICONSTOP "命令行参数 /LAN= 只接受 0 或 1。" /SD IDOK
+      SetErrorLevel 2
+      Abort
+    ${EndIf}
+  ${EndIf}
+
+  ClearErrors
+  ${GetOptions} $R0 "/PORT=" $0
+  ${IfNot} ${Errors}
+    Push $0
+    Call IsValidPort
+    Pop $1
+    ${If} $1 == 1
+      StrCpy $OptPort $0
+    ${Else}
+      MessageBox MB_OK|MB_ICONSTOP "命令行参数 /PORT= 必须是 1024 到 65535 之间的整数。" /SD IDOK
+      SetErrorLevel 2
+      Abort
+    ${EndIf}
+  ${EndIf}
+
+  ${If} $IsUpgrade == 1
+    ${If} $INSTDIR == ""
+      StrCpy $INSTDIR $PrevInstallDir
+    ${Else}
+      Push $INSTDIR
+      Call StripTrailingSlash
+      Pop $0
+      ${If} $0 != $PrevInstallDir
+        MessageBox MB_OK|MB_ICONSTOP "本机已安装 OpenInspect 到 $PrevInstallDir。要更换安装目录，请先卸载旧版本。" /SD IDOK
+        SetErrorLevel 2
+        Abort
+      ${EndIf}
+      StrCpy $INSTDIR $PrevInstallDir
+    ${EndIf}
+  ${Else}
+    ${If} $INSTDIR == ""
+      ${If} $PrevInstallDir != ""
+        StrCpy $INSTDIR $PrevInstallDir
+      ${Else}
+        StrCpy $INSTDIR "$PROGRAMFILES64\${APP_NAME}"
+      ${EndIf}
+    ${EndIf}
+  ${EndIf}
+
+  ; Windows 10 1903（18362）起才支持清单中的 UTF-8 活动代码页；静默安装时在此提前校验。
+  ${If} ${Silent}
+    ${IfNot} ${AtLeastBuild} 18362
+      Push $INSTDIR
+      Call HasNonAscii
+      Pop $0
+      ${If} $0 == 1
+        SetErrorLevel 2
+        Abort
+      ${EndIf}
+    ${EndIf}
+  ${EndIf}
+FunctionEnd
+
+Function DirectoryPagePre
+  ${If} $IsUpgrade == 1
+    Abort
+  ${EndIf}
+FunctionEnd
+
+Function DirectoryPageLeave
+  ${IfNot} ${AtLeastBuild} 18362
+    Push $INSTDIR
+    Call HasNonAscii
+    Pop $0
+    ${If} $0 == 1
+      MessageBox MB_OK|MB_ICONSTOP "当前 Windows 版本低于 1903，安装目录不能包含中文或其它非 ASCII 字符。" /SD IDOK
+      Abort
+    ${EndIf}
+  ${EndIf}
+FunctionEnd
+
+Function NetworkPageCreate
+  !insertmacro MUI_HEADER_TEXT "网络设置" "配置检测服务的端口与局域网访问权限"
+  nsDialogs::Create 1018
+  Pop $NetworkDialog
+  ${If} $NetworkDialog == error
+    Abort
+  ${EndIf}
+
+  ${NSD_CreateCheckbox} 0 4u 100% 14u "允许局域网里别的电脑用浏览器打开界面"
+  Pop $CtlLanCheck
+  ${If} $OptLan == 1
+    ${NSD_Check} $CtlLanCheck
+  ${EndIf}
+
+  ${NSD_CreateLabel} 0 24u 100% 28u "不勾时只有这台电脑能打开界面；GigE 相机的图像流不受影响，防火墙规则总是会加。"
+  Pop $0
+
+  ${NSD_CreateLabel} 0 60u 50u 12u "服务端口："
+  Pop $0
+  ${NSD_CreateNumber} 54u 58u 60u 13u "$OptPort"
+  Pop $CtlPortInput
+  ${NSD_SetTextLimit} $CtlPortInput 5
+  ${NSD_CreateLabel} 120u 60u 170u 12u "（默认 ${DEFAULT_PORT}，范围 1024~65535）"
+  Pop $0
+
+  nsDialogs::Show
+FunctionEnd
+
+Function NetworkPageLeave
+  ${NSD_GetState} $CtlLanCheck $0
+  ${If} $0 == ${BST_CHECKED}
+    StrCpy $OptLan 1
+  ${Else}
+    StrCpy $OptLan 0
+  ${EndIf}
+
+  ${NSD_GetText} $CtlPortInput $0
+  Push $0
+  Call IsValidPort
+  Pop $1
+  ${If} $1 != 1
+    MessageBox MB_OK|MB_ICONSTOP "服务端口必须是 1024 到 65535 之间的整数。" /SD IDOK
+    Abort
+  ${EndIf}
+  StrCpy $OptPort $0
+FunctionEnd
+
+Function FinishPageShow
+  ${If} $HasAnyUsers == 1
+    ShowWindow $mui.FinishPage.Run ${SW_HIDE}
+    ${NSD_Uncheck} $mui.FinishPage.Run
+  ${EndIf}
+FunctionEnd
+
+Function FinishRunAddAdmin
+  Exec '"$WINDIR\Sysnative\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -ExecutionPolicy Bypass -File "$INSTDIR\bin\add-user.ps1" -FirstAdmin'
+FunctionEnd
 
 ; ---------------------------------------------------------------------------
 ; 卸载程序

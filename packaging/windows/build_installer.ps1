@@ -90,10 +90,16 @@ if ($missing.Count -gt 0) {
         "-DOI_WITH_OPENVINO=ON, and run 'npm run build' inside ui/ first.")
 }
 
-# 4. 复制示例工位与流程到 core\examples\。
+# 4. 复制示例工位与流程到 core\examples\，复制添加账号脚本到 core\bin\add-user.ps1。
 $examplesSrc = Join-Path $PSScriptRoot 'examples'
 $examplesDst = Join-Path $StageRoot 'core\examples'
 Copy-Item -LiteralPath $examplesSrc -Destination $examplesDst -Recurse -Force
+
+$addUserSrc = Join-Path $PSScriptRoot 'add-user.ps1'
+if (-not (Test-Path -LiteralPath $addUserSrc)) {
+    throw "missing $addUserSrc"
+}
+Copy-Item -LiteralPath $addUserSrc -Destination (Join-Path $StageRoot 'core\bin\add-user.ps1') -Force
 
 # 5. 复制 NSIS 许可证（COPYING 在 makensis.exe 同级目录）。
 $nsisCopying = Join-Path (Split-Path -Parent $MakensisFull) 'COPYING'
