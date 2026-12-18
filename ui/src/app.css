@@ -847,6 +847,7 @@ main {
 }
 
 .try-choices {
+    flex-shrink: 0;
     display: flex;
     gap: 6px;
     margin: 0;
@@ -1472,4 +1473,45 @@ main {
 /* 选中的连线加粗（颜色是写在连线上的，改不了）。 */
 .react-flow__edge.selected .react-flow__edge-path {
     stroke-width: 5;
+}
+
+.replay {
+    flex: none;
+    display: grid;
+    gap: 8px;
+}
+.replay progress {
+    width: 100%;
+}
+.replay-list {
+    max-height: 34vh;
+    overflow: auto;
+}
+.replay-list time {
+    display: block;
+    color: var(--muted);
+    font-size: 0.85rem;
+}
+.replay-list > div {
+    border-top: 1px solid var(--line);
+    padding: 6px;
+}
+.replay-compare {
+    width: 92vw;
+    max-height: 90vh;
+    border: 1px solid var(--line);
+    border-radius: 10px;
+}
+.replay-compare::backdrop {
+    background: #0f172a80;
+}
+.replay-pair {
+    overflow-wrap: anywhere;
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 14px;
+}
+.replay-pair .try-view {
+    flex: none;
+    height: 45vh;
 }

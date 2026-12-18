@@ -43,6 +43,7 @@ import { type CanvasEdit, type CanvasHandle, FlowCanvas } from "./FlowCanvas";
 import { OperatorPalette } from "./OperatorPalette";
 import { ParamPanel } from "./ParamPanel";
 import { TryPanel, type TryResultSnapshot } from "./TryPanel";
+import { ReplayPanel } from "./ReplayPanel";
 
 type Json = Record<string, unknown>;
 
@@ -700,7 +701,7 @@ export function FlowEditor(props: Props) {
                         重新锁上
                     </button>
                 )}
-                {trialFile && !session && (
+                {!session && !creating && (
                     <button
                         type="button"
                         aria-pressed={tryOpen}
@@ -710,7 +711,7 @@ export function FlowEditor(props: Props) {
                             setTryFailedNode(null);
                         }}
                     >
-                        试跑面板
+                        {trialFile ? "试跑面板" : "重跑结果"}
                     </button>
                 )}
                 {session !== null && (edit.state === "held" || edit.state === "lost") && (
@@ -899,6 +900,15 @@ export function FlowEditor(props: Props) {
                         results={nodeResults}
                     />
                 </div>
+                {!trialContent && tryOpen && (
+                    <section className="try-panel" aria-label="重跑结果">
+                        <ReplayPanel
+                            station={station}
+                            review={canEdit}
+                            blocked={runNote !== null}
+                        />
+                    </section>
+                )}
                 {trialContent && tryOpen && (
                     <TryPanel
                         station={station}

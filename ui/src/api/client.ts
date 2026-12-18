@@ -14,6 +14,7 @@ import type {
     FrameInfo,
     RecordDetail,
     RecordSummary,
+    Replay,
     LockInfo,
     LoginResult,
     Me,
@@ -203,6 +204,24 @@ export const api = {
     // 加载不了时多为 400，能对应到节点时 ApiError 的 body.error.node 是那个节点。要 engineer。
     tryFlow: (station: string, body: TryRequest) =>
         request<TryResult>("POST", `/stations/${encodeURIComponent(station)}/flow/try`, body),
+
+    startReplay: (
+        station: string,
+        content: unknown,
+        records: { outcome: string[]; limit: number; from?: string; to?: string },
+    ) =>
+        request<{ replay: Replay }>(
+            "POST",
+            `/stations/${encodeURIComponent(station)}/flow/replay`,
+            { content, records },
+        ),
+    replay: ({ station, id }: Replay) =>
+        request<{ replay: Replay }>(
+            "GET",
+            `/stations/${encodeURIComponent(station)}/flow/replay/${id}`,
+        ),
+    cancelReplay: ({ station, id }: Replay) =>
+        request<null>("DELETE", `/stations/${encodeURIComponent(station)}/flow/replay/${id}`),
 
     // 3.8：工位留着的帧，从新到旧；整张图缩小到长边不超过 maxSide（16~4096），换成 8 位。
     // 这一帧已经不在了时 404 frame_gone。

@@ -202,6 +202,28 @@ export interface RecordDetail extends RecordSummary {
     outputs: CycleMessage["outputs"];
 }
 
+// 3.14 只有 GET 带逐件结果。
+export interface ReplayRow {
+    record: number;
+    before: CycleMessage["outcome"];
+    after: CycleMessage["outcome"];
+    error: RunError | null;
+}
+export interface Replay {
+    id: number;
+    station: string;
+    state: "running" | "done" | "failed" | "cancelled";
+    total: number;
+    done: number;
+    skipped: number;
+    changed: number;
+    errors: number;
+    started_at: string;
+    finished_at: string | null;
+    error: RunError | null;
+    results?: ReplayRow[];
+}
+
 // 3.12 样图：只在服务的内存里，最多 16 张，服务重启就没了。
 export interface SampleInfo {
     id: number;
