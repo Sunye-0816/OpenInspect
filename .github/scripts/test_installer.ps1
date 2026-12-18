@@ -203,21 +203,23 @@ function Assert-Installed([string] $Dir, [int] $Port = $DefaultPort, [int] $Lan 
     }
 
     # 开始菜单。
-    $shell = New-Object -ComObject WScript.Shell
     $lnk = Join-Path $StartMenuDir 'OpenInspect.lnk'
     if (-not (Test-Path -LiteralPath $lnk)) { throw "missing start menu shortcut $lnk" }
-    $shortcut = $shell.CreateShortcut($lnk)
+    $shortcut = (New-Object -ComObject WScript.Shell).CreateShortcut($lnk)
     if ($shortcut.Arguments -notmatch "--app=http://127\.0\.0\.1:$Port/") {
         throw "start menu shortcut runs '$($shortcut.TargetPath) $($shortcut.Arguments)'"
     }
-    $lnk = Join-Path $StartMenuDir $AddUserLink
-    if (-not (Test-Path -LiteralPath $lnk)) { throw "missing start menu shortcut $lnk" }
-    $shortcut = $shell.CreateShortcut($lnk)
+    # 中文名的快捷方式用 Shell.Application 读：WScript.Shell 打不开它，读出来的目标和参数都是空的。
+    $item = (New-Object -ComObject Shell.Application).Namespace($StartMenuDir).ParseName($AddUserLink)
+    if (-not $item -or -not $item.IsLink) { throw "missing start menu shortcut $AddUserLink in $StartMenuDir" }
+    $link = $item.GetLink
+    $target = "$($link.Path)"
+    $arguments = "$($link.Arguments)"
     $script = Join-Path $Dir 'bin\add-user.ps1'
-    if (-not $shortcut.TargetPath.EndsWith('\WindowsPowerShell\v1.0\powershell.exe', [StringComparison]::OrdinalIgnoreCase) -or
-        $shortcut.Arguments -notmatch '-ExecutionPolicy\s+Bypass' -or
-        -not $shortcut.Arguments.Contains($script, [StringComparison]::OrdinalIgnoreCase)) {
-        throw "start menu shortcut $AddUserLink runs '$($shortcut.TargetPath) $($shortcut.Arguments)'"
+    if (-not $target.EndsWith('\WindowsPowerShell\v1.0\powershell.exe', [StringComparison]::OrdinalIgnoreCase) -or
+        $arguments -notmatch '-ExecutionPolicy\s+Bypass' -or
+        -not $arguments.Contains($script, [StringComparison]::OrdinalIgnoreCase)) {
+        throw "start menu shortcut $AddUserLink runs '$target $arguments'"
     }
     Write-Host "installed in ${Dir}: OK"
 }
