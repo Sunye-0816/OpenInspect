@@ -541,7 +541,8 @@ struct StationServer::Impl {
     void runReplay(std::vector<ReplayInput>, std::string);
     void stopReplay();
     void notifyReplay();
-    bool decodeRecord(std::int64_t, const std::string&, const Json&, Image*, std::string*);
+    bool decodeRecord(std::int64_t, const std::string&, const Json&, Image*, std::string*,
+                      bool use_cache = true);
     // 运行记录的最近两张解码图，合计最多 256 MiB。
     struct RecordImage {
         std::int64_t id;
@@ -1823,7 +1824,7 @@ void StationServer::Impl::runReplay(std::vector<ReplayInput> rows, std::string i
             }
             Image image;
             std::string why;
-            if (!decodeRecord(row.id, row.path, row.image, &image, &why)) {
+            if (!decodeRecord(row.id, row.path, row.image, &image, &why, false)) {
                 std::lock_guard<std::mutex> lock(replay_mutex);
                 --replay["total"].get_ref<Json::number_integer_t&>();
                 ++replay["skipped"].get_ref<Json::number_integer_t&>();
@@ -2100,7 +2101,8 @@ bool StationServer::Impl::recordImage(Response& res, std::int64_t id, Json* row,
 }
 
 bool StationServer::Impl::decodeRecord(std::int64_t id, const std::string& file,
-                                       const Json& expected, Image* image, std::string* error) {
+                                       const Json& expected, Image* image, std::string* error,
+                                       bool use_cache) {
     auto gone = [&](const std::string& why, bool report = false) {
         const auto message = "record " + std::to_string(id) + ": " + why;
         if (report) logError("[records] " + message);
@@ -2118,22 +2120,27 @@ bool StationServer::Impl::decodeRecord(std::int64_t id, const std::string& file,
     const auto bytes = fs::file_size(path, ec);
     if (ec || bytes > 2 * kMaxSampleImageBytes) return gone("cannot read image file", true);
     // 每次重新查库和文件，命中时只共享像素，避免清理后仍能取到旧图。
-    for (auto it = record_cache.begin(); it != record_cache.end(); ++it) {
-        if (it->id != id) continue;
-        if (it->file == file && it->stamp == stamp && it->bytes == bytes) *image = it->image;
-        record_cache.erase(it);
-        break;
+    // 批量重跑只用一次，仍串行解码，但不读写记录页最近两张图的缓存。
+    if (use_cache) {
+        for (auto it = record_cache.begin(); it != record_cache.end(); ++it) {
+            if (it->id != id) continue;
+            if (it->file == file && it->stamp == stamp && it->bytes == bytes) *image = it->image;
+            record_cache.erase(it);
+            break;
+        }
     }
     if (image->empty()) {
         std::string data(static_cast<std::size_t>(bytes), '\0'), reason;
         if (!std::ifstream(path, std::ios::binary)
                  .read(data.data(), static_cast<std::streamsize>(bytes)))
             return gone("cannot read image file", true);
+        if (options.on_record_decode) options.on_record_decode();
         if (!decodeImageFile(data, kMaxSampleImageBytes, image, &reason).ok())
             return gone("cannot decode image file", true);
     }
     if (imageSizeJson(*image) != expected)
         return gone("image dimensions, channels or depth changed", true);
+    if (!use_cache) return true;
     if (record_cache.size() == 2) record_cache.pop_back();
     if (!record_cache.empty() &&
         sampleBytes(record_cache.front().image) + sampleBytes(*image) > kMaxSampleImageBytes)

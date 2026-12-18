@@ -5,11 +5,11 @@
 #include <sqlite3.h>
 
 #include <fstream>
-#include <iostream>
 #include <stdexcept>
 
 #include "output_json.h"
 #include "run_manager.h"
+#include "station_log.h"
 #include "time_text.h"
 
 namespace oi::station {
@@ -124,7 +124,7 @@ bool prune(sqlite3* db, Prune kind, std::int64_t bound, const RecordOptions& opt
             if (!cli::isLiveSavedImageName(path.filename().u8string())) continue;
             fs::remove(path, ec);
             if (ec) {
-                std::cerr << "[records] remove: " << ec.message() << "\n";
+                logError("[records] remove: " + ec.message());
                 continue;
             }
         }
@@ -142,44 +142,6 @@ bool prune(sqlite3* db, Prune kind, std::int64_t bound, const RecordOptions& opt
     return changed == 500;
 }
 }  // namespace
-
-// 只取重跑需要的元数据。一次查询固定本批的选择和顺序，不读流程输出。
-std::vector<ReplayInput> RecordStore::selectReplay(const fs::path& path, const RecordFilter& f,
-                                                   const std::set<std::int64_t>& ids) {
-    auto db = openDb(path, SQLITE_OPEN_READONLY);
-    std::string sql = "SELECT id,station,outcome,path,image FROM records WHERE ";
-    if (!ids.empty()) {
-        sql += "id IN (";
-        for (auto id : ids) sql += to_string(id) + ",";
-        sql.back() = ')';
-    } else {
-        sql += "station=?1 AND time_ms>=?2 AND time_ms<?3";
-        if (!f.outcomes.empty()) {
-            sql += " AND outcome IN (";
-            for (std::size_t i = 0; i < f.outcomes.size(); ++i) sql += "?,";
-            sql.back() = ')';
-        }
-    }
-    sql += " ORDER BY id DESC LIMIT " + to_string(f.limit);
-    Query q(db.get(), sql.c_str());
-    if (ids.empty()) {
-        auto* stmt = q.stmt.get();
-        if (sqlite3_bind_text(stmt, 1, f.stations.begin()->c_str(), -1, SQLITE_TRANSIENT) !=
-                SQLITE_OK ||
-            sqlite3_bind_int64(stmt, 2, f.from) != SQLITE_OK ||
-            sqlite3_bind_int64(stmt, 3, f.to) != SQLITE_OK)
-            throw Error(db.get());
-        int i = 3;
-        for (const auto& outcome : f.outcomes)
-            if (sqlite3_bind_text(stmt, ++i, outcome.c_str(), -1, SQLITE_TRANSIENT) != SQLITE_OK)
-                throw Error(db.get());
-    }
-    std::vector<ReplayInput> rows;
-    while (q.next())
-        rows.push_back(
-            {q.num(), q.text(1), q.text(2), q.text(3), Json::parse(q.text(4), nullptr, false)});
-    return rows;
-}
 
 void RecordStore::ensureOpen(const std::string& dir) {
     if (available() || dir.empty()) return;
@@ -208,7 +170,7 @@ void RecordStore::ensureOpen(const std::string& dir) {
             db_.reset();
             auto suffix =
                 ".corrupt-" + std::to_string(system_clock::now().time_since_epoch().count());
-            std::cerr << "[records] " << e.what() << ", preserving database as " << suffix << "\n";
+            logError(std::string("[records] ") + e.what() + ", preserving database as " + suffix);
             for (auto ext : {"-wal", "-shm", ""}) {
                 auto file = fs::u8path(path.u8string() + ext);
                 if (fs::exists(file)) fs::rename(file, fs::u8path(file.u8string() + suffix));
@@ -218,7 +180,7 @@ void RecordStore::ensureOpen(const std::string& dir) {
         ready_ = true;
     } catch (const std::exception& e) {
         db_.reset();
-        std::cerr << "[records] unavailable: " << e.what() << "\n";
+        logError(std::string("[records] unavailable: ") + e.what());
     }
 }
 namespace {
@@ -316,8 +278,8 @@ Json readPage(sqlite3* db, const RecordFilter& f, bool by_time) {
         try {
             row = summary(q);
         } catch (const Json::exception&) {
-            std::cerr << "[records] skipping invalid summary or image for record " << q.num()
-                      << "\n";
+            logError("[records] skipping invalid summary or image for record " +
+                     to_string(q.num()));
             continue;
         }
         if (rows.size() == static_cast<std::size_t>(f.limit)) {
@@ -331,26 +293,64 @@ Json readPage(sqlite3* db, const RecordFilter& f, bool by_time) {
     page["more"] = more;
     return page;
 }
+
+Json filteredPage(sqlite3* db, const RecordFilter& f) {
+    if (f.from >= f.to) return Json{{"records", Json::array()}, {"more", false}};
+    // 限制 UNION 分支总数在 SQLite 默认的 500 以内，含首尾不完整的天。
+    const bool bounded = (f.to - 1) / 86400000 - f.from / 86400000 <= 366;
+    if (!bounded) return readPage(db, f, false);
+    if (f.stations.size() <= 64 && (!f.stations.empty() || !f.outcomes.empty())) {
+        // 稀有条件优先沿工位、判定索引找。旧区间可能要跳过大量新件，
+        // 用 SQLite 指令数限制尝试成本，超限时丢掉本次结果，从头按时间查。
+        sqlite3_progress_handler(db, 50000, [](void*) { return 1; }, nullptr);
+        Json page;
+        try {
+            page = readPage(db, f, false);
+        } catch (const Error& e) {
+            if (e.code != SQLITE_INTERRUPT) throw;
+        }
+        // 重跑还要在这个连接上按编号取图，不能把预算带到下一条语句。
+        sqlite3_progress_handler(db, 0, nullptr, nullptr);
+        if (!page.is_null()) return page;
+    }
+    return readPage(db, f, true);
+}
+
+// 指定编号时直接取元数据，不解析摘要，也不读取流程输出。
+std::vector<ReplayInput> replayById(sqlite3* db, const std::set<std::int64_t>& ids,
+                                    std::int64_t limit) {
+    if (ids.empty()) return {};
+    std::string sql = "SELECT id,station,outcome,path,image FROM records WHERE id IN (";
+    for (auto id : ids) sql += to_string(id) + ",";
+    sql.back() = ')';
+    sql += " ORDER BY id DESC LIMIT " + to_string(limit);
+    Query q(db, sql.c_str());
+    std::vector<ReplayInput> rows;
+    while (q.next())
+        rows.push_back(
+            {q.num(), q.text(1), q.text(2), q.text(3), Json::parse(q.text(4), nullptr, false)});
+    return rows;
+}
 }  // namespace
 
 Json RecordStore::list(const fs::path& path, const RecordFilter& f) {
     auto db = openDb(path, SQLITE_OPEN_READONLY);
-    if (f.from >= f.to) return Json{{"records", Json::array()}, {"more", false}};
-    // 限制 UNION 分支总数在 SQLite 默认的 500 以内，含首尾不完整的天。
-    const bool bounded = (f.to - 1) / 86400000 - f.from / 86400000 <= 366;
-    if (!bounded) return readPage(db.get(), f, false);
-    if (f.stations.size() <= 64 && (!f.stations.empty() || !f.outcomes.empty())) {
-        // 稀有条件优先沿工位、判定索引找。旧区间可能要跳过大量新件，
-        // 用 SQLite 指令数限制尝试成本，超限时丢掉本次结果，从头按时间查。
-        sqlite3_progress_handler(db.get(), 50000, [](void*) { return 1; }, nullptr);
-        try {
-            return readPage(db.get(), f, false);
-        } catch (const Error& e) {
-            if (e.code != SQLITE_INTERRUPT) throw;
-        }
-        sqlite3_progress_handler(db.get(), 0, nullptr, nullptr);
-    }
-    return readPage(db.get(), f, true);
+    return filteredPage(db.get(), f);
+}
+
+std::vector<ReplayInput> RecordStore::selectReplay(const fs::path& path, const RecordFilter& f,
+                                                   const std::set<std::int64_t>& ids) {
+    auto db = openDb(path, SQLITE_OPEN_READONLY);
+    if (!ids.empty()) return replayById(db.get(), ids, f.limit);
+
+    // 两次查询共用只读快照，避免清理线程在中间删除记录或解除图片关联。
+    exec(db.get(), "BEGIN");
+    std::set<std::int64_t> selected;
+    const auto page = filteredPage(db.get(), f);
+    for (const auto& row : page.at("records")) selected.insert(row.at("id").get<std::int64_t>());
+    auto rows = replayById(db.get(), selected, f.limit);
+    exec(db.get(), "COMMIT");
+    return rows;
 }
 
 Recorder::Recorder(RecordStore& store, const StationFile& config, RecordOptions options,
@@ -467,7 +467,7 @@ void Recorder::loop() {
         }
     } catch (const std::exception& e) {
         sqlite3_exec(db, "ROLLBACK", nullptr, nullptr, nullptr);
-        std::cerr << "[records] unavailable: " << e.what() << "\n";
+        logError(std::string("[records] unavailable: ") + e.what());
         std::lock_guard<std::mutex> lock(mutex_);
         store_.ready_ = false;
         count(batch, &cli::SaveCounts::dropped);

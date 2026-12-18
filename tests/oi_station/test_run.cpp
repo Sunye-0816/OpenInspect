@@ -27,6 +27,7 @@
 #include "output_json.h"
 #include "run_manager.h"
 #include "run_test_support.h"
+#include "station_log.h"
 #include "station_server.h"
 
 namespace {
@@ -714,6 +715,31 @@ void testRecordsUnavailable() {
                    "records_unavailable", q);
 }
 
+// 小库上直接用原来的 WHERE / ORDER BY / LIMIT 作对照，不依赖列表页实现。
+void checkReplaySelection(sqlite3* db, const fs::path& path, const RecordFilter& f) {
+    auto sql = "SELECT id FROM records WHERE time_ms>=" + std::to_string(f.from) + " AND time_ms<" +
+               std::to_string(f.to);
+    auto include = [&](const std::string& key, const auto& values) {
+        if (values.empty()) return;
+        sql += " AND " + key + " IN (";
+        for (const auto& value : values) sql += "'" + value + "',";
+        sql.back() = ')';
+    };
+    include("station", f.stations);
+    include("outcome", f.outcomes);
+    sql += " ORDER BY id DESC LIMIT " + std::to_string(f.limit);
+    std::vector<std::int64_t> expected, actual;
+    sqlite3_stmt* stmt = nullptr;
+    CHECK(sqlite3_prepare_v2(db, sql.c_str(), -1, &stmt, nullptr) == SQLITE_OK);
+    int rc;
+    while ((rc = sqlite3_step(stmt)) == SQLITE_ROW)
+        expected.push_back(sqlite3_column_int64(stmt, 0));
+    CHECK(rc == SQLITE_DONE);
+    sqlite3_finalize(stmt);
+    for (const auto& row : RecordStore::selectReplay(path, f, {})) actual.push_back(row.id);
+    CHECK(actual == expected);
+}
+
 void testRecordPlan() {
     TempDir dir;
     RecordStore store;
@@ -737,6 +763,28 @@ void testRecordPlan() {
           SELECT 3000000000+x,'a','pass','{}' FROM n;
     )";
     CHECK(sqlite3_exec(db, seed, nullptr, nullptr, nullptr) == SQLITE_OK);
+    auto batch = f;
+    checkReplaySelection(db, path, batch);
+    batch.outcomes = {"error"};
+    checkReplaySelection(db, path, batch);
+    batch.outcomes.clear();
+    batch.stations = {"a"};
+    checkReplaySelection(db, path, batch);
+    batch.outcomes = {"error", "pass"};
+    batch.limit = 1;
+    checkReplaySelection(db, path, batch);
+    batch.from = -day;
+    batch.to = day;
+    checkReplaySelection(db, path, batch);
+    batch.from = 2999999999;
+    batch.to = 3000030000;
+    batch.limit = 1000;
+    checkReplaySelection(db, path, batch);
+    batch.to = batch.from;
+    checkReplaySelection(db, path, batch);
+    batch.from = -400 * day;
+    batch.outcomes.clear();
+    checkReplaySelection(db, path, batch);
     auto expect = [&](std::initializer_list<int> ids, bool more) {
         auto page = RecordStore::list(path, f);
         std::vector<int> got;
@@ -763,6 +811,16 @@ void testRecordPlan() {
     CHECK(sqlite3_exec(db, "UPDATE records SET summary='{' WHERE id=6", nullptr, nullptr,
                        nullptr) == SQLITE_OK);
     // 损坏的记录不能占满一页，也不能让最后一页的 more 变成 true。
+    RecordFilter replay;
+    replay.stations = {"b"};
+    replay.limit = 1;
+    const auto good = RecordStore::selectReplay(path, replay, {});
+    CHECK(good.size() == 1 && good[0].id == 4);
+    replay.from = 0;
+    replay.to = 2;
+    CHECK(RecordStore::selectReplay(path, replay, {}).empty());
+    const auto explicit_id = RecordStore::selectReplay(path, replay, {6});
+    CHECK(explicit_id.size() == 1 && explicit_id[0].id == 6);
     expect({5}, false);
     f.from = -11 * day;
     expect({5, 3}, true);
@@ -823,7 +881,12 @@ void testRecordRecovery() {
     fs::create_directories(f.db.parent_path());
     const std::string bad(256, '?');
     for (auto ext : {"", "-wal", "-shm"}) writeFile(fs::u8path(f.db.u8string() + ext), bad);
+    const auto log = f.dir.path / "station.log";
+    CHECK(openStationLogFile(log.u8string()).ok());
     f.run();
+    closeStationLogFile();
+    CHECK(fileText(log).find("[records] invalid SQLite header, preserving database as .corrupt-") !=
+          std::string::npos);
     int preserved = 0;
     for (auto& p : fs::directory_iterator(f.db.parent_path()))
         if (p.path().filename().u8string().find(".corrupt-") != std::string::npos &&

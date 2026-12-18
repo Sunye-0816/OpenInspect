@@ -45,9 +45,10 @@ struct StationServerOptions {
     // 下面几项只有测试会改。
     std::function<std::chrono::system_clock::time_point()> clock;  // 空时用系统时钟
     std::chrono::seconds token_lifetime{12 * 3600};
-    std::chrono::seconds lock_lifetime{120};              // 锁多久没续期就失效（3.7）
-    std::chrono::milliseconds lock_sweep_interval{1000};  // 多久查一次过期的锁
+    std::chrono::seconds lock_lifetime{120};                  // 锁多久没续期就失效（3.7）
+    std::chrono::milliseconds lock_sweep_interval{1000};      // 多久查一次过期的锁
     std::function<bool(const std::string& client)> is_local;  // 空时用 isLoopbackAddress
+    std::function<void()> on_record_decode;                   // 仅在实际解码记录图时调用
 };
 
 class StationServer {
