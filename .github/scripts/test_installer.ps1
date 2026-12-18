@@ -245,6 +245,58 @@ function Invoke-Uninstall([string] $Dir) {
     Write-Host "uninstalled from ${Dir}: OK"
 }
 
+# 出错时把看得到的状态都打出来再报错：静默安装不留日志，只能从服务、进程、注册表、防火墙、开始菜单和事件日志
+# 推断安装程序停在了哪一步（比如服务命令行里已经有新端口，就是注册服务那步做完了）。
+function Write-Diagnostics([datetime] $Since) {
+    Write-Host '---- diagnostics ----'
+    $sections = [ordered]@{
+        'service' = {
+            sc.exe queryex $ServiceName
+            (Get-CimInstance -ClassName Win32_Service -Filter "Name='$ServiceName'").PathName
+        }
+        'oi_station processes' = {
+            Get-CimInstance -ClassName Win32_Process -Filter "Name='oi_station.exe'" |
+                Format-List ProcessId, CreationDate, CommandLine
+        }
+        "registry $AppKey" = { Get-ItemProperty -LiteralPath $AppKey | Format-List Version, Lan, Port, Components }
+        'firewall rules' = {
+            Get-NetFirewallRule -DisplayName $RuleName -ErrorAction SilentlyContinue | Format-List DisplayName, Enabled, Profile
+        }
+        'start menu shortcut OpenInspect.lnk' = {
+            (New-Object -ComObject WScript.Shell).CreateShortcut((Join-Path $StartMenuDir 'OpenInspect.lnk')).Arguments
+        }
+        'install directory' = { Get-ChildItem -LiteralPath $DefaultDir -Force | Format-Table Mode, LastWriteTime, Name }
+        'service control manager events' = {
+            Get-WinEvent -FilterHashtable @{ LogName = 'System'; ProviderName = 'Service Control Manager'; StartTime = $Since } `
+                -ErrorAction SilentlyContinue | Sort-Object TimeCreated | Format-Table TimeCreated, Id, Message -Wrap
+        }
+        'application errors' = {
+            Get-WinEvent -FilterHashtable @{ LogName = 'Application'; StartTime = $Since } -ErrorAction SilentlyContinue |
+                Where-Object { $_.Level -in 1, 2 -or $_.ProviderName -eq 'Windows Error Reporting' } |
+                Sort-Object TimeCreated | Format-Table TimeCreated, ProviderName, Id, Message -Wrap
+        }
+        'service log (last 60 lines)' = {
+            Get-ChildItem -LiteralPath (Join-Path $DataDir 'logs') -File |
+                ForEach-Object { "[$($_.Name)]"; Get-Content -LiteralPath $_.FullName -Tail 60 }
+        }
+    }
+    foreach ($title in $sections.Keys) {
+        Write-Host "-- $title"
+        try {
+            & $sections[$title] 2>&1 | Out-String -Width 300 | Write-Host
+        } catch {
+            Write-Host "(failed: $($_.Exception.Message))"
+        }
+    }
+}
+
+# 任何一步出错都先打出上面的诊断信息，再照常报错退出。
+$ScriptStart = Get-Date
+trap {
+    Write-Diagnostics $ScriptStart
+    break
+}
+
 if (-not (Test-Path -LiteralPath $Setup)) { throw "installer not found: $Setup" }
 if (Get-Service -Name $ServiceName -ErrorAction SilentlyContinue) {
     throw "service $ServiceName already exists: run this on a machine without OpenInspect"
