@@ -19,11 +19,22 @@
 #include <set>
 #include <sstream>
 #include <string>
+#include <system_error>
 #include <thread>
 #include <vector>
 
 #include "station_log.h"
 #include "time_text.h"
+
+#if defined(_WIN32)
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>
+#endif
 
 namespace {
 
@@ -210,6 +221,282 @@ void testGlobalStationLog() {
     }
 }
 
+// 捕获 std::cerr 输出的简单 RAII 工具（只用于单线程测试）。
+struct CerrCapture {
+    std::ostringstream buf;
+    std::streambuf* prev = nullptr;
+    CerrCapture() : prev(std::cerr.rdbuf(buf.rdbuf())) {}
+    ~CerrCapture() { std::cerr.rdbuf(prev); }
+};
+
+std::size_t countLines(const std::string& text) {
+    std::size_t n = 0;
+    for (char c : text) {
+        if (c == '\n') ++n;
+    }
+    return n;
+}
+
+// 核心回归测试：只有当前日志文件改不了名、历史文件都能删能改时，不能删掉历史日志，
+// 应继续往当前文件追加（不丢行）、同一次连续失败只在 stderr 报一行、至少隔 60 秒再重试；
+// 放开并拨过 60 秒后恢复正常轮转且所有内容都在。
+void testBlockedCurrentRenamePreservesHistoryAndBacksOff() {
+    TempDir dir;
+    const fs::path base = dir.path / "oi_station.log";
+    auto now = std::chrono::system_clock::time_point(std::chrono::seconds(1766000000));
+    bool block_current = false;
+    int current_rename_attempts = 0;
+
+    LogFile log(base.u8string(), 120, 10, [&now] { return now; });
+    log.setRenameForTest([&](const fs::path& src, const fs::path& dst) -> std::error_code {
+        if (src == base) {
+            ++current_rename_attempts;
+            if (block_current) return std::make_error_code(std::errc::permission_denied);
+        }
+        std::error_code ec;
+        fs::rename(src, dst, ec);
+        return ec;
+    });
+    CHECK(log.open().ok());
+
+    // 先正常写出几轮历史日志（.1、.2、.3），并让当前文件里也有内容。
+    for (int i = 0; i < 10; ++i) {
+        CHECK(log.write("init-" + std::to_string(i) + " payload-0123456789abcdef").ok());
+    }
+    const auto hist1_before = readLines(fs::u8path(LogFile::rotatedPath(base.u8string(), 1)));
+    const auto hist2_before = readLines(fs::u8path(LogFile::rotatedPath(base.u8string(), 2)));
+    const auto hist3_before = readLines(fs::u8path(LogFile::rotatedPath(base.u8string(), 3)));
+    CHECK(!hist1_before.empty());
+    CHECK(!hist2_before.empty());
+    CHECK(!hist3_before.empty());
+
+    // 挡住当前文件改名；连续写 15 行（远超 120 字节上限）。
+    block_current = true;
+    current_rename_attempts = 0;
+    std::string cerr_during_block;
+    {
+        CerrCapture cap;
+        for (int i = 0; i < 15; ++i) {
+            CHECK(log.write("blocked-" + std::to_string(i) + " payload-0123456789abcdef").ok());
+        }
+        // 59 秒内再写也不应重试。
+        now += std::chrono::seconds(59);
+        CHECK(log.write("blocked-59s payload-0123456789abcdef").ok());
+        cerr_during_block = cap.buf.str();
+    }
+
+    CHECK(current_rename_attempts == 1);
+    CHECK(countLines(cerr_during_block) == 1);
+    CHECK(readLines(fs::u8path(LogFile::rotatedPath(base.u8string(), 1))) == hist1_before);
+    CHECK(readLines(fs::u8path(LogFile::rotatedPath(base.u8string(), 2))) == hist2_before);
+    CHECK(readLines(fs::u8path(LogFile::rotatedPath(base.u8string(), 3))) == hist3_before);
+
+    // 期间写进去的每一行都在当前文件里（文件已超过上限 120 字节）。
+    const auto current_during = readLines(base);
+    std::size_t bytes_during = 0;
+    for (const auto& line : current_during) bytes_during += line.size() + 1;
+    CHECK(bytes_during > 120);
+    for (int i = 0; i < 15; ++i) {
+        const std::string needle = "blocked-" + std::to_string(i) + " ";
+        bool found = false;
+        for (const auto& line : current_during) {
+            if (line.find(needle) != std::string::npos) found = true;
+        }
+        CHECK(found);
+    }
+
+    // 拨到 60 秒后仍被挡住：重试一次，但同一次连续失败不再重复往 stderr 报。
+    now += std::chrono::seconds(1);
+    {
+        CerrCapture cap;
+        CHECK(log.write("blocked-60s payload-0123456789abcdef").ok());
+        CHECK(cap.buf.str().empty());
+    }
+    CHECK(current_rename_attempts == 2);
+    CHECK(readLines(fs::u8path(LogFile::rotatedPath(base.u8string(), 1))) == hist1_before);
+    CHECK(readLines(fs::u8path(LogFile::rotatedPath(base.u8string(), 2))) == hist2_before);
+    CHECK(readLines(fs::u8path(LogFile::rotatedPath(base.u8string(), 3))) == hist3_before);
+
+    // 放开锁、不到 60 秒仍不重试；拨满 60 秒后再写一行，轮转成功。
+    block_current = false;
+    now += std::chrono::seconds(59);
+    CHECK(log.write("still-backoff payload-0123456789abcdef").ok());
+    CHECK(current_rename_attempts == 2);
+
+    now += std::chrono::seconds(1);
+    CHECK(log.write("after-recover payload-0123456789abcdef").ok());
+    log.close();
+
+    CHECK(current_rename_attempts == 3);
+    // 历史整体往后挪一位，刚轮转下来的大文件进 .1，新行在当前文件里。
+    CHECK(readLines(fs::u8path(LogFile::rotatedPath(base.u8string(), 2))) == hist1_before);
+    CHECK(readLines(fs::u8path(LogFile::rotatedPath(base.u8string(), 3))) == hist2_before);
+    CHECK(readLines(fs::u8path(LogFile::rotatedPath(base.u8string(), 4))) == hist3_before);
+    const auto rotated_one = readLines(fs::u8path(LogFile::rotatedPath(base.u8string(), 1)));
+    bool has_first_blocked = false;
+    bool has_last_blocked = false;
+    for (const auto& line : rotated_one) {
+        if (line.find("blocked-0 ") != std::string::npos) has_first_blocked = true;
+        if (line.find("still-backoff ") != std::string::npos) has_last_blocked = true;
+    }
+    CHECK(has_first_blocked);
+    CHECK(has_last_blocked);
+    const auto fresh_cur = readLines(base);
+    CHECK(fresh_cur.size() == 1 && fresh_cur[0].find("after-recover ") != std::string::npos);
+}
+
+// 不靠测试钩子、用真实文件系统失败（临时位置放一个非空目录）验证全平台行为。
+void testBlockedByNonEmptyStagingDir() {
+    TempDir dir;
+    const fs::path base = dir.path / "oi_station.log";
+    auto now = std::chrono::system_clock::time_point(std::chrono::seconds(1766001000));
+    LogFile log(base.u8string(), 120, 10, [&now] { return now; });
+    CHECK(log.open().ok());
+
+    for (int i = 0; i < 8; ++i) {
+        CHECK(log.write("pre-" + std::to_string(i) + " payload-0123456789abcdef").ok());
+    }
+    const auto hist1 = readLines(fs::u8path(LogFile::rotatedPath(base.u8string(), 1)));
+    const auto hist2 = readLines(fs::u8path(LogFile::rotatedPath(base.u8string(), 2)));
+    CHECK(!hist1.empty() && !hist2.empty());
+
+    const fs::path staging = fs::u8path(LogFile::rotatingPath(base.u8string()));
+    fs::create_directories(staging);
+    {
+        std::ofstream marker(staging / "keep", std::ios::binary);
+        marker << "block rename";
+    }
+
+    {
+        CerrCapture cap;
+        for (int i = 0; i < 10; ++i) {
+            CHECK(log.write("dirblock-" + std::to_string(i) + " payload-0123456789abcdef").ok());
+        }
+        CHECK(countLines(cap.buf.str()) == 1);
+    }
+    CHECK(readLines(fs::u8path(LogFile::rotatedPath(base.u8string(), 1))) == hist1);
+    CHECK(readLines(fs::u8path(LogFile::rotatedPath(base.u8string(), 2))) == hist2);
+
+    fs::remove_all(staging);
+    now += std::chrono::seconds(60);
+    CHECK(log.write("dirblock-done payload-0123456789abcdef").ok());
+    log.close();
+
+    CHECK(readLines(fs::u8path(LogFile::rotatedPath(base.u8string(), 2))) == hist1);
+    CHECK(readLines(fs::u8path(LogFile::rotatedPath(base.u8string(), 3))) == hist2);
+    const auto cur = readLines(base);
+    CHECK(cur.size() == 1 && cur[0].find("dirblock-done ") != std::string::npos);
+}
+
+// 上次轮转到一半进程退出留下的 .rotating 文件：下次轮转时当作最新一份历史放进 .1，不删。
+void testLeftoverRotatingFilePreserved() {
+    TempDir dir;
+    const fs::path base = dir.path / "oi_station.log";
+    const fs::path hist1_path = fs::u8path(LogFile::rotatedPath(base.u8string(), 1));
+    const fs::path staging_path = fs::u8path(LogFile::rotatingPath(base.u8string()));
+    {
+        std::ofstream f(hist1_path, std::ios::binary);
+        f << "2026-12-19 00:00:01.000 old-hist-1\n";
+    }
+    {
+        std::ofstream f(staging_path, std::ios::binary);
+        f << "2026-12-19 00:00:02.000 leftover-rotating\n";
+    }
+
+    LogFile log(base.u8string(), 100, 10);
+    CHECK(log.open().ok());
+    // 每行 60 字节（24 字节时间戳 + 35 字节正文 + 1 字节换行）；写第 2 行时 60 + 60 > 100
+    // 触发一次轮转： 先收容 leftover -> .1（old-hist-1 -> .2），再把 cur-line-1 -> .1（leftover ->
+    // .2，old-hist-1 -> .3）， 最后 cur-line-2 写入新打开的当前文件。
+    CHECK(log.write("cur-line-1 payload-0123456789abcdef").ok());
+    CHECK(log.write("cur-line-2 payload-0123456789abcdef").ok());
+    log.close();
+
+    CHECK(!fs::exists(staging_path));
+    const auto cur = readLines(base);
+    const auto r1 = readLines(fs::u8path(LogFile::rotatedPath(base.u8string(), 1)));
+    const auto r2 = readLines(fs::u8path(LogFile::rotatedPath(base.u8string(), 2)));
+    const auto r3 = readLines(fs::u8path(LogFile::rotatedPath(base.u8string(), 3)));
+    CHECK(cur.size() == 1 && cur[0].find("cur-line-2") != std::string::npos);
+    CHECK(r1.size() == 1 && r1[0].find("cur-line-1") != std::string::npos);
+    CHECK(r2.size() == 1 && r2[0].find("leftover-rotating") != std::string::npos);
+    CHECK(r3.size() == 1 && r3[0].find("old-hist-1") != std::string::npos);
+}
+
+#if defined(_WIN32)
+// Windows 真实文件锁复现：用不含 FILE_SHARE_DELETE 的句柄开着当前日志文件（模拟查看工具/杀毒），
+// 确认历史文件 .1~.3 不被删掉，释放句柄并拨过 60 秒后正常轮转。
+void testWindowsLockedCurrentLogPreservesHistory() {
+    TempDir dir;
+    const fs::path base = dir.path / "oi_station.log";
+    auto now = std::chrono::system_clock::time_point(std::chrono::seconds(1766002000));
+    LogFile log(base.u8string(), 120, 10, [&now] { return now; });
+    CHECK(log.open().ok());
+
+    for (int i = 0; i < 10; ++i) {
+        CHECK(log.write("win-init-" + std::to_string(i) + " payload-0123456789abcdef").ok());
+    }
+    const auto hist1 = readLines(fs::u8path(LogFile::rotatedPath(base.u8string(), 1)));
+    const auto hist2 = readLines(fs::u8path(LogFile::rotatedPath(base.u8string(), 2)));
+    const auto hist3 = readLines(fs::u8path(LogFile::rotatedPath(base.u8string(), 3)));
+    CHECK(!hist1.empty() && !hist2.empty() && !hist3.empty());
+
+    HANDLE lock_handle =
+        CreateFileW(base.wstring().c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE,
+                    nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+    CHECK(lock_handle != INVALID_HANDLE_VALUE);
+    if (lock_handle != INVALID_HANDLE_VALUE) {
+        {
+            CerrCapture cap;
+            for (int i = 0; i < 15; ++i) {
+                CHECK(log.write("win-locked-" + std::to_string(i) + " payload-0123456789abcdef")
+                          .ok());
+            }
+            CHECK(countLines(cap.buf.str()) == 1);
+        }
+        CHECK(readLines(fs::u8path(LogFile::rotatedPath(base.u8string(), 1))) == hist1);
+        CHECK(readLines(fs::u8path(LogFile::rotatedPath(base.u8string(), 2))) == hist2);
+        CHECK(readLines(fs::u8path(LogFile::rotatedPath(base.u8string(), 3))) == hist3);
+        const auto cur_locked = readLines(base);
+        std::size_t bytes_locked = 0;
+        for (const auto& line : cur_locked) bytes_locked += line.size() + 1;
+        CHECK(bytes_locked > 120);
+        for (int i = 0; i < 15; ++i) {
+            const std::string needle = "win-locked-" + std::to_string(i) + " ";
+            bool found = false;
+            for (const auto& line : cur_locked) {
+                if (line.find(needle) != std::string::npos) found = true;
+            }
+            CHECK(found);
+        }
+
+        CloseHandle(lock_handle);
+        now += std::chrono::seconds(59);
+        CHECK(log.write("win-backoff payload-0123456789abcdef").ok());
+        CHECK(readLines(fs::u8path(LogFile::rotatedPath(base.u8string(), 1))) == hist1);
+
+        now += std::chrono::seconds(1);
+        CHECK(log.write("win-after payload-0123456789abcdef").ok());
+        log.close();
+
+        CHECK(readLines(fs::u8path(LogFile::rotatedPath(base.u8string(), 2))) == hist1);
+        CHECK(readLines(fs::u8path(LogFile::rotatedPath(base.u8string(), 3))) == hist2);
+        CHECK(readLines(fs::u8path(LogFile::rotatedPath(base.u8string(), 4))) == hist3);
+        const auto rotated_one = readLines(fs::u8path(LogFile::rotatedPath(base.u8string(), 1)));
+        bool has_locked_first = false;
+        bool has_backoff = false;
+        for (const auto& line : rotated_one) {
+            if (line.find("win-locked-0 ") != std::string::npos) has_locked_first = true;
+            if (line.find("win-backoff ") != std::string::npos) has_backoff = true;
+        }
+        CHECK(has_locked_first);
+        CHECK(has_backoff);
+        const auto cur = readLines(base);
+        CHECK(cur.size() == 1 && cur[0].find("win-after ") != std::string::npos);
+    }
+}
+#endif
+
 }  // namespace
 
 int main() {
@@ -218,6 +505,12 @@ int main() {
     testRotationAndMaxTenFiles();
     testMultithreadedWrites();
     testGlobalStationLog();
+    testBlockedCurrentRenamePreservesHistoryAndBacksOff();
+    testBlockedByNonEmptyStagingDir();
+    testLeftoverRotatingFilePreserved();
+#if defined(_WIN32)
+    testWindowsLockedCurrentLogPreservesHistory();
+#endif
     const int failures = g_failures.load();
     if (failures == 0) {
         std::cout << "all oi_station log file tests passed\n";
