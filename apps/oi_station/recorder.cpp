@@ -143,6 +143,44 @@ bool prune(sqlite3* db, Prune kind, std::int64_t bound, const RecordOptions& opt
 }
 }  // namespace
 
+// 只取重跑需要的元数据。一次查询固定本批的选择和顺序，不读流程输出。
+std::vector<ReplayInput> RecordStore::selectReplay(const fs::path& path, const RecordFilter& f,
+                                                   const std::set<std::int64_t>& ids) {
+    auto db = openDb(path, SQLITE_OPEN_READONLY);
+    std::string sql = "SELECT id,station,outcome,path,image FROM records WHERE ";
+    if (!ids.empty()) {
+        sql += "id IN (";
+        for (auto id : ids) sql += to_string(id) + ",";
+        sql.back() = ')';
+    } else {
+        sql += "station=?1 AND time_ms>=?2 AND time_ms<?3";
+        if (!f.outcomes.empty()) {
+            sql += " AND outcome IN (";
+            for (std::size_t i = 0; i < f.outcomes.size(); ++i) sql += "?,";
+            sql.back() = ')';
+        }
+    }
+    sql += " ORDER BY id DESC LIMIT " + to_string(f.limit);
+    Query q(db.get(), sql.c_str());
+    if (ids.empty()) {
+        auto* stmt = q.stmt.get();
+        if (sqlite3_bind_text(stmt, 1, f.stations.begin()->c_str(), -1, SQLITE_TRANSIENT) !=
+                SQLITE_OK ||
+            sqlite3_bind_int64(stmt, 2, f.from) != SQLITE_OK ||
+            sqlite3_bind_int64(stmt, 3, f.to) != SQLITE_OK)
+            throw Error(db.get());
+        int i = 3;
+        for (const auto& outcome : f.outcomes)
+            if (sqlite3_bind_text(stmt, ++i, outcome.c_str(), -1, SQLITE_TRANSIENT) != SQLITE_OK)
+                throw Error(db.get());
+    }
+    std::vector<ReplayInput> rows;
+    while (q.next())
+        rows.push_back(
+            {q.num(), q.text(1), q.text(2), q.text(3), Json::parse(q.text(4), nullptr, false)});
+    return rows;
+}
+
 void RecordStore::ensureOpen(const std::string& dir) {
     if (available() || dir.empty()) return;
     db_.reset();

@@ -528,6 +528,20 @@ struct StationServer::Impl {
         std::unique_ptr<Flow> flow;
     };
     TriedFlow tried;
+    // edit_mutex 管线程的启停，replay_mutex 管进度、结果和取消标志。join 时不持有后者。
+    std::thread replay_thread;
+    std::mutex replay_mutex;
+    std::int64_t replay_id = 0;
+    bool cancel_replay = false;
+    Json replay, replay_results;
+    std::chrono::steady_clock::time_point next_replay_event{};
+    void getOrCancelReplay(const Request&, Response&, const Identity&);
+    void startReplay(Response&, const std::string&, const std::string&, const RecordFilter&,
+                     const std::set<std::int64_t>&);
+    void runReplay(std::vector<ReplayInput>, std::string);
+    void stopReplay();
+    void notifyReplay();
+    bool decodeRecord(std::int64_t, const std::string&, const Json&, Image*, std::string*);
     // 运行记录的最近两张解码图，合计最多 256 MiB。
     struct RecordImage {
         std::int64_t id;
@@ -659,6 +673,11 @@ void StationServer::Impl::setup() {
              &Impl::deleteStationFileLock);
     addRoute("GET", "/api/v1/stations/:id/flow", Access::kViewer, &Impl::getFlow);
     addRoute("PUT", "/api/v1/stations/:id/flow", Access::kEngineer, &Impl::putFlow);
+    addRoute("POST", "/api/v1/stations/:id/flow/replay", Access::kEngineer, &Impl::postFlowTry);
+    addRoute("GET", "/api/v1/stations/:id/flow/replay/:n", Access::kViewer,
+             &Impl::getOrCancelReplay);
+    addRoute("DELETE", "/api/v1/stations/:id/flow/replay/:n", Access::kEngineer,
+             &Impl::getOrCancelReplay);
     addRoute("POST", "/api/v1/stations/:id/flow/try", Access::kEngineer, &Impl::postFlowTry);
     addRoute("POST", "/api/v1/stations/:id/flow/lock", Access::kEngineer, &Impl::postFlowLock);
     addRoute("DELETE", "/api/v1/stations/:id/flow/lock", Access::kEngineer, &Impl::deleteFlowLock);
@@ -1079,6 +1098,7 @@ void StationServer::Impl::getCameras(const Request&, Response& res, const Identi
 
 Status StationServer::Impl::startRun(const Identity& who, bool auto_start, bool* conflict) {
     std::lock_guard<std::mutex> edit(edit_mutex);  // 等正在做的替换、试跑做完
+    stopReplay();
     // 3.11：开始运行时放掉试跑留着的流程，带模型的流程不用在内存里放两份。
     releaseTriedFlow();
     const Status st = run.start(who.authenticated ? who.user : "", conflict);
@@ -1658,6 +1678,192 @@ void StationServer::Impl::releaseTriedFlow() {
     tried.text.clear();
 }
 
+namespace {
+bool replayFilter(const Json& selection, RecordFilter& filter, std::set<std::int64_t>& ids) {
+    filter.limit = 1000;
+    const bool conditions = selection.contains("outcome") || selection.contains("from") ||
+                            selection.contains("to") || selection.contains("limit");
+    if (conditions == selection.contains("ids")) return false;
+    if (!conditions) {
+        const auto& a = selection.at("ids");
+        if (!a.is_array() || a.empty() || a.size() > 1000) return false;
+        for (const auto& id : a) {
+            if (!id.is_number_unsigned() || id == 0 || id.get<std::uint64_t>() > INT64_MAX)
+                return false;
+            ids.insert(id.get<std::int64_t>());
+        }
+        return true;
+    }
+    if (selection.contains("limit")) {
+        const auto& n = selection.at("limit");
+        if (!n.is_number_unsigned() || n == 0 || n.get<std::uint64_t>() > 1000) return false;
+        filter.limit = n.get<std::int64_t>();
+    }
+    if (selection.contains("outcome")) {
+        const auto& a = selection.at("outcome");
+        if (!a.is_array()) return false;
+        for (const auto& v : a) {
+            if (v != "pass" && v != "none" && v != "fail" && v != "error") return false;
+            filter.outcomes.insert(v.get<std::string>());
+        }
+    }
+    for (std::string name : {"from", "to"}) {
+        if (!selection.contains(name)) continue;
+        const auto& value = selection.at(name);
+        std::chrono::system_clock::time_point time;
+        if (!value.is_string() || !parseRfc3339(value.get<std::string>(), &time)) return false;
+        (name == "from" ? filter.from : filter.to) =
+            std::chrono::duration_cast<std::chrono::milliseconds>(time.time_since_epoch()).count();
+    }
+    return true;
+}
+}  // namespace
+
+void StationServer::Impl::stopReplay() {
+    if (!replay_thread.joinable()) return;
+    {
+        std::lock_guard<std::mutex> lock(replay_mutex);
+        cancel_replay = true;
+    }
+    replay_thread.join();
+}
+
+void StationServer::Impl::getOrCancelReplay(const Request& req, Response& res, const Identity&) {
+    std::int64_t id = 0;
+    std::lock_guard<std::mutex> lock(replay_mutex);
+    if (!parseRecordId(req.path_params.at("n"), &id) || replay.is_null() || id != replay_id ||
+        req.path_params.at("id") != replay["station"])
+        return sendError(res,
+                         {404, "NotFound", "replay_not_found", "replay is no longer available"});
+    if (req.method == "DELETE") {
+        cancel_replay = true;
+        res.status = 204;
+    } else {
+        Json body = {{"replay", replay}};
+        body["replay"]["results"] = replay_results;
+        sendJson(res, 200, body);
+    }
+}
+
+// 在 edit_mutex 下选记录、启动线程。重跑线程不拿 edit_mutex，试跑和开始运行不能并发使用 tried。
+void StationServer::Impl::startReplay(Response& res, const std::string& station,
+                                      const std::string& input, const RecordFilter& filter,
+                                      const std::set<std::int64_t>& ids) {
+    std::vector<ReplayInput> rows;
+    const ApiError unavailable{503, "Unavailable", "records_unavailable",
+                               "record database is unavailable"};
+    if (!run.recordsAvailable()) return sendError(res, unavailable);
+    try {
+        rows = RecordStore::selectReplay(fs::u8path(options.data_dir) / "records" / "records.db",
+                                         filter, ids);
+    } catch (const std::exception& e) {
+        logError(std::string("[records] replay: ") + e.what());
+        return sendError(res, unavailable);
+    }
+    if (!ids.empty() && ids.size() != rows.size())
+        return sendError(res, {404, "NotFound", "record_not_found", "record not found"});
+    for (const auto& row : rows)
+        if (row.station != station)
+            return sendError(res, {400, "InvalidArgument", "station_mismatch",
+                                   "record belongs to another station"});
+    const int count = static_cast<int>(rows.size());
+    rows.erase(std::remove_if(rows.begin(), rows.end(),
+                              [](const ReplayInput& row) {
+                                  std::error_code ec;
+                                  return row.path.empty() ||
+                                         !fs::is_regular_file(
+                                             fs::symlink_status(fs::u8path(row.path), ec));
+                              }),
+               rows.end());
+    stopReplay();
+    std::lock_guard<std::mutex> lock(replay_mutex);
+    const auto time = formatLocalTime(now());
+    cancel_replay = false;
+    replay_results = Json::array();
+    const int total = static_cast<int>(rows.size());
+    replay = {{"id", ++replay_id},
+              {"station", station},
+              {"state", total ? "running" : "done"},
+              {"total", total},
+              {"done", 0},
+              {"skipped", count - total},
+              {"errors", 0},
+              {"changed", 0},
+              {"started_at", time},
+              {"finished_at", total ? Json(nullptr) : Json(time)},
+              {"error", nullptr}};
+    if (total) {
+        try {
+            replay_thread = std::thread(&Impl::runReplay, this, std::move(rows), input);
+        } catch (const std::system_error& e) {
+            replay["state"] = "failed";
+            replay["finished_at"] = time;
+            replay["error"] = cycleError(StatusCode::kInternal, e.what());
+        }
+    }
+    notifyReplay();
+    sendJson(res, 202, {{"replay", replay}});
+}
+
+void StationServer::Impl::notifyReplay() {
+    auto t = std::chrono::steady_clock::now();
+    if (replay["state"] == "running") {
+        if (t < next_replay_event) return;
+        next_replay_event = t + std::chrono::milliseconds(200);
+    }
+    hub.onReplay(replay);
+}
+
+void StationServer::Impl::runReplay(std::vector<ReplayInput> rows, std::string input) {
+    try {
+        for (const auto& row : rows) {
+            {
+                std::lock_guard<std::mutex> lock(replay_mutex);
+                if (cancel_replay) break;
+            }
+            Image image;
+            std::string why;
+            if (!decodeRecord(row.id, row.path, row.image, &image, &why)) {
+                std::lock_guard<std::mutex> lock(replay_mutex);
+                --replay["total"].get_ref<Json::number_integer_t&>();
+                ++replay["skipped"].get_ref<Json::number_integer_t&>();
+                notifyReplay();
+                continue;
+            }
+            cli::CycleOutcome outcome = cli::CycleOutcome::kNone;
+            Json error = nullptr;
+            // 全部节点因副作用被去掉时没有流程可运行，判定为 none。
+            if (!input.empty()) {
+                Context ctx;
+                ctx.set("input." + input, Value(image));
+                FlowRunReport report;
+                auto st = tried.flow->run(ctx, &report);
+                if (st.ok())
+                    outcome = cli::verdictOutcome(cli::overallVerdict(ctx, tried.flow->outputs()));
+                else {
+                    outcome = cli::CycleOutcome::kError;
+                    error = cycleError(st.code(), st.message());
+                }
+            }
+            const auto after = cycleOutcomeName(outcome);
+            std::lock_guard<std::mutex> lock(replay_mutex);
+            replay_results.push_back(
+                {{"record", row.id}, {"before", row.outcome}, {"after", after}, {"error", error}});
+            ++replay["done"].get_ref<Json::number_integer_t&>();
+            if (row.outcome != after) ++replay["changed"].get_ref<Json::number_integer_t&>();
+            if (!error.is_null()) ++replay["errors"].get_ref<Json::number_integer_t&>();
+            notifyReplay();
+        }
+    } catch (const std::exception& e) {
+        std::lock_guard<std::mutex> lock(replay_mutex);
+        replay["error"] = cycleError(StatusCode::kInternal, e.what());
+    }
+    std::lock_guard<std::mutex> lock(replay_mutex);
+    replay["state"] = !replay["error"].is_null() ? "failed" : cancel_replay ? "cancelled" : "done";
+    replay["finished_at"] = formatLocalTime(now());
+    notifyReplay();
+}
+
 void StationServer::Impl::postFlowTry(const Request& req, Response& res, const Identity&) {
     // 1. 正在运行（包括正在开始、正在停止）不试跑，免得和产线抢 CPU、显卡。
     const ApiError running{409, "FailedPrecondition", "running",
@@ -1668,9 +1874,13 @@ void StationServer::Impl::postFlowTry(const Request& req, Response& res, const I
     }
     // 2. 同一时间只跑一个。
     std::unique_lock<std::mutex> trying(try_mutex, std::try_to_lock);
-    if (!trying.owns_lock()) {
-        sendError(res, {409, "FailedPrecondition", "busy",
-                        "another flow try is running; try again when it finishes"});
+    bool active;
+    {
+        std::lock_guard<std::mutex> lock(replay_mutex);
+        active = !replay.is_null() && replay["state"] == "running";
+    }
+    if (!trying.owns_lock() || active) {
+        sendError(res, {409, "FailedPrecondition", "busy", "another try or replay is running"});
         return;
     }
     // 等正在做的替换、开始运行做完；试跑没跑完时开始运行要等着（3.6）。
@@ -1680,7 +1890,13 @@ void StationServer::Impl::postFlowTry(const Request& req, Response& res, const I
         return;
     }
     TryRequest request;
-    Status st = parseTryRequest(req.body, &request);
+    const bool batch = req.path.substr(req.path.rfind('/') + 1) == "replay";
+    Json records;
+    RecordFilter filter;
+    std::set<std::int64_t> ids;
+    Status st = parseTryRequest(req.body, &request, batch ? &records : nullptr);
+    if (st.ok() && batch && !replayFilter(records, filter, ids))
+        return sendError(res, {400, "InvalidArgument", "", "invalid records selector"});
     if (!st.ok()) {
         sendStatus(res, st);
         return;
@@ -1717,7 +1933,9 @@ void StationServer::Impl::postFlowTry(const Request& req, Response& res, const I
     }
     Image image;  // 和留着的帧、样图共享缓冲区
     Json image_json;
-    if (request.use_frame) {
+    if (batch) {
+        filter.stations.insert(station);
+    } else if (request.use_frame) {
         KeptFrame frame;
         if (run.findFrame(station, request.frame, &frame) != FrameLookup::kFound) {
             sendError(res, {404, "NotFound", "frame_gone",
@@ -1741,7 +1959,7 @@ void StationServer::Impl::postFlowTry(const Request& req, Response& res, const I
         image = sample.image;
         image_json["sample"] = request.sample;
     }
-    const Json image_size = imageSizeJson(image);
+    const Json image_size = batch ? Json::object() : imageSizeJson(image);
     for (const auto& item : image_size.items()) image_json[item.key()] = item.value();
 
     // 4. 去掉试跑时不运行的节点，加载（同一个工位、同样的原文时用留着的），检查输入。
@@ -1752,6 +1970,7 @@ void StationServer::Impl::postFlowTry(const Request& req, Response& res, const I
         const Json kept = withoutNodes(content, skipped);
         if (kept.at("nodes").empty()) {
             // 全部节点都跳过：什么都不跑。
+            if (batch) return startReplay(res, station, "", filter, ids);
             Json body;
             body["image"] = std::move(image_json);
             body["reused"] = false;
@@ -1803,6 +2022,7 @@ void StationServer::Impl::postFlowTry(const Request& req, Response& res, const I
         if (cfg.id == station) input = cfg.cameras.front().input;
     }
 
+    if (batch) return startReplay(res, station, input, filter, ids);
     // 5. 把图放进流程唯一的输入，跑一次。
     Context ctx;
     ctx.set(std::string("input.") + input, Value(image));
@@ -1873,10 +2093,18 @@ void StationServer::Impl::getRecords(const Request& req, Response& res, const Id
 bool StationServer::Impl::recordImage(Response& res, std::int64_t id, Json* row, Image* image) {
     std::string file;
     if (!queryRecords(res, nullptr, id, row, &file)) return false;
+    std::string why;
+    if (decodeRecord(id, file, row->at("image"), image, &why)) return true;
+    sendError(res, {404, "NotFound", "image_gone", why});
+    return false;
+}
+
+bool StationServer::Impl::decodeRecord(std::int64_t id, const std::string& file,
+                                       const Json& expected, Image* image, std::string* error) {
     auto gone = [&](const std::string& why, bool report = false) {
         const auto message = "record " + std::to_string(id) + ": " + why;
         if (report) logError("[records] " + message);
-        sendError(res, {404, "NotFound", "image_gone", message});
+        *error = message;
         return false;
     };
     if (file.empty()) return gone("no saved image");
@@ -1904,7 +2132,7 @@ bool StationServer::Impl::recordImage(Response& res, std::int64_t id, Json* row,
         if (!decodeImageFile(data, kMaxSampleImageBytes, image, &reason).ok())
             return gone("cannot decode image file", true);
     }
-    if (imageSizeJson(*image) != row->at("image"))
+    if (imageSizeJson(*image) != expected)
         return gone("image dimensions, channels or depth changed", true);
     if (record_cache.size() == 2) record_cache.pop_back();
     if (!record_cache.empty() &&
@@ -2175,6 +2403,7 @@ void StationServer::stop() {
     if (impl_->thread.joinable()) impl_->thread.join();
     {
         std::lock_guard<std::mutex> edit(impl_->edit_mutex);
+        impl_->stopReplay();
         impl_->releaseTriedFlow();
     }
     if (impl_->started && !impl_->stopped) {

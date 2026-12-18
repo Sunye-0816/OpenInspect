@@ -51,7 +51,7 @@ bool usesSkipped(const Json& node, const std::set<std::string>& skipped) {
 
 }  // namespace
 
-Status parseTryRequest(const std::string& body, TryRequest* out) {
+Status parseTryRequest(const std::string& body, TryRequest* out, Json* records) {
     const Json j = Json::parse(body, nullptr, false);
     if (!j.is_object()) {
         return invalid("the body must be a JSON object such as {\"image\": {\"frame\": 1}}");
@@ -62,6 +62,18 @@ Status parseTryRequest(const std::string& body, TryRequest* out) {
         if (!content->is_object()) return invalid("content must be a flow (a JSON object)");
         r.has_content = true;
         r.content = *content;
+    }
+    const Json* reload = member(j, "reload");
+    if (reload != nullptr && !reload->is_null()) {
+        if (!reload->is_boolean()) return invalid("reload must be true or false");
+        r.reload = reload->get<bool>();
+    }
+    if (records) {
+        auto* selection = member(j, "records");
+        if (!selection || !selection->is_object()) return invalid("records must be an object");
+        *records = *selection;
+        *out = std::move(r);
+        return Status::Ok();
     }
     const char* image_rule = "image must specify exactly one of frame, sample or record";
     const Json* image = member(j, "image");
@@ -88,11 +100,6 @@ Status parseTryRequest(const std::string& body, TryRequest* out) {
         }
         r.use_frame = false;
         r.sample = sample->get<std::uint64_t>();
-    }
-    const Json* reload = member(j, "reload");
-    if (reload != nullptr && !reload->is_null()) {
-        if (!reload->is_boolean()) return invalid("reload must be true or false");
-        r.reload = reload->get<bool>();
     }
     *out = std::move(r);
     return Status::Ok();

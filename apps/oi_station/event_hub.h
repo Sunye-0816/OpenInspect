@@ -192,6 +192,7 @@ public:
     void onCamera(const cli::CameraEvent& event, const std::string& station_state,
                   std::chrono::system_clock::time_point time) override;
 
+    void onReplay(const Json& replay);
     // 工位文件或流程被替换了（4.3 的 config_changed），推给所有连接。what 为 "station_file" 或
     // "flow"；stations 是用这个流程文件的工位，替换工位文件时为空。by 是替换的人。
     void configChanged(const std::string& what, const std::vector<std::string>& stations,

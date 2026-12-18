@@ -43,6 +43,8 @@ enum class CycleOutcome {
     kError,  // 流程 run() 返回错误
 };
 
+CycleOutcome verdictOutcome(Verdict verdict);
+
 // 单件检测结果：在工位线程内传给 on_cycle 回调。
 struct CycleResult {
     std::string station_id;

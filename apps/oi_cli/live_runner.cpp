@@ -224,6 +224,12 @@ Verdict overallVerdict(const Context& ctx, const std::vector<std::string>& outpu
     return verdict;
 }
 
+CycleOutcome verdictOutcome(Verdict verdict) {
+    if (verdict == Verdict::kPass) return CycleOutcome::kPass;
+    if (verdict == Verdict::kFail) return CycleOutcome::kFail;
+    return CycleOutcome::kNone;
+}
+
 struct LiveRunner::StationRuntime {
     StationConfig config;
     std::string input_key;
@@ -630,14 +636,7 @@ void LiveRunner::runStation(StationRuntime& rt) {
         StatusCode error_code = StatusCode::kOk;
         std::string error_msg;
         if (flow_st.ok()) {
-            const Verdict v = overallVerdict(ctx, rt.flow->outputs());
-            if (v == Verdict::kPass) {
-                outcome = CycleOutcome::kPass;
-            } else if (v == Verdict::kFail) {
-                outcome = CycleOutcome::kFail;
-            } else {
-                outcome = CycleOutcome::kNone;
-            }
+            outcome = verdictOutcome(overallVerdict(ctx, rt.flow->outputs()));
         } else {
             outcome = CycleOutcome::kError;
             error_code = flow_st.code();

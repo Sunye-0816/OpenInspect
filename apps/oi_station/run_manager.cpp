@@ -96,6 +96,10 @@ const char* cycleOutcomeName(cli::CycleOutcome outcome) {
     return "error";
 }
 
+Json cycleError(StatusCode code, const std::string& message) {
+    return Json{{"code", statusCodeName(code)}, {"message", message}};
+}
+
 Json cycleFields(const cli::CycleResult& r, std::chrono::system_clock::time_point time) {
     Json j;
     j["time"] = formatLocalTime(time);
@@ -105,7 +109,7 @@ Json cycleFields(const cli::CycleResult& r, std::chrono::system_clock::time_poin
     j["outcome"] = cycleOutcomeName(r.outcome);
     j["error"] = nullptr;
     if (r.outcome == cli::CycleOutcome::kError) {
-        j["error"] = {{"code", statusCodeName(r.error_code)}, {"message", r.error_message}};
+        j["error"] = cycleError(r.error_code, r.error_message);
     }
     j["flow_ms"] = number(r.flow_ms);
     j["latency_ms"] = number(r.latency_ms);

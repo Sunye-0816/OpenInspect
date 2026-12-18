@@ -31,9 +31,10 @@ struct TryRequest {
     bool reload = false;
 };
 
-// 试跑请求的 image 在 frame、sample 和 record 中三选一。
-// content 为 null 和不带一样；外层不认识的字段不管（第 1 节）。不对时返回 kInvalidArgument。
-Status parseTryRequest(const std::string& body, TryRequest* out);
+// 重跑传 records，和试跑共用 content、reload。试跑请求的 image 在 frame、sample 和 record
+// 中三选一。 content 为 null 和不带一样；外层不认识的字段不管（第 1 节）。不对时返回
+// kInvalidArgument。
+Status parseTryRequest(const std::string& body, TryRequest* out, Json* records = nullptr);
 
 // 按名字查算子的说明。
 using OperatorIndex = std::map<std::string, OperatorInfo>;
