@@ -5,6 +5,7 @@
 
 import type {
     LockInfo,
+    Replay,
     Role,
     RunError,
     RunState,
@@ -113,6 +114,7 @@ export interface ServerErrorMessage {
 }
 
 export type ServerMessage =
+    | { type: "replay"; time: string; replay: Replay }
     | WelcomeMessage
     | RunStateMessage
     | CameraMessage

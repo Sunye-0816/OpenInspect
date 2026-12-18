@@ -25,6 +25,7 @@ import { RunView } from "./components/RunView";
 import { type RunAction, TopBar, type View } from "./components/TopBar";
 import { type ConnectionStatus, LiveClient } from "./live/liveClient";
 import type { ServerMessage } from "./live/messages";
+import { publishReplay } from "./flow/replay";
 import { PreviewStore } from "./live/previewStore";
 import { applyLockMessage } from "./flow/locks";
 import { applyMessage } from "./live/runState";
@@ -83,6 +84,7 @@ function runFailureNotice(e: unknown, action: RunAction): string | null {
 
 export function App() {
     const token = useSyncExternalStore(subscribeToken, getToken);
+    useEffect(() => subscribeToken(() => publishReplay(undefined)), []);
     const visible = useSyncExternalStore(subscribeVisibility, pageVisible);
     const [phase, setPhase] = useState<Phase>("loading");
     const [info, setInfo] = useState<ServiceInfo | null>(null);
@@ -246,6 +248,7 @@ export function App() {
             setLocks((l) => applyLockMessage(l, m));
             liveStore.apply(m);
             if (m.type === "cycle") previewStore.addCycle(m);
+            if (m.type === "replay") publishReplay(m.replay);
             if (m.type === "run_state" || m.type === "config_changed") {
                 // 工位可能变了（换了工位文件、开始了新的一次运行），以服务为准再读一次。
                 refreshRun();

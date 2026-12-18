@@ -26,6 +26,7 @@ import { MAX_SHAPES, overlayShapes, type Shape } from "../live/overlay";
 import { formatFixed, timeText } from "../text";
 import { TryImageView } from "./TryImageView";
 import { TryZoom } from "./TryZoom";
+import { ReplayPanel } from "./ReplayPanel";
 
 type Json = Record<string, unknown>;
 
@@ -757,6 +758,13 @@ export function TryPanel({
                 void upload([...e.dataTransfer.files]);
             }}
         >
+            {!authPaused && (
+                <ReplayPanel
+                    station={station}
+                    sent={sent}
+                    blocked={blocked || hasDraft || trying}
+                />
+            )}
             <div className="try-bar">
                 <button
                     type="button"

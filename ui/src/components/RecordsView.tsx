@@ -19,9 +19,13 @@ import "../records.css";
 const VERDICTS = { pass: "通过", fail: "不通过", none: "无判定", error: "出错" };
 const message = (e: unknown) => (e instanceof ApiError ? describeError(e) : "读取记录失败");
 const unavailable = (e: unknown) => e instanceof ApiError && e.reason === "records_unavailable";
-const stamp = (time: string) => time.slice(0, 23).replace("T", " ");
+export const stamp = (time: string) => time.slice(0, 23).replace("T", " ");
 
-function checks(labels: Record<string, string>, values: string[], set: (v: string[]) => void) {
+export function checks(
+    labels: Record<string, string>,
+    values: string[],
+    set: (v: string[]) => void,
+) {
     return Object.entries(labels).map(([id, name]) => (
         <label key={id}>
             <input
