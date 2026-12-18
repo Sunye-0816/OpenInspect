@@ -68,6 +68,8 @@ void testReplay() {
     writeStationFile(dir.path / "station.json", {cfg});
     writeUsersFile(dir.path / "users.json");
     StationServerOptions opt;
+    std::atomic<int> decodes{0};
+    opt.on_record_decode = [&] { ++decodes; };
     opt.station_file = (dir.path / "station.json").u8string();
     opt.users_file = (dir.path / "users.json").u8string();
     opt.data_dir = dir.path.u8string();
@@ -126,11 +128,17 @@ void testReplay() {
         CHECK(j["finished_at"].is_string());
         return j;
     };
+    // 记录页正在查看 12。重跑 8、4 不能挤掉它，随后看原图局部应命中缓存。
+    CHECK(c.Get("/api/v1/records/12/image")->status == 200);
+    CHECK(decodes == 1);
     auto j = begin(selected);
     CHECK(j["id"] == 1 && j["skipped"] == 1 && j["total"] == 2);
     j = done();
     CHECK(j["state"] == "done" && j["done"] == 2 && j["changed"] == 0 && j["errors"] == 0);
     CHECK(j["results"][0]["record"] == 8 && j["results"][1]["record"] == 4);
+    CHECK(decodes == 3);
+    CHECK(c.Get("/api/v1/records/12/region?x=0&y=0&w=1&h=1")->status == 200);
+    CHECK(decodes == 3);
     Json msg;
     do {
         msg = nextMessageOfType(*ws, "replay")["replay"];
@@ -144,6 +152,9 @@ void testReplay() {
     ws->close();
     checkError(c.Get(first), 404, "NotFound", "replay_not_found", "old replay");
     CHECK(c.Delete(first, eng)->status == 404);
+    const auto count = decodes.load();
+    begin({{"records", {{"ids", {12}}}}});
+    CHECK(done()["done"] == 1 && decodes == count + 1);  // 重跑 12 也不能读缓存。
     auto flow = Json::parse(fileText(fs::u8path(cfg["flow"].get<std::string>())));
     flow["nodes"][0]["params"]["max_count"] = 1000;
     auto time = [&](int id) { return rows.at(rows.size() - id).at("time"); };
