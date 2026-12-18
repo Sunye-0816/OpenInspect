@@ -71,6 +71,8 @@ const char* cameraEventName(cli::CameraEventKind kind);
 // "pass"、"fail"、"none"、"error"（4.3 的 cycle 消息）。
 const char* cycleOutcomeName(cli::CycleOutcome outcome);
 
+Json cycleError(StatusCode code, const std::string& message);
+
 // WebSocket 和记录库共用的单件摘要。
 Json cycleFields(const cli::CycleResult& r, std::chrono::system_clock::time_point time);
 

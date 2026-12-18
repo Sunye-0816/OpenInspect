@@ -35,11 +35,20 @@ struct RecordFilter {
     std::int64_t from = INT64_MIN, to = INT64_MAX, before = 0, limit = 100;
 };
 
+struct ReplayInput {
+    std::int64_t id;
+    std::string station, outcome, path;
+    Json image;
+};
+
 class RecordStore {
 public:
     void ensureOpen(const std::string& dir);
     bool available() const { return ready_; }
     // 独立只读连接。查图时单独给出内部路径，不取流程输出。
+    static std::vector<ReplayInput> selectReplay(const std::filesystem::path& path,
+                                                 const RecordFilter& filter,
+                                                 const std::set<std::int64_t>& ids);
     static Json list(const std::filesystem::path& path, const RecordFilter& filter);
     static Json find(const std::filesystem::path& path, std::int64_t id,
                      std::string* file = nullptr);
