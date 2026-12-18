@@ -26,6 +26,7 @@
 #     还有“添加账号.lnk”，用 Windows PowerShell 带 -ExecutionPolicy Bypass 运行安装目录里的 bin\add-user.ps1。
 #   - 安装目录里有 bin\add-user.ps1、ui\index.html、licenses\OpenInspect\LICENSE、licenses\THIRD-PARTY-NOTICES.txt。
 #   - 覆盖安装不动数据目录里的任何文件。
+#   - 覆盖安装先等旧服务停下、旧进程退出再换文件，装完安装目录里不留 bin.old。
 #   - 静默卸载删掉服务、防火墙规则、两个注册表项、开始菜单和程序目录，不删数据目录。
 #Requires -Version 7.2
 #Requires -RunAsAdministrator
@@ -83,6 +84,10 @@ function Assert-Installed([string] $Dir, [int] $Port = $DefaultPort, [int] $Lan 
     foreach ($rel in 'bin\oi_station.exe', 'bin\add-user.ps1', 'ui\index.html', 'licenses\OpenInspect\LICENSE',
         'licenses\THIRD-PARTY-NOTICES.txt') {
         if (-not (Test-Path -LiteralPath (Join-Path $Dir $rel))) { throw "missing $rel in $Dir" }
+    }
+    # 换文件时旧程序还在跑，bin.old 就删不干净（Windows 允许给正在运行的 exe 所在的目录改名）。
+    if (Test-Path -LiteralPath (Join-Path $Dir 'bin.old')) {
+        throw "bin.old is still in ${Dir}: the old version was still running when the files were replaced"
     }
 
     # 服务：自动启动、LocalSystem、跑的是装好的 oi_station，装完已经在跑。
