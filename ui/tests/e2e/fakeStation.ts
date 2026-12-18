@@ -367,6 +367,8 @@ export class FakeStation {
     // 收到的锁定、续期、解锁请求，例如 "POST top"、"DELETE top"，以及完整明细（含查询参数 id）。
     readonly lockRequests: string[] = [];
     readonly lockCalls: { method: string; station: string; id: string | null }[] = [];
+    // 拖慢锁定请求（POST）的 HTTP 回复：发完 WebSocket lock 推送后先等这个 Promise，便于测试 acquiring 期间的界面。
+    lockReplyGate: Promise<void> | null = null;
     private lockCount = 0;
     // 收到的保存流程的请求。
     readonly flowSaves: FlowSave[] = [];
@@ -880,7 +882,7 @@ export class FakeStation {
     }
 
     // 3.7 锁定（续期）和解锁，支持按查询参数 ?id= 续期和解锁。
-    private onFlowLock(
+    private async onFlowLock(
         method: string,
         url: URL,
         station: string,
@@ -888,7 +890,7 @@ export class FakeStation {
         who: { user: string | null; role: Role },
         json: (status: number, body: unknown) => void,
         res: ServerResponse,
-    ): void {
+    ): Promise<void> {
         const hasId = url.searchParams.has("id");
         const id = hasId ? (url.searchParams.get("id") ?? "") : null;
         this.lockRequests.push(`${method} ${station}`);
@@ -971,6 +973,8 @@ export class FakeStation {
         const lock = this.newLock(station, who.user, "127.0.0.1");
         this.flowLocks.set(path, { lock, token });
         this.broadcastLock(station, lock);
+        if (this.lockReplyGate !== null) await this.lockReplyGate;
+        if (res.writableEnded || res.destroyed) return;
         json(200, { lock });
     }
 
@@ -1125,7 +1129,15 @@ export class FakeStation {
                     const lock = /^\/api\/v1\/stations\/([^/]+)\/flow\/lock$/.exec(url.pathname);
                     if (lock !== null) {
                         const station = decodeURIComponent(lock[1] ?? "");
-                        this.onFlowLock(req.method ?? "", url, station, token, who, json, res);
+                        await this.onFlowLock(
+                            req.method ?? "",
+                            url,
+                            station,
+                            token,
+                            who,
+                            json,
+                            res,
+                        );
                         return;
                     }
                     if (await this.onTryRoutes(req, url, who, json, res)) return;

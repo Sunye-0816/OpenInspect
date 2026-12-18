@@ -5,6 +5,7 @@
 // 再通过命令行入口跑一遍（图片写成 PNG，路径带中文）。退出码 = 失败的检查数。
 #include <algorithm>
 #include <array>
+#include <chrono>
 #include <cmath>
 #include <cstdint>
 #include <cstdlib>
@@ -12,7 +13,9 @@
 #include <iostream>
 #include <opencv2/core.hpp>
 #include <opencv2/imgproc.hpp>
+#include <random>
 #include <string>
+#include <system_error>
 #include <vector>
 
 #include "calibrate.h"
@@ -330,7 +333,14 @@ void testUpsideDownPlane(const std::vector<cv::Mat>& images, const oi::CameraCal
 
 void testCommandLine(const std::vector<cv::Mat>& images, const cv::Mat& plane,
                      const oi::CameraCalibration& expected) {
-    const fs::path dir = fs::temp_directory_path() / fs::u8path("oi_标定工具测试");
+    std::random_device rd;
+    const std::uint64_t nonce =
+        (static_cast<std::uint64_t>(rd()) << 32) ^ static_cast<std::uint64_t>(rd()) ^
+        static_cast<std::uint64_t>(std::chrono::steady_clock::now().time_since_epoch().count());
+    const fs::path dir =
+        fs::temp_directory_path() / fs::u8path("oi_标定工具测试_" + std::to_string(nonce));
+    std::error_code ec;
+    fs::remove_all(dir, ec);
     fs::create_directories(dir);
     std::vector<std::string> args = {"--board", "11x8", "--square", "5", "--camera-id", "相机1"};
     const std::string plane_path = (dir / fs::u8path("平面.png")).u8string();
@@ -358,7 +368,6 @@ void testCommandLine(const std::vector<cv::Mat>& images, const cv::Mat& plane,
               {"--board", "11", "--square", "5", "--plane", plane_path, "--out", out_path}) == 1);
     CHECK(oi::cli::runCalibrateCommand({"--board", "11x8", "--square", "5", "--plane", plane_path,
                                         "--out", out_path, "--bogus"}) == 1);
-    std::error_code ec;
     fs::remove_all(dir, ec);
 }
 

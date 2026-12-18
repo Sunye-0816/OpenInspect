@@ -4,10 +4,13 @@
 // model.json 读取（oi/model_meta.h）的测试。tests/data/model_meta/ 里的样例 Python 端的测试也读，
 // 保证两边的解析结果一致。退出码 = 失败的检查数。
 #include <algorithm>
+#include <chrono>
 #include <cstddef>
+#include <cstdint>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
+#include <random>
 #include <string>
 #include <system_error>
 #include <utility>
@@ -171,7 +174,12 @@ void testInvalid() {
 
 void testFiles() {
     oi::ModelMeta meta;
-    const fs::path dir = fs::temp_directory_path() / fs::u8path("oi_模型元数据测试");
+    std::random_device rd;
+    const std::uint64_t nonce =
+        (static_cast<std::uint64_t>(rd()) << 32) ^ static_cast<std::uint64_t>(rd()) ^
+        static_cast<std::uint64_t>(std::chrono::steady_clock::now().time_since_epoch().count());
+    const fs::path dir =
+        fs::temp_directory_path() / fs::u8path("oi_模型元数据测试_" + std::to_string(nonce));
     std::error_code ec;
     fs::remove_all(dir, ec);
     fs::create_directories(dir);

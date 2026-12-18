@@ -189,11 +189,12 @@ export function FlowEditor(props: Props) {
     const editable = edit.state === "held" && session !== null && !rebound && !authPaused;
     const dirty = session !== null && session.history.present.content !== session.original;
     const otherHolder = edit.state === "off" || edit.state === "acquiring" ? current : null;
-    // 别人正锁着这个流程文件、当前用户是管理员且未改绑/暂停认证时，显示“强制解锁”。
+    // 别人正锁着这个流程文件、当前用户是管理员、未在锁定中且未改绑/暂停认证时，显示“强制解锁”。
     const breakTarget =
         isAdmin &&
         !authPaused &&
         !rebound &&
+        edit.state !== "acquiring" &&
         current !== null &&
         (edit.state !== "held" || !sameLock(current, edit.lock))
             ? current
@@ -994,7 +995,7 @@ export function FlowEditor(props: Props) {
             {confirmBreak !== null && (
                 <ConfirmDialog
                     title="强制解锁"
-                    message={`解开 ${confirmBreak.user} 的锁？他没保存的改动将保存不了，他那边会变成只读。`}
+                    message={`解开 ${confirmBreak.user} 的锁？对方没保存的改动将保存不了，对方那边会变成只读。`}
                     confirmText="强制解锁"
                     onConfirm={() => void breakLock(confirmBreak)}
                     onCancel={() => setConfirmBreak(null)}
