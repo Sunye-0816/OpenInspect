@@ -6,7 +6,9 @@
 Open-source machine vision inspection software. C++17 core with pluggable C++/Python operators.
 Licensed under Apache-2.0; every dependency permits closed-source commercial use.
 
-> 状态：骨架阶段（v0.1.0）。目前只有核心框架、插件加载、许可证闸门和一个示例插件。
+> 状态：v0.1.0，开发中。已有核心框架、12 个插件（GigE 相机、标定换算、形状匹配、卡尺、找线找圆、几何测量、
+> RF-DETR 检测、Dinomaly 缺陷检测、ONNX Runtime 和 OpenVINO 推理后端、Modbus TCP 输出，加一个示例插件）、
+> 检测服务 `oi_station`、网页界面、运行记录和 Windows 安装包。分割和 TensorRT 还没做。
 
 ## 快速开始
 

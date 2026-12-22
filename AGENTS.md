@@ -1,6 +1,7 @@
 # OpenInspect 开发约定（所有 AI 编码助手和人共同遵守）
 
-OpenInspect 是一套开源的机器视觉标准检测软件：C++17 核心框架 + 可替换的算法插件（C++ 或 Python）。
+OpenInspect 是一套开源的机器视觉标准检测软件：C++17 核心框架 + 可替换的算法插件（目前都是 C++；Python 插件宿主还没做，
+见 `docs/ARCHITECTURE.md` 的“待定”）。
 本仓库以 Apache-2.0 开源发布，同时要基于它出**闭源商用版**。
 
 参与者：**Max**（负责人，决定哪些 PR 能合并）、**Claude**（云端，通过 GitHub 分支和 PR 工作）、
@@ -33,7 +34,8 @@ OpenInspect 是一套开源的机器视觉标准检测软件：C++17 核心框�
    C 写的（如 SQLite）照原样按 C 编译，根 `CMakeLists.txt` 已经启用了 C。本项目自己的代码一律用 C++17。
 9. **闭源商用版的代码不进本仓库。** 商用专有插件放在另一个私有仓库，以插件形式依赖本仓库发布的核心，
    许可证声明为 `LicenseRef-OpenInspect-Commercial`。
-10. 提交前运行 `python3 tools/check_licenses.py`，它会检查上面第 1、6、7、8 条，CI 也会跑。
+10. 提交前运行 `python3 tools/check_licenses.py`，CI 也会跑。它检查上面第 1、6 条、第 2 条里禁用的包和代码片段，
+    以及第 8 条的 SPDX 那一行；第 7 条由核心的 `Registry` 在加载插件时检查。
 
 ## 2. 架构
 
@@ -49,11 +51,11 @@ OpenInspect 是一套开源的机器视觉标准检测软件：C++17 核心框�
 | 采集 | Aravis 直连 GigE Vision 相机（动态链接） | 厂商 GenTL（GenICam 官方运行库的许可证待定） | LGPL-2.0-or-later |
 | 预处理与标定 | OpenCV | | Apache-2.0 |
 | 亚像素精定位 | shape_based_matching subpixel 分支 | OpenCV cornerSubPix 等 | BSD-2-Clause |
-| 检测 | RF-DETR-L（小设备用 S/N） | D-FINE（COCO 权重） | Apache-2.0 |
+| 检测 | RF-DETR-L（小设备用 S/N；官方预训练权重只用于开发测试，不随产品发布） | D-FINE（COCO 权重） | Apache-2.0 |
 | 分割 | RF-DETR-Seg | | Apache-2.0 |
 | 缺陷 | Dinomaly2（预览版期间先用 anomalib 的 Dinomaly） | PatchCore | Apache-2.0 |
 | 测量与判定 | 自研规则引擎 | | 本仓库 |
-| 推理后端 | 有 NVIDIA 显卡用 TensorRT，否则 OpenVINO，兜底 ONNX Runtime | | 见 dependencies.json |
+| 推理后端 | 有 NVIDIA 显卡用 TensorRT（插件还没做，暂不排期），否则 OpenVINO，兜底 ONNX Runtime | | 见 dependencies.json |
 
 关键原则：
 
@@ -62,7 +64,7 @@ OpenInspect 是一套开源的机器视觉标准检测软件：C++17 核心框�
 - 训练（PyTorch）和运行完全分离：`python/oi_tools` 负责训练和导出 ONNX（opset ≥ 17）+ `model.json`，
   工控机上不装 PyTorch。
 - 一次检测的数据放在 `oi::Context` 里，键名为 `<节点ID>.<端口名>`，如 `locate.pose`。
-- 流程用有向无环图描述，存成 JSON（格式待定，见后续任务单）。
+- 流程用有向无环图描述，存成 JSON（格式见 `docs/ARCHITECTURE.md` 的“流程 JSON”）。
 - 不在插件边界抛异常，一律返回 `oi::Status`。
 - 算子实例不是线程安全的；每个流水线线程持有自己的实例。
 
@@ -98,11 +100,13 @@ OpenInspect 是一套开源的机器视觉标准检测软件：C++17 核心框�
 | `tests/` | C++ 测试（零依赖的迷你框架，退出码 = 失败数） |
 | `third_party/` | 许可证策略、依赖登记表、需要直接带源码的第三方代码 |
 | `tools/` | 脚本：`check_licenses.py` 等 |
-| `docs/` | `ARCHITECTURE.md`、决策记录 `adr/`、任务单 `tasks/`、检测服务接口 `api/` |
+| `cmake/` | 构建和安装规则：插件和第三方库的 CMake 函数、ONNX Runtime、OpenVINO、Aravis 的接入，vcpkg 三元组 |
+| `packaging/` | 安装包。`windows/`：NSIS 安装程序、加账号脚本和示例工位 |
+| `docs/` | `ARCHITECTURE.md`、Windows 安装指南 `install-windows.md`、PLC 说明 `io-modbus-tcp.md`、决策记录 `adr/`、任务单 `tasks/`、检测服务接口 `api/` |
 | `models/` | 只放说明。模型文件不提交 |
 
-插件命名：`<层>.<算法>`，如 `acquire.aravis`、`locate.shape_match`、`detect.rf_detr`、`anomaly.dinomaly2`、
-`infer.tensorrt`、`io.modbus_tcp`。目录名用下划线：`plugins/locate_shape_match/`。
+插件命名：`<层>.<算法>`，如 `acquire.aravis`、`locate.shape_match`、`detect.rf_detr`、`anomaly.dinomaly`、
+`infer.openvino`、`io.modbus_tcp`。目录名用下划线：`plugins/locate_shape_match/`。
 
 ## 5. 任务怎么分
 
@@ -111,12 +115,13 @@ OpenInspect 是一套开源的机器视觉标准检测软件：C++17 核心框�
 - 只做指派给自己的任务单。任务单没写到的事不要顺手做；发现任务单本身有问题，在 PR 里写出来。
 - 默认分工（Max 可随时调整）：
   - **Claude**：规划（起草任务单、把任务拆成 PR、决定哪件给 Antigravity 哪件给 Codex、给它们写指令）、
-    架构和契约、许可证审查、跨平台 CI、代码审查。契约 PR 和小修复也由 Claude 写。
+    架构和契约、许可证审查、跨平台 CI、代码审查。契约 PR 由 Claude 写；
+    小修复由 Claude 写，或者写成指令派给 Antigravity、Codex。
   - **Antigravity**、**Codex**：承担主要的编码，各自实现分派给自己的核心框架、插件、界面和工具，在 Mac 上跑通并
     提 PR；真实图片和相机的联调。两个同时干活时各用各的目录（Codex 用单独的 git 工作树），不碰对方的分支。
   - **Max**：定需求、指派任务、批准契约改动、审查并合并 PR（可以授权 Claude 合并，见第 6 节）、
     Windows 工控机上的联调。
-- 同一时间一个任务只有一个负责人、一个分支、一个 PR。
+- 一个任务可以拆成几个 PR、分给几个人；每个 PR 只有一个负责人、一个分支。
 
 ## 6. 分支和 PR
 
@@ -132,7 +137,9 @@ OpenInspect 是一套开源的机器视觉标准检测软件：C++17 核心框�
 5. 一个 PR 只做一件事；除生成文件外尽量不超过约 600 行改动，太大就拆。
 6. PR 描述按 `.github/pull_request_template.md` 填写，PR 描述就是工作报告：做了什么、在哪个平台验证过、
    还剩什么、需要 Max 决定什么。
-7. CI 全绿才能请求合并。不允许为了让 CI 变绿而删除、跳过或放宽测试。
+7. CI 全绿才能请求合并。不允许为了让 CI 变绿而删除、跳过或放宽测试。唯一的例外：macOS 作业因为 GitHub 没分到机器
+   被取消（日志写 not acquired by Runner）、重跑一次还是这样、其余全绿时，只改界面（`ui/` 和文档）的 PR 可以直接合并，
+   合完告诉 Max；别的 PR 先问 Max。
 8. 提交信息用英文，格式 `<类型>(<范围>): <说明>`，类型为 `feat`、`fix`、`refactor`、`test`、`docs`、
    `build`、`ci`、`chore`。例：`feat(locate): add shape matching plugin`。
 9. 审查和合并：Antigravity 和 Codex 写的 PR 由 Claude 审（在 PR 里评论“合并前需要改的”和“建议”），改好、
@@ -288,7 +295,9 @@ npm run e2e             # 端到端测试：起 build/dev 里的 oi_station，�
 
 **跨平台规则**：
 
-- 核心和插件只用标准 C++17 和已登记的跨平台库。平台相关代码集中在 `core/src/` 里用 `#if defined(_WIN32)` 隔开。
+- 核心和插件只用标准 C++17 和已登记的跨平台库。核心的平台相关代码集中在 `core/src/` 里用 `#if defined(_WIN32)` 隔开；
+  应用自己要用的系统功能（Windows 服务、关回显读密码等）放在 `apps/` 下各应用自己的目录里；插件里只允许为调用
+  第三方库的宽字符路径接口这样隔开。
   插件要联网用核心的 `oi/net.h`（TCP 连接和监听），不直接调用系统的 socket API；要加载别的动态库、
   找自己所在的目录、设置环境变量，用核心的 `oi/platform.h`。
 - 路径一律用 `std::filesystem` 和 UTF-8（Windows 上中文路径很常见）。
@@ -331,6 +340,6 @@ npm run e2e             # 端到端测试：起 build/dev 里的 oi_station，�
 
 - 不确定的地方先问（在 PR 里评论，或在任务单里写"待确认"），不要猜着改契约或许可证。
 - 不要为了通过检查而修改 `tools/check_licenses.py`、`license_policy.json` 或 CI 配置。
-- 不要下载或提交模型权重和数据集；需要时在任务单里写清楚来源和许可证，由 Max 处理。
+- 没有 Max 同意不要下载模型权重和数据集：需要时在任务单里写清楚来源和许可证，由 Max 决定。同意下载的放在仓库外面，
+  只用于本地验证。任何情况都不提交。
 - 引用论文或第三方项目的精度数字时注明来源链接。
-- 每个 PR 结束时确认：编译通过、测试通过、许可证检查通过，并在 PR 描述里写明在哪个平台验证的。
