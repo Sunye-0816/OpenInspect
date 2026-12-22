@@ -8,3 +8,12 @@
 /.github/                         @Sunye-0816
 /CMakeLists.txt                   @Sunye-0816
 /vcpkg.json                       @Sunye-0816
+/cmake/OiOnnxRuntime.cmake        @Sunye-0816
+/cmake/OiOpenVINO.cmake           @Sunye-0816
+/cmake/OiAravis.cmake             @Sunye-0816
+/cmake/OiInstall.cmake            @Sunye-0816
+/cmake/vcpkg-triplets/            @Sunye-0816
+/docs/api/service-api.md          @Sunye-0816
+/ui/package.json                  @Sunye-0816
+/ui/package-lock.json             @Sunye-0816
+/ui/.npmrc                        @Sunye-0816

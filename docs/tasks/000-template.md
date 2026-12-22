@@ -1,6 +1,6 @@
 # NNN 任务标题
 
-- 负责人：claude | antigravity | max（由 Max 指定）
+- 负责人：claude | antigravity | codex | max（由 Max 指定）
 - 分支：`<作者>/NNN-<简短英文>`
 - 依赖：无 | 任务 NNN
 

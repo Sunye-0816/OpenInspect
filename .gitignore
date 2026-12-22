@@ -12,7 +12,7 @@ vcpkg_installed/
 /ui/test-results/
 /ui/playwright-report/
 
-# 模型、数据集和图片一律不提交（见 AGENTS.md 第 7 节）
+# 模型和数据集一律不提交；图片只允许 tests/data/ 里的测试小图（见 AGENTS.md 第 7 节）
 /models/**
 !/models/README.md
 /datasets/
