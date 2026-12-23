@@ -75,7 +75,11 @@ OpenInspect里面，OpenInspect作为一个标准软件”。所以从装训练�
   结束时照样留下最好的一轮。这是从源码看出来的，第 3 个 PR 里实际跑过才算数。版本要固定，升级时重测。
 - rfdetr 读检查点默认只用 `weights_only=True`，读不了就报错，不会执行文件里夹带的代码。界面允许上传 `.pth`，所以这一点必须保持。
 - 检测、分割（`rfdetr[train,augment,onnx]`）和缺陷检测（`anomalib`）的包能装在同一个环境里：用 uv 按 Windows、Python 3.12 解出来一共
-  125 个包，版本不冲突，Albumentations 是 MIT 的 2.0.8，不是 AGPL 的 AlbumentationsX。
+  126 个包，版本不冲突，Albumentations 是 MIT 的 2.0.8，不是 AGPL 的 AlbumentationsX。
+- 这 126 个包的许可证逐个查过。**PyAV（`av`）要去掉**：它自己是 BSD，但 Windows 包里带着 x264、x265（GPL）的动态库。它是
+  rfdetr 用的 supervision 带进来的，只在读写视频时才用，训练和转换用不到；用 uv 的 `--override` 去掉后剩 125 个包。
+  其余都是宽松许可，有几个不在我们的白名单里（Pillow 的 MIT-CMU、regex 的 CNRI-Python 等），它们只装在训练电脑上、由用户从
+  PyPI 下载，我们不分发。
 - PyPI 上 Windows 版的 PyTorch 只有 CPU 版（torch 2.16.0，132 MB），带显卡的要从 PyTorch 自己的下载站取。
   [uv 的 `--torch-backend=auto`](https://docs.astral.sh/uv/guides/integration/pytorch/) 会按装好的显卡驱动自动挑版本，没有显卡就装 CPU 版。
 - **有风险，要在真机上验证**：`oi_station` 是 Windows 服务，它起的训练进程没有桌面。
@@ -104,8 +108,7 @@ OpenInspect里面，OpenInspect作为一个标准软件”。所以从装训练�
 - 接口只收名字和编号，不收路径和命令行。
 - `model.json` 加可选的 `evaluation_only`，**只在为真时才写**，所以自己训练的模型旧版软件照样能读。C++ 和 Python 两处一起改。
   以前转出的官方模型没有这个字段，按 `source` 里的 “do not ship” 认。
-- `third_party/dependencies.json`：登记安装训练环境用的 uv（Apache-2.0 或 MIT）和它取的 Python，核对上面 125 个包的许可证，
-  不合规的去掉或换掉。
+- `third_party/dependencies.json`：登记安装训练环境用的 uv（Apache-2.0 或 MIT）和它取的 Python，写明 PyAV 不装。
 - `AGENTS.md` 第 2 节补一句：训练进程可以由训练电脑上的 `oi_station` 启动，仍然是单独的进程，工控机照旧不装。
 
 ### 3. 给程序调用的训练入口（`claude/030-worker`，`python/oi_tools/worker.py`）
@@ -170,7 +173,7 @@ OpenInspect里面，OpenInspect作为一个标准软件”。所以从装训练�
 
 安装程序：
 
-- `cmake/OiInstall.cmake` 加组件 `training`：`oi_tools`、固定版本并带校验值的包清单、uv（单个程序，压缩后约 16 MB）。
+- `cmake/OiInstall.cmake` 加组件 `training`：`oi_tools`、固定版本并带校验值的包清单（不含 PyAV）、uv（单个程序，压缩后约 16 MB）。
   安装程序里叫“模型训练”，默认不勾。装在程序目录里，普通用户改不了。
 
 界面上的“安装训练环境”（只有管理员能点）：
