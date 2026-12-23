@@ -1,7 +1,7 @@
 // Copyright 2026 The OpenInspect Authors
 // SPDX-License-Identifier: Apache-2.0
 //
-// 假的训练程序，给 test_child_process.cpp 用。第一个参数是做什么：
+// 假的训练程序，给 test_child_process.cpp 和训练任务的测试用。第一个参数是做什么：
 //   echo <...>     把参数、工作目录、环境变量 OI_CHILD_TEST 各写一行，标准错误写一行，退出码 3
 //   lines          写各种行：带 \r\n 的、太长的、最后一行没有换行的
 //   stop           收到 “stop” 就正常退出；标准输入断了退出码 7
@@ -11,6 +11,7 @@
 //   tree <文件>    再开一个不理会标准输入、一直写文件的进程，自己等着
 //   orphan <文件>  同上，但自己马上退出
 //   owner <文件>   用 ChildProcess 起一个 beat，然后不收拾就没了，当成服务崩溃
+//   -I ... <任务文件>  和真的训练程序一样的参数，见 runScript
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
@@ -22,6 +23,7 @@
 #include <system_error>
 #include <thread>
 
+#include "api_json.h"
 #include "child_process.h"
 
 #if defined(_WIN32)
@@ -80,6 +82,30 @@ void startBeatForever(const std::string& self, const std::string& file) {
     waitForFile(file);
 }
 
+// 照任务文件里 script（测试加进去的）一步一步做：say 往标准输出写一条 JSON，print 写一行别的，log
+// 写标准错误，write、text 往 out 里写文件，wait 等标准输入的一行（断了退出码 9），exit 退出。
+int runScript(const std::string& job_file) {
+    std::ifstream file(fs::u8path(job_file), std::ios::binary);
+    const oi::station::Json job = oi::station::Json::parse(file);
+    for (const auto& step : job["script"]) {
+        if (step.contains("say")) std::cout << step["say"].dump() << std::endl;
+        if (step.contains("print")) std::cout << step["print"].get<std::string>() << std::endl;
+        if (step.contains("log")) std::cerr << step["log"].get<std::string>() << std::flush;
+        if (step.contains("write")) {
+            std::ofstream(fs::u8path(job["out"].get<std::string>()) /
+                          fs::u8path(step["write"].get<std::string>()))
+                << step["text"].get<std::string>();
+        }
+        if (step.contains("wait")) {
+            for (std::string line; line != step["wait"];) {
+                if (!std::getline(std::cin, line)) return 9;
+            }
+        }
+        if (step.contains("exit")) return step["exit"].get<int>();
+    }
+    return 0;
+}
+
 int run(const std::string& self, const std::string& mode, int argc, char** argv) {
     const std::string file = argc > 2 ? argv[2] : "";
     if (mode == "echo") {
@@ -109,6 +135,7 @@ int run(const std::string& self, const std::string& mode, int argc, char** argv)
         return 7;
     }
     if (mode == "crash") std::abort();
+    if (mode == "-I") return runScript(argv[argc - 1]);
 #if !defined(_WIN32)
     if (mode == "fd") return ::lseek(std::atoi(argv[2]), 0, SEEK_CUR) >= 0 ? 1 : 0;
 #endif
