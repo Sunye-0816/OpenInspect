@@ -1,0 +1,176 @@
+name: C++
+
+# C++ 的编译和测试，由别的工作流调用：ci.yml 在 PR 和 main 上跑 Windows、Linux，macos.yml 合并后在 main 上跑 macOS。
+on:
+  workflow_call:
+    inputs:
+      runners:
+        description: 在哪些机器上跑，JSON 数组，如 '["windows-latest", "ubuntu-latest"]'
+        required: true
+        type: string
+
+jobs:
+  cpp:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: ${{ fromJSON(inputs.runners) }}
+    runs-on: ${{ matrix.os }}
+    env:
+      OI_PRESET: ${{ matrix.os == 'windows-latest' && 'windows-msvc' || 'dev' }}
+    steps:
+      - uses: actions/checkout@v4
+      # runner 镜像自带微软的 apt 源（packages.microsoft.com），它时不时返回 403，apt-get update 就整步失败
+      # （“is no longer signed”，退出码 100）。下面装的包都来自 Ubuntu 自己的源，用不到它，先去掉。
+      - name: Drop the Microsoft apt source
+        if: runner.os == 'Linux'
+        run: |
+          files=$(grep -rl 'packages\.microsoft\.com' /etc/apt/sources.list.d/ || true)
+          echo "Microsoft apt sources: ${files:-none}"
+          [ -z "$files" ] || sudo rm -f $files
+      - name: Install Ninja
+        if: runner.os != 'Windows'
+        run: ${{ runner.os == 'macOS' && 'brew install ninja' || 'sudo apt-get update && sudo apt-get install -y ninja-build' }}
+      # 这一组同时打开 OI_WITH_ONNXRUNTIME 和 OI_WITH_OPENVINO：配置时下载 ONNX Runtime 官方包和 OpenVINO 的
+      # PyPI wheel 并校验 SHA256，下载的包缓存起来。
+      - name: Inference runtime download directories
+        shell: bash
+        run: |
+          ort="$RUNNER_TEMP/onnxruntime"
+          ov="$RUNNER_TEMP/openvino"
+          if [ "$RUNNER_OS" = "Windows" ]; then ort="$(cygpath -m "$ort")"; ov="$(cygpath -m "$ov")"; fi
+          echo "OI_ORT_DIR=$ort" >> "$GITHUB_ENV"
+          echo "OI_OV_DIR=$ov" >> "$GITHUB_ENV"
+      - name: Cache ONNX Runtime package
+        uses: actions/cache@v4
+        with:
+          path: ${{ env.OI_ORT_DIR }}
+          key: onnxruntime-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('cmake/OiOnnxRuntime.cmake') }}
+      - name: Cache OpenVINO wheel
+        uses: actions/cache@v4
+        with:
+          path: ${{ env.OI_OV_DIR }}
+          key: openvino-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('cmake/OiOpenVINO.cmake') }}
+      - run: >-
+          cmake --preset ${{ env.OI_PRESET }}
+          -DOI_WITH_ONNXRUNTIME=ON -DOI_ONNXRUNTIME_DOWNLOAD_DIR=${{ env.OI_ORT_DIR }}
+          -DOI_WITH_OPENVINO=ON -DOI_OPENVINO_DOWNLOAD_DIR=${{ env.OI_OV_DIR }}
+      - run: cmake --build --preset ${{ env.OI_PRESET }}
+      - run: ctest --preset ${{ env.OI_PRESET }}
+
+  # 打开 OI_WITH_OPENCV，用 vcpkg 编译 OpenCV。vcpkg 固定在 vcpkg.json 的 builtin-baseline，
+  # 编好的二进制包用 actions/cache 缓存，只有第一次（vcpkg.json 改动后、runner 镜像换了编译器后）需要从源码编译 OpenCV。
+  # cpp-camera 这一组再加上 Aravis（vcpkg.json 的 camera 特性）。macOS、Linux 上它用 cmake/vcpkg-triplets
+  # 里的三元组，所有 vcpkg 包的编号都和 cpp-opencv 不同，所以二进制包分开缓存。
+  cpp-opencv:
+    name: ${{ matrix.group }} (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        group: [cpp-opencv, cpp-camera]
+        os: ${{ fromJSON(inputs.runners) }}
+    runs-on: ${{ matrix.os }}
+    env:
+      OI_PRESET: ${{ matrix.os == 'windows-latest' && 'windows-msvc' || 'dev' }}-${{ matrix.group == 'cpp-camera' && 'camera' || 'opencv' }}
+      OI_VCPKG_CACHE: ${{ matrix.group == 'cpp-camera' && 'vcpkg-camera' || 'vcpkg' }}
+      # 自己还没有缓存时，Windows 上的 cpp-camera 改用 cpp-opencv 的（原因见下面 “Runner image” 前的说明）。
+      OI_VCPKG_FALLBACK: ${{ matrix.group == 'cpp-camera' && matrix.os != 'windows-latest' && 'vcpkg-camera' || 'vcpkg' }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Fetch vcpkg at the builtin-baseline
+        shell: bash
+        run: |
+          set -euo pipefail
+          root="$RUNNER_TEMP/vcpkg"
+          cache="$RUNNER_TEMP/vcpkg-archives"
+          if [ "$RUNNER_OS" = "Windows" ]; then
+            root="$(cygpath -m "$root")"
+            cache="$(cygpath -m "$cache")"
+          fi
+          baseline="$(sed -n 's/.*"builtin-baseline": *"\([0-9a-f]*\)".*/\1/p' vcpkg.json)"
+          test -n "$baseline"
+          git init -q "$root"
+          git -C "$root" fetch -q --depth 1 https://github.com/microsoft/vcpkg.git "$baseline"
+          git -C "$root" checkout -q FETCH_HEAD
+          mkdir -p "$cache"
+          echo "VCPKG_ROOT=$root" >> "$GITHUB_ENV"
+          echo "VCPKG_DEFAULT_BINARY_CACHE=$cache" >> "$GITHUB_ENV"
+      - name: Bootstrap vcpkg (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: '& "$env:VCPKG_ROOT/bootstrap-vcpkg.bat" -disableMetrics'
+      - name: Bootstrap vcpkg (macOS / Linux)
+        if: runner.os != 'Windows'
+        run: '"$VCPKG_ROOT/bootstrap-vcpkg.sh" -disableMetrics'
+      # vcpkg 二进制包的编号（ABI）里有编译器文件的哈希：runner 镜像换了编译器，哪怕版本号只差最后一段，旧包就
+      # 一个也用不上（2026-12 windows-2025-vs2026 镜像 20261207 → 20261213，MSVC 19.52.37029 → 19.52.37032，
+      # vcpkg 显示 Restored 0 package(s)，每次都从头编译约 50 分钟）。所以缓存的键带上镜像名和版本：新镜像第一次
+      # 运行时先拿最近的旧缓存，用得上的照用，其余重新编译；配置完删掉这次没用到的包，再存成新键。
+      # cpp-camera 在 Windows 上和 cpp-opencv 用同一个三元组（x64-windows），还没有自己的缓存时先用 cpp-opencv
+      # 的缓存（OI_VCPKG_FALLBACK），省掉重新编译 OpenCV；macOS、Linux 上三元组不同，用不上，只找自己的缓存。
+      - name: Runner image
+        shell: bash
+        run: |
+          image="${ImageOS:-unknown}-${ImageVersion:-unknown}"
+          echo "Runner image: $image"
+          echo "OI_RUNNER_IMAGE=$image" >> "$GITHUB_ENV"
+      - name: Restore vcpkg binary packages
+        id: vcpkg-cache
+        uses: actions/cache/restore@v4
+        with:
+          path: ${{ env.VCPKG_DEFAULT_BINARY_CACHE }}
+          key: ${{ env.OI_VCPKG_CACHE }}-${{ runner.os }}-${{ runner.arch }}-${{ env.OI_RUNNER_IMAGE }}-${{ hashFiles('vcpkg.json', 'cmake/vcpkg-triplets/*.cmake') }}
+          restore-keys: |
+            ${{ env.OI_VCPKG_CACHE }}-${{ runner.os }}-${{ runner.arch }}-${{ env.OI_RUNNER_IMAGE }}-
+            ${{ env.OI_VCPKG_FALLBACK }}-${{ runner.os }}-${{ runner.arch }}-${{ env.OI_RUNNER_IMAGE }}-
+            ${{ env.OI_VCPKG_CACHE }}-${{ runner.os }}-${{ runner.arch }}-
+            ${{ env.OI_VCPKG_FALLBACK }}-${{ runner.os }}-${{ runner.arch }}-
+      # 去掉微软的 apt 源，原因见 cpp 作业。
+      - name: Drop the Microsoft apt source
+        if: runner.os == 'Linux'
+        run: |
+          files=$(grep -rl 'packages\.microsoft\.com' /etc/apt/sources.list.d/ || true)
+          echo "Microsoft apt sources: ${files:-none}"
+          [ -z "$files" ] || sudo rm -f $files
+      - name: Install Ninja
+        if: runner.os != 'Windows'
+        run: ${{ runner.os == 'macOS' && 'brew install ninja' || 'sudo apt-get update && sudo apt-get install -y ninja-build' }}
+      # GLib 编译时 vcpkg 要先编 gettext 的命令行工具（只在编译机上运行），它需要 bison。
+      - name: Install bison
+        if: matrix.group == 'cpp-camera' && runner.os == 'Linux'
+        run: sudo apt-get install -y bison
+      - run: cmake --preset ${{ env.OI_PRESET }}
+      # 没有完全命中时（新镜像、vcpkg.json 改了、第一次），只留这次配置用到的包再存起来，免得旧编译器的包越积越多。
+      # vcpkg 的安装记录（vcpkg_installed/vcpkg 下的 status 和 updates/）里每个包有一行 Abi，二进制包就是 <Abi>.zip。
+      # 配置完就存，不等编译和测试：测试失败也不用重新编译这些包。
+      - name: Drop vcpkg binary packages this build did not use
+        if: steps.vcpkg-cache.outputs.cache-hit != 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
+          db="build/${{ env.OI_PRESET }}/vcpkg_installed/vcpkg"
+          abis="$( (cat "$db/status" "$db"/updates/* 2>/dev/null || true) | tr -d '\r' | sed -n 's/^Abi: *//p' | sort -u)"
+          if [ -z "$abis" ]; then
+            echo "No Abi lines under $db, keeping every package"
+            exit 0
+          fi
+          kept=0
+          dropped=0
+          while IFS= read -r -d '' f; do
+            if printf '%s\n' "$abis" | grep -qxF "$(basename "$f" .zip)"; then
+              kept=$((kept + 1))
+            else
+              rm -f "$f"
+              dropped=$((dropped + 1))
+            fi
+          done < <(find "$VCPKG_DEFAULT_BINARY_CACHE" -type f -name '*.zip' -print0)
+          find "$VCPKG_DEFAULT_BINARY_CACHE" -mindepth 1 -type d -empty -delete
+          echo "Kept $kept vcpkg package(s), dropped $dropped not used by this build"
+      - name: Save vcpkg binary packages
+        if: steps.vcpkg-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: ${{ env.VCPKG_DEFAULT_BINARY_CACHE }}
+          key: ${{ steps.vcpkg-cache.outputs.cache-primary-key }}
+      - run: cmake --build --preset ${{ env.OI_PRESET }}
+      - run: ctest --preset ${{ env.OI_PRESET }}
