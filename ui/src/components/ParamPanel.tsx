@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 //
 // 参数面板：改流程时在画布右边，显示选中节点的 ID 和参数，参数按算子声明的参数（ParamDef）生成：开关、整数、
-// 小数、下拉框、路径（文本框，相对路径按流程文件所在的目录算）、文字。输入框后面是单位，下面是范围；超出范围、
+// 小数、下拉框、路径（文本框，相对路径按流程文件所在的目录算；模型文件上面多一个从模型库选的下拉框）、文字。输入框后面是单位，下面是范围；超出范围、
 // 类型不对时标红。每项能恢复默认值（从文件里删掉这一项）；advanced 的收在“更多参数”里；英文说明放在悬停
 // 提示里。文字、数字和节点 ID 改完（按回车或者离开输入框）才写进流程，Esc 放弃；开关、下拉框一改就写。
 
@@ -18,6 +18,8 @@ import {
     rangeText,
     unknownParams,
 } from "../flow/params";
+import { modelTaskOf, thresholdParam } from "../models";
+import { ModelPicker } from "./ModelPicker";
 import { TryOutputs } from "./TryOutputs";
 
 type Json = Record<string, unknown>;
@@ -41,6 +43,8 @@ interface RowProps extends DraftProps {
     nodeId: string;
     content: Json;
     editable: boolean;
+    info: OperatorInfo;
+    flowDir: string;
     onSet(name: string, value: unknown): void;
     onReset(name: string): void;
 }
@@ -49,6 +53,8 @@ function ParamRow({
     def,
     nodeId,
     content,
+    info,
+    flowDir,
     editable,
     onSet,
     onReset,
@@ -137,6 +143,32 @@ function ParamRow({
         );
     }
 
+    const modelTask = modelTaskOf(info.name, def);
+    let picker = null;
+    if (modelTask !== null) {
+        const threshold = thresholdParam(info);
+        picker = (
+            <ModelPicker
+                task={modelTask}
+                dir={flowDir}
+                path={state.value}
+                editable={editable}
+                threshold={
+                    threshold && {
+                        def: threshold,
+                        value: paramState(content, nodeId, threshold).value,
+                    }
+                }
+                onSet={onSet}
+                onPick={(path) => {
+                    setDraft(null);
+                    setError(null);
+                    onSet(def.name, path);
+                }}
+            />
+        );
+    }
+
     let note: string | null = null;
     if (problem !== null) note = problem;
     else if (kind === "unknown") note = `界面不认识这种参数（${def.type}），要在文件里改`;
@@ -152,6 +184,7 @@ function ParamRow({
             <label htmlFor={id} className="param-label">
                 {def.label || def.name}
             </label>
+            {picker}
             <div className="param-input">
                 {control}
                 {def.unit !== "" && <span className="param-unit">{def.unit}</span>}
@@ -253,6 +286,8 @@ interface Props extends DraftProps {
     info: OperatorInfo | undefined;
     content: Json;
     editable: boolean;
+    // 流程文件所在的目录：从模型库选模型时写相对它的路径。
+    flowDir: string;
     onSet(name: string, value: unknown): void;
     onReset(name: string): void;
     // 节点改名（新 ID 已经查过能用）。
@@ -262,7 +297,8 @@ interface Props extends DraftProps {
 }
 
 export function ParamPanel(props: Props) {
-    const { node, count, info, content, editable, onSet, onReset, onRename, result = null } = props;
+    const { node, count, info, content, editable, flowDir, onSet, onReset, onRename } = props;
+    const { result = null } = props;
     const advanced = info?.params.filter((p) => p.advanced) ?? [];
     // 收起的参数里有问题时先展开，免得看不见。
     const [more, setMore] = useState(
@@ -290,6 +326,8 @@ export function ParamPanel(props: Props) {
                 nodeId={node.id}
                 content={content}
                 editable={editable}
+                info={info}
+                flowDir={flowDir}
                 onSet={onSet}
                 onReset={onReset}
                 onInvalidChange={props.onInvalidChange}

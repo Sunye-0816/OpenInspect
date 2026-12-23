@@ -38,6 +38,7 @@ import { flowLockOf, lockHolderText, sameLock } from "../flow/locks";
 import { missingFlowMeta, type SaveError, saveErrorOf, saveNeedsReload } from "../flow/saveErrors";
 import { filterTryNodes, reuseNodeKeys } from "../flow/tryRun";
 import { useFlowLock } from "../flow/useFlowLock";
+import { parentDir } from "../models";
 import { ConfirmDialog } from "./ConfirmDialog";
 import { type CanvasEdit, type CanvasHandle, FlowCanvas } from "./FlowCanvas";
 import { OperatorPalette } from "./OperatorPalette";
@@ -946,6 +947,7 @@ export function FlowEditor(props: Props) {
                         info={picked === null ? undefined : operators.get(picked.op)}
                         content={content}
                         editable={editable}
+                        flowDir={parentDir(file.path)}
                         onSet={(name, value) => {
                             if (picked !== null) apply((c) => setParam(c, picked.id, name, value));
                         }}
