@@ -28,12 +28,14 @@
 - 官方分割权重：声明 Apache-2.0，但[论文](https://arxiv.org/pdf/2511.09554v2)写明先在 Objects365（用 SAM 2 生成的
   掩膜）上预训练，和检测权重是同一个问题。沿用 Max 2026-12-09 的决定，保持 `pending`：只用于开发、测试和对比，
   不随产品发布，也不用来初始化要发布的模型。
-- **本任务不下载官方分割权重**（Max 2026-12-23 定）。验证导出、和 rfdetr 对比、测耗时都用随机初始化的模型：
+- **开发时不下载官方分割权重**（Max 2026-12-23 定：不在 Mac 上下载，软件做好以后由他在工控机上装好再跑权重）。验证导出、
+  和 rfdetr 对比、测耗时都用随机初始化的模型：
   `rfdetr.RFDETRSegNano(pretrain_weights=None, device="cpu")`。它能查出算得对不对、要多久，看不出真实图片上的效果。
   注意不带 `pretrain_weights=None` 时 rfdetr 会自动下载，不带 `--checkpoint` 运行导出工具也会下载，都不要这样跑。
   要走一遍导出工具，先把随机模型存成检查点，再用 `--checkpoint` 导出（在云端试过，存下的参数能原样读回来）：
   `torch.save({"model": model.model.model.state_dict(), "args": {}}, "random-seg-nano.pth")`。
-- 所以做完本任务，**产线上还要有自己训练的分割模型才能用**；训练工具是清单上的下一项，不在这里做。
+- 官方权重在工控机上只用来试效果和测速度；**正式给客户用还要有自己训练的分割模型**，训练工具是清单上的下一项，
+  不在这里做。
 
 ## 调研结论（rfdetr 1.13.2，2026-12-12 发布）
 
@@ -96,6 +98,16 @@ python3 -m oi_tools.export_rfdetr --variant seg-small --checkpoint best.pth --li
 - 检测的 4 个尺寸行为不变：`python/tests/test_export_rfdetr.py` 现有的用例不改（错误信息里列出的可用名字除外）。
 - 新增测试（不装 rfdetr 也能跑）：6 个名字能通过、`xlarge` 仍被拒；`masks` 的形状、类型、Q、M 不对都报错；
   生成的 `ModelMeta` 能通过 `validate()`。
+- 新文档 `docs/prepare-models.md`：在 Windows 上怎么把官方权重变成软件能用的模型，检测和分割都写。Max 照着它就能做完，
+  不用再问：
+  - 软件不能直接读 `.pth` 权重，要先用导出工具转成 `model.onnx` 加 `model.json`。转换要用 Python 和 PyTorch，只在
+    转换时用一次：最好在另一台能上网的电脑上转；只有工控机时，用单独的虚拟环境，转完删掉。检测软件本身不需要它们。
+  - 从装 Python、建虚拟环境、装 `python[detect]`，到运行导出命令（第一次运行时 rfdetr 自动下载权重）的每一步命令；
+    按机器快慢选哪个尺寸。
+  - 把输出的整个目录拷到数据目录的 `models\` 下，流程里的 `model_path` 怎么写，用 `oi_cli bench` 怎么测耗时。
+  - 官方权重只能用来测试，不能随产品交给客户。
+- 导出工具在 Windows 上要能用：中文路径、临时目录和输出目录不在同一个盘、命令行打印中文不乱码也不报错。Antigravity
+  手边没有 Windows，用单元测试覆盖能覆盖的，PR 里写明哪些没在 Windows 上试过。
 
 ### 3. 抽出共用代码（`agy/027-rfdetr-common`）
 
@@ -223,8 +235,9 @@ python3 -m oi_tools.export_rfdetr --variant seg-small --checkpoint best.pth --li
 - [ ] 第 4 个 PR：PR 里有和 rfdetr 的对比结果和耗时
 - [ ] 第 5 个 PR：运行画面、试跑、记录页都画出轮廓，有截图
 - [ ] 第 6 个 PR：示例流程“分割 → 判定”跑出 NG，运行画面显示 NG
-- [ ] （不挡合并，等有了自己训练的模型）Max 在界面里搭一个“分割 → 判定”的流程，试跑一张图，看到轮廓和判定
+- [ ] （不挡合并）Max 在工控机上装好新版本，按 `docs/prepare-models.md` 准备好官方分割模型，搭一个“分割 → 判定”的
+      流程，试跑一张图，看到轮廓和判定，记下耗时
 
 ## 待确认
 
-- 无。任务单、分工、第 6 个 PR（判定算子）和“不下载官方分割权重”，Max 2026-12-23 都在卡片上定了。
+- 无。任务单、分工和第 6 个 PR（判定算子），Max 2026-12-23 在卡片上批准；官方权重由他以后在工控机上跑。
