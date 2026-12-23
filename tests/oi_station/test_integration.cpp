@@ -4,8 +4,11 @@
 // 对接设置（docs/api/service-api.md 3.16，任务 031）：读、存 integration.json
 // 的接口，口令只进不出， 文件的权限，运行中换 MES 的设置一件不丢。OPC UA 那边的在 test_opcua.cpp。
 #include <algorithm>
+#include <atomic>
+#include <chrono>
 #include <filesystem>
 #include <string>
+#include <thread>
 #include <vector>
 
 #include "fake_mes.h"
@@ -304,6 +307,114 @@ void testSwitchWhileRunning() {
     CHECK(received <= ids.size() + 2);  // 换了两次
 }
 
+// 测试消息：不用先存，开着关着都能发，不动正在发的结果。
+void testMesTest() {
+    const std::string path = "/api/v1/integration/mes/test";
+    Service s;
+    s.start();
+    const auto post = [&](const Json& body, const httplib::Headers& who) {
+        httplib::Client http("127.0.0.1", s.server->port());
+        auto res = http.Post(path, who, body.dump(), "application/json");
+        if (res) CHECK(res->body.find("secret") == std::string::npos);
+        return res;
+    };
+    const auto send = [&](const Json& content) {
+        const auto res = post({{"content", content}}, s.admin);
+        CHECK(res && res->status == 200);
+        const Json j = parseBody(res);
+        CHECK(j.size() == 3 && j["elapsed_ms"].is_number_unsigned());
+        return j;
+    };
+    for (const char* user : {"wang", "zhang"}) {
+        const auto who = bearer(loginToken(*s.http, user));
+        checkError(post(Json::object(), who), 403, "PermissionDenied", "", user);
+    }
+
+    std::atomic<bool> release{false};  // 要比 mes 活得久
+    FakeMes mes;
+    Json config =
+        baseConfig("http://127.0.0.1:" + std::to_string(mes.port()) + "/api?key=q-secret");
+    config["mes"]["enabled"] = false;
+    Json none = config;
+    none.erase("mes");
+    Json null_mes = config;
+    null_mes["mes"] = nullptr;
+    Json bad_url = config;
+    bad_url["mes"]["url"] = "mes";
+    for (const Json& body : {Json::object(), Json{{"content", 1}}, Json{{"content", none}},
+                             Json{{"content", null_mes}}, Json{{"content", bad_url}}})
+        checkError(post(body, s.admin), 400, "InvalidArgument", "", body.dump());
+    Json unsaved = config;
+    unsaved["mes"]["headers"]["X-Line"] = nullptr;
+    checkError(post({{"content", unsaved}}, s.admin), 400, "InvalidArgument",
+               "header_value_missing", "nothing saved");
+    CHECK(mes.count() == 0);
+
+    // 还没存过。
+    Json result = send(config);
+    CHECK(result["outcome"] == "accepted" && result["message"].is_null());
+    CHECK(mes.count() == 1 && s.get()["revision"].is_null());
+    const Json message = mes.messages().at(0);
+    CHECK(message["device"] == "AOI-01" && message["record"] == 0 && message["seq"] == 0);
+    CHECK(message["station"] == "test" && message["part_id"] == "TEST");
+    CHECK(message["outcome"] == "none" && message["error"].is_null());
+    CHECK(message["time"].is_string() && message["measurements"] == Json::array());
+
+    // 存过的口令不用再填。
+    s.replace(config);
+    Json shown = s.get()["content"];
+    shown["device"] = "AOI-02";
+    CHECK(send(shown)["outcome"] == "accepted" && mes.messages().at(1)["device"] == "AOI-02");
+    CHECK(mes.last().get_header_value("Authorization") == "Bearer h-secret");
+
+    mes.setReply(status(422, "unknown device for Bearer h-secret"));
+    result = send(shown);
+    CHECK(result["outcome"] == "rejected");
+    CHECK(result["message"].get<std::string>().find("HTTP 422: unknown device") == 0);
+    mes.setReply(status(500));
+    CHECK(send(shown)["outcome"] == "failed");
+    Json refused = shown;
+    refused["mes"]["url"] = "http://127.0.0.1:1/api";
+    result = send(refused);
+    CHECK(result["outcome"] == "failed" && result["message"].is_string());
+
+    // MES 不应答：到 timeout_ms 就返回；还在等的时候不能再发一条。
+    mes.setReply(
+        [&](const Json&, httplib::Response&) { waitUntil([&] { return release.load(); }); });
+    shown["mes"]["timeout_ms"] = 1000;
+    std::thread waiting([&] { result = send(shown); });
+    const std::size_t before = mes.count();
+    CHECK(waitUntil([&] { return mes.count() > before; }));
+    checkError(post({{"content", shown}}, s.admin), 409, "FailedPrecondition", "test_running",
+               "two at once");
+    waiting.join();
+    CHECK(result["outcome"] == "failed" && result["elapsed_ms"].get<int>() >= 900);
+    CHECK(s.get("/api/v1/integration")["mes"].is_null());
+
+    // 服务退出时不等它。
+    shown["mes"]["timeout_ms"] = 60000;
+    const std::size_t sent = mes.count();
+    std::thread unfinished([&] { (void)post({{"content", shown}}, s.admin); });
+    CHECK(waitUntil([&] { return mes.count() > sent; }));
+    const auto begin = std::chrono::steady_clock::now();
+    s.server->stop();
+    CHECK(std::chrono::steady_clock::now() - begin < std::chrono::seconds(20));
+    unfinished.join();
+    release = true;
+
+    std::vector<std::string> outcomes;
+    const std::string text = fileText(s.dir.path / "audit.jsonl");
+    CHECK(text.find("secret") == std::string::npos);
+    for (const auto& entry : readAuditFile(s.dir.path / "audit.jsonl")) {
+        if (entry["action"] != "integration.test") continue;
+        CHECK(entry["user"] == "li" && entry["result"] == "ok");
+        CHECK(entry["target"].get<std::string>().find('?') == std::string::npos);
+        outcomes.push_back(entry["detail"]["outcome"].get<std::string>());
+    }
+    CHECK(outcomes == std::vector<std::string>({"accepted", "accepted", "rejected", "failed",
+                                                "failed", "failed", "failed"}));
+}
+
 }  // namespace
 
 int main() {
@@ -311,6 +422,7 @@ int main() {
     RUN_TEST(testPrivateFile);
     RUN_TEST(testApi);
     RUN_TEST(testSwitchWhileRunning);
+    RUN_TEST(testMesTest);
     if (g_failures.load() == 0) std::cout << "all integration tests passed\n";
     return g_failures.load() == 0 ? 0 : 1;
 }

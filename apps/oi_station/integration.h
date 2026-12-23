@@ -14,6 +14,7 @@
 
 #include "api_json.h"
 #include "integration_config.h"
+#include "mes_client.h"
 #include "mes_sender.h"
 #include "opcua_server.h"
 #include "run_manager.h"
@@ -50,6 +51,12 @@ public:
     // 都关掉。MES 没发完的下次启动接着发。可以重复调用。
     void stop();
 
+    // 按 mes 真的发一条测试消息，等到有结果。*result 是 3.16 里返回的正文。别的测试还没结束时返回
+    // false，什么都没发。
+    bool testMes(const MesConfig& mes, const std::string& device, Json* result);
+    // 中断正在等的测试，以后的也不再发：服务要退出了，不等 MES 超时。
+    void stopTests();
+
     // 运行记录库里有新记录了。
     void recordsWritten();
 
@@ -78,6 +85,8 @@ private:
     std::string error_;
     std::shared_ptr<OpcUaServer> opcua_;
     std::shared_ptr<MesSender> mes_;
+    std::shared_ptr<MesClient> testing_;  // 正在发测试消息的
+    bool tests_stopped_ = false;
 };
 
 }  // namespace station
