@@ -138,9 +138,12 @@ OpenInspect 是一套开源的机器视觉标准检测软件：C++17 核心框�
 5. 一个 PR 只做一件事；除生成文件外尽量不超过约 600 行改动，太大就拆。
 6. PR 描述按 `.github/pull_request_template.md` 填写，PR 描述就是工作报告：做了什么、在哪个平台验证过、
    还剩什么、需要 Max 决定什么。
-7. CI 全绿才能请求合并。不允许为了让 CI 变绿而删除、跳过或放宽测试。唯一的例外：macOS 作业因为 GitHub 没分到机器
-   被取消（日志写 not acquired by Runner）、重跑一次还是这样、其余全绿时，只改界面（`ui/` 和文档）的 PR 可以直接合并，
-   合完告诉 Max；别的 PR 先问 Max。
+7. CI 全绿才能请求合并。不允许为了让 CI 变绿而删除、跳过或放宽测试。PR 上只跑 Windows 和 Linux；macOS 的编译和测试
+   （`.github/workflows/macos.yml`）在合并后跑，不挡合并。谁合并的谁看 `main` 上的 macOS 结果：
+   - 编译或测试真的报错：马上开 PR 修，并告诉 Max。
+   - 没分到机器被取消（日志写 not acquired by Runner）：等整轮结束后重跑失败的作业；已经有更新的 macOS 运行时不重跑，
+     看最新那次。
+   - 连续合并时排队的只留最新一次，中间被取消的不用管。
 8. 提交信息用英文，格式 `<类型>(<范围>): <说明>`，类型为 `feat`、`fix`、`refactor`、`test`、`docs`、
    `build`、`ci`、`chore`。例：`feat(locate): add shape matching plugin`。
 9. 审查和合并：Antigravity 和 Codex 写的 PR 由 Claude 审（在 PR 里评论“合并前需要改的”和“建议”），改好、
@@ -155,7 +158,7 @@ OpenInspect 是一套开源的机器视觉标准检测软件：C++17 核心框�
 
 ## 8. 编译和测试
 
-开发在 Mac 上，产品主要跑在 Windows 上，CI 同时编译 Windows、macOS、Linux。
+开发在 Mac 上，产品主要跑在 Windows 上，CI 在 PR 上编译 Windows 和 Linux，合并后在 `main` 上再编译 macOS。
 
 ```sh
 # Mac / Linux（需要 CMake ≥ 3.21、Ninja、Xcode 命令行工具或 GCC）

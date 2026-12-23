@@ -1,0 +1,21 @@
+name: macOS
+
+# macOS 的 C++ 编译和测试只在合并后跑，不挡 PR（原因见 ci.yml）。
+#
+# 和 ci.yml 分开，是为了用不同的 concurrency：这里正在跑的不取消，排队的只留最新一次。连续合并时每次都能跑完，最后
+# 一次合并的代码一定会跑到；macOS 排队再久，也不耽误 main 上的 Windows 和 Linux。
+# 没分到机器（日志写 not acquired by Runner）时重跑，办法见 AGENTS.md 第 6 节第 7 条。某次运行卡住一直不结束时，后面的
+# 都会等它，要手动取消它。
+on:
+  push:
+    branches: [main]
+
+concurrency:
+  group: macos-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  cpp:
+    uses: ./.github/workflows/cpp.yml
+    with:
+      runners: '["macos-latest"]'

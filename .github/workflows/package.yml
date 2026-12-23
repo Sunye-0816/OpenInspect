@@ -65,7 +65,7 @@ jobs:
         with:
           python-version: "3.12"
 
-      # ONNX Runtime、OpenVINO 的下载包和 vcpkg 的二进制包：缓存的键和 ci.yml 一样，能用上 main 上已经存好的。
+      # ONNX Runtime、OpenVINO 的下载包和 vcpkg 的二进制包：缓存的键和 cpp.yml 一样，能用上 main 上已经存好的。
       - name: Inference runtime download directories
         shell: bash
         run: |
@@ -97,7 +97,7 @@ jobs:
           echo "VCPKG_DEFAULT_BINARY_CACHE=$cache" >> "$GITHUB_ENV"
       - name: Bootstrap vcpkg
         run: '& "$env:VCPKG_ROOT/bootstrap-vcpkg.bat" -disableMetrics'
-      # vcpkg 的键带 runner 镜像（原因见 ci.yml）。这里只取不存：存之前要删掉这次没用到的包，由 ci.yml 的 cpp-camera 做。
+      # vcpkg 的键带 runner 镜像（原因见 cpp.yml）。这里只取不存：存之前要删掉这次没用到的包，由 cpp.yml 的 cpp-camera 做。
       - name: Runner image
         shell: bash
         run: |
@@ -123,7 +123,7 @@ jobs:
       - name: Build
         run: cmake --build --preset windows-msvc-camera
 
-      # 装出整套目录检查一遍（CTest 的 oi_install_tree 在 ci.yml 里分别查了相机和推理后端，这里是三样都打开的组合）：
+      # 装出整套目录检查一遍（CTest 的 oi_install_tree 在 cpp.yml 里分别查了相机和推理后端，这里是三样都打开的组合）：
       # 装好的 oi_cli 能加载全部插件，两个推理后端都 available，再用 Aravis 的模拟相机 Fake_1 连续跑 3 件。
       - name: Check the install tree
         run: |
