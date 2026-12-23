@@ -3,6 +3,9 @@
 """oi_tools.export_rfdetr 的纯函数与命令行检查测试（不依赖 rfdetr / torch / onnx）。"""
 from __future__ import annotations
 
+import errno
+import io
+import os
 import shutil
 import subprocess
 import sys
@@ -18,6 +21,7 @@ from oi_tools.export_rfdetr import (
     build_class_slots,
     build_model_meta,
     check_output_dir,
+    task_for_variant,
     validate_onnx_io,
     validate_variant,
 )
@@ -408,3 +412,409 @@ def test_export_move_failure_rolls_back_moved_file(
     assert (out_move_fail / "model.json").is_file()
     assert reloaded.license == "Apache-2.0"
     assert reloaded.source.endswith("development and testing only, do not ship")
+
+
+# ---------- RF-DETR-Seg 分割导出测试（任务 027） ----------
+
+
+@pytest.mark.parametrize(
+    ("variant", "expected_cls", "expected_res", "expected_q", "expected_m"),
+    [
+        ("seg-nano", "RFDETRSegNano", 312, 100, 78),
+        ("seg-small", "RFDETRSegSmall", 384, 100, 96),
+        ("seg-medium", "RFDETRSegMedium", 432, 200, 108),
+        ("seg-large", "RFDETRSegLarge", 504, 200, 126),
+        ("seg-xlarge", "RFDETRSegXLarge", 624, 300, 156),
+        ("seg-2xlarge", "RFDETRSeg2XLarge", 768, 300, 192),
+    ],
+)
+def test_seg_variants_and_valid_io(
+    variant: str, expected_cls: str, expected_res: int, expected_q: int, expected_m: int
+) -> None:
+    assert validate_variant(variant) == (expected_cls, expected_res)
+    assert task_for_variant(variant) == "segment"
+    assert expected_res // 4 == expected_m
+
+    inputs = [TensorSpec("input", "float32", (1, 3, expected_res, expected_res))]
+    outputs = [
+        TensorSpec("dets", "float32", (1, expected_q, 4)),
+        TensorSpec("labels", "float32", (1, expected_q, 91)),
+        TensorSpec("masks", "float32", (1, expected_q, expected_m, expected_m)),
+    ]
+    assert validate_onnx_io(inputs, outputs, expected_res, task="segment") == (expected_q, 91)
+    assert validate_onnx_io(inputs, list(reversed(outputs)), expected_res, task="segment") == (
+        expected_q,
+        91,
+    )
+
+
+def test_variant_error_lists_seg_and_distinguishes_pml_xlarge() -> None:
+    for det_v in ("nano", "small", "medium", "large"):
+        assert task_for_variant(det_v) == "detect"
+
+    # 检测的 xlarge / 2xlarge 仍因 PML 拒绝，且报错里列出分割的可用名字。
+    for pml in ("xlarge", "2xlarge", "XLarge", "2XLarge"):
+        with pytest.raises(ValueError, match="PML") as exc_info:
+            validate_variant(pml)
+        msg = str(exc_info.value)
+        assert "seg-xlarge" in msg and "seg-2xlarge" in msg
+
+    # 未知分割名同样拒绝并列出可用名字。
+    for bad in ("seg-atto", "seg-base", "Seg-Nano"):
+        with pytest.raises(ValueError, match="unsupported variant") as exc_info:
+            validate_variant(bad)
+        assert "seg-medium" in str(exc_info.value)
+
+
+def test_validate_onnx_io_segment_rejects_bad_masks() -> None:
+    inputs = [TensorSpec("input", "float32", (1, 3, 432, 432))]
+    dets = TensorSpec("dets", "float32", (1, 200, 4))
+    labels = TensorSpec("labels", "float32", (1, 200, 91))
+    masks = TensorSpec("masks", "float32", (1, 200, 108, 108))
+
+    # 分割模型缺少 masks。
+    with pytest.raises(ValueError, match="exactly 3 outputs"):
+        validate_onnx_io(inputs, [dets, labels], 432, task="segment")
+    # 第三个输出名字不对。
+    with pytest.raises(ValueError, match="'dets', 'labels' and 'masks'"):
+        validate_onnx_io(
+            inputs,
+            [dets, labels, TensorSpec("pred_masks", "float32", (1, 200, 108, 108))],
+            432,
+            task="segment",
+        )
+    # 多出第四个输出。
+    with pytest.raises(ValueError, match="exactly 3 outputs"):
+        validate_onnx_io(
+            inputs,
+            [dets, labels, masks, TensorSpec("extra", "float32", (1,))],
+            432,
+            task="segment",
+        )
+    # masks 类型不是 float32。
+    with pytest.raises(ValueError, match="must be float32"):
+        validate_onnx_io(
+            inputs,
+            [dets, labels, TensorSpec("masks", "float16", (1, 200, 108, 108))],
+            432,
+            task="segment",
+        )
+    # masks 维数不是 4。
+    with pytest.raises(ValueError, match="must have rank 4"):
+        validate_onnx_io(
+            inputs,
+            [dets, labels, TensorSpec("masks", "float32", (1, 200, 108))],
+            432,
+            task="segment",
+        )
+    # masks 含动态维。
+    with pytest.raises(ValueError, match="static positive"):
+        validate_onnx_io(
+            inputs,
+            [dets, labels, TensorSpec("masks", "float32", (1, 200, None, 108))],
+            432,
+            task="segment",
+        )
+    # masks batch 不是 1。
+    with pytest.raises(ValueError, match="batch size 1"):
+        validate_onnx_io(
+            inputs,
+            [dets, labels, TensorSpec("masks", "float32", (2, 200, 108, 108))],
+            432,
+            task="segment",
+        )
+    # masks 的 Q 与 dets 不一致。
+    with pytest.raises(ValueError, match="query count Q mismatch"):
+        validate_onnx_io(
+            inputs,
+            [dets, labels, TensorSpec("masks", "float32", (1, 100, 108, 108))],
+            432,
+            task="segment",
+        )
+    # masks 空间尺寸 M 不等于 R / 4（或非方阵）。
+    with pytest.raises(ValueError, match="spatial shape"):
+        validate_onnx_io(
+            inputs,
+            [dets, labels, TensorSpec("masks", "float32", (1, 200, 96, 96))],
+            432,
+            task="segment",
+        )
+    with pytest.raises(ValueError, match="spatial shape"):
+        validate_onnx_io(
+            inputs,
+            [dets, labels, TensorSpec("masks", "float32", (1, 200, 108, 104))],
+            432,
+            task="segment",
+        )
+
+
+def test_build_model_meta_segment() -> None:
+    sample = ModelMeta.load(SAMPLE)
+    official = build_model_meta(
+        variant="seg-medium",
+        classes=sample.classes,
+        mean=[0.485, 0.456, 0.406],
+        std=[0.229, 0.224, 0.225],
+        max_detections=200,
+        rfdetr_version="1.13.2",
+    )
+    official.validate()
+    assert official.task == "segment"
+    assert official.architecture == "rf-detr-seg-medium"
+    assert official.name == "rf-detr-seg-medium-coco"
+    assert (official.input_width, official.input_height) == (432, 432)
+    assert official.max_detections == 200
+    assert official.license == "Apache-2.0"
+    assert official.source.endswith("development and testing only, do not ship")
+
+    custom = build_model_meta(
+        variant="seg-small",
+        classes=["scratch", "dent", ""],
+        mean=[0.485, 0.456, 0.406],
+        std=[0.229, 0.224, 0.225],
+        max_detections=100,
+        license_expr="Apache-2.0",
+        checkpoint=Path("/tmp/best.pth"),
+        rfdetr_version="1.13.2",
+    )
+    custom.validate()
+    assert custom.task == "segment"
+    assert custom.architecture == "rf-detr-seg-small"
+    assert custom.name == "best"
+    assert (custom.input_width, custom.input_height) == (384, 384)
+    assert "development and testing only" not in custom.source
+
+
+def test_export_rfdetr_segment_prints_mask_shape(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    class FakeSegModel:
+        means = [0.485, 0.456, 0.406]
+        stds = [0.229, 0.224, 0.225]
+
+        def __init__(self, pretrain_weights: str | None = None) -> None:
+            self.pretrain_weights = pretrain_weights
+            self.model = types.SimpleNamespace(args=types.SimpleNamespace(num_select=200))
+
+        def export(self, *, output_dir: str, output_name: str, **_kwargs: object) -> None:
+            (Path(output_dir) / f"{output_name}.onnx").write_bytes(b"fake-seg-onnx")
+
+    fake_rfdetr = types.ModuleType("rfdetr")
+    fake_rfdetr.RFDETRSegMedium = FakeSegModel  # type: ignore[attr-defined]
+    fake_utilities = types.ModuleType("rfdetr.utilities")
+    fake_class_names = types.ModuleType("rfdetr.utilities.class_names")
+    fake_class_names.prediction_labels = lambda _model: types.SimpleNamespace(  # type: ignore[attr-defined]
+        class_id_to_name={1: "person"}
+    )
+    monkeypatch.setitem(sys.modules, "rfdetr", fake_rfdetr)
+    monkeypatch.setitem(sys.modules, "rfdetr.utilities", fake_utilities)
+    monkeypatch.setitem(sys.modules, "rfdetr.utilities.class_names", fake_class_names)
+
+    seg_in = [TensorSpec("input", "float32", (1, 3, 432, 432))]
+    seg_out = [
+        TensorSpec("dets", "float32", (1, 200, 4)),
+        TensorSpec("labels", "float32", (1, 200, 91)),
+        TensorSpec("masks", "float32", (1, 200, 108, 108)),
+    ]
+    monkeypatch.setattr(exp, "_inspect_exported_onnx", lambda _p: (seg_in, seg_out, 17))
+    monkeypatch.setattr(exp, "_rfdetr_version", lambda: "1.13.2")
+
+    ckpt = tmp_path / "random-seg-medium.pth"
+    ckpt.write_bytes(b"placeholder")
+    out_dir = tmp_path / "seg_out"
+    reloaded = exp.export_rfdetr(
+        variant="seg-medium",
+        out_dir=out_dir,
+        checkpoint=ckpt,
+        license_expr="Apache-2.0",
+    )
+    assert reloaded.task == "segment"
+    assert reloaded.architecture == "rf-detr-seg-medium"
+    assert reloaded.max_detections == 200
+    assert (out_dir / "model.onnx").is_file()
+    assert (out_dir / "model.json").is_file()
+    captured = capsys.readouterr()
+    assert "masks [1, 200, 108, 108]" in captured.out
+
+
+def test_export_chinese_paths_and_cross_drive_move(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """覆盖 Windows 典型场景：中文目录/文件名、相对检查点路径、临时目录与输出目录跨盘移动。"""
+    seen_pretrain: list[str | None] = []
+
+    class FakeSegNano:
+        means = [0.485, 0.456, 0.406]
+        stds = [0.229, 0.224, 0.225]
+
+        def __init__(self, pretrain_weights: str | None = None) -> None:
+            seen_pretrain.append(pretrain_weights)
+            self.model = types.SimpleNamespace(args=types.SimpleNamespace(num_select=100))
+
+        def export(self, *, output_dir: str, output_name: str, **_kwargs: object) -> None:
+            (Path(output_dir) / f"{output_name}.onnx").write_bytes(b"fake-seg-nano-bytes")
+
+    fake_rfdetr = types.ModuleType("rfdetr")
+    fake_rfdetr.RFDETRSegNano = FakeSegNano  # type: ignore[attr-defined]
+    fake_utilities = types.ModuleType("rfdetr.utilities")
+    fake_class_names = types.ModuleType("rfdetr.utilities.class_names")
+    fake_class_names.prediction_labels = lambda _model: types.SimpleNamespace(  # type: ignore[attr-defined]
+        class_id_to_name={0: "划痕", 1: "凹坑"}
+    )
+    monkeypatch.setitem(sys.modules, "rfdetr", fake_rfdetr)
+    monkeypatch.setitem(sys.modules, "rfdetr.utilities", fake_utilities)
+    monkeypatch.setitem(sys.modules, "rfdetr.utilities.class_names", fake_class_names)
+
+    seg_in = [TensorSpec("input", "float32", (1, 3, 312, 312))]
+    seg_out = [
+        TensorSpec("dets", "float32", (1, 100, 4)),
+        TensorSpec("labels", "float32", (1, 100, 3)),
+        TensorSpec("masks", "float32", (1, 100, 78, 78)),
+    ]
+    monkeypatch.setattr(exp, "_inspect_exported_onnx", lambda _p: (seg_in, seg_out, 17))
+    monkeypatch.setattr(exp, "_rfdetr_version", lambda: "1.13.2")
+
+    # 模拟 os.rename 跨盘返回 EXDEV，验证 shutil.move 回退到复制+删除后正常完成。
+    exdev_hits = 0
+
+    def _fail_rename_exdev(_src: object, _dst: object) -> None:
+        nonlocal exdev_hits
+        exdev_hits += 1
+        raise OSError(errno.EXDEV, "Invalid cross-device link")
+
+    monkeypatch.setattr(os, "rename", _fail_rename_exdev)
+
+    work_dir = tmp_path / "中文工作目录"
+    work_dir.mkdir()
+    ckpt = work_dir / "自训分割权重.pth"
+    ckpt.write_bytes(b"placeholder")
+    monkeypatch.chdir(work_dir)
+
+    out_dir = tmp_path / "目标盘模拟" / "中文模型目录" / "分割模型"
+    reloaded = exp.export_rfdetr(
+        variant="seg-nano",
+        out_dir=out_dir,
+        checkpoint=Path("自训分割权重.pth"),
+        license_expr="Apache-2.0",
+        name="产线分割模型",
+        extra_source="工控机导出测试",
+    )
+
+    assert exdev_hits == 2
+    assert seen_pretrain == [str(ckpt.resolve())]
+    assert (out_dir / "model.onnx").read_bytes() == b"fake-seg-nano-bytes"
+    assert (out_dir / "model.json").is_file()
+    loaded = ModelMeta.load(out_dir / "model.json")
+    assert loaded == reloaded
+    assert loaded.name == "产线分割模型"
+    assert loaded.classes == ["划痕", "凹坑", ""]
+    assert "自训分割权重.pth" in loaded.source and "工控机导出测试" in loaded.source
+    captured = capsys.readouterr()
+    assert "中文模型目录" in captured.out
+    assert "masks [1, 100, 78, 78]" in captured.out
+
+
+def test_inspect_exported_onnx_reads_bytes_for_chinese_path(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """验证 _inspect_exported_onnx 经由字节而非文件路径调用 onnx，兼容 Windows 中文路径。"""
+    checked_args: list[object] = []
+    loaded_args: list[object] = []
+
+    class FakeDim:
+        def __init__(self, value: int) -> None:
+            self.dim_value = value
+
+        def HasField(self, name: str) -> bool:
+            return name == "dim_value"
+
+    def _make_vi(name: str, elem_type: int, dims: list[int]) -> object:
+        shape = types.SimpleNamespace(dim=[FakeDim(d) for d in dims])
+        tensor_type = types.SimpleNamespace(elem_type=elem_type, shape=shape)
+        return types.SimpleNamespace(name=name, type=types.SimpleNamespace(tensor_type=tensor_type))
+
+    fake_model = types.SimpleNamespace(
+        graph=types.SimpleNamespace(
+            initializer=[],
+            input=[_make_vi("input", 1, [1, 3, 312, 312])],
+            output=[
+                _make_vi("dets", 1, [1, 100, 4]),
+                _make_vi("labels", 1, [1, 100, 91]),
+                _make_vi("masks", 1, [1, 100, 78, 78]),
+            ],
+        ),
+        opset_import=[types.SimpleNamespace(domain="", version=17)],
+    )
+
+    fake_onnx = types.ModuleType("onnx")
+    fake_onnx.TensorProto = types.SimpleNamespace(  # type: ignore[attr-defined]
+        FLOAT=1,
+        FLOAT16=10,
+        DOUBLE=11,
+        INT8=3,
+        UINT8=2,
+        INT16=5,
+        UINT16=4,
+        INT32=6,
+        INT64=7,
+        BOOL=9,
+        STRING=8,
+        BFLOAT16=16,
+        EXTERNAL=1,
+    )
+
+    def _load_from_string(data: bytes) -> object:
+        assert isinstance(data, bytes)
+        loaded_args.append(data)
+        return fake_model
+
+    def _check_model(data: object) -> None:
+        assert isinstance(data, bytes)
+        checked_args.append(data)
+
+    fake_onnx.load_from_string = _load_from_string  # type: ignore[attr-defined]
+    fake_onnx.checker = types.SimpleNamespace(check_model=_check_model)  # type: ignore[attr-defined]
+    monkeypatch.setitem(sys.modules, "onnx", fake_onnx)
+
+    cn_dir = tmp_path / "中文临时目录"
+    cn_dir.mkdir()
+    onnx_file = cn_dir / "model.onnx"
+    onnx_file.write_bytes(b"fake-onnx-protobuf")
+
+    inputs, outputs, opset = exp._inspect_exported_onnx(onnx_file)
+    assert loaded_args == [b"fake-onnx-protobuf"]
+    assert checked_args == [b"fake-onnx-protobuf"]
+    assert opset == 17
+    assert validate_onnx_io(inputs, outputs, 312, default_opset=opset, task="segment") == (100, 91)
+
+
+def test_console_encoding_handles_chinese_on_narrow_streams() -> None:
+    """验证非 UTF-8 控制台编码下打印中文帮助与路径不乱码、不抛 UnicodeEncodeError。"""
+    raw_buf = io.BytesIO()
+    narrow_stream = io.TextIOWrapper(raw_buf, encoding="cp1252", errors="strict")
+    exp._configure_console_streams([narrow_stream])
+    exp._safe_print("导出成功 -> D:\\中文目录\\模型", file=narrow_stream)
+    narrow_stream.flush()
+    assert raw_buf.getvalue().decode("utf-8").strip() == "导出成功 -> D:\\中文目录\\模型"
+
+    # 若流无法 reconfigure 且仍为 ascii，_safe_print 也不抛 UnicodeEncodeError。
+    ascii_buf = io.BytesIO()
+    ascii_stream = io.TextIOWrapper(ascii_buf, encoding="ascii", errors="strict")
+    exp._safe_print("exported -> D:\\中文目录\\model", file=ascii_stream)
+    ascii_stream.flush()
+    assert "exported -> D:\\" in ascii_buf.getvalue().decode("ascii")
+
+    # 子进程在 PYTHONIOENCODING=cp1252 下打印中文 --help 不报错，输出为有效 UTF-8 中文。
+    env = os.environ.copy()
+    env.pop("PYTHONUTF8", None)
+    env["PYTHONIOENCODING"] = "cp1252"
+    proc = subprocess.run(
+        [sys.executable, "-m", "oi_tools.export_rfdetr", "--help"],
+        capture_output=True,
+        env=env,
+        check=False,
+    )
+    assert proc.returncode == 0, proc.stderr.decode("utf-8", errors="replace")
+    help_text = proc.stdout.decode("utf-8")
+    assert "导出 Apache-2.0 许可的 RF-DETR 检测与分割模型" in help_text
+    assert "seg-2xlarge" in help_text

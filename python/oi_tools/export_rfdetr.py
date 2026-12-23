@@ -1,9 +1,12 @@
 # Copyright 2026 The OpenInspect Authors
 # SPDX-License-Identifier: Apache-2.0
-"""将 RF-DETR 检测模型（nano / small / medium / large）导出为 model.onnx 和 model.json。
+"""将 RF-DETR 检测与分割模型导出为 model.onnx 和 model.json。
 
-只支持 Apache-2.0 许可的 4 个尺寸；atto / femto / pico / xlarge / 2xlarge 为 PML 付费许可，
-不允许使用。rfdetr / torch / onnx 均在函数内部按需导入，未安装时仍可导入本模块并运行单元测试。
+支持 Apache-2.0 许可的 4 个检测尺寸（nano / small / medium / large）和 6 个分割尺寸
+（seg-nano / seg-small / seg-medium / seg-large / seg-xlarge / seg-2xlarge）。
+检测的 atto / femto / pico / xlarge / 2xlarge 为 PML 付费许可，不允许使用；分割的
+seg-xlarge / seg-2xlarge 在 rfdetr 主包里为 Apache-2.0，可以使用。
+rfdetr / torch / onnx 均在函数内部按需导入，未安装时仍可导入本模块并运行单元测试。
 """
 from __future__ import annotations
 
@@ -15,18 +18,32 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from importlib import metadata as importlib_metadata
 from pathlib import Path
+from typing import Any
 
 from oi_tools.model_meta import SCHEMA_VERSION, ModelMeta
 
-# 允许导出的 Apache-2.0 尺寸：(rfdetr 类名, 固定输入分辨率 R)。
-VARIANTS: dict[str, tuple[str, int]] = {
+# 允许导出的 Apache-2.0 检测尺寸：(rfdetr 类名, 固定输入分辨率 R)。
+DETECT_VARIANTS: dict[str, tuple[str, int]] = {
     "nano": ("RFDETRNano", 384),
     "small": ("RFDETRSmall", 512),
     "medium": ("RFDETRMedium", 576),
     "large": ("RFDETRLarge", 704),
 }
 
-# 明确排除的 PML 付费许可尺寸。
+# 允许导出的 Apache-2.0 分割尺寸：(rfdetr 类名, 固定输入分辨率 R)；掩膜尺寸固定为 M = R / 4。
+SEG_VARIANTS: dict[str, tuple[str, int]] = {
+    "seg-nano": ("RFDETRSegNano", 312),
+    "seg-small": ("RFDETRSegSmall", 384),
+    "seg-medium": ("RFDETRSegMedium", 432),
+    "seg-large": ("RFDETRSegLarge", 504),
+    "seg-xlarge": ("RFDETRSegXLarge", 624),
+    "seg-2xlarge": ("RFDETRSeg2XLarge", 768),
+}
+
+# 所有允许导出的 Apache-2.0 尺寸（检测 + 分割）。
+VARIANTS: dict[str, tuple[str, int]] = {**DETECT_VARIANTS, **SEG_VARIANTS}
+
+# 明确排除的 PML 付费许可检测尺寸（注意分割的 seg-xlarge / seg-2xlarge 是 Apache-2.0）。
 PML_VARIANTS: frozenset[str] = frozenset({"atto", "femto", "pico", "xlarge", "2xlarge"})
 
 EXPECTED_OPSET = 17
@@ -59,6 +76,12 @@ def validate_variant(variant: str) -> tuple[str, int]:
             + ", ".join(VARIANTS)
         )
     return VARIANTS[variant]
+
+
+def task_for_variant(variant: str) -> str:
+    """返回已校验尺寸名对应的任务类型（'detect' 或 'segment'）。"""
+    validate_variant(variant)
+    return "segment" if variant in SEG_VARIANTS else "detect"
 
 
 def build_class_slots(class_id_to_name: Mapping[int, str], num_classes: int) -> list[str]:
@@ -104,8 +127,16 @@ def validate_onnx_io(
     outputs: Sequence[TensorSpec],
     expected_resolution: int,
     default_opset: int = EXPECTED_OPSET,
+    *,
+    task: str = "detect",
 ) -> tuple[int, int]:
-    """检查导出的 ONNX 模型默认 opset 与输入输出张量规格，返回 (Q, C)。"""
+    """检查导出的 ONNX 模型默认 opset 与输入输出张量规格，返回 (Q, C)。
+
+    task='detect' 要求恰好两个输出（dets、labels）；task='segment' 要求恰好三个输出
+    （dets、labels、masks），且 masks 为 float32 [1, Q, M, M]、M = R / 4。
+    """
+    if task not in ("detect", "segment"):
+        raise ValueError(f"unsupported task {task!r} (expected 'detect' or 'segment')")
     if default_opset != EXPECTED_OPSET:
         raise ValueError(f"expected default ONNX opset {EXPECTED_OPSET}, got {default_opset}")
 
@@ -119,15 +150,31 @@ def validate_onnx_io(
     if in_shape != expected_in_shape:
         raise ValueError(f"expected input shape {expected_in_shape}, got {in_shape}")
 
-    if len(outputs) != 2:
-        raise ValueError(
-            f"expected exactly 2 outputs ('dets', 'labels'), got {[o.name for o in outputs]}"
-        )
     by_name = {o.name: o for o in outputs}
-    if set(by_name) != {"dets", "labels"}:
-        raise ValueError(
-            f"expected outputs 'dets' and 'labels', got {[o.name for o in outputs]}"
-        )
+    if task == "detect":
+        if len(outputs) != 2:
+            raise ValueError(
+                f"expected exactly 2 outputs ('dets', 'labels'), got {[o.name for o in outputs]}"
+            )
+        if set(by_name) != {"dets", "labels"}:
+            raise ValueError(
+                f"expected outputs 'dets' and 'labels', got {[o.name for o in outputs]}"
+            )
+    else:
+        if expected_resolution % 4 != 0:
+            raise ValueError(
+                f"segmentation input resolution R must be divisible by 4, got {expected_resolution}"
+            )
+        if len(outputs) != 3:
+            raise ValueError(
+                "expected exactly 3 outputs ('dets', 'labels', 'masks'), "
+                f"got {[o.name for o in outputs]}"
+            )
+        if set(by_name) != {"dets", "labels", "masks"}:
+            raise ValueError(
+                "expected outputs 'dets', 'labels' and 'masks', "
+                f"got {[o.name for o in outputs]}"
+            )
 
     dets_shape = _require_static_float32_shape(by_name["dets"], 3)
     labels_shape = _require_static_float32_shape(by_name["labels"], 3)
@@ -141,6 +188,23 @@ def validate_onnx_io(
         raise ValueError(
             f"query count Q mismatch between dets ({dets_shape[1]}) and labels ({labels_shape[1]})"
         )
+
+    if task == "segment":
+        masks_shape = _require_static_float32_shape(by_name["masks"], 4)
+        if masks_shape[0] != 1:
+            raise ValueError(f"expected batch size 1 for output 'masks', got {masks_shape}")
+        if masks_shape[1] != dets_shape[1]:
+            raise ValueError(
+                f"query count Q mismatch between dets ({dets_shape[1]}) "
+                f"and masks ({masks_shape[1]})"
+            )
+        expected_mask = expected_resolution // 4
+        if masks_shape[2] != expected_mask or masks_shape[3] != expected_mask:
+            raise ValueError(
+                f"output 'masks' spatial shape must be [{expected_mask}, {expected_mask}] "
+                f"(R / 4 for R={expected_resolution}), got {masks_shape[2:]}"
+            )
+
     return dets_shape[1], labels_shape[2]
 
 
@@ -177,6 +241,7 @@ def build_model_meta(
 ) -> ModelMeta:
     """根据导出结果构造并校验 ModelMeta。"""
     _, resolution = validate_variant(variant)
+    task = task_for_variant(variant)
     if checkpoint is None:
         if license_expr is not None:
             raise ValueError("--license is only for --checkpoint")
@@ -191,7 +256,7 @@ def build_model_meta(
 
     meta = ModelMeta(
         name=resolved_name,
-        task="detect",
+        task=task,
         architecture=f"rf-detr-{variant}",
         license=resolved_license,
         input_width=resolution,
@@ -262,8 +327,10 @@ def _inspect_exported_onnx(onnx_path: Path) -> tuple[list[TensorSpec], list[Tens
     """加载并校验导出的 ONNX 文件，返回 (inputs, outputs, default_opset)。"""
     import onnx
 
-    onnx.checker.check_model(str(onnx_path))
-    model = onnx.load(str(onnx_path), load_external_data=False)
+    # 通过 Python 读字节再交给 onnx 校验和解析，避免 Windows 上 C++ 路径接口遇到中文路径失败，
+    # 同时保证文件句柄立刻关闭，后续跨盘移动和清理临时目录不会出现文件占用。
+    raw = onnx_path.read_bytes()
+    model = onnx.load_from_string(raw)
 
     for init in model.graph.initializer:
         if init.data_location == onnx.TensorProto.EXTERNAL:
@@ -271,6 +338,8 @@ def _inspect_exported_onnx(onnx_path: Path) -> tuple[list[TensorSpec], list[Tens
                 f"exported ONNX model uses external data for initializer {init.name!r}, "
                 "which is not supported"
             )
+
+    onnx.checker.check_model(raw)
 
     default_opsets = [
         int(opset.version)
@@ -314,6 +383,33 @@ def _rfdetr_version() -> str:
         return str(getattr(rfdetr, "__version__", "unknown"))
 
 
+def _configure_console_streams(streams: Sequence[object] | None = None) -> None:
+    """尽量把命令行输出流设为 UTF-8（无法编码时替换），避免 Windows 控制台乱码或报编码错。"""
+    targets = (sys.stdout, sys.stderr) if streams is None else streams
+    for stream in targets:
+        reconfigure = getattr(stream, "reconfigure", None)
+        if not callable(reconfigure):
+            continue
+        try:
+            reconfigure(encoding="utf-8", errors="replace")
+        except (OSError, ValueError, LookupError):
+            try:
+                reconfigure(errors="replace")
+            except (OSError, ValueError):
+                pass
+
+
+def _safe_print(text: str, *, file: Any | None = None) -> None:
+    """打印文本；当目标流编码不支持其中字符时回退为替换字符，避免导出成功后因打印崩溃。"""
+    stream = sys.stdout if file is None else file
+    try:
+        print(text, file=stream)
+    except UnicodeEncodeError:
+        encoding = getattr(stream, "encoding", None) or "ascii"
+        safe_text = text.encode(encoding, errors="replace").decode(encoding, errors="replace")
+        print(safe_text, file=stream)
+
+
 def export_rfdetr(
     *,
     variant: str,
@@ -325,6 +421,7 @@ def export_rfdetr(
 ) -> ModelMeta:
     """执行 RF-DETR ONNX 导出并写出 model.onnx 与 model.json。"""
     class_name, resolution = validate_variant(variant)
+    task = task_for_variant(variant)
     if checkpoint is None and license_expr is not None:
         raise ValueError("--license is only for --checkpoint")
     if checkpoint is not None and not license_expr:
@@ -338,7 +435,8 @@ def export_rfdetr(
 
     model_cls = getattr(rfdetr, class_name)
     if checkpoint is not None:
-        model = model_cls(pretrain_weights=str(checkpoint))
+        # 传绝对路径，避免 rfdetr 把不含目录名的相对文件名当成缓存目录里的官方权重名。
+        model = model_cls(pretrain_weights=str(checkpoint.resolve()))
     else:
         model = model_cls()
 
@@ -356,7 +454,7 @@ def export_rfdetr(
         exported_onnx = _find_exported_onnx(tmp_dir)
         inputs, outputs, default_opset = _inspect_exported_onnx(exported_onnx)
         num_queries, num_classes = validate_onnx_io(
-            inputs, outputs, resolution, default_opset=default_opset
+            inputs, outputs, resolution, default_opset=default_opset, task=task
         )
 
         labels = prediction_labels(model)
@@ -402,10 +500,14 @@ def export_rfdetr(
             raise
 
     non_empty_classes = sum(1 for c in reloaded.classes if c)
-    print(
+    outputs_desc = f"dets [1, {num_queries}, 4], labels [1, {num_queries}, {num_classes}]"
+    if task == "segment":
+        mask_size = resolution // 4
+        outputs_desc += f", masks [1, {num_queries}, {mask_size}, {mask_size}]"
+    _safe_print(
         f"exported {reloaded.architecture} -> {out_dir}\n"
         f"  input: 1x3x{reloaded.input_height}x{reloaded.input_width} (float32, {reloaded.color})\n"
-        f"  outputs: dets [1, {num_queries}, 4], labels [1, {num_queries}, {num_classes}]\n"
+        f"  outputs: {outputs_desc}\n"
         f"  classes: {non_empty_classes} non-empty / {num_classes} slot(s)"
     )
     return reloaded
@@ -414,12 +516,16 @@ def export_rfdetr(
 def build_arg_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="python3 -m oi_tools.export_rfdetr",
-        description="导出 Apache-2.0 许可的 RF-DETR 检测模型为 model.onnx 和 model.json。",
+        description="导出 Apache-2.0 许可的 RF-DETR 检测与分割模型为 model.onnx 和 model.json。",
     )
     parser.add_argument(
         "--variant",
         required=True,
-        help="模型尺寸：nano / small / medium / large（仅支持 Apache-2.0 尺寸）",
+        help=(
+            "模型尺寸：检测（nano / small / medium / large）或分割"
+            "（seg-nano / seg-small / seg-medium / seg-large / seg-xlarge / seg-2xlarge），"
+            "仅支持 Apache-2.0 尺寸"
+        ),
     )
     parser.add_argument(
         "--out",
@@ -453,6 +559,7 @@ def build_arg_parser() -> argparse.ArgumentParser:
 
 
 def main(argv: Sequence[str] | None = None) -> int:
+    _configure_console_streams()
     parser = build_arg_parser()
     args = parser.parse_args(argv)
     if args.checkpoint is None and args.license_expr is not None:
@@ -469,7 +576,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             extra_source=args.source,
         )
     except Exception as exc:
-        print(f"error: {exc}", file=sys.stderr)
+        _safe_print(f"error: {exc}", file=sys.stderr)
         return 1
     return 0
 
