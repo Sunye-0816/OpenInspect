@@ -1,21 +1,23 @@
 // Copyright 2026 The OpenInspect Authors
 // SPDX-License-Identifier: Apache-2.0
 //
-// “模型”页的外壳：模型库每台电脑都有；装了训练环境的电脑上，工程师另有权重和转换这一块，最上面是正在跑的
+// “模型”页的外壳：模型库每台电脑都有；装了训练环境的电脑上，工程师另有数据集、权重和转换，最上面是正在跑的
 // 任务。工控机上只看得到模型库。
 
 import { type ReactNode, useEffect, useState } from "react";
 import { api } from "../api/client";
 import type { TrainingEnvironment } from "../api/types";
 import { jobPhase, useLatestJob } from "../trainingJob";
+import { DatasetsView } from "./DatasetsView";
 import { ModelsView } from "./ModelsView";
 import { TrainingBar } from "./TrainingBar";
 import { WeightsView } from "./WeightsView";
 
-type Tab = "library" | "weights";
+type Tab = "library" | "datasets" | "weights";
 
 const TABS: { id: Tab; text: string }[] = [
     { id: "library", text: "模型库" },
+    { id: "datasets", text: "数据集" },
     { id: "weights", text: "权重和转换" },
 ];
 
@@ -63,6 +65,7 @@ export function ModelsPage({ canEdit }: { canEdit: boolean }) {
     const blocked = note ?? (latest.job?.state === "running" ? "有任务在跑，做完再开始" : null);
     const views: Record<Tab, ReactNode> = {
         library: <ModelsView canEdit={canEdit} selected={selected} onSelect={setSelected} />,
+        datasets: <DatasetsView phase={phase} blocked={blocked} />,
         weights: <WeightsView phase={phase} blocked={blocked} />,
     };
     return (
