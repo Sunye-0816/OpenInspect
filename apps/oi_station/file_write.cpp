@@ -20,6 +20,8 @@
 #include <unistd.h>
 #endif
 
+#include "named_dirs.h"
+
 namespace oi {
 namespace station {
 namespace {
@@ -126,7 +128,7 @@ Status replaceFileDurably(const std::string& utf8_path, const std::string& bytes
     if (st.ok()) st = writeFileDurably(tmp.u8string(), bytes);
     if (st.ok()) {
         std::error_code ec;
-        fs::rename(tmp, target, ec);
+        renameWithRetry(tmp, target, ec);
         if (!ec) return Status::Ok();
         st = Status(StatusCode::kInternal, "cannot replace " + utf8_path + ": " + ec.message());
     }

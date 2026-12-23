@@ -17,6 +17,7 @@
 #include <utility>
 #include <vector>
 
+#include "named_dirs.h"
 #include "password_hash.h"
 #include "utf8_text.h"
 
@@ -235,7 +236,7 @@ Status saveUsersFile(const std::string& utf8_path, const UsersFile& file) {
     // 账号文件里只有哈希，但也不需要别人能读。Windows 上这只影响只读属性，权限看目录的设置。
     fs::permissions(tmp, fs::perms::owner_read | fs::perms::owner_write, fs::perm_options::replace,
                     ec);
-    fs::rename(tmp, target, ec);
+    renameWithRetry(tmp, target, ec);
     if (ec) {
         std::error_code ignored;
         fs::remove(tmp, ignored);
