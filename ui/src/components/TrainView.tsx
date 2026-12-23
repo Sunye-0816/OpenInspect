@@ -1,7 +1,7 @@
 // Copyright 2026 The OpenInspect Authors
 // SPDX-License-Identifier: Apache-2.0
 //
-// 训练：左边是以前的训练，右边是选中的那次：做到哪了、日志，能提前结束；做完了能看
+// 训练：左边是以前的训练，右边是选中的那次：做到哪了、每轮的损失和准确度、日志，能提前结束；做完了能看
 // 模型，没做成的能改了参数再来。
 
 import { useEffect, useState } from "react";
@@ -10,11 +10,19 @@ import { ApiError, describeError } from "../api/errors";
 import type { RunStateName, TrainingEnvironment, TrainingJob, TrainRequest } from "../api/types";
 import { taskText } from "../models";
 import { timeText } from "../text";
-import { elapsedText, jobFailure, jobModel, JOB_STATE_TEXT, progressText } from "../training";
+import {
+    curve,
+    elapsedText,
+    jobFailure,
+    jobModel,
+    JOB_STATE_TEXT,
+    progressText,
+} from "../training";
 import { type LatestJob, updateJob } from "../trainingJob";
 import { ConfirmDialog } from "./ConfirmDialog";
 import { JobLog } from "./JobLog";
 import { TrainDialog } from "./TrainDialog";
+import { TrainingCurve } from "./TrainingCurve";
 
 const KEPT_JOBS = 100; // 服务最多留这么多
 const LOG_LINES = 40;
@@ -32,6 +40,7 @@ interface PanelProps {
 }
 
 function TrainPanel({ job, blocked, onOpenModel, onAgain }: PanelProps) {
+    const [full, setFull] = useState<TrainingJob | null>(null);
     const [stopping, setStopping] = useState(false); // 正在问要不要提前结束
     const [error, setError] = useState<string | null>(null);
     const running = job.state === "running";
@@ -39,6 +48,23 @@ function TrainPanel({ job, blocked, onOpenModel, onAgain }: PanelProps) {
     const model = jobModel(job);
     const request = requestOf(job);
     const { epochs } = request.options;
+
+    // 每跑完一轮、换了一步时重新读，拿每轮的结果。
+    const step = `${job.state} ${job.stage} ${job.progress?.epoch ?? 0}`;
+    useEffect(() => {
+        let cancelled = false;
+        api.trainingJob(job.id).then(
+            (r) => {
+                if (!cancelled) setFull(r.job);
+            },
+            (e: unknown) => {
+                if (!cancelled) setError(errorText(e));
+            },
+        );
+        return () => {
+            cancelled = true;
+        };
+    }, [job.id, step]);
 
     async function stop() {
         setStopping(false);
@@ -103,6 +129,14 @@ function TrainPanel({ job, blocked, onOpenModel, onAgain }: PanelProps) {
                     </button>
                 )}
             </div>
+            <TrainingCurve
+                title="准确度（AP50，越高越好）"
+                points={curve(full, "val_ap50")}
+                lastX={epochs}
+                max={1}
+                markBest
+            />
+            <TrainingCurve title="损失（越低越好）" points={curve(full, "loss")} lastX={epochs} />
             <h4>日志</h4>
             <JobLog job={job} lines={LOG_LINES} />
             {stopping && (

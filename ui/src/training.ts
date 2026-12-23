@@ -160,6 +160,20 @@ export function jobFailure(job: TrainingJob): string | null {
     return REASON_TEXT[job.error?.reason ?? ""] ?? `没做成：${job.error?.message ?? "原因不明"}`;
 }
 
+// 训练曲线上的点：第几轮和这一轮的值。没有值的轮跳过。
+export interface CurvePoint {
+    x: number;
+    y: number;
+}
+
+export function curve(job: TrainingJob | null, field: "loss" | "val_ap50"): CurvePoint[] {
+    return (job?.history ?? []).flatMap((row) => {
+        const x = row.epoch ?? row.step;
+        const y = row[field];
+        return typeof x === "number" && typeof y === "number" ? [{ x, y }] : [];
+    });
+}
+
 // 跑了多久；还在跑时算到 now。
 export function elapsedText(job: TrainingJob, now: number): string {
     const end = job.finished_at === null ? now : Date.parse(job.finished_at);

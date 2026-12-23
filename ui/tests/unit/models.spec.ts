@@ -4,6 +4,8 @@
 import { expect, test } from "@playwright/test";
 import {
     classResults,
+    countText,
+    problemImages,
     MAX_UPLOAD_BYTES,
     modelNameError,
     type PickedFile,
@@ -75,4 +77,22 @@ test("文件大小", () => {
     expect(sizeText(1)).toBe("1 KB");
     expect(sizeText(113246208)).toBe("108.0 MB");
     expect(sizeText(1.5 * 1024 ** 3)).toBe("1.50 GB");
+});
+
+test("报告里漏检、误报的图；没有、格式不对时为空", () => {
+    const report = {
+        problem_images: [
+            { image: "a.png", missed: ["孔", "孔", "异物"], false_alarms: [] },
+            { image: "b.png", missed: 3 },
+            { missed: ["孔"] },
+        ],
+    };
+    const rows = problemImages(report);
+    expect(rows).toEqual([
+        { image: "a.png", missed: ["孔", "孔", "异物"], falseAlarms: [] },
+        { image: "b.png", missed: [], falseAlarms: [] },
+    ]);
+    expect(countText(rows[0]?.missed ?? [])).toBe("2 个孔、1 个异物");
+    expect(problemImages(null)).toEqual([]);
+    expect(problemImages({ classes: [] })).toEqual([]);
 });
