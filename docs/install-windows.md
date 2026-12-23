@@ -16,6 +16,7 @@
   - `bin\`：`oi_station.exe`、`oi_cli.exe`、`oi_core.dll`、`add-user.ps1` 及运行所需的 DLL。
   - `bin\plugins\`：算子、相机驱动插件，以及 `onnxruntime\`、`openvino\` 推理运行库。
   - `ui\`：网页界面静态文件。
+  - `training\`：模型训练工具，勾了“模型训练”组件才有（见第 8 节）。
   - `licenses\`：OpenInspect 与所有随包分发第三方组件的许可证全文及汇总 `THIRD-PARTY-NOTICES.txt`。
   - `examples\`：示例工位与流程模板。
 - **数据目录**（固定为 `C:\ProgramData\OpenInspect\`，仅 SYSTEM 与管理员可写、普通用户只读）：
@@ -94,12 +95,15 @@ $p.ExitCode   # 0 是装好了；2 是没装成（参数不对、不满足安装
 # 自定义目录与局域网开关示例（/D= 放在最后且不加引号）
 $p = Start-Process -FilePath .\OpenInspect-0.1.0-win64-setup.exe -ArgumentList '/S /PORT=9000 /LAN=1 /D=D:\OpenInspect' -Wait -PassThru
 
+# 训练电脑：同时装“模型训练”组件（默认不装）
+$p = Start-Process -FilePath .\OpenInspect-0.1.0-win64-setup.exe -ArgumentList '/S /TRAINING=1' -Wait -PassThru
+
 # 静默卸载（不删除数据目录）
 & "C:\Program Files\OpenInspect\uninstall.exe" /S
 ```
 
 - 卸载程序会先把自己复制到临时目录再运行，原来的进程马上就会退出；脚本里若要紧接着重装，请先轮询等到 Windows 服务 `OpenInspect` 不存在后再继续。
-- 再次静默运行安装程序时，未在命令行指定的 `/LAN=`、`/PORT=` 会沿用上次安装记住的值。
+- 再次静默运行安装程序时，未在命令行指定的 `/LAN=`、`/PORT=`、`/TRAINING=` 会沿用上次安装记住的值。
 - 第一次静默安装就需要开启局域网访问时，请按以下三步操作：
   1. 先静默安装（此时尚无账号，即使带了 `/LAN=1` 也会自动退回只允许本机访问）。
   2. 用装好的程序建第一个管理员账号：
@@ -115,3 +119,17 @@ $p = Start-Process -FilePath .\OpenInspect-0.1.0-win64-setup.exe -ArgumentList '
 - **服务运行日志**：`C:\ProgramData\OpenInspect\logs\oi_station.log`（每行带精确到毫秒的本地时间；单个文件超过 10 MiB 自动轮转为 `oi_station.1.log` …，最多保留 10 个文件）。
 - **审计日志**：`C:\ProgramData\OpenInspect\data\audit.jsonl`（记录服务启停、登录、账号与配置修改）。
 - **VC++ 运行库安装失败**：查看 `%TEMP%\dd_vcredist_*.log`。
+
+## 8. 训练电脑
+
+训练模型、把 `.pth` 权重转换成软件用的模型，在一台能上网、最好有 NVIDIA 显卡的电脑上做，产线工控机不用装：
+
+1. 用同一个安装程序，在选组件那一页勾上“模型训练”（默认不勾）。已经装过的再运行一次安装程序勾上就行。
+2. 用管理员账号登录界面，打开“模型”页，点“安装训练环境”。软件先查显卡、磁盘和网络，再下载安装 PyTorch 等（几 GB），最后自己训练
+   一次很小的，确认能用。不用另外装 Python，也不用敲命令。
+3. 训练好的模型在“模型”页下载，拿到工控机的“模型”页导入。
+
+- 显卡：要 NVIDIA 的 GTX 16 系列、RTX 20 系列或更新的型号，驱动 580 以上。没有合适的显卡也能训练，只是慢很多。
+- 训练环境默认装在 `C:\ProgramData\OpenInspect\data\training`，也可以换到别的盘的根目录下（例如 `D:\OpenInspect-training`）。
+- 以后不训练了：先在“模型”页的“训练环境”里点“删除训练环境”，再运行一次安装程序去掉“模型训练”。装在别的盘时，卸载软件不会删那个目录，
+  不要了自己删。
