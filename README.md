@@ -8,7 +8,8 @@ Licensed under Apache-2.0; every dependency permits closed-source commercial use
 
 > 状态：v0.1.0，开发中。已有核心框架、13 个插件（GigE 相机、标定换算、形状匹配、卡尺、找线找圆、几何测量、
 > RF-DETR 检测和分割、Dinomaly 缺陷检测、按个数和面积判定、ONNX Runtime 和 OpenVINO 推理后端、Modbus TCP 输出，
-> 加一个示例插件）、检测服务 `oi_station`、网页界面、运行记录和 Windows 安装包。TensorRT 还没做。
+> 加一个示例插件）、检测服务 `oi_station`、网页界面、运行记录、[OPC UA](docs/io-opcua.md) 和
+> [MES](docs/io-mes-http.md) 对接、Windows 安装包。TensorRT 还没做。
 
 ## 快速开始
 
