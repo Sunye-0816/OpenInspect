@@ -765,6 +765,21 @@ if(TARGET oi_station_server)
   target_link_libraries(oi_station_sqlite_tests PRIVATE oi_station_server)
   add_test(NAME oi_station_sqlite_tests COMMAND oi_station_sqlite_tests)
 
+  # 起停子进程（训练程序）：用一个假的训练程序，不用装 Python。
+  add_executable(oi_fake_child oi_station/fake_child.cpp)
+  target_link_libraries(oi_fake_child PRIVATE oi_station_server)
+  if(WIN32)
+    # 命令行参数按 UTF-8 传进来，同 oi_station。
+    target_sources(oi_fake_child PRIVATE ${PROJECT_SOURCE_DIR}/apps/oi_station/oi_station.manifest)
+  endif()
+  add_executable(oi_station_child_tests oi_station/test_child_process.cpp)
+  target_link_libraries(oi_station_child_tests PRIVATE oi_station_server)
+  add_dependencies(oi_station_child_tests oi_fake_child)
+  target_compile_definitions(oi_station_child_tests PRIVATE
+    OI_FAKE_CHILD_PATH="$<TARGET_FILE:oi_fake_child>")
+  add_test(NAME oi_station_child_tests COMMAND oi_station_child_tests)
+  set_tests_properties(oi_station_child_tests PROPERTIES TIMEOUT 120)
+
   # oi_station 的账号：base64、Argon2id 密码哈希、账号文件、管账号的命令；再用真的程序跑一遍命令行。
   add_executable(oi_station_accounts_tests oi_station/test_accounts.cpp)
   target_link_libraries(oi_station_accounts_tests PRIVATE oi_station_server)
