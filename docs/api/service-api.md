@@ -12,7 +12,7 @@
 - 正文是 UTF-8 JSON（`Content-Type: application/json`），图像是二进制（第 5 节）。带正文的请求必须声明
   `Content-Type: application/json`，否则返回 415；请求正文最大 8 MiB，超过返回 413。正文要带 `Content-Length`，
   分块传输（带 `Transfer-Encoding`）的不收，返回 411：收下来才知道有多大。例外：上传样图（3.12）、
-  数据集文件（3.20）的正文是文件本身，`Content-Type: application/octet-stream`，最大 64 MiB；上传大文件（3.17）同样，最大 2 GiB。
+  数据集文件（3.20）的正文是文件本身，`Content-Type: application/octet-stream`，最大 64 MiB；上传大文件（3.17）同样，最大 4 GiB。
 - 时间写成带时区的 RFC 3339 本地时间，精确到毫秒，例如 `"2026-12-10T13:05:00.123+08:00"`。
   耗时是数字，单位看字段名的后缀（`_ms` 毫秒，`_sec` 秒）。
 - 返回都带 `Cache-Control: no-store`。不发 CORS 头，所以浏览器里只有服务自己给的页面（同源）能调接口。
@@ -54,7 +54,7 @@
 | 角色 | 谁 | 能做什么 |
 |---|---|---|
 | `viewer` | 操作工 | 只看：服务信息、注册表、相机、工位文件、流程、运行状态、结果、预览图、原图局部、锁、模型库、训练任务 |
-| `engineer` | 工程师 | `viewer` 能做的，加上开始和停止运行、锁定和替换工位文件和流程、给下一件的工件编号、导入和删除模型、管数据集、转换和训练、看审计日志 |
+| `engineer` | 工程师 | `viewer` 能做的，加上开始和停止运行、锁定和替换工位文件和流程、给下一件的工件编号、导入和删除模型、管数据集、标注、转换和训练、看审计日志 |
 | `admin` | 管理员 | `engineer` 能做的，加上解开别人的锁、看和改对接设置、装和删训练环境。版本 1 的账号用命令行管（任务 022），管账号的接口以后加 |
 
 角色不够返回 403 `PermissionDenied`。
@@ -146,12 +146,13 @@
 | `model.import`、`model.delete` | 导入、删除模型（3.18） | 模型名 |
 | `training.env_install`、`training.env_remove` | 装或更新、删除训练环境（3.19） | 训练目录 |
 | `training.dataset_create`、`training.dataset_delete` | 新建、删除数据集（3.20） | 数据集名 |
+| `training.classes_replace` | 改数据集的类别（3.23） | 数据集名；`detail` 里有加了、改了名、删了哪些，删掉几个目标 |
 | `training.job_start`、`training.job_stop`、`training.job_cancel` | 开始、提前结束、取消训练任务（3.22） | 任务编号；`detail` 里有 `kind` 和参数 |
 | `user.add`、`user.remove`、`user.set_password`、`user.set_role` | 用命令行改账号 | 名字 |
 
 - `user`、`role`：谁做的；本机没登录、服务自己（启动、退出）、命令行时为 `null`。
 - `result`：成功为 `"ok"`，失败为错误的 `code`。`detail` 按 `action` 不同，可以没有。
-- 不写密码、令牌和文件内容。
+- 不写密码、令牌和文件内容。存一张图的标注（3.23）不写：一天能有几千次。
 
 `GET /api/v1/audit?limit=100&before=<时间>`（`engineer`）：从新到旧给出最多 `limit` 条（1~1000，默认 100）；
 给了 `before` 就只给这个时间以前的。只查当前的 `audit.jsonl`，改过名的旧文件直接打开看。
@@ -199,7 +200,12 @@
 | `POST`、`DELETE /api/v1/training/env` | `admin` | 装（更新）、删除训练环境 |
 | `GET`、`POST /api/v1/training/datasets` | `engineer` | 列出、新建数据集（3.20） |
 | `GET`、`DELETE /api/v1/training/datasets/{名}` | `engineer` | 一个数据集的检查结果、删除 |
-| `PUT /api/v1/training/datasets/{名}/files` | `engineer` | 往数据集里放一个文件 |
+| `GET`、`PUT /api/v1/training/datasets/{名}/files` | `engineer` | 读一张图，往数据集里放一个文件 |
+| `GET /api/v1/training/datasets/{名}/images` | `engineer` | 有哪些图、标了没有，有哪些类别（3.23） |
+| `GET`、`PUT`、`DELETE /api/v1/training/datasets/{名}/labels` | `engineer` | 一张图的标注：读、存、改回没标 |
+| `PUT /api/v1/training/datasets/{名}/classes` | `engineer` | 改类别 |
+| `GET`、`POST`、`DELETE /api/v1/training/assistant` | `engineer` | 标注助手的状态、起、停（3.24） |
+| `POST /api/v1/training/assistant/prepare`、`.../segment`、`.../find` | `engineer` | 先算好一张图、点出一个轮廓、找相同的 |
 | `GET /api/v1/training/weights`、`DELETE /api/v1/training/weights/{id}` | `engineer` | 能用的公开权重、删掉下好的（3.21） |
 | `GET`、`POST /api/v1/training/jobs` | `viewer`、`engineer` | 列出、开始训练任务（3.22） |
 | `GET`、`DELETE /api/v1/training/jobs/{n}` | `viewer`、`engineer` | 任务的进度和结果、取消 |
@@ -829,7 +835,7 @@ OPC UA 服务器和 MES 推送由数据目录的 `integration.json` 打开，写
 
 `POST /api/v1/uploads?name=model.onnx`（`engineer`）：先把一个大文件传上来，再在别的请求里用它的编号。
 
-- 正文是文件本身，`Content-Type: application/octet-stream`，最大 2 GiB。服务边收边写盘，不放进内存。
+- 正文是文件本身，`Content-Type: application/octet-stream`，最大 4 GiB。服务边收边写盘，不放进内存。
 - `name`：可选，给人看的名字，规则同样图（3.12）。
 - 同时最多传 4 个，再多的返回 503，`reason` 为 `too_many_uploads`。磁盘剩下的不够时返回 409，`reason` 为 `disk_full`。
 - 返回 200：
@@ -996,8 +1002,8 @@ model.json”），可以另有训练时写的 `train_report.json` 和 `checkpoi
 }
 ```
 
-- `kind`：`labeled` 是图片加标注（COCO JSON 或 YOLO txt，目录怎么放见 `docs/train-models.md`），训练检测和分割用；`good_defect`
-  是良品图和可选的缺陷图，训练缺陷检测用。
+- `kind`：`labeled` 是图片加标注（COCO JSON 或 YOLO txt，目录怎么放见 `docs/train-models.md`），训练检测和分割用，也可以先只传
+  图片，在界面里标（3.23）；`good_defect` 是良品图和可选的缺陷图，训练缺陷检测用。
 - `state`：`unchecked` 还没检查，或者检查以后文件又变了；`checking` 正在检查；`ready` 能拿来训练；`invalid` 有问题，不能训练。
 - `summary`：检查的结果，没检查过为 `null`。`good_images` 是确认没有目标的图，`skipped_images` 是还没标、不会用的图；
   `has_polygons` 为 `true` 才能训练分割。`good_defect` 只有 `images`、`good_images`、`defect_images` 三项。
@@ -1024,12 +1030,15 @@ model.json”），可以另有训练时写的 `train_report.json` 和 `checkpoi
   - `path`：用 `/` 分隔的相对路径，每一段都合 3.17 的名字规则，最多 4 段；扩展名只能是 `png`、`jpg`、`jpeg`、`bmp`、`pgm`、`ppm`、
     `txt`、`json`，不合要求返回 400，`reason` 为 `bad_path`。`good_defect` 的第一段只能是 `good` 或 `defect`。
   - 一个数据集最多 20000 个文件，超过返回 409，`reason` 为 `too_many_files`。
+- `GET /api/v1/training/datasets/{名}/files?path=images/0001.jpg`：读一张图，返回文件原样的字节，`Content-Type` 按扩展名
+  （`image/png`、`image/jpeg`、`image/bmp`，PGM、PPM 是 `application/octet-stream`，由界面自己解码）。只给图片，
+  别的扩展名返回 400 `bad_path`；不在返回 404，`reason` 为 `file_not_found`。
 - 传完以后用 `check_dataset` 任务（3.22）检查。`DELETE /api/v1/training/datasets/{名}`：删掉，返回 204；本来就不在也返回 204。
-- 正在检查、正在用它训练时，不能放文件和删除，返回 409 `job_running`。
+- 正在检查、正在自动标、正在用它训练时，不能放文件和删除，返回 409 `job_running`。
 
 ### 3.21 权重 `GET /api/v1/training/weights`
 
-训练和转换能用的公开权重（`engineer`）。清单跟着软件走，不能自己加地址；自己训练的检查点走上传（3.17）。
+训练、转换和标注助手能用的公开权重（`engineer`）。清单跟着软件走，不能自己加地址；自己训练的检查点走上传（3.17）。
 
 ```json
 {
@@ -1040,7 +1049,10 @@ model.json”），可以另有训练时写的 `train_report.json` 和 `checkpoi
 }
 ```
 
-- `use`：`init` 是训练的初始权重，`convert` 是能直接转成模型的。`variant`：模型尺寸，不分尺寸的为 `null`。
+- `use`：`init` 是训练的初始权重，`convert` 是能直接转成模型的，`annotate` 是标注助手（3.24）用的，只能用来标注，不能训练和
+  转换。`variant`：模型尺寸，不分尺寸的为 `null`。
+- `gated`：为 `true` 时要自己去 `url` 向发布方申请，服务不能替用户下载，只能从文件导入；这样的权重另有 `license_url`，是许可证
+  全文的网址，导入前要用户看过并同意。没有这个字段时是 `false`。现在只有 `sam3`。
 - `evaluation_only`：为 `true` 的只能用来开发测试，转出来的模型也是，不能拿来训练。
 - `url`：给人看的发布页。`download_url`：要下的那个文件的地址，不能上网的电脑可以在别的电脑上用浏览器下好再导入。
 - `size_bytes`：不知道多大时为 `null`。`state`：`missing` 还没有，`ready` 下好了、校验值对。
@@ -1056,6 +1068,8 @@ model.json”），可以另有训练时写的 `train_report.json` 和 `checkpoi
 ```json
 {"kind": "check_dataset", "dataset": "零件A"}
 {"kind": "fetch_weights", "weights": "rf-detr-nano-coco", "accept_evaluation_only": true}
+{"kind": "fetch_weights", "weights": "sam3", "upload": "4be27a9058c1f05d", "accept_license": true}
+{"kind": "prelabel", "dataset": "零件A", "prompts": [{"class_id": 1, "text": "scratch"}], "threshold": 0.5}
 {"kind": "convert", "model": "nano-官方", "variant": "nano", "weights": "rf-detr-nano-coco"}
 {"kind": "convert", "model": "零件B", "variant": "seg-nano", "upload": "8c1f4be27a905d36", "license": "Apache-2.0", "source": "2026-11 在旧电脑上训练"}
 {"kind": "train", "model": "零件A-第3版", "task": "detect", "variant": "nano", "dataset": "零件A", "init": {"weights": "dinov2-small"}, "options": {"epochs": 100}}
@@ -1063,7 +1077,11 @@ model.json”），可以另有训练时写的 `train_report.json` 和 `checkpoi
 
 - `fetch_weights`：带 `upload` 时不联网，用传上来的文件，照样核对校验值。`evaluation_only` 的权重必须带
   `"accept_evaluation_only": true`，否则返回 400，`reason` 为 `evaluation_only`；下载和转换都要，表示用户在界面上确认过
-  不能交付。
+  不能交付。`gated` 的权重必须带 `upload`，否则返回 400，`reason` 为 `gated`；还必须带 `"accept_license": true`，否则返回 400，
+  `reason` 为 `license_not_accepted`。谁同意的记在任务和审计日志里。
+- `prelabel`：用 `sam3` 把数据集里还没标的图都自动标一遍，结果是待确认的（3.23），人看过才算数。`prompts` 给每个类别写一个英文的
+  名词短语，1~20 个；`threshold` 可选，0~1，默认 0.5，分数低的不要。没有 `sam3` 返回 409 `weights_missing`；
+  没有没标的图返回 409，`reason` 为 `nothing_to_label`。跑的时候照样能标，已经标了的图不会被它改。
 - `convert`：来源是 `weights`（要先下好）或者 `upload`（自己的 `.pth`），只能写一个。用 `upload` 时 `license`（SPDX 表达式）
   和 `source` 必填。传上来的其实是 RF-DETR 官方权重时，照官方权重算：没带 `accept_evaluation_only` 就失败，带了就把转出的模型
   标成 `evaluation_only`。
@@ -1092,14 +1110,15 @@ model.json”），可以另有训练时写的 `train_report.json` 和 `checkpoi
 
 1. 训练环境不是 `ready`：409，`reason` 为 `training_unavailable`。
 2. 有任务在跑：409，`reason` 为 `job_running`。同一时间只跑一个，不排队。
-3. `train`、`convert`、`install` 遇到检测正在运行（包括正在开始、正在停止）：409，`reason` 为 `running`，免得抢 CPU 和显卡。
-   `check_dataset`、`fetch_weights` 运行时也能跑。
+3. `train`、`convert`、`install`、`prelabel` 遇到检测正在运行（包括正在开始、正在停止）：409，`reason` 为 `running`，免得抢 CPU
+   和显卡。`check_dataset`、`fetch_weights` 运行时也能跑。
 4. 数据集不是 `ready`：409，`reason` 为 `dataset_not_ready`。分割要 `has_polygons`，`kind` 要对得上任务，不对返回 400，`reason`
    为 `dataset_mismatch`。权重没下好：409，`reason` 为 `weights_missing`。`init` 的模型不能接着训练：400，`reason` 为
    `cannot_continue`。
 5. 磁盘剩下的不够：409，`reason` 为 `disk_full`。
 
-反过来，`train`、`convert`、`install` 在跑时开始运行（3.6）返回 409，`reason` 为 `job_running`。
+反过来，`train`、`convert`、`install`、`prelabel` 在跑时开始运行（3.6）返回 409，`reason` 为 `job_running`。标注助手（3.24）不挡别的
+事：开始这几种任务、开始运行时，服务先把它关掉。
 
 任务对象：
 
@@ -1124,14 +1143,15 @@ model.json”），可以另有训练时写的 `train_report.json` 和 `checkpoi
 - `state`：`running`；`done` 做完了；`failed` 出错，看 `error`；`cancelled` 取消了；`interrupted` 服务中途退出，没做完，要重新
   开始。
 - `stage`：现在哪一步：`prepare` 准备、`download` 下载、`install` 装包、`train` 训练、`export` 转换、`evaluate` 在验证集上算结果、
-  `verify` 检查。`progress` 里能给什么就给什么：`fraction` 整个任务做完多少（0~1），`remaining_sec` 大约还要多久，`epoch`、`epochs`
+  `label` 自动标、`verify` 检查。`progress` 里能给什么就给什么：`fraction` 整个任务做完多少（0~1），`remaining_sec` 大约还要多久，`epoch`、`epochs`
   第几轮和总轮数，`done_bytes`、`total_bytes` 下载；不知道的不写。
 - `stopping`：正在提前结束。
 - `error`：`{"code", "reason", "message"}`。`reason` 取 `out_of_memory`（显存或内存不够）、`disk_full`、`download_failed`、
   `checksum_mismatch`、`unsafe_checkpoint`（`.pth` 里有张量以外的东西，不读）、`wrong_variant`（`.pth` 不是选的那个尺寸）、`evaluation_only`、`dataset_invalid`、
   `environment_broken`、`crashed`；别的原因不写 `reason`。
 - `result`：做完以后，`train`、`convert` 是 `{"model": "零件A-第3版"}`，漏检、误报在模型的 `report` 里；`check_dataset` 是
-  `{"dataset": "零件A"}`，结果在数据集里；`install` 见 3.19；`fetch_weights` 是 `{"weights": "..."}`。
+  `{"dataset": "零件A"}`，结果在数据集里；`install` 见 3.19；`fetch_weights` 是 `{"weights": "..."}`；`prelabel` 是
+  `{"dataset": "零件A", "images": 120, "objects": 340}`，几张图里找到了东西、一共几个。
 
 `GET /api/v1/training/jobs?before=<编号>&limit=20`（`viewer`）：从新到旧最多 `limit` 个（1~100，默认 20），
 `{"jobs": [ ... ], "more": false}`。
@@ -1148,6 +1168,128 @@ model.json”），可以另有训练时写的 `train_report.json` 和 `checkpoi
 204，任务记录留着。
 
 状态变了、有新进度，WebSocket 推 `training_job`（4.3）。服务退出时取消正在跑的任务，状态记成 `interrupted`。
+
+### 3.23 标注 `/api/v1/training/datasets/{名}/images`、`labels`、`classes`
+
+在界面里标 `labeled` 的数据集；别的种类返回 400 `dataset_mismatch`。标注存在数据集的 `annotations.json` 里（COCO JSON，`file_name`
+是相对数据集的路径），**只写已标的图**，所以整个数据集可以直接拷给别的软件用，检查（3.22）和训练也照旧读它。标注时不挡任务：
+正在检查、正在用它训练也能标，存过以后数据集回到 `unchecked`，要再检查一遍才能拿来训练。
+
+坐标是原图的像素，左上角为 0，可以有小数；照片带方向信息（EXIF）的，按转正以后的图算，和浏览器显示的一样。
+
+`GET /api/v1/training/datasets/{名}/images`，按路径排序：
+
+```json
+{
+  "revision": "5d1e0c7b2a9f4e83",
+  "classes": [{"id": 1, "name": "划痕", "objects": 180}, {"id": 2, "name": "压伤", "objects": 41}],
+  "images": [
+    {"path": "images/0001.jpg", "state": "labeled", "objects": 3},
+    {"path": "images/0002.jpg", "state": "unlabeled", "objects": 0},
+    {"path": "images/0003.jpg", "state": "suggested", "objects": 5}
+  ]
+}
+```
+
+- `state`：`labeled` 标好了，`objects` 为 0 的是良品图；`unlabeled` 还没标，不会拿去训练；`suggested` 自动标过、等人确认，
+  也不会拿去训练。
+- `revision`：类别的版本，改类别时用。`id` 从 1 开始，删掉的不再用。
+- 传上来的标注是别的格式（YOLO，或者别的软件导出的 COCO）时，要先检查通过：没检查过、有问题的返回 409 `dataset_not_ready`。
+  第一次存标注、改类别时，服务照检查的结果写 `annotations.json`，把原来的标注文件挪到数据集目录的 `original-labels/` 里留着。
+
+`GET /api/v1/training/datasets/{名}/labels?path=images/0001.jpg`，返回头带 `ETag`：
+
+```json
+{
+  "path": "images/0001.jpg",
+  "state": "labeled",
+  "revision": "9f2c41d07a1e3b58",
+  "width": 2448,
+  "height": 2048,
+  "objects": [
+    {"class_id": 1, "box": [812.5, 640, 96, 41.5], "polygons": [[812.5, 640, 908.5, 655, 890, 681.5]], "score": null}
+  ]
+}
+```
+
+- `box` 是 `[左, 上, 宽, 高]`。`polygons` 是一个或几个多边形，点按 `[x1, y1, x2, y2, ...]` 排，至少 3 个点；只画了框的是空数组。
+  所有目标都有多边形的数据集才能训练分割。
+- `score`：自动标的有多大把握（0~1），人标的为 `null`。`width`、`height`：没标过的图为 `null`。
+- 图不在返回 404，`reason` 为 `file_not_found`，下同。
+
+`PUT /api/v1/training/datasets/{名}/labels?path=images/0001.jpg`，请求头带 `If-Match`：
+
+```json
+{"width": 2448, "height": 2048, "objects": [{"class_id": 1, "polygons": [[812.5, 640, 908.5, 655, 890, 681.5]]}]}
+```
+
+- 整张图的目标一起换掉，存了就算标好了；`objects` 为空数组就是良品图。返回 200 `{"revision": "..."}`，带新的 `ETag`。
+- 有 `polygons` 时 `box` 不用写，按多边形的外框算；没有时 `box` 必填。
+- 没带 `If-Match` 返回 428 `revision_required`；别人已经改过这张图，返回 412 `revision_mismatch`，要重新读一遍。
+- 类别不认识、坐标不是数或者在图外、框没有面积，返回 400，`reason` 为 `bad_labels`，正文在 `error` 之外再带 `object`，是第几个
+  目标（从 0 开始）。超出图边不到 1 个像素的裁到图内。一张图最多 5000 个目标，一个目标最多 10000 个点。
+- `width`、`height` 是界面打开图以后看到的大小，检查时会和图片核对。
+
+`DELETE /api/v1/training/datasets/{名}/labels?path=images/0001.jpg`：改回没标，自动标的也一起丢掉，返回 204。
+
+`PUT /api/v1/training/datasets/{名}/classes`，请求头带 `If-Match`（`images` 里的 `revision`）：
+
+```json
+{"classes": [{"id": 1, "name": "划伤"}, {"id": null, "name": "缺料"}], "delete_objects": false}
+```
+
+- 整份换掉，顺序就是显示的顺序：`id` 为 `null` 的是新加的，带原来的 `id` 的可以改名，少了的删掉。返回 200 `{"revision", "classes"}`。
+- 删掉的类别还有目标时返回 409，`reason` 为 `class_in_use`；`delete_objects` 为 `true` 时连目标一起删，那些图还算标好了。
+- 名字是 1~64 个字符的 UTF-8，没有控制字符，去掉两头的空格，不能重复，最多 200 个类别，不合返回 400，`reason` 为 `bad_class`。
+
+### 3.24 标注助手 `/api/v1/training/assistant`
+
+帮忙标注的模型：点一下出轮廓，框一个找出同一张图里相同的。它是单独的进程，大家共用一个，同一时间只算一个请求，别的排队。没有它也能标。
+
+`GET /api/v1/training/assistant`：
+
+```json
+{"assistant": {"state": "ready", "model": "sam3", "can_find": true, "device": "cuda", "started_by": "zhang", "error": null}}
+```
+
+- `state`：`off` 没开；`starting` 正在读权重；`ready` 能用。没开时 `model`、`device`、`started_by` 为 `null`。
+- `can_find`：能不能用 `find`，只有 `sam3` 能。
+- `error`：上次没起来、中途出错退出的原因，`{"code", "reason", "message"}`，`reason` 同 3.22 的任务；平时为 `null`。
+
+`POST /api/v1/training/assistant`：`{"model": "sam2.1-tiny"}`，起助手，返回 202 和上面的对象。`model` 是 `use` 为 `annotate` 的权重
+（3.21）：`sam2.1-tiny`、`sam2.1-base-plus` 或 `sam3`。已经开着同一个的直接返回；开着别的就换掉。
+
+- 训练环境不是 `ready` 返回 409 `training_unavailable`；权重没有返回 409 `weights_missing`；检测在运行返回 409 `running`；
+  `train`、`convert`、`install`、`prelabel` 在跑返回 409 `job_running`。
+- 10 分钟没人用就自己退出。`DELETE /api/v1/training/assistant`：关掉，返回 204；没开也返回 204。
+
+`POST /api/v1/training/assistant/segment`：点出一个目标的轮廓：
+
+```json
+{"dataset": "零件A", "image": "images/0001.jpg", "region": [600, 500, 800, 600], "points": [[860, 655, 1], [900, 700, 0]], "box": null}
+```
+
+- `points`：`[x, y, 是不是目标]`，1 是目标上的点，0 是不要的地方，最多 50 个。`box`：框住目标，`[左, 上, 宽, 高]`。两样至少给一样，
+  只给不要的点不行。坐标都是原图的像素。
+- `region`：可选，只看图的这一块。模型不管图多大都先缩到约 1000 × 1000，所以目标小的时候放大了看，轮廓才细。
+- 返回 200：`{"object": {"box": [...], "polygons": [[...]], "score": 0.97}, "elapsed_ms": 61}`，写法同 3.23；什么都没找到时
+  `object` 为 `null`。
+
+`POST /api/v1/training/assistant/find`：找出同一张图里相同的：
+
+```json
+{"dataset": "零件A", "image": "images/0001.jpg", "region": null, "boxes": [[812.5, 640, 96, 41.5]], "exclude": [], "text": null, "threshold": 0.5}
+```
+
+- `boxes`：框住一个或几个要找的，`exclude`：长得像但不要的，加起来最多 20 个。`text`：可选，英文的名词短语。`boxes` 和 `text` 至少给一样。
+- `threshold` 可选，默认 0.5。返回 200：`{"objects": [ ...同上，按分数从高到低... ], "elapsed_ms": 240}`，框住的那几个一般也在里面。
+- 现在这个模型不会找时返回 400，`reason` 为 `not_supported`。
+
+`POST /api/v1/training/assistant/prepare`：`{"dataset", "image", "region"}`，先把一张图算好，后面点就快了，算好返回 204。没有显卡时
+一张图可能要几十秒。排在 `segment`、`find` 后面；还没轮到就又来了新的 `prepare`，前一个返回 409，`reason` 为 `superseded`。
+
+三个请求都要助手是 `ready`，否则返回 409，`reason` 为 `assistant_off`；等的时候助手被关掉也一样。图打不开返回 400，`reason` 为
+`bad_image`。排队的太多返回 503，`reason` 为 `assistant_busy`；两分钟没算完返回 504。
 
 ## 4. WebSocket `GET /api/v1/events`
 
@@ -1438,7 +1580,7 @@ WebSocket 的预览图和 HTTP 的 `.../image`、`.../region` 用同一种格式
   给谁连。测试消息能让服务往任意 `http://` 地址发一条固定内容的请求，所以也要 `admin`，并写审计日志。OPC UA 版本 1 也不加密。
 - 暴力猜密码靠登录的失败次数限制挡；DNS 重绑定和跨站请求靠 3.10 的检查挡。
 - 样图（3.12）由服务用 OpenCV 解码，只有登录的工程师能传，大小和张数都有上限。
-- 训练（3.19~3.22）在单独的进程里跑，和服务用同一个系统账号，所以：训练环境的目录只有系统和管理员能写；接口只收名字、编号和
+- 训练和标注助手（3.19~3.24）在单独的进程里跑，和服务用同一个系统账号，所以：训练环境的目录只有系统和管理员能写；接口只收名字、编号和
   规定好的参数，不收命令行，除了管理员装训练环境时选目录，也不收路径；传上来的 `.pth` 只按张量读，里面夹带别的对象就报错，
   不会执行。
 
