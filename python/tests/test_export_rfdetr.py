@@ -3,6 +3,7 @@
 """oi_tools.export_rfdetr 的纯函数与命令行检查测试（不依赖 rfdetr / torch / onnx）。"""
 from __future__ import annotations
 
+import argparse
 import errno
 import io
 import os
@@ -17,9 +18,13 @@ import pytest
 
 from oi_tools import export_rfdetr as exp
 from oi_tools.export_rfdetr import (
+    SEG_VARIANTS,
     TensorSpec,
+    UnsafeCheckpointError,
+    WrongVariantError,
     build_class_slots,
     build_model_meta,
+    check_checkpoint_size,
     check_output_dir,
     task_for_variant,
     validate_onnx_io,
@@ -189,10 +194,10 @@ def test_build_model_meta_matches_sample_except_name_and_source() -> None:
     got = asdict(meta)
     want = asdict(sample)
     for key in want:
-        if key in ("name", "source"):
+        if key in ("name", "source", "evaluation_only"):
             continue
         assert got[key] == want[key], f"mismatch on field {key}"
-    assert meta.name == "custom-demo"
+    assert meta.name == "custom-demo" and meta.evaluation_only
     assert (
         "rfdetr 1.13.1" in meta.source
         and "medium" in meta.source
@@ -844,3 +849,56 @@ def test_console_encoding_handles_chinese_on_narrow_streams() -> None:
     assert proc_1252.returncode == 0, proc_1252.stderr.decode("cp1252", errors="replace")
     help_1252 = proc_1252.stdout.decode("cp1252")
     assert "--variant" in help_1252 and "seg-2xlarge" in help_1252
+
+
+def test_official_weights_given_as_a_checkpoint() -> None:
+    meta = build_model_meta(
+        variant="nano",
+        classes=["person"],
+        mean=[0.485, 0.456, 0.406],
+        std=[0.229, 0.224, 0.225],
+        max_detections=300,
+        license_expr="Apache-2.0",
+        checkpoint="weights/rf-detr-nano.pth",
+        extra_source="https://github.com/roboflow/rf-detr",
+        evaluation_only=True,
+    )
+    assert meta.evaluation_only
+    assert meta.source.endswith("roboflow/rf-detr; development and testing only, do not ship")
+
+
+def _save_checkpoint(path: Path, patch: int, grid: int, **more: object) -> Path:
+    torch = pytest.importorskip("torch")
+    prefix = "backbone.0.encoder.encoder.embeddings."
+    state = {
+        prefix + "patch_embeddings.projection.weight": torch.zeros(8, 3, patch, patch),
+        prefix + "position_embeddings": torch.zeros(1, 1 + grid * grid, 8),
+    }
+    torch.save({"model": state, **more}, path)
+    return path
+
+
+def test_checkpoint_of_another_size_is_refused(tmp_path: Path) -> None:
+    args = argparse.Namespace(epochs=3)  # 旧版 rfdetr 这样存参数
+    nano = _save_checkpoint(tmp_path / "零件.pth", patch=16, grid=24, args=args)
+    check_checkpoint_size(nano, "nano")
+    with pytest.raises(WrongVariantError, match="384x384 input, but small takes 512x512"):
+        check_checkpoint_size(nano, "small")
+    for variant, (_, size) in SEG_VARIANTS.items():
+        check_checkpoint_size(_save_checkpoint(tmp_path / "a.pth", 12, size // 12), variant)
+
+
+def test_checkpoint_with_code_is_refused(tmp_path: Path) -> None:
+    ran = tmp_path / "ran"
+
+    class Evil:
+        def __reduce__(self) -> tuple[object, tuple[str]]:
+            return os.mkdir, (str(ran),)
+
+    path = _save_checkpoint(tmp_path / "a.pth", 16, 24, extra=Evil())
+    with pytest.raises(UnsafeCheckpointError):
+        check_checkpoint_size(path, "nano")
+    assert not ran.exists()
+    path.write_bytes(b"PK not a zip")
+    with pytest.raises(ValueError):
+        check_checkpoint_size(path, "nano")

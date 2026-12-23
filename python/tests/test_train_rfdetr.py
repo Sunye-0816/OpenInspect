@@ -8,6 +8,7 @@ import json
 import subprocess
 import sys
 from pathlib import Path
+from types import ModuleType, SimpleNamespace
 from typing import Any
 
 import pytest
@@ -96,6 +97,54 @@ def test_main_reports_errors(tmp_path: Path, capsys: pytest.CaptureFixture[str])
 
 
 HOLE, SCRATCH = "0 0.5 0.5 0.2 0.2\n", "1 0.5 0.5 0.2 0.2\n"
+
+
+def test_report_epochs(monkeypatch: pytest.MonkeyPatch) -> None:
+    """换成假的 rfdetr 和 Lightning：每批图、每轮练完都告诉调用者，说停就停。"""
+    lightning, rfdetr = ModuleType("pytorch_lightning"), ModuleType("rfdetr")
+    lightning.Callback = object  # type: ignore[attr-defined]
+    training = ModuleType("rfdetr.training")
+
+    def build_trainer(config: str, extra_callbacks: list[Any] = []) -> list[Any]:  # noqa: B006
+        assert config == "config"
+        return extra_callbacks
+
+    training.build_trainer = build_trainer  # type: ignore[attr-defined]
+    rfdetr.training = training  # type: ignore[attr-defined]
+    for module in (lightning, rfdetr, training):
+        monkeypatch.setitem(sys.modules, module.__name__, module)
+
+    class Hooks(tr.TrainingHooks):
+        def __init__(self) -> None:
+            self.seen: list[Any] = []
+
+        def training(self, *args: Any) -> None:
+            self.seen.append(args)
+
+        def epoch_finished(self, *args: Any) -> None:
+            self.seen.append(args)
+
+        def should_stop(self) -> bool:
+            return len(self.seen) >= 2
+
+    hooks = Hooks()
+    trainer = SimpleNamespace(
+        current_epoch=2,
+        max_epochs=10,
+        num_training_batches=4,
+        should_stop=False,
+        callback_metrics={"train/loss": 9.5},
+    )
+    with tr._report_epochs(hooks) as finished:
+        (callback,) = training.build_trainer("config")
+        callback.on_train_batch_end(trainer, None, None, None, 0)
+        assert not trainer.should_stop
+        callback.on_train_batch_end(trainer, None, None, None, 1)
+        assert trainer.should_stop
+        callback.on_train_epoch_end(trainer, None)
+    assert hooks.seen == [(3, 10, 0.25), (3, 10, 0.5), (3, 9.5, None)]
+    assert finished == [3]
+    assert training.build_trainer is build_trainer
 
 
 def test_prepare_split(tmp_path: Path) -> None:
