@@ -925,6 +925,8 @@ oi_station D:/line1/station.json --plugins plugins --ui-dir ui --listen 0.0.0.0 
   `<年月日>_<时分秒>_<毫秒>_flow_<工位 ID>.json`（同一毫秒重名时再加 `_2`、`_3`），不自动删。新建流程文件
   （接口文档 3.5 的 `If-None-Match: *`）没有旧文件，不备份。
 - `integration.json`：OPC UA 和 MES 对接的配置，要用时自己写，服务只在启动时读（见上面“推给 MES”“OPC UA 服务器”）。
+- `uploads/`：正在传、传完还没用的大文件（接口文档 3.17，例如要导入的 `model.onnx`）。用掉就挪走，24 小时没用的
+  自动删，服务每次启动时清空。
 - 写不了审计日志时服务不启动：之后的登录和改动都记不下来。
 
 **试跑**（接口文档 3.11，`POST /api/v1/stations/{id}/flow/try`）：工程师改流程时用工位留着的一帧或一张样图把流程跑
