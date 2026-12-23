@@ -116,6 +116,10 @@ const REASON_TEXT: Record<string, string> = {
     training_unavailable: "这台电脑的训练环境现在不能用",
     job_running: "有训练任务在跑，等它做完再来",
     job_not_found: "这个任务的记录已经删了",
+    dataset_exists: "已经有同名的数据集，请换个名字",
+    dataset_not_found: "这个数据集已经删了",
+    bad_path: "有文件的名字或位置不能用",
+    too_many_files: "文件太多，一个数据集最多 20000 个",
     weights_missing: "权重还没下好",
 };
 

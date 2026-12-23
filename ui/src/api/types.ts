@@ -289,6 +289,35 @@ export interface TrainingEnvironment {
     source: string | null;
 }
 
+// 3.20 数据集：标好的训练图片，或者良品图加可选的缺陷图。
+export type DatasetKind = "labeled" | "good_defect";
+export interface DatasetProblem {
+    code: string;
+    file: string | null;
+    line: number | null;
+    message: string;
+}
+export interface DatasetInfo {
+    name: string;
+    kind: DatasetKind;
+    // unchecked：还没检查，或者检查以后文件又变了。
+    state: "unchecked" | "checking" | "ready" | "invalid";
+    size_bytes: number;
+    time: string;
+    // 检查的结果，没检查过为 null。good_defect 只有 images、good_images、defect_images。
+    summary: {
+        images: number;
+        good_images: number;
+        defect_images?: number;
+        skipped_images?: number;
+        has_polygons?: boolean;
+        classes?: { name: string; objects: number; images: number }[];
+    } | null;
+    problem_count: number;
+    // 只有单个数据集才带，最多 100 条。
+    problems?: DatasetProblem[];
+}
+
 // 3.21 训练和转换能用的公开权重。
 export interface WeightsInfo {
     id: string;
@@ -329,6 +358,7 @@ export interface TrainingJob {
 }
 
 export type TrainingJobRequest =
+    | { kind: "check_dataset"; dataset: string }
     | {
           kind: "fetch_weights";
           weights: string;

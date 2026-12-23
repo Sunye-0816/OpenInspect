@@ -9,6 +9,8 @@
 import { type DecodedImage, decodeImage } from "../live/oiim";
 import { ApiError, isTokenRejected, toApiError } from "./errors";
 import type {
+    DatasetInfo,
+    DatasetKind,
     FlowFileInfo,
     FlowSaved,
     FrameInfo,
@@ -313,9 +315,26 @@ export const api = {
         }
     },
 
-    // 3.19、3.21、3.22：训练电脑上的训练环境、权重和任务。没装的电脑上除了 training 和 jobs 都是
+    // 3.19~3.22：训练电脑上的训练环境、数据集、权重和任务。没装的电脑上除了 training 和 jobs 都是
     // 409 training_unavailable。有别的任务在跑时开始不了（409 job_running）。
     training: () => request<TrainingEnvironment>("GET", "/training"),
+    datasets: () => request<{ datasets: DatasetInfo[] }>("GET", "/training/datasets"),
+    dataset: (name: string) =>
+        request<{ dataset: DatasetInfo }>("GET", `/training/datasets/${encodeURIComponent(name)}`),
+    createDataset: (name: string, kind: DatasetKind) =>
+        request<{ dataset: DatasetInfo }>("POST", "/training/datasets", { name, kind }),
+    // path 是在数据集里的路径，用 / 分隔；同一个路径再传就换掉。
+    async putDatasetFile(name: string, path: string, file: Blob): Promise<void> {
+        await send(
+            "PUT",
+            `/training/datasets/${encodeURIComponent(name)}/files?path=${encodeURIComponent(path)}`,
+            { file },
+            {},
+            "application/json",
+        );
+    },
+    deleteDataset: (name: string) =>
+        request<null>("DELETE", `/training/datasets/${encodeURIComponent(name)}`),
     weights: () => request<{ weights: WeightsInfo[] }>("GET", "/training/weights"),
     deleteWeights: (id: string) =>
         request<null>("DELETE", `/training/weights/${encodeURIComponent(id)}`),
