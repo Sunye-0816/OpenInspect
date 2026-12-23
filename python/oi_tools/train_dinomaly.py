@@ -16,7 +16,9 @@ import shutil
 import sys
 import tempfile
 import time
-from collections.abc import Sequence
+from collections.abc import Iterator, Sequence
+from contextlib import contextmanager
+from functools import partial
 from importlib import metadata as importlib_metadata
 from pathlib import Path
 from typing import Any
@@ -46,9 +48,23 @@ MIN_OPSET = 17
 EXPORT_OPSET_CANDIDATES: tuple[int, ...] = (17, 18)
 MAX_CACHE_BYTES = 2 * 1024 * 1024 * 1024  # 训练+验证集缓存总字节上限（2 GiB）
 MIN_SUGGESTED_THRESHOLD = 1e-6
+LOSS_POINTS = 200  # 损失曲线大约画这么多个点
 
 IMAGENET_MEAN: tuple[float, float, float] = (0.485, 0.456, 0.406)
 IMAGENET_STD: tuple[float, float, float] = (0.229, 0.224, 0.225)
+
+
+class StepHooks:
+    """训练时告诉调用者做到哪了。命令行用不着，都是空的。"""
+
+    def stage(self, name: str) -> None:
+        """换了一步：prepare、train、evaluate、export。"""
+
+    def step_finished(self, step: int, max_steps: int) -> None:
+        """练完了一步（从 1 开始）。"""
+
+    def loss(self, step: int, value: float) -> None:
+        """到这一步为止一小段的平均损失，整个训练大约报 LOSS_POINTS 次。"""
 
 
 def _is_int(value: Any) -> bool:
@@ -672,6 +688,49 @@ def _build_datamodule(
     return _DinomalyDataModule(), val_samples
 
 
+@contextmanager
+def _local_encoder_weights(weights: Path | None) -> Iterator[None]:
+    """让 timm 从本机文件读编码器的权重；为 None 时照旧由 timm 从 Hugging Face 下载。
+
+    anomalib 的 Dinomaly 不能指定权重文件，只好替它用的 timm.create_model 加上文件的位置。
+    """
+    if weights is None:
+        yield
+        return
+    import timm
+
+    original = timm.create_model
+    timm.create_model = partial(original, pretrained_cfg_overlay={"file": str(weights)})
+    try:
+        yield
+    finally:
+        timm.create_model = original
+
+
+def _progress_callback(hooks: StepHooks, max_steps: int) -> Any:
+    import lightning.pytorch as pl
+
+    every = max(1, max_steps // LOSS_POINTS)
+
+    class _Progress(pl.Callback):
+        def __init__(self) -> None:
+            self._losses: list[Any] = []
+
+        def on_train_batch_end(
+            self, trainer: Any, pl_module: Any, outputs: Any, batch: Any, batch_idx: int
+        ) -> None:
+            step = trainer.global_step
+            loss = outputs["loss"] if isinstance(outputs, dict) else outputs
+            if loss is not None:
+                self._losses.append(loss.detach())
+            hooks.step_finished(step, max_steps)
+            if step % every == 0 and self._losses:
+                hooks.loss(step, sum(float(value) for value in self._losses) / len(self._losses))
+                self._losses.clear()
+
+    return _Progress()
+
+
 def _export_dinomaly_onnx(model: Any, export_root: Path, size: int) -> tuple[Path, int]:
     """按 opset 17 导出（失败时回退 18），单文件输出（external_data=False）。"""
     last_error: Exception | None = None
@@ -705,10 +764,19 @@ def _export_dinomaly_onnx(model: Any, export_root: Path, size: int) -> tuple[Pat
 
 
 def train_and_export_dinomaly(
-    *,
-    good_dir: Path,
+    *, good_dir: Path, out_dir: Path, defect_dir: Path | None = None, **options: Any
+) -> tuple[ModelMeta, dict[str, Any]]:
+    """用一个良品目录和可选的缺陷目录训练，别的参数同 train_on_images。"""
+    good_images, defect_images = list_good_and_defect_images(good_dir, defect_dir)
+    return train_on_images(good_images, defect_images, out_dir, data_label=good_dir.name, **options)
+
+
+def train_on_images(
+    good_images: Sequence[Path],
+    defect_images: Sequence[Path],
     out_dir: Path,
-    defect_dir: Path | None = None,
+    *,
+    data_label: str,
     encoder: str = "small",
     size: int = DEFAULT_SIZE,
     max_steps: int = 5000,
@@ -720,8 +788,14 @@ def train_and_export_dinomaly(
     license_expr: str = "Apache-2.0",
     source: str = "",
     device: str = "auto",
+    encoder_weights: Path | None = None,
+    hooks: StepHooks | None = None,
 ) -> tuple[ModelMeta, dict[str, Any]]:
-    """训练 Dinomaly、导出 ONNX、校验结构并原子写出 model.onnx / model.json / train_report.json。"""
+    """训练 Dinomaly、导出 ONNX、校验结构并原子写出 model.onnx / model.json / train_report.json。
+
+    encoder_weights 是编码器权重的本机文件（.safetensors），不给时由 timm 下载。
+    """
+    hooks = hooks or StepHooks()
     validate_train_params(
         encoder=encoder,
         size=size,
@@ -731,7 +805,6 @@ def train_and_export_dinomaly(
         device=device,
     )
     encoder_name, _ = validate_encoder(encoder)
-    good_images, defect_images = list_good_and_defect_images(good_dir, defect_dir)
     train_paths, val_good_paths = split_good_images(good_images, val_ratio, seed)
 
     # 先用纯 Python 校验元数据字段和输出目录，避免训练后才因参数或覆写冲突失败。
@@ -739,7 +812,7 @@ def train_and_export_dinomaly(
         encoder=encoder,
         size=size,
         onnx_opset=MIN_OPSET,
-        data_label=good_dir.name,
+        data_label=data_label,
         anomalib_version="0.0.0",
         name=name,
         license_expr=license_expr,
@@ -749,9 +822,8 @@ def train_and_export_dinomaly(
 
     if not defect_images:
         print(
-            "warning: no --defect directory provided; threshold will be set to the highest "
-            "anomaly score among validation good images (adding a few defect images is "
-            "recommended)",
+            "warning: no defect images provided; threshold will be set to the highest anomaly "
+            "score among validation good images (adding a few defect images is recommended)",
             file=sys.stderr,
         )
 
@@ -776,14 +848,15 @@ def train_and_export_dinomaly(
             ]
         )
     )
-    model = Dinomaly(
-        encoder_name=encoder_name,
-        use_context_recentering=context_recentering,
-        pre_processor=pre_processor,
-        post_processor=True,
-        evaluator=False,
-        visualizer=False,
-    )
+    with _local_encoder_weights(encoder_weights):
+        model = Dinomaly(
+            encoder_name=encoder_name,
+            use_context_recentering=context_recentering,
+            pre_processor=pre_processor,
+            post_processor=True,
+            evaluator=False,
+            visualizer=False,
+        )
     datamodule, val_samples = _build_datamodule(
         train_paths=train_paths,
         val_good_paths=val_good_paths,
@@ -792,8 +865,11 @@ def train_and_export_dinomaly(
         batch_size=batch_size,
     )
 
-    with tempfile.TemporaryDirectory(prefix="oi_dinomaly_train_") as tmp:
+    # 训练中的文件有几百 MB，放在输出目录的盘上，不占系统盘。
+    out_parent = out_dir if out_dir.is_dir() else None
+    with tempfile.TemporaryDirectory(prefix="oi_dinomaly_train_", dir=out_parent) as tmp:
         tmp_dir = Path(tmp)
+        hooks.stage("train")
         train_start = time.perf_counter()
         try:
             # 训练阶段跳过每 epoch 重复验证，跑满 max_steps 步后再统一验证一次定阈值和范围。
@@ -804,8 +880,10 @@ def train_and_export_dinomaly(
                 devices=1,
                 limit_val_batches=0,
                 logger=False,
+                callbacks=[_progress_callback(hooks, max_steps)],
                 default_root_dir=tmp_dir / "fit",
             ).fit(model=model, datamodule=datamodule)
+            hooks.stage("evaluate")
             Engine(
                 accelerator=resolved_device,
                 devices=1,
@@ -850,6 +928,7 @@ def train_and_export_dinomaly(
                     }
                 )
 
+        hooks.stage("export")
         exported_onnx, _ = _export_dinomaly_onnx(model, tmp_dir / "export", size)
         inputs, outputs, actual_opset = _inspect_exported_onnx(exported_onnx)
         validate_onnx_io(inputs, outputs, size, default_opset=actual_opset)
@@ -858,7 +937,7 @@ def train_and_export_dinomaly(
             encoder=encoder,
             size=size,
             onnx_opset=actual_opset,
-            data_label=good_dir.name,
+            data_label=data_label,
             anomalib_version=anomalib_ver,
             name=name,
             license_expr=license_expr,
