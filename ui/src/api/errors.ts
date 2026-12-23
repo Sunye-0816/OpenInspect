@@ -105,6 +105,8 @@ const REASON_TEXT: Record<string, string> = {
     records_unavailable: "记录库打不开，检测照常运行，请看服务日志",
     file_not_found: "文件不存在",
     locked: "别人正在改",
+    model_not_found: "这个模型已经删了",
+    model_in_use: "还在用这个模型，现在不能删",
 };
 
 const CODE_TEXT: Record<string, string> = {

@@ -239,6 +239,36 @@ export interface IntegrationState {
     } | null;
 }
 
+// 3.18 模型库里的一个模型。
+export interface ModelMeta {
+    name: string;
+    task: string;
+    architecture: string;
+    license: string;
+    source?: string;
+    input_width: number;
+    input_height: number;
+    classes?: string[];
+}
+export interface ModelInfo {
+    name: string;
+    // model.onnx 的绝对路径，分隔符是 /。
+    path: string;
+    meta: ModelMeta | null; // 用不了时为 null，原因在 problem
+    problem: { code: string; message: string } | null;
+    // 只能用来开发测试，不能交付。
+    evaluation_only: boolean;
+    suggested_threshold: number | null;
+    can_continue: boolean;
+    size_bytes: number;
+    time: string;
+    used_by: string[];
+}
+// 单个模型另带训练报告的全文，没有时为 null。
+export interface ModelDetail extends ModelInfo {
+    report: Record<string, unknown> | null;
+}
+
 // 3.12 样图：只在服务的内存里，最多 16 张，服务重启就没了。
 export interface SampleInfo {
     id: number;

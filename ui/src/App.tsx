@@ -21,6 +21,7 @@ import { ConfirmDialog } from "./components/ConfirmDialog";
 import { RecordsView } from "./components/RecordsView";
 import { InfoView } from "./components/InfoView";
 import { LoginDialog, LoginPage } from "./components/LoginForm";
+import { ModelsView } from "./components/ModelsView";
 import { RunView } from "./components/RunView";
 import { type RunAction, TopBar, type View } from "./components/TopBar";
 import { type ConnectionStatus, LiveClient } from "./live/liveClient";
@@ -31,6 +32,7 @@ import { applyLockMessage } from "./flow/locks";
 import { applyMessage } from "./live/runState";
 import { LiveStore } from "./live/stationLive";
 import { isLocalClient, liveSubscription } from "./live/subscription";
+import { modelsChanged } from "./modelList";
 
 // 流程页带着 React Flow，单独打包，打开流程页时才下载：只看运行画面的电脑不用加载它。
 const FlowView = lazy(() => import("./components/FlowView").then((m) => ({ default: m.FlowView })));
@@ -249,6 +251,14 @@ export function App() {
             liveStore.apply(m);
             if (m.type === "cycle") previewStore.addCycle(m);
             if (m.type === "replay") publishReplay(m.replay);
+            // 流程、工位文件改了，“用在工位”也跟着变。
+            if (
+                m.type === "models_changed" ||
+                m.type === "config_changed" ||
+                m.type === "welcome"
+            ) {
+                modelsChanged();
+            }
             if (m.type === "run_state" || m.type === "config_changed") {
                 // 工位可能变了（换了工位文件、开始了新的一次运行），以服务为准再读一次。
                 refreshRun();
@@ -431,6 +441,9 @@ export function App() {
                                       }
                             }
                         />
+                    )}
+                    {ready && view === "models" && (
+                        <ModelsView key={token ?? ""} canEdit={me.role !== "viewer"} />
                     )}
                     {ready && view === "info" && <InfoView key={token ?? ""} info={info} />}
                 </main>
