@@ -513,7 +513,10 @@ void testService() {
     options.data_dir = dir.path.u8string();
     options.users_file = (dir.path / "users.json").u8string();
     StationServer server(testRegistry(), options);
-    CHECK(server.start("127.0.0.1", 0).ok());
+    // 端口传 0 时，系统可能正好把刚挑给 OPC UA 的那个端口给了网页。
+    int web_port = freePort();
+    while (web_port == port) web_port = freePort();
+    CHECK(server.start("127.0.0.1", web_port).ok());
     httplib::Client http("127.0.0.1", server.port());
     const auto who = bearer(loginToken(http, "zhang"));
 
