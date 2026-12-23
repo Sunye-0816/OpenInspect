@@ -956,6 +956,14 @@ oi_station D:/line1/station.json --plugins plugins --ui-dir ui --listen 0.0.0.0 
 - 请求正文的上限按资源先查 `Content-Length`：上传样图 64 MiB，别的 8 MiB，超过的不收正文就返回 413。分块传输
   （`Transfer-Encoding`）的正文不收，返回 411：收下来才知道有多大。浏览器发的请求都带 `Content-Length`。
 
+**起停训练程序**（`apps/oi_station/child_process.h`，任务 030）：训练是单独的 Python 进程，服务里不嵌 Python。
+
+- 直接起程序，不经过命令行解释器。标准输出一行一条消息交给服务；标准错误直接写进日志文件，不经过服务；标准输入用来发
+  “提前结束”，也告诉它服务还在。
+- 只给它这三个文件，服务的端口和别的文件都不给，不然服务重启时端口还被它占着。
+- 取消时它和它开的读图进程一起结束：Windows 上都在一个作业对象里，macOS、Linux 上在一个进程组里。
+- 服务崩溃时：Windows 上系统关掉作业对象，里面的进程全部结束；macOS、Linux 上训练程序看到标准输入断了自己退出。
+
 ## 界面（`ui/`）
 
 React + TypeScript 写的网页（任务 023 起），用 Vite 编译成 `ui/dist/`，由 `oi_station --ui-dir ui/dist` 当静态文件

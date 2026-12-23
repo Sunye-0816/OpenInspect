@@ -1,0 +1,144 @@
+// Copyright 2026 The OpenInspect Authors
+// SPDX-License-Identifier: Apache-2.0
+//
+// 假的训练程序，给 test_child_process.cpp 用。第一个参数是做什么：
+//   echo <...>     把参数、工作目录、环境变量 OI_CHILD_TEST 各写一行，标准错误写一行，退出码 3
+//   lines          写各种行：带 \r\n 的、太长的、最后一行没有换行的
+//   stop           收到 “stop” 就正常退出；标准输入断了退出码 7
+//   crash          abort()
+//   fd <编号>      （macOS、Linux）这个文件描述符开着时退出码 1，没开时 0
+//   beat <文件>    每 20 毫秒往文件后面写一个字节，标准输入断了就退出
+//   tree <文件>    再开一个不理会标准输入、一直写文件的进程，自己等着
+//   orphan <文件>  同上，但自己马上退出
+//   owner <文件>   用 ChildProcess 起一个 beat，然后不收拾就没了，当成服务崩溃
+#include <chrono>
+#include <cstdio>
+#include <cstdlib>
+#include <filesystem>
+#include <fstream>
+#include <iostream>
+#include <memory>
+#include <string>
+#include <system_error>
+#include <thread>
+
+#include "child_process.h"
+
+#if defined(_WIN32)
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <fcntl.h>
+#include <io.h>
+#include <windows.h>
+#else
+#include <unistd.h>
+#endif
+
+namespace {
+
+namespace fs = std::filesystem;
+
+[[noreturn]] void beatForever(const std::string& file) {
+    for (;;) {
+        std::ofstream(fs::u8path(file), std::ios::binary | std::ios::app) << '.';
+        std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    }
+}
+
+void waitForFile(const std::string& file) {
+    std::error_code ec;
+    while (!fs::exists(fs::u8path(file), ec)) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
+}
+
+// 像读图进程那样再开一个自己：和自己在同一个进程组（作业）里，标准输出也接着用。
+void startBeatForever(const std::string& self, const std::string& file) {
+#if defined(_WIN32)
+    std::wstring command = fs::u8path("\"" + self + "\" beat-forever \"" + file + "\"").wstring();
+    STARTUPINFOW startup{};
+    startup.cb = sizeof(startup);
+    startup.dwFlags = STARTF_USESTDHANDLES;
+    startup.hStdInput = GetStdHandle(STD_INPUT_HANDLE);
+    startup.hStdOutput = GetStdHandle(STD_OUTPUT_HANDLE);
+    startup.hStdError = GetStdHandle(STD_ERROR_HANDLE);
+    PROCESS_INFORMATION info{};
+    if (!CreateProcessW(nullptr, command.data(), nullptr, nullptr, TRUE, 0, nullptr, nullptr,
+                        &startup, &info)) {
+        std::exit(9);
+    }
+    CloseHandle(info.hThread);
+    CloseHandle(info.hProcess);
+#else
+    static_cast<void>(self);
+    if (fork() == 0) beatForever(file);
+#endif
+    waitForFile(file);
+}
+
+int run(const std::string& self, const std::string& mode, int argc, char** argv) {
+    const std::string file = argc > 2 ? argv[2] : "";
+    if (mode == "echo") {
+        for (int i = 2; i < argc; ++i) std::cout << argv[i] << "\n";
+        std::cout << fs::current_path().filename().u8string() << "\n";
+        const char* value = std::getenv("OI_CHILD_TEST");
+        std::cout << (value == nullptr ? "(none)" : value) << "\n";
+        std::cerr << "a log line" << std::endl;
+        return 3;
+    }
+    if (mode == "lines") {
+#if defined(_WIN32)
+        _setmode(_fileno(stdout), _O_BINARY);  // 换行照原样写
+#endif
+        std::cout << "first\n\nwindows\r\n" << std::string(5000, 'x') << "\nafter\nlast";
+        return 0;
+    }
+    if (mode == "stop") {
+        std::cout << "ready" << std::endl;
+        std::string line;
+        while (std::getline(std::cin, line)) {
+            if (line == "stop") {
+                std::cout << "stopping" << std::endl;
+                return 0;
+            }
+        }
+        return 7;
+    }
+    if (mode == "crash") std::abort();
+#if !defined(_WIN32)
+    if (mode == "fd") return ::lseek(std::atoi(argv[2]), 0, SEEK_CUR) >= 0 ? 1 : 0;
+#endif
+    if (mode == "beat") {
+        std::thread(beatForever, file).detach();
+        while (std::cin.get() != std::char_traits<char>::eof()) {
+        }
+        std::_Exit(0);
+    }
+    if (mode == "beat-forever") beatForever(file);
+    if (mode == "tree" || mode == "orphan") {
+        startBeatForever(self, file);
+        std::cout << "ready" << std::endl;
+        if (mode == "orphan") return 0;
+        for (;;) std::this_thread::sleep_for(std::chrono::seconds(1));
+    }
+    if (mode == "owner") {
+        oi::station::ChildOptions options;
+        options.program = self;
+        options.args = {"beat", file};
+        options.work_dir = fs::current_path().u8string();
+        options.log_path = file + ".log";
+        std::unique_ptr<oi::station::ChildProcess> child;
+        if (!oi::station::ChildProcess::start(options, &child).ok()) return 8;
+        waitForFile(file);
+        std::_Exit(0);  // 不调用析构函数
+    }
+    return 2;
+}
+
+}  // namespace
+
+int main(int argc, char** argv) { return argc < 2 ? 2 : run(argv[0], argv[1], argc, argv); }
