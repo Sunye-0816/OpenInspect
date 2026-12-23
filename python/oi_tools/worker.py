@@ -24,7 +24,7 @@ from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
-from oi_tools import dataset_check, weight_download
+from oi_tools import dataset_check, training_env, weight_download
 from oi_tools.detection_data import DetectionDataset, load_coco
 from oi_tools.export_rfdetr import (
     UnsafeCheckpointError,
@@ -144,6 +144,8 @@ def describe_error(exc: BaseException) -> dict[str, Any]:
         reason = "download_failed"
     elif isinstance(exc, weight_download.ChecksumError):
         reason = "checksum_mismatch"
+    elif isinstance(exc, training_env.EnvironmentBrokenError):
+        reason = "environment_broken"
     elif isinstance(exc, UnsafeCheckpointError):
         reason = "unsafe_checkpoint"
     elif isinstance(exc, WrongVariantError):
@@ -216,6 +218,67 @@ def fetch_weights(job: Mapping[str, Any], out: Path, channel: Channel) -> dict[s
         on_verify=lambda: channel.progress("verify"),
     )
     return {}
+
+
+def install(job: Mapping[str, Any], out: Path, channel: Channel) -> dict[str, Any]:
+    """装训练环境。由 uv 带起来的 Python 运行，别的任务都用这里装好的。"""
+    root, device = Path(job["dir"]), job["device"]
+    source, proxy = job["source"], job["proxy"]
+    start = time.monotonic()
+    already = None  # 上次下好的不算进速度
+
+    def on_bytes(done: int, total: int) -> None:
+        nonlocal already
+        elapsed = time.monotonic() - start
+        if already is None:
+            already = done
+        received = done - already
+        known = elapsed > 10 and received > 0
+        channel.frequent_progress(
+            "download",
+            done_bytes=done,
+            total_bytes=total,
+            fraction=0.8 * done / total,
+            remaining_sec=(total - done) * elapsed / received if known else None,
+        )
+
+    python = training_env.install(
+        root=root,
+        uv=Path(job["uv"]),
+        device=device,
+        source=source,
+        proxy=proxy,
+        on_stage=lambda stage: channel.progress(stage, fraction=0.8 if stage == "install" else 0.0),
+        on_bytes=on_bytes,
+    )
+    weights: Path | None = Path(job["weights"]["target"])
+    channel.progress("verify", fraction=0.9)
+    try:
+        _install_weights(job["weights"], source, proxy)
+    except (weight_download.DownloadError, weight_download.ChecksumError) as exc:
+        # 连不上放权重的网站不算装坏了，“权重”那里能再下，也能从文件导入。
+        print(f"the initial weights were not downloaded: {exc}", file=sys.stderr)
+        weights = None
+    report = training_env.verify(root, out, device, weights)
+    return {"python": python, "packages": training_env.read_manifest()["version"], **report}
+
+
+def _install_weights(weights: Mapping[str, Any], source: str, proxy: str | None) -> None:
+    target = Path(weights["target"])
+    if target.exists():
+        return
+    target.parent.mkdir(exist_ok=True)
+    weight_download.fetch_weights(
+        url=weights["url"],
+        target=target,
+        size_bytes=weights["size_bytes"],
+        algorithm=weights["algorithm"],
+        digest=weights["digest"],
+        source=source,
+        proxy=proxy,
+        on_bytes=lambda done, total: None,
+        on_verify=lambda: None,
+    )
 
 
 def convert(job: Mapping[str, Any], out: Path, channel: Channel) -> dict[str, Any]:
@@ -326,6 +389,7 @@ Task = Callable[[Mapping[str, Any], Path, Channel], dict[str, Any]]
 TASKS: dict[str, Task] = {
     "check_dataset": check_dataset,
     "fetch_weights": fetch_weights,
+    "install": install,
     "convert": convert,
     "train": train,
 }
