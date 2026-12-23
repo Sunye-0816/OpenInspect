@@ -22,6 +22,7 @@ namespace fs = std::filesystem;
 constexpr char kInfoFile[] = "dataset.json";
 constexpr char kCheckFile[] = "check.json";
 constexpr char kFilesDir[] = "files";
+constexpr char kCocoDir[] = "coco";
 constexpr std::size_t kMaxPathParts = 4;
 
 bool isKind(const std::string& kind) { return kind == "labeled" || kind == "good_defect"; }
@@ -276,11 +277,17 @@ Status DatasetStore::putFile(const std::string& name, const std::string& path,
 }
 
 Status DatasetStore::saveCheck(const std::string& name, const std::string& fingerprint, bool ok,
-                               const Json& result) {
+                               const Json& result, const std::string& coco_dir) {
     fs::path dir;
     if (!findNamedDir(fs::u8path(dir_), name, &dir)) {
         return Status(StatusCode::kNotFound, "no such dataset: " + name);
     }
+    std::error_code ec, ignored;
+    fs::remove_all(dir / kCocoDir, ec);
+    if (!ec && !coco_dir.empty() && fs::is_directory(fs::u8path(coco_dir), ignored)) {
+        renameWithRetry(fs::u8path(coco_dir), dir / kCocoDir, ec);
+    }
+    if (ec) return internalError("cannot write " + (dir / kCocoDir).u8string(), ec);
     Json check;
     check["fingerprint"] = fingerprint;
     check["ok"] = ok;

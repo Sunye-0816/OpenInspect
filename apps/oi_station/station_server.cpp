@@ -315,6 +315,17 @@ bool parseNameQuery(const Request& req, Response& res, std::string* name) {
     return false;
 }
 
+// 路径里的任务编号；不是编号时返回 0，后面当成没有这个任务。
+std::int64_t jobIdOf(const Request& req) {
+    std::uint64_t id = 0;
+    return parseSeq(req.path_params.at("job"), &id) ? static_cast<std::int64_t>(id) : 0;
+}
+
+void sendNoSuchJob(const Request& req, Response& res) {
+    sendError(res,
+              {404, "NotFound", "job_not_found", "no training job " + req.path_params.at("job")});
+}
+
 // 3.18 的模型对象。
 Json modelJson(const ModelInfo& model, const std::vector<FlowPaths>& flows) {
     Json j;
@@ -496,7 +507,7 @@ struct StationServer::Impl {
           run(registry, runOptions()),
           uploads(uploadOptionsFor(options)),
           models((fs::u8path(options.station_file).parent_path() / "models").u8string()),
-          training(trainingOptionsFor(options)) {
+          training(trainingOptions()) {
         if (!options.data_dir.empty()) {
             audit = std::make_unique<AuditLog>(options.data_dir, AuditLog::kDefaultMaxBytes,
                                                options.clock);
@@ -528,10 +539,20 @@ struct StationServer::Impl {
         return u;
     }
 
-    static TrainingServiceOptions trainingOptionsFor(const StationServerOptions& o) {
+    // models、uploads 在 training 之前构造；hub 比它活得久。
+    TrainingServiceOptions trainingOptions() {
         TrainingServiceOptions t;
-        t.data_dir = o.data_dir;
+        t.data_dir = options.data_dir;
         t.software_version = OI_STATION_VERSION;
+        t.clock = options.clock;
+        t.models = &models;
+        t.uploads = &uploads;
+        t.on_job = [this](const Json& job, const Json& epoch_result) {
+            hub.trainingJob(job, epoch_result, now());
+        };
+        t.on_model_added = [this](const std::string& model, const std::string& by) {
+            hub.modelsChanged(model, "added", by, now());
+        };
         return t;
     }
 
@@ -650,7 +671,7 @@ struct StationServer::Impl {
     // 上传的大文件（3.17）和模型库（3.18）。
     UploadStore uploads;
     ModelLibrary models;
-    // 训练环境和数据集（3.19、3.20）。
+    // 训练环境、数据集、权重和训练任务（3.19~3.22）。
     TrainingService training;
     std::string started_at;
     int port = 0;
@@ -728,6 +749,14 @@ struct StationServer::Impl {
     void postDataset(const Request& req, Response& res, const Identity& who);
     void putDatasetFile(const Request& req, Response& res, const Identity& who);
     void deleteDataset(const Request& req, Response& res, const Identity& who);
+    void getWeights(const Request& req, Response& res, const Identity& who);
+    void deleteWeights(const Request& req, Response& res, const Identity& who);
+    void getJobs(const Request& req, Response& res, const Identity& who);
+    void postJob(const Request& req, Response& res, const Identity& who);
+    void getJob(const Request& req, Response& res, const Identity& who);
+    void getJobLog(const Request& req, Response& res, const Identity& who);
+    void postJobStop(const Request& req, Response& res, const Identity& who);
+    void deleteJob(const Request& req, Response& res, const Identity& who);
     // 找路径里的模型；找不到时写好错误返回，返回 false。
     bool lookupModel(const Request& req, Response& res, ModelInfo* model);
     // 各个工位的流程用到的文件；工位文件读不了时为空。
@@ -740,9 +769,10 @@ struct StationServer::Impl {
     bool checkEventsHandshake(const Request& req, Response& res);
     void serveEvents(const Request& req, httplib::ws::WebSocket& ws);
 
-    // 开始运行并写审计日志 run.start。auto_start：服务启动后自动开始的。conflict：不是 stopped
-    // （HTTP 的 409 running），这时不算一次开始，不写审计日志。
-    Status startRun(const Identity& who, bool auto_start, bool* conflict);
+    // 开始运行并写审计日志 run.start。auto_start：服务启动后自动开始的。现在不能开始（HTTP 的
+    // 409）时 *conflict 是 reason："running"（不是
+    // stopped）、"job_running"（正在训练、转换），这时不算一次 开始，不写审计日志；否则为空。
+    Status startRun(const Identity& who, bool auto_start, std::string* conflict);
     // 停止运行；这次调用停下来的才写审计日志 run.stop，service_exit 时写明是服务退出。
     Status stopRun(const Identity& who, bool service_exit);
     // 找 {id}、{seq} 指的那一帧；找不到时写好错误返回，返回 false。
@@ -841,6 +871,15 @@ void StationServer::Impl::setup() {
              &Impl::deleteDataset);
     addRoute("PUT", "/api/v1/training/datasets/:dataset/files", Access::kEngineer,
              &Impl::putDatasetFile, Body::kImage);
+    addRoute("GET", "/api/v1/training/weights", Access::kEngineer, &Impl::getWeights);
+    addRoute("DELETE", "/api/v1/training/weights/:weights", Access::kEngineer,
+             &Impl::deleteWeights);
+    addRoute("GET", "/api/v1/training/jobs", Access::kViewer, &Impl::getJobs);
+    addRoute("POST", "/api/v1/training/jobs", Access::kEngineer, &Impl::postJob);
+    addRoute("GET", "/api/v1/training/jobs/:job", Access::kViewer, &Impl::getJob);
+    addRoute("DELETE", "/api/v1/training/jobs/:job", Access::kEngineer, &Impl::deleteJob);
+    addRoute("GET", "/api/v1/training/jobs/:job/log", Access::kEngineer, &Impl::getJobLog);
+    addRoute("POST", "/api/v1/training/jobs/:job/stop", Access::kEngineer, &Impl::postJobStop);
     // WebSocket 在 hello 里查令牌（浏览器的 WebSocket 不能带 Authorization 头），握手本身不用登录。
     // 不升级的 GET 返回 400。
     addRoute("GET", kEventsPath, Access::kPublic, &Impl::getEvents);
@@ -1255,13 +1294,24 @@ void StationServer::Impl::getCameras(const Request&, Response& res, const Identi
     sendJson(res, 200, camerasToJson(registry));
 }
 
-Status StationServer::Impl::startRun(const Identity& who, bool auto_start, bool* conflict) {
+Status StationServer::Impl::startRun(const Identity& who, bool auto_start, std::string* conflict) {
     std::lock_guard<std::mutex> edit(edit_mutex);  // 等正在做的替换、试跑做完
+    conflict->clear();
+    if (training.blocksRun()) {
+        *conflict = "job_running";
+        return Status(
+            StatusCode::kFailedPrecondition,
+            "a training job is running; wait for it or cancel it before starting the run");
+    }
     stopReplay();
     // 3.11：开始运行时放掉试跑留着的流程，带模型的流程不用在内存里放两份。
     releaseTriedFlow();
-    const Status st = run.start(who.authenticated ? who.user : "", conflict);
-    if (*conflict) return st;
+    bool not_stopped = false;
+    const Status st = run.start(who.authenticated ? who.user : "", &not_stopped);
+    if (not_stopped) {
+        *conflict = "running";
+        return st;
+    }
     AuditRecord record = auditRecord(who, "run.start", "");
     if (st.ok()) {
         Json stations = Json::array();
@@ -1292,10 +1342,10 @@ void StationServer::Impl::getRun(const Request&, Response& res, const Identity&)
 }
 
 void StationServer::Impl::postRunStart(const Request&, Response& res, const Identity& who) {
-    bool conflict = false;
+    std::string conflict;
     const Status st = startRun(who, false, &conflict);
-    if (conflict) {
-        sendError(res, {409, "FailedPrecondition", "running", st.message()});
+    if (!conflict.empty()) {
+        sendError(res, {409, "FailedPrecondition", conflict, st.message()});
         return;
     }
     if (!st.ok()) {
@@ -2697,6 +2747,98 @@ void StationServer::Impl::deleteDataset(const Request& req, Response& res, const
     res.status = 204;
 }
 
+void StationServer::Impl::getWeights(const Request&, Response& res, const Identity&) {
+    Json body;
+    std::string reason;
+    const Status st = training.listWeights(&body, &reason);
+    if (!st.ok()) return sendStatus(res, st, reason);
+    sendJson(res, 200, body);
+}
+
+void StationServer::Impl::deleteWeights(const Request& req, Response& res, const Identity&) {
+    std::string reason;
+    const Status st = training.deleteWeights(req.path_params.at("weights"), &reason);
+    if (!st.ok()) return sendStatus(res, st, reason);
+    res.status = 204;
+}
+
+void StationServer::Impl::getJobs(const Request& req, Response& res, const Identity&) {
+    std::uint64_t before = 0, limit = 20;
+    if ((req.has_param("before") && !parseSeq(req.get_param_value("before"), &before)) ||
+        (req.has_param("limit") && !parseSeq(req.get_param_value("limit"), &limit)) || limit < 1 ||
+        limit > 100) {
+        sendError(res, {400, "InvalidArgument", "", "before must be a job id, limit 1 to 100"});
+        return;
+    }
+    bool more = false;
+    const std::vector<Json> jobs =
+        training.jobs().list(static_cast<std::int64_t>(before), limit, &more);
+    Json body;
+    body["jobs"] = jobs;
+    body["more"] = more;
+    sendJson(res, 200, body);
+}
+
+void StationServer::Impl::postJob(const Request& req, Response& res, const Identity& who) {
+    const Json body = Json::parse(req.body, nullptr, false);
+    AuditRecord record = auditRecord(who, "training.job_start", "");
+    if (body.is_object() && body.contains("kind") && body["kind"].is_string()) {
+        record.detail["kind"] = truncateUtf8(body["kind"].get<std::string>(), kMaxAuditNameBytes);
+    }
+    Json job;
+    std::string reason;
+    // 拿着它，查完到任务开始之间不会开始运行。
+    std::lock_guard<std::mutex> edit(edit_mutex);
+    const Status st =
+        training.startJob(body, who.user, run.state() != RunState::kStopped, &job, &reason);
+    if (!st.ok()) return failReplace(res, errorFor(st, reason), &record);
+    record.target = std::to_string(job["id"].get<std::int64_t>());
+    record.detail = job["request"];
+    writeAudit(record);
+    sendJson(res, 202, Json{{"job", std::move(job)}});
+}
+
+void StationServer::Impl::getJob(const Request& req, Response& res, const Identity&) {
+    Json job, history;
+    if (!training.jobs().find(jobIdOf(req), &job, &history)) return sendNoSuchJob(req, res);
+    if (job["kind"] == "train") job["history"] = std::move(history);
+    sendJson(res, 200, Json{{"job", std::move(job)}});
+}
+
+void StationServer::Impl::getJobLog(const Request& req, Response& res, const Identity&) {
+    std::uint64_t tail = 200;
+    if ((req.has_param("tail") && !parseSeq(req.get_param_value("tail"), &tail)) || tail < 1 ||
+        tail > 2000) {
+        sendError(res, {400, "InvalidArgument", "", "tail must be 1 to 2000"});
+        return;
+    }
+    Json body;
+    bool truncated = false;
+    if (!training.jobs().log(jobIdOf(req), tail, &body["lines"], &truncated)) {
+        return sendNoSuchJob(req, res);
+    }
+    body["truncated"] = truncated;
+    sendJson(res, 200, body);
+}
+
+void StationServer::Impl::postJobStop(const Request& req, Response& res, const Identity& who) {
+    AuditRecord record = auditRecord(who, "training.job_stop", req.path_params.at("job"));
+    Json job;
+    std::string reason;
+    const Status st = training.jobs().stop(jobIdOf(req), &job, &reason);
+    if (!st.ok()) return failReplace(res, errorFor(st, reason), &record);
+    writeAudit(record);
+    sendJson(res, 202, Json{{"job", std::move(job)}});
+}
+
+void StationServer::Impl::deleteJob(const Request& req, Response& res, const Identity& who) {
+    AuditRecord record = auditRecord(who, "training.job_cancel", req.path_params.at("job"));
+    bool cancelled = false;
+    if (!training.jobs().cancel(jobIdOf(req), &cancelled).ok()) return sendNoSuchJob(req, res);
+    if (cancelled) writeAudit(record);
+    res.status = 204;
+}
+
 void StationServer::Impl::sweepLocks() {
     std::unique_lock<std::mutex> lock(sweeper_mutex);
     while (!sweeper_stop) {
@@ -2708,6 +2850,7 @@ void StationServer::Impl::sweepLocks() {
             return auth.check(token, &identity) == TokenCheck::kValid;
         });
         uploads.sweep();
+        training.flush();
         lock.lock();
     }
 }
@@ -2919,7 +3062,7 @@ Status StationServer::startRun() {
     if (!impl_->started || impl_->stopped) {
         return Status(StatusCode::kFailedPrecondition, "the service is not running");
     }
-    bool conflict = false;
+    std::string conflict;
     return impl_->startRun(Identity{}, true, &conflict);
 }
 
@@ -2937,6 +3080,7 @@ void StationServer::stop() {
         // 3.6：服务退出时先停止运行，等工位停下、存图队列写完。
         impl_->stopRun(Identity{}, true);
         if (impl_->opcua) impl_->opcua->stop();
+        impl_->training.shutdown();
         AuditRecord record;
         record.action = "service.stop";
         record.target = impl_->options.station_file;

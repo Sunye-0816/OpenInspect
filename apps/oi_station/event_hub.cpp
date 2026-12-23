@@ -390,6 +390,19 @@ void EventHub::modelsChanged(const std::string& model, const std::string& change
     push(std::move(e));
 }
 
+void EventHub::trainingJob(const Json& job, const Json& epoch_result,
+                           std::chrono::system_clock::time_point time) {
+    if (connection_count_.load() == 0) return;
+    Event e;
+    e.kind = Event::Kind::kBroadcast;
+    e.time = time;
+    e.broadcast["type"] = "training_job";
+    e.broadcast["time"] = formatLocalTime(time);
+    e.broadcast["job"] = job;
+    e.broadcast["epoch_result"] = epoch_result;
+    push(std::move(e));
+}
+
 void EventHub::onCycle(const cli::CycleResult& result, std::chrono::system_clock::time_point time) {
     if (connection_count_.load() == 0) return;
     Event e;
