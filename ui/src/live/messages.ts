@@ -12,6 +12,7 @@ import type {
     RunStateName,
     StationStateName,
     StationStats,
+    TrainingJob,
 } from "../api/types";
 import type { ImageHeader } from "./oiim";
 
@@ -99,6 +100,13 @@ export interface ModelsChangedMessage {
     by: string | null;
 }
 
+// 训练任务的状态变了、有新进度。
+export interface TrainingJobMessage {
+    type: "training_job";
+    time: string;
+    job: TrainingJob;
+}
+
 export interface DroppedMessage {
     type: "dropped";
     time: string;
@@ -132,6 +140,7 @@ export type ServerMessage =
     | StatsMessage
     | ConfigChangedMessage
     | ModelsChangedMessage
+    | TrainingJobMessage
     | LockMessage
     | DroppedMessage
     | ServerErrorMessage;

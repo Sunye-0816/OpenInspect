@@ -278,6 +278,42 @@ export interface UploadInfo {
     time: string;
 }
 
+// 3.19 训练环境。只装在训练电脑上，工控机是 unavailable。
+export interface TrainingEnvironment {
+    state: "unavailable" | "not_installed" | "ready" | "outdated" | "broken";
+    error: { code: string; message: string } | null;
+    dir: string;
+    free_bytes: number;
+    versions: Record<string, string>;
+    devices: { id: string; name: string; memory_bytes: number }[];
+    source: string | null;
+}
+
+// 3.22 训练任务：检查数据集、下载权重、转换、训练都是在后台跑的任务，同一时间只跑一个。
+export type TrainingJobKind = "check_dataset" | "fetch_weights" | "convert" | "train" | "install";
+export interface TrainingJob {
+    id: number;
+    kind: TrainingJobKind;
+    state: "running" | "done" | "failed" | "cancelled" | "interrupted";
+    request: Record<string, unknown>;
+    started_by: string;
+    started_at: string;
+    finished_at: string | null;
+    stage: string | null;
+    // 知道什么写什么。
+    progress: {
+        fraction?: number;
+        remaining_sec?: number;
+        epoch?: number;
+        epochs?: number;
+        done_bytes?: number;
+        total_bytes?: number;
+    } | null;
+    stopping: boolean;
+    error: { code: string; reason?: string; message: string } | null;
+    result: Record<string, unknown> | null;
+}
+
 // 3.12 样图：只在服务的内存里，最多 16 张，服务重启就没了。
 export interface SampleInfo {
     id: number;

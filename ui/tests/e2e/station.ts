@@ -6,7 +6,7 @@
 // 界面目录用 ui/dist。监听 0.0.0.0，测试可以从本机地址以外的地址打开，当成别的电脑。
 
 import { type ChildProcess, spawn, spawnSync } from "node:child_process";
-import { copyFileSync, existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:net";
 import { networkInterfaces, tmpdir } from "node:os";
 import path from "node:path";
@@ -17,6 +17,8 @@ const BUILD_DIR = process.env.OI_BUILD_DIR ?? path.join(REPO_DIR, "build", "dev"
 const EXE = process.platform === "win32" ? ".exe" : "";
 const STATION_BIN = path.join(BUILD_DIR, "bin", `oi_station${EXE}`);
 const TEST_PLUGINS = path.join(BUILD_DIR, "bin", "test_plugins");
+// 假的训练程序（tests/oi_station/fake_child.cpp）：照 script 一步一步做。
+const FAKE_CHILD = path.join(BUILD_DIR, "bin", `oi_fake_child${EXE}`);
 const START_TIMEOUT_MS = 20_000;
 
 export const ENGINEER = { name: "eng", password: "engineer-pass-1" };
@@ -169,6 +171,43 @@ export class TestStation {
         });
         if (!res.ok)
             throw new Error(`run/${action} failed: HTTP ${res.status} ${await res.text()}`);
+    }
+
+    get trainingDir(): string {
+        return path.join(this.dir, "data", "training");
+    }
+
+    // 当成装好了训练环境的电脑，Python 是假的训练程序。服务每次都现读 training.json，不用重启。
+    async installTraining(): Promise<void> {
+        const info = (await (await fetch(`${this.url()}api/v1/info`)).json()) as {
+            service_version: string;
+        };
+        mkdirSync(path.join(this.trainingDir, "jobs"), { recursive: true });
+        writeFileSync(
+            path.join(this.dir, "data", "training.json"),
+            JSON.stringify({
+                format: "openinspect.training",
+                version: 1,
+                dir: this.trainingDir,
+                python: FAKE_CHILD,
+                software_version: info.service_version,
+            }),
+        );
+    }
+
+    // 之后开始的任务照着做的步骤。
+    setTrainingScript(steps: Record<string, unknown>[]): void {
+        writeFileSync(path.join(this.trainingDir, "jobs", "script.json"), JSON.stringify(steps));
+    }
+
+    // 不经过页面，用接口开始一个训练任务（要工程师的令牌）。
+    async startJob(body: Record<string, unknown>, token: string): Promise<void> {
+        const res = await fetch(`${this.url()}api/v1/training/jobs`, {
+            method: "POST",
+            headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
+            body: JSON.stringify(body),
+        });
+        if (!res.ok) throw new Error(`job failed: HTTP ${res.status} ${await res.text()}`);
     }
 
     async dispose(): Promise<void> {
