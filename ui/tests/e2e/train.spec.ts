@@ -1,7 +1,7 @@
 // Copyright 2026 The OpenInspect Authors
 // SPDX-License-Identifier: Apache-2.0
 //
-// “模型”页的训练：填参数、下载 DINOv2、停止运行再训练、看日志、提前结束、看结果、接着训练、没做成
+// “模型”页的训练：填参数、下载 DINOv2、停止运行再训练、看曲线和日志、提前结束、看结果、接着训练、没做成
 // 时改了参数再来。用真服务，训练程序是假的（oi_fake_child）。
 
 import { expect, type Page, test } from "@playwright/test";
@@ -28,6 +28,10 @@ const REPORT = {
     classes: [
         { class: "划痕", objects: 36, found: 34, missed: 2, false_alarms: 1, ap50: 0.93 },
         { class: "压伤", objects: 8, found: 8, missed: 0, false_alarms: 0, ap50: 0.99 },
+    ],
+    problem_images: [
+        { image: "images/0007.png", missed: ["划痕", "划痕"], false_alarms: [] },
+        { image: "images/0031.png", missed: [], false_alarms: ["划痕"] },
     ],
 };
 const BOXES = {
@@ -73,7 +77,7 @@ test.afterEach(async () => {
     await station.dispose();
 });
 
-test("从头训练：下载 DINOv2，停止运行再开始，看日志，提前结束，看结果，再接着训练", async ({
+test("从头训练：下载 DINOv2，停止运行再开始，看曲线，提前结束，看结果，再接着训练", async ({
     page,
 }) => {
     const violations = watchPolicyViolations(page);
@@ -135,6 +139,15 @@ test("从头训练：下载 DINOv2，停止运行再开始，看日志，提前�
         "正在训练，第 4 / 50 轮，还要约 31 分钟",
     );
     await expect(detail(page)).toContainText("50 轮，批大小 4");
+    await expect(
+        page.getByRole("img", {
+            name: "准确度（AP50，越高越好）：第 3 轮 0.55，最好 0.58（第 2 轮）",
+        }),
+    ).toBeVisible();
+    const loss = page.getByRole("img", { name: "损失（越低越好）：第 3 轮 8.1" });
+    await expect(loss).toBeVisible();
+    await loss.hover({ position: { x: 5, y: 40 } });
+    await expect(detail(page)).toContainText("第 1 轮 14.2");
     await expect(page.getByTestId("job-log")).toContainText("epoch 1 done");
     await expect(page.getByRole("button", { name: "开始训练" })).toBeDisabled();
 
@@ -144,6 +157,9 @@ test("从头训练：下载 DINOv2，停止运行再开始，看日志，提前�
     await detail(page).getByRole("button", { name: "看模型" }).click();
     const model = page.getByRole("complementary", { name: "模型详情" });
     await expect(model).toContainText("零件A-第1版");
+    await model.getByText("有漏检、误报的验证图（2 张）").click();
+    await expect(model).toContainText("images/0007.png漏 2 个划痕");
+    await expect(model).toContainText("images/0031.png误报 1 个划痕");
 
     // 接着上一版训练；检测已经停了，按钮不再提停止运行。
     await page.getByRole("tab", { name: "训练" }).click();

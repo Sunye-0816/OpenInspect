@@ -216,3 +216,34 @@ export function classResults(report: unknown): ClassResult[] {
         return [{ name: row.class, objects, missed, falseAlarms }];
     });
 }
+
+export interface ProblemImage {
+    image: string;
+    missed: string[]; // 漏掉的目标的类别，一个目标一个
+    falseAlarms: string[];
+}
+
+// 验证图里漏检、误报了的图，按报告里的顺序。
+export function problemImages(report: unknown): ProblemImage[] {
+    if (!isRecord(report) || !Array.isArray(report.problem_images)) return [];
+    const names = (v: unknown) =>
+        Array.isArray(v) ? v.filter((n): n is string => typeof n === "string") : [];
+    return report.problem_images.flatMap((row: unknown): ProblemImage[] =>
+        isRecord(row) && typeof row.image === "string"
+            ? [
+                  {
+                      image: row.image,
+                      missed: names(row.missed),
+                      falseAlarms: names(row.false_alarms),
+                  },
+              ]
+            : [],
+    );
+}
+
+// “漏 2 个划痕、1 个压伤”这样数出来。
+export function countText(names: readonly string[]): string {
+    const counts = new Map<string, number>();
+    for (const n of names) counts.set(n, (counts.get(n) ?? 0) + 1);
+    return [...counts].map(([n, count]) => `${count} 个${n}`).join("、");
+}

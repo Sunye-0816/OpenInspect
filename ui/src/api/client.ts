@@ -340,6 +340,8 @@ export const api = {
         request<null>("DELETE", `/training/weights/${encodeURIComponent(id)}`),
     trainingJobs: (limit: number) =>
         request<{ jobs: TrainingJob[]; more: boolean }>("GET", `/training/jobs?limit=${limit}`),
+    // 训练任务另带每轮的结果 history。
+    trainingJob: (id: number) => request<{ job: TrainingJob }>("GET", `/training/jobs/${id}`),
     startTrainingJob: (body: TrainingJobRequest) =>
         request<{ job: TrainingJob }>("POST", "/training/jobs", body),
     // 取消：等进程都退出了才返回。

@@ -5,6 +5,7 @@ import { expect, test } from "@playwright/test";
 import type { ModelInfo, TrainingJob, TrainRequest } from "../../src/api/types";
 import {
     continuable,
+    curve,
     DEFAULT_OPTIONS,
     durationText,
     elapsedText,
@@ -143,6 +144,21 @@ test("训练的参数：范围和服务一样", () => {
             expect(trainProblem({ ...request, options }), `${key}=${value}`).not.toBeNull();
         }
     }
+});
+
+test("曲线上的点：没有值的轮跳过", () => {
+    const history = [
+        { epoch: 1, loss: 14.2, val_ap50: null },
+        { epoch: 2, val_ap50: 0.5 },
+        { epoch: 3, loss: 8, val_ap50: 0.6 },
+    ];
+    expect(curve(job({ history }), "loss")).toEqual([
+        { x: 1, y: 14.2 },
+        { x: 3, y: 8 },
+    ]);
+    expect(curve(job({ history }), "val_ap50").map((p) => p.x)).toEqual([2, 3]);
+    expect(curve(job({}), "loss")).toEqual([]);
+    expect(curve(null, "loss")).toEqual([]);
 });
 
 test("跑了多久", () => {

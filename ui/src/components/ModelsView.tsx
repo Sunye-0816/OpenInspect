@@ -9,11 +9,21 @@ import { api } from "../api/client";
 import { ApiError, describeError } from "../api/errors";
 import type { ModelDetail, ModelInfo } from "../api/types";
 import { useModels } from "../modelList";
-import { classNames, classResults, problemText, sizeText, taskText } from "../models";
+import {
+    classNames,
+    classResults,
+    countText,
+    problemImages,
+    problemText,
+    sizeText,
+    taskText,
+} from "../models";
 import "../models.css";
 import { formatNumber, timeText } from "../text";
 import { ConfirmDialog } from "./ConfirmDialog";
 import { ImportModelDialog } from "./ImportModelDialog";
+
+const MAX_PROBLEM_IMAGES = 200;
 
 const errorText = (e: unknown) => (e instanceof ApiError ? describeError(e) : "操作没成功");
 
@@ -102,6 +112,7 @@ function ModelPanel({ model, canEdit, onDeleted }: DetailProps) {
     const names = classNames(model);
     const problem = problemText(model);
     const results = classResults(detail?.report);
+    const problems = problemImages(detail?.report);
     return (
         <aside className="model-detail" aria-label="模型详情" data-testid="model-detail">
             <h3>
@@ -155,6 +166,22 @@ function ModelPanel({ model, canEdit, onDeleted }: DetailProps) {
                         </tbody>
                     </table>
                 </>
+            )}
+            {problems.length > 0 && (
+                <details className="problem-images">
+                    <summary>有漏检、误报的验证图（{problems.length} 张）</summary>
+                    <ul>
+                        {problems.slice(0, MAX_PROBLEM_IMAGES).map((p) => (
+                            <li key={p.image}>
+                                {p.image}
+                                <span>
+                                    {p.missed.length > 0 && `漏 ${countText(p.missed)} `}
+                                    {p.falseAlarms.length > 0 && `误报 ${countText(p.falseAlarms)}`}
+                                </span>
+                            </li>
+                        ))}
+                    </ul>
+                </details>
             )}
             {error !== null && (
                 <p className="error" role="alert" data-testid="model-error">

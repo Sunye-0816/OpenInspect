@@ -355,6 +355,8 @@ export interface TrainingJob {
     stopping: boolean;
     error: { code: string; reason?: string; message: string } | null;
     result: Record<string, unknown> | null;
+    // 只有单个训练任务才带：每轮一条，缺陷检测是 step。
+    history?: { epoch?: number; step?: number; loss?: number | null; val_ap50?: number | null }[];
 }
 
 // 检测、分割训练的选项，没写的用默认值。
