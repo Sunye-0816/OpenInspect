@@ -768,6 +768,8 @@ if(TARGET oi_station_server)
   # 起停子进程（训练程序）：用一个假的训练程序，不用装 Python。
   add_executable(oi_fake_child oi_station/fake_child.cpp)
   target_link_libraries(oi_fake_child PRIVATE oi_station_server)
+  # 用 std::getenv 读回环境变量，MSVC 会报 C4996。
+  target_compile_definitions(oi_fake_child PRIVATE _CRT_SECURE_NO_WARNINGS)
   if(WIN32)
     # 命令行参数按 UTF-8 传进来，同 oi_station。
     target_sources(oi_fake_child PRIVATE ${PROJECT_SOURCE_DIR}/apps/oi_station/oi_station.manifest)
