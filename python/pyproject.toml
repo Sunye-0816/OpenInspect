@@ -13,6 +13,10 @@ dependencies = []
 [project.optional-dependencies]
 # Every package here must be approved in third_party/dependencies.json (tools/check_licenses.py).
 detect = ["rfdetr", "onnx"]
+# Training with oi_tools.train_rfdetr. The augment extra pulls in albumentations (MIT); never replace it
+# with its AGPL successor AlbumentationsX. rfdetr also pulls in av, whose wheels bundle GPL codecs: uninstall it
+# after installing, training and export do not use it (docs/train-models.md).
+detect-train = ["rfdetr[train,augment,onnx]>=1.14,<2", "onnx", "onnxruntime"]
 anomaly = [
     "anomalib[cpu]>=2.9,<3; python_version >= '3.11'",
     "onnx>=1.16",
