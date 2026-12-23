@@ -22,6 +22,7 @@ constexpr const char* kFileName = "integration.json";
 constexpr const char* kFormat = "openinspect.integration";
 constexpr int kMinTimeoutMs = 100;
 constexpr int kMaxTimeoutMs = 60000;
+constexpr int kMaxMeasurements = 1000;
 
 Status invalid(const std::string& message) { return Status(StatusCode::kInvalidArgument, message); }
 
@@ -173,6 +174,45 @@ Status parseMes(const Json& j, MesConfig* out) {
     return Status::Ok();
 }
 
+Status parseOpcUa(const Json& j, OpcUaConfig* out) {
+    if (!j.is_object()) return invalid("'opcua' must be an object");
+    Status st = checkKeys(j, {"listen", "port", "anonymous", "max_measurements"}, "opcua.");
+    if (!st.ok()) return st;
+    if (j.contains("listen")) {
+        const Json& value = j["listen"];
+        if (value.is_string()) out->listen = value.get<std::string>();
+        if (!value.is_string() || out->listen.empty() ||
+            !std::all_of(out->listen.begin(), out->listen.end(),
+                         [](char c) { return isAlnum(c) || c == '.' || c == ':' || c == '-'; }))
+            return invalid("'opcua.listen' must be an IP address such as \"0.0.0.0\"");
+    }
+    if (j.contains("port")) {
+        const Json& value = j["port"];
+        if (!value.is_number_integer() || value < 1 || value > 65535)
+            return invalid("'opcua.port' must be an integer from 1 to 65535");
+        out->port = value.get<int>();
+    }
+    if (j.contains("anonymous")) {
+        const Json& value = j["anonymous"];
+        if (value == "none")
+            out->anonymous = OpcUaConfig::Anonymous::kNone;
+        else if (value == "read")
+            out->anonymous = OpcUaConfig::Anonymous::kRead;
+        else if (value == "write")
+            out->anonymous = OpcUaConfig::Anonymous::kWrite;
+        else
+            return invalid("'opcua.anonymous' must be \"none\", \"read\" or \"write\"");
+    }
+    if (j.contains("max_measurements")) {
+        const Json& value = j["max_measurements"];
+        if (!value.is_number_integer() || value < 1 || value > kMaxMeasurements)
+            return invalid("'opcua.max_measurements' must be an integer from 1 to " +
+                           std::to_string(kMaxMeasurements));
+        out->max_measurements = value.get<int>();
+    }
+    return Status::Ok();
+}
+
 }  // namespace
 
 Status parseIntegrationConfig(const std::string& json_text, IntegrationConfig* out) {
@@ -183,7 +223,7 @@ Status parseIntegrationConfig(const std::string& json_text, IntegrationConfig* o
         return invalid(textPosition(json_text, e.byte) + ": not valid JSON");
     }
     if (!root.is_object()) return invalid("the top level must be a JSON object");
-    Status st = checkKeys(root, {"format", "version", "device", "mes"}, "");
+    Status st = checkKeys(root, {"format", "version", "device", "opcua", "mes"}, "");
     if (!st.ok()) return st;
     if (!root.contains("format") || root["format"] != kFormat)
         return invalid("'format' must be \"" + std::string(kFormat) + "\"");
@@ -195,6 +235,11 @@ Status parseIntegrationConfig(const std::string& json_text, IntegrationConfig* o
         return invalid("'device' must be given as 1 to " + std::to_string(PartIds::kMaxBytes) +
                        " bytes without control characters");
     config.device = root["device"].get<std::string>();
+    if (root.contains("opcua")) {
+        config.opcua.emplace();
+        st = parseOpcUa(root["opcua"], &*config.opcua);
+        if (!st.ok()) return st;
+    }
     if (root.contains("mes")) {
         config.mes.emplace();
         st = parseMes(root["mes"], &*config.mes);

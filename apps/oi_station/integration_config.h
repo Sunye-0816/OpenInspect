@@ -1,7 +1,8 @@
 // Copyright 2026 The OpenInspect Authors
 // SPDX-License-Identifier: Apache-2.0
 //
-// 对接的配置文件 integration.json（docs/io-mes-http.md）：放在数据目录里，服务启动时读。
+// 对接的配置文件 integration.json，放在数据目录里，服务启动时读。
+// 写法见 docs/io-opcua.md、docs/io-mes-http.md。
 // 里面有 MES 的口令，所以错误信息只写键名和位置，不带文件里的值。
 #pragma once
 
@@ -33,8 +34,20 @@ struct MesConfig {
     std::optional<Success> success;
 };
 
+// OPC UA 服务器。
+struct OpcUaConfig {
+    enum class Anonymous { kNone, kRead, kWrite };
+
+    std::string listen = "127.0.0.1";  // 监听的地址，0.0.0.0 是全部网卡
+    int port = 4840;
+    // 不登录的客户端能做什么：不让连、只能读、还能写工件编号。
+    Anonymous anonymous = Anonymous::kRead;
+    int max_measurements = 32;  // 测量值数组的长度
+};
+
 struct IntegrationConfig {
     std::string device;  // 这台设备的名字，写进每条消息
+    std::optional<OpcUaConfig> opcua;
     std::optional<MesConfig> mes;
 };
 

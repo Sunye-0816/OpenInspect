@@ -42,6 +42,7 @@
 #include "oi/flow.h"
 #include "oi/plugin_api.h"
 #include "oi/station.h"
+#include "opcua_server.h"
 #include "output_json.h"
 #include "password_hash.h"
 #include "recorder.h"
@@ -483,7 +484,7 @@ struct StationServer::Impl {
         };
         r.keep_frames = options.keep_frames;
         r.write_image = options.write_image;
-        r.listener = &hub;
+        r.listener = &listeners;
         r.clock = options.clock;
         return r;
     }
@@ -512,6 +513,27 @@ struct StationServer::Impl {
     // 记录写进库里时会通知它。
     std::string integration_error;
     std::unique_ptr<MesSender> mes;
+    std::unique_ptr<OpcUaServer> opcua;
+    // 运行中的事给界面的推送和 OPC UA。
+    struct Listeners final : RunListener {
+        explicit Listeners(Impl* i) : impl(i) {}
+        void onRunState(RunState state, const std::string& by, const Status* error,
+                        TimePoint time) override {
+            impl->hub.onRunState(state, by, error, time);
+            if (impl->opcua) impl->opcua->onRunState(state, by, error, time);
+        }
+        void onCycle(const cli::CycleResult& result, TimePoint time) override {
+            impl->hub.onCycle(result, time);
+            if (impl->opcua) impl->opcua->onCycle(result, time);
+        }
+        void onCamera(const cli::CameraEvent& event, const std::string& station_state,
+                      TimePoint time) override {
+            impl->hub.onCamera(event, station_state, time);
+            if (impl->opcua) impl->opcua->onCamera(event, station_state, time);
+        }
+        Impl* impl;
+    };
+    Listeners listeners{this};
     RunManager run;
     std::unique_ptr<AuditLog> audit;  // 没有数据目录时为空
     httplib::Server http;
@@ -666,6 +688,8 @@ struct StationServer::Impl {
     Json locksJson() const;
     void sweepLocks();
     void startIntegration();
+    void startOpcUa(const IntegrationConfig& config);
+    bool loginOpcUa(const std::string& user, const std::string& password, Role* role);
 };
 
 void StationServer::Impl::setup() {
@@ -2377,9 +2401,58 @@ void StationServer::Impl::serveEvents(const Request& req, httplib::ws::WebSocket
 void StationServer::Impl::getIntegration(const Request&, Response& res, const Identity&) {
     Json j;
     j["config_error"] = integration_error.empty() ? Json(nullptr) : Json(integration_error);
-    j["opcua"] = nullptr;
+    j["opcua"] = opcua ? opcua->toJson() : Json(nullptr);
     j["mes"] = mes ? mes->toJson() : Json(nullptr);
     sendJson(res, 200, j);
+}
+
+// OPC UA 的登录：用同一份账号，只要角色，不留令牌。库不给客户端的地址，失败次数都算在 "opcua" 上。
+bool StationServer::Impl::loginOpcUa(const std::string& user, const std::string& password,
+                                     Role* role) {
+    LoginResult result;
+    const LoginOutcome outcome = auth.login("opcua", user, password, &result);
+    // 核对过密码的才写审计日志，同 postLogin。
+    if (outcome != LoginOutcome::kOk && outcome != LoginOutcome::kBadCredentials) return false;
+    AuditRecord record;
+    record.action = "auth.login";
+    record.target = truncateUtf8(user, kMaxAuditNameBytes);
+    record.client = "opcua";
+    if (outcome == LoginOutcome::kOk) {
+        record.user = result.identity.user;
+        record.role = result.identity.role;
+        TokenIdentity identity;
+        auth.logout(result.token, &identity);
+        *role = result.identity.role;
+    } else {
+        record.result = "Unauthenticated";
+        record.detail["reason"] = "bad_credentials";
+        if (result.locked_for_sec > 0) record.detail["locked_for_sec"] = result.locked_for_sec;
+    }
+    writeAudit(record);
+    return outcome == LoginOutcome::kOk;
+}
+
+void StationServer::Impl::startOpcUa(const IntegrationConfig& config) {
+    OpcUaServerOptions o;
+    o.config = *config.opcua;
+    o.device = config.device;
+    o.version = OI_STATION_VERSION;
+    o.stations = [this] {
+        std::vector<std::string> ids;
+        const Json state = run.toJson();
+        for (const auto& item : state.at("stations"))
+            ids.push_back(item.at("id").get<std::string>());
+        return ids;
+    };
+    o.login = [this](const std::string& user, const std::string& password, Role* role) {
+        return loginOpcUa(user, password, role);
+    };
+    o.next_part_id = [this](const std::string& station) { return run.partIds().next(station); };
+    o.set_part_id = [this](const std::string& station, const std::string& part_id) {
+        run.partIds().set(station, part_id);
+    };
+    opcua = std::make_unique<OpcUaServer>(std::move(o));
+    opcua->start();
 }
 
 // 按数据目录的 integration.json 打开对接（3.16）。文件写错了只是不开，检测照常运行。
@@ -2392,6 +2465,7 @@ void StationServer::Impl::startIntegration() {
         logError("[integration] not started: " + integration_error);
         return;
     }
+    if (config.opcua) startOpcUa(config);
     if (config.mes) {
         MesSenderOptions o;
         o.config = *config.mes;
@@ -2493,6 +2567,7 @@ void StationServer::stop() {
         impl_->stopped = true;
         // 3.6：服务退出时先停止运行，等工位停下、存图队列写完。
         impl_->stopRun(Identity{}, true);
+        if (impl_->opcua) impl_->opcua->stop();
         AuditRecord record;
         record.action = "service.stop";
         record.target = impl_->options.station_file;

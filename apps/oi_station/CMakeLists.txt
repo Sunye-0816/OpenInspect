@@ -65,6 +65,7 @@ add_library(oi_station_server STATIC
   integration_config.cpp
   lock_manager.cpp
   mes_sender.cpp
+  opcua_server.cpp
   output_json.cpp
   part_ids.cpp
   password_hash.cpp
@@ -84,7 +85,7 @@ target_include_directories(oi_station_server PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 # PGM、PPM 的代码（都在 apps/oi_cli）。
 target_link_libraries(oi_station_server
   PUBLIC oi::core oi_cli_live oi_station_third_party oi_monocypher oi_sqlite
-  PRIVATE oi_cli_netpbm)
+  PRIVATE oi_cli_netpbm oi_open62541)
 target_compile_definitions(oi_station_server PUBLIC OI_STATION_VERSION="${PROJECT_VERSION}")
 if(WIN32)
   # 系统随机数 BCryptGenRandom（secure_random.cpp）与 Windows 服务管理器（windows_service.cpp）。

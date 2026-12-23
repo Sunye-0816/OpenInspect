@@ -12,6 +12,7 @@
 #include <system_error>
 #include <utility>
 
+#include "output_json.h"
 #include "recorder.h"
 #include "station_log.h"
 #include "time_text.h"
@@ -87,18 +88,13 @@ const Json* findByPointer(const Json& root, Json::json_pointer pointer) {
 }  // namespace
 
 Json mesMessage(const std::string& device, const Json& record) {
-    Json j;
-    j["device"] = device;
-    j["record"] = record.at("id");
-    for (const char* key : {"time", "station", "part_id", "seq", "outcome", "error"})
-        j[key] = record.at(key);
     // 几个输出里的测量项接在一起，顺序同流程的 outputs。
-    j["measurements"] = Json::array();
+    Json measurements = Json::array();
     for (const auto& item : record.at("outputs").items()) {
         if (item.value().at("type") != "std::vector<Measurement>") continue;
-        for (const auto& m : item.value().at("value")) j["measurements"].push_back(m);
+        for (const auto& m : item.value().at("value")) measurements.push_back(m);
     }
-    return j;
+    return pieceMessage(device, record.at("id"), record, std::move(measurements));
 }
 
 MesSender::MesSender(MesSenderOptions options) : options_(std::move(options)), created_(now()) {

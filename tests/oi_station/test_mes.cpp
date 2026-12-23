@@ -62,6 +62,22 @@ void testConfig() {
         CHECK(url(bad).code() == oi::StatusCode::kInvalidArgument);
     }
 
+    // OPC UA 可以单独开，每一项都有默认值。
+    Json opcua = baseConfig();
+    opcua.erase("mes");
+    opcua["opcua"] = Json::object();
+    CHECK(parseIntegrationConfig(opcua.dump(), &config).ok() && config.opcua && !config.mes);
+    if (!config.opcua) return;
+    CHECK(config.opcua->listen == "127.0.0.1" && config.opcua->port == 4840);
+    CHECK(config.opcua->anonymous == OpcUaConfig::Anonymous::kRead);
+    CHECK(config.opcua->max_measurements == 32);
+    opcua["opcua"] = {
+        {"listen", "0.0.0.0"}, {"port", 48010}, {"anonymous", "write"}, {"max_measurements", 1000}};
+    CHECK(parseIntegrationConfig(opcua.dump(), &config).ok() && config.opcua);
+    CHECK(config.opcua->listen == "0.0.0.0" && config.opcua->port == 48010);
+    CHECK(config.opcua->anonymous == OpcUaConfig::Anonymous::kWrite);
+    CHECK(config.opcua->max_measurements == 1000);
+
     // 每一处写错都报得出来，而且错误信息里没有口令。
     const auto bad = [&](const char* pointer, const Json& value, const std::string& expected) {
         Json j = baseConfig();
@@ -98,6 +114,17 @@ void testConfig() {
     bad("/mes/success/pointer", "code", "JSON pointer");
     bad("/mes/success/equals", Json::array(), "equals");
     bad("/mes/success/x", 1, "mes.success.x");
+    bad("/opcua", 1, "opcua");
+    bad("/opcua/lisen", "0.0.0.0", "unknown key 'opcua.lisen'");
+    bad("/opcua/listen", "", "opcua.listen");
+    bad("/opcua/listen", "opc.tcp://0.0.0.0", "opcua.listen");
+    bad("/opcua/port", 0, "opcua.port");
+    bad("/opcua/port", 65536, "opcua.port");
+    bad("/opcua/port", "4840", "opcua.port");
+    bad("/opcua/anonymous", true, "opcua.anonymous");
+    bad("/opcua/anonymous", "all", "opcua.anonymous");
+    bad("/opcua/max_measurements", 0, "max_measurements");
+    bad("/opcua/max_measurements", 1001, "max_measurements");
     const oi::Status st = parseIntegrationConfig("{\n  \"device\": h-secret}", &config);
     CHECK(st.message() == "line 2, column 13: not valid JSON");
 }

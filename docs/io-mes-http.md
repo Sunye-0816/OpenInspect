@@ -108,6 +108,7 @@
 
 - HTTP：`PUT /api/v1/stations/<工位 ID>/part`，正文 `{"part_id": "SN20261210-0815"}`，要 `engineer` 角色，见
   [接口文档](api/service-api.md) 3.15。
+- OPC UA：写变量 `Stations/<工位 ID>/NextPartId`，见 [io-opcua.md](io-opcua.md)。
 
 每个编号只用一次。没写新编号就拍照的件，`part_id` 是 `null`，不会带上一件的编号。
 
