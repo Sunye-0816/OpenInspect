@@ -504,22 +504,26 @@ void testCycles() {
     f.config["stations"][0]["save_images"] = {{"when", "ng"}, {"ok_every", 10}, {"dir", "images"}};
     auto total = f.run(300);
     CHECK(total["recorded"] == f.events.size() && total["record_dropped"] == 0);
-    int ok = 0;
+    int ok = 0, not_saved = 0;
     for (auto& event : f.events) {
         auto id = event["seq"].get<int>();
         auto row = RecordStore::find(f.db, id);
-        bool save = event["outcome"] == "fail" || ok++ % 10 == 0;
+        const bool wanted = event["outcome"] == "fail" || ok++ % 10 == 0;
         auto verdict = event["outcome"] == "fail" ? oi::cli::CycleOutcome::kFail
                                                   : oi::cli::CycleOutcome::kPass;
         auto name = oi::cli::formatLiveImageFileName(f.clock.now(), "pattern", id, verdict);
-        CHECK(fs::exists(f.images / name) == save);
+        const bool saved = fs::exists(f.images / name);
+        CHECK(wanted || !saved);
+        not_saved += wanted && !saved;
         event["id"] = id;
         event["image"] =
-            save ? Json{{"width", 160}, {"height", 120}, {"channels", 1}, {"depth", "u8"}}
-                 : Json(nullptr);
+            saved ? Json{{"width", 160}, {"height", 120}, {"channels", 1}, {"depth", "u8"}}
+                  : Json(nullptr);
         for (auto it = event.begin(); it != event.end(); ++it)
             CHECK(row.at(it.key()) == it.value());
     }
+    // 磁盘很慢时存图队列会满，丢掉的图要计数，记录里的 image 也要是 null。
+    CHECK(total["save_dropped"] == not_saved);
 }
 
 // 走真实写入队列，在服务启动前留下两工位的历史记录，最后几件覆盖四种判定。
