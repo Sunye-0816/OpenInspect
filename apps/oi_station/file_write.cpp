@@ -8,8 +8,15 @@
 #include <system_error>
 
 #if defined(_WIN32)
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
 #include <io.h>
+#include <windows.h>
+// sddl.h 要在 windows.h 后面。
+#include <sddl.h>
 #else
+#include <fcntl.h>
 #include <unistd.h>
 #endif
 
@@ -82,12 +89,41 @@ Status writeFileDurably(const std::string& utf8_path, const std::string& bytes) 
     return st;
 }
 
-Status replaceFileDurably(const std::string& utf8_path, const std::string& bytes) {
+Status createPrivateFile(const std::string& utf8_path) {
+    const fs::path path = fs::u8path(utf8_path);
+#if defined(_WIN32)
+    // 不继承目录的权限（P）；SY 是系统，BA 是管理员组，OW 是文件的所有者。FA 是全部权限。
+    constexpr const wchar_t* kPrivate = L"D:P(A;;FA;;;SY)(A;;FA;;;BA)(A;;FA;;;OW)";
+    PSECURITY_DESCRIPTOR descriptor = nullptr;
+    bool ok = ConvertStringSecurityDescriptorToSecurityDescriptorW(kPrivate, SDDL_REVISION_1,
+                                                                   &descriptor, nullptr) != 0;
+    if (ok) {
+        SECURITY_ATTRIBUTES attributes{};
+        attributes.nLength = sizeof(attributes);
+        attributes.lpSecurityDescriptor = descriptor;
+        const HANDLE file = CreateFileW(path.c_str(), GENERIC_WRITE, 0, &attributes, CREATE_NEW,
+                                        FILE_ATTRIBUTE_NORMAL, nullptr);
+        ok = file != INVALID_HANDLE_VALUE;
+        if (ok) CloseHandle(file);
+        LocalFree(descriptor);
+    }
+#else
+    const int file = ::open(path.c_str(), O_CREAT | O_EXCL | O_WRONLY, S_IRUSR | S_IWUSR);
+    const bool ok = file >= 0;
+    if (ok) ::close(file);
+#endif
+    if (!ok) return Status(StatusCode::kInternal, "cannot create " + utf8_path);
+    return Status::Ok();
+}
+
+Status replaceFileDurably(const std::string& utf8_path, const std::string& bytes,
+                          FileAccess access) {
     const fs::path target = fs::u8path(utf8_path);
     std::random_device rd;
     fs::path tmp = target;
     tmp += fs::u8path(".tmp-" + std::to_string(rd()));
-    Status st = writeFileDurably(tmp.u8string(), bytes);
+    Status st = access == FileAccess::kPrivate ? createPrivateFile(tmp.u8string()) : Status::Ok();
+    if (st.ok()) st = writeFileDurably(tmp.u8string(), bytes);
     if (st.ok()) {
         std::error_code ec;
         fs::rename(tmp, target, ec);

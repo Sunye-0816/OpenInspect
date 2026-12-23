@@ -13,6 +13,7 @@
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
+#include <exception>
 #include <filesystem>
 #include <fstream>
 #include <functional>
@@ -54,6 +55,19 @@ inline std::atomic<int> g_failures{0};
             std::cerr << __FILE__ << ":" << __LINE__ << ": CHECK failed: " #cond "\n"; \
         }                                                                              \
     } while (0)
+
+// 跑一个测试函数。先写名字，崩了看得出是哪一个；没接住的异常算失败，写出原因（Windows 上没人接的
+// 异常只留下一个退出码 0xc0000409）。
+inline void runTest(const char* name, void (*test)()) {
+    std::cerr << "-- " << name << "\n";
+    try {
+        test();
+    } catch (const std::exception& e) {
+        g_failures.fetch_add(1);
+        std::cerr << name << ": unexpected exception: " << e.what() << "\n";
+    }
+}
+#define RUN_TEST(test) runTest(#test, test)
 
 // ---------------------------------------------------------------------------
 // 假相机驱动 acquire.fake_run：id 为 "missing" 的相机打不开，别的每 2 毫秒给一帧 40 × 30 的 U8 图，

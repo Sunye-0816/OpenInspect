@@ -96,7 +96,8 @@ std::string configFileText(const Json& content) {
 }
 
 Status writeBackup(const std::string& data_dir, const std::string& name, const std::string& bytes,
-                   std::chrono::system_clock::time_point t, std::string* relative) {
+                   std::chrono::system_clock::time_point t, std::string* relative,
+                   FileAccess access) {
     const fs::path dir = fs::u8path(data_dir) / "backups";
     std::error_code ec;
     fs::create_directories(dir, ec);
@@ -114,7 +115,9 @@ Status writeBackup(const std::string& data_dir, const std::string& name, const s
         const std::string file_name = stem + (n == 1 ? "" : "_" + std::to_string(n)) + ".json";
         const fs::path path = dir / fs::u8path(file_name);
         if (fs::exists(path, ec) || ec) continue;
-        const Status st = writeFileDurably(path.u8string(), bytes);
+        Status st =
+            access == FileAccess::kPrivate ? createPrivateFile(path.u8string()) : Status::Ok();
+        if (st.ok()) st = writeFileDurably(path.u8string(), bytes);
         if (!st.ok()) return st;
         *relative = "backups/" + file_name;
         return Status::Ok();

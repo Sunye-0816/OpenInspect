@@ -132,9 +132,18 @@ Status parseHeaders(const Json& headers, MesConfig* out) {
     return Status::Ok();
 }
 
+// 可选的 enabled，默认 true。
+Status parseEnabled(const Json& section, const std::string& name, bool* out) {
+    *out = true;
+    if (!section.contains("enabled")) return Status::Ok();
+    const Json& value = section["enabled"];
+    if (!value.is_boolean()) return invalid("'" + name + ".enabled' must be true or false");
+    *out = value.get<bool>();
+    return Status::Ok();
+}
+
 Status parseMes(const Json& j, MesConfig* out) {
-    if (!j.is_object()) return invalid("'mes' must be an object");
-    Status st = checkKeys(j, {"url", "headers", "timeout_ms", "success"}, "mes.");
+    Status st = checkKeys(j, {"enabled", "url", "headers", "timeout_ms", "success"}, "mes.");
     if (!st.ok()) return st;
     if (!j.contains("url") || !j["url"].is_string())
         return invalid("'mes.url' must be given as a string");
@@ -175,8 +184,8 @@ Status parseMes(const Json& j, MesConfig* out) {
 }
 
 Status parseOpcUa(const Json& j, OpcUaConfig* out) {
-    if (!j.is_object()) return invalid("'opcua' must be an object");
-    Status st = checkKeys(j, {"listen", "port", "anonymous", "max_measurements"}, "opcua.");
+    Status st =
+        checkKeys(j, {"enabled", "listen", "port", "anonymous", "max_measurements"}, "opcua.");
     if (!st.ok()) return st;
     if (j.contains("listen")) {
         const Json& value = j["listen"];
@@ -213,7 +222,68 @@ Status parseOpcUa(const Json& j, OpcUaConfig* out) {
     return Status::Ok();
 }
 
+// 一段（opcua、mes）。关掉的也要写对，只是 *out 为空。
+template <typename T>
+Status parseSection(const Json& root, const std::string& name, Status (*parse)(const Json&, T*),
+                    std::optional<T>* out) {
+    if (!root.contains(name)) return Status::Ok();
+    const Json& section = root[name];
+    if (!section.is_object()) return invalid("'" + name + "' must be an object");
+    T parsed;
+    bool enabled = true;
+    Status st = parse(section, &parsed);
+    if (st.ok()) st = parseEnabled(section, name, &enabled);
+    if (st.ok() && enabled) *out = std::move(parsed);
+    return st;
+}
+
+// 文件内容里的请求头，没有时为空指针。
+const Json* findHeaders(const Json& content) {
+    if (!content.is_object() || !content.contains("mes")) return nullptr;
+    const Json& mes = content["mes"];
+    if (!mes.is_object() || !mes.contains("headers")) return nullptr;
+    const Json& headers = mes["headers"];
+    return headers.is_object() ? &headers : nullptr;
+}
+
 }  // namespace
+
+bool operator==(const MesConfig& a, const MesConfig& b) {
+    const auto same_success = [&] {
+        if (a.success.has_value() != b.success.has_value()) return false;
+        return !a.success ||
+               (a.success->pointer == b.success->pointer && a.success->equals == b.success->equals);
+    };
+    return a.host == b.host && a.port == b.port && a.target == b.target && a.headers == b.headers &&
+           a.timeout == b.timeout && same_success();
+}
+
+bool operator==(const OpcUaConfig& a, const OpcUaConfig& b) {
+    return a.listen == b.listen && a.port == b.port && a.anonymous == b.anonymous &&
+           a.max_measurements == b.max_measurements;
+}
+
+void hideHeaderValues(Json* content) {
+    if (findHeaders(*content) == nullptr) return;
+    for (auto& value : (*content)["mes"]["headers"]) value = nullptr;
+}
+
+Status fillHeaderValues(const Json& saved, Json* content) {
+    if (findHeaders(*content) == nullptr) return Status::Ok();
+    const Json* known = findHeaders(saved);
+    Json& headers = (*content)["mes"]["headers"];
+    for (auto it = headers.begin(); it != headers.end(); ++it) {
+        if (!it.value().is_null()) continue;
+        if (known == nullptr || !known->contains(it.key()))
+            return invalid("'mes.headers." + it.key() + "' has no saved value; give one");
+        it.value() = known->at(it.key());
+    }
+    return Status::Ok();
+}
+
+std::string integrationConfigPath(const std::string& data_dir) {
+    return (fs::u8path(data_dir) / kFileName).u8string();
+}
 
 Status parseIntegrationConfig(const std::string& json_text, IntegrationConfig* out) {
     Json root;
@@ -235,24 +305,16 @@ Status parseIntegrationConfig(const std::string& json_text, IntegrationConfig* o
         return invalid("'device' must be given as 1 to " + std::to_string(PartIds::kMaxBytes) +
                        " bytes without control characters");
     config.device = root["device"].get<std::string>();
-    if (root.contains("opcua")) {
-        config.opcua.emplace();
-        st = parseOpcUa(root["opcua"], &*config.opcua);
-        if (!st.ok()) return st;
-    }
-    if (root.contains("mes")) {
-        config.mes.emplace();
-        st = parseMes(root["mes"], &*config.mes);
-        if (!st.ok()) return st;
-    }
+    st = parseSection(root, "opcua", &parseOpcUa, &config.opcua);
+    if (st.ok()) st = parseSection(root, "mes", &parseMes, &config.mes);
+    if (!st.ok()) return st;
     *out = std::move(config);
     return Status::Ok();
 }
 
 Status loadIntegrationConfig(const std::string& data_dir, IntegrationConfig* out) {
     ConfigText file;
-    const fs::path path = fs::u8path(data_dir) / kFileName;
-    Status st = readConfigText(path.u8string(), &file);
+    Status st = readConfigText(integrationConfigPath(data_dir), &file);
     if (st.code() == StatusCode::kNotFound) {
         *out = IntegrationConfig();
         return Status::Ok();

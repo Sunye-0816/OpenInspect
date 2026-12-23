@@ -38,6 +38,11 @@ int freePort() {
     return listener.port();
 }
 
+// 没有人在监听这个端口。比拿客户端去连快：库的客户端连不上要等几秒才返回。
+bool portFree(int port) {
+    return oi::TcpListener().listen("127.0.0.1", static_cast<std::uint16_t>(port)).ok();
+}
+
 // 不写日志的客户端。
 class Client {
 public:
@@ -548,16 +553,119 @@ void testService() {
     CHECK(ok >= 1 && denied == 1);
 }
 
+// 打开时已经在运行（任务 031）：状态和计数从现在的接着，还在队列里的那几件不数两遍。
+void testStartWhileRunning() {
+    OpcUaServerOptions o;
+    o.config.port = freePort();
+    o.device = "d";
+    o.stations = [] { return std::vector<std::string>{"top"}; };
+    o.next_part_id = [](const std::string&) { return std::string(); };
+    OpcUaServer server(o);
+    server.onCycle(cycle("top", 9), system_clock::now());
+    server.onCycle(cycle("top", 10), system_clock::now());
+    server.onCycle(cycle("top", 11), system_clock::now());
+    // 第 11 件是取完状态才检测完的。
+    server.start(Json::parse(R"({"state": "running", "stations": [{"id": "top", "state": "running",
+        "total": {"cycles": 10, "pass_count": 4, "fail_count": 3, "none_count": 2,
+                  "error_count": 1}}]})"));
+    std::this_thread::sleep_for(milliseconds(50));
+    Client c;
+    CHECK(waitUntil([&] { return c.connect(o.config.port); }));
+    CHECK(waitUntil([&] { return c.read(kResult + "Sequence") == 3; }));
+    CHECK(c.read("RunState") == "running" && c.read(kTop + "Ready") == true);
+    const auto counters = [&] {
+        Json out = Json::array();
+        for (const char* name : {"Total", "Pass", "Fail", "None", "Error"})
+            out.push_back(c.read(kTop + "Counters/" + name));
+        return out;
+    };
+    CHECK(counters() == Json({11, 5, 3, 2, 1}));
+    server.onRunState(RunState::kStarting, "", nullptr, system_clock::now());
+    server.onCycle(cycle("top", 1), system_clock::now());
+    CHECK(waitUntil([&] { return counters() == Json({1, 1, 0, 0, 0}); }));
+}
+
+// 从接口改设置（3.16，任务 031）：运行中打开、换端口、关掉；改 MES 时 OPC UA 的客户端不断。
+void testSettings() {
+    TempDir dir;
+    writeUsersFile(dir.path / "users.json");
+    writeStationFile(dir.path / "station.json", {station("top", "a")});
+    StationServerOptions options;
+    options.station_file = (dir.path / "station.json").u8string();
+    options.data_dir = dir.path.u8string();
+    options.users_file = (dir.path / "users.json").u8string();
+    StationServer server(testRegistry(), options);
+    CHECK(server.start("127.0.0.1", 0).ok());
+    httplib::Client http("127.0.0.1", server.port());
+    const auto who = bearer(loginToken(http, "li"));
+    auto ws = connectEvents(server.port());
+    CHECK(ws->connect() && ws->send(R"({"type": "hello", "token": null})"));
+    CHECK(nextMessageOfType(*ws, "welcome").is_object());
+    std::string revision;
+    const auto save = [&](const Json& content) {
+        httplib::Headers headers = who;
+        if (revision.empty())
+            headers.emplace("If-None-Match", "*");
+        else
+            headers.emplace("If-Match", "\"" + revision + "\"");
+        const auto res = http.Put("/api/v1/integration/config", headers,
+                                  Json{{"content", content}}.dump(), "application/json");
+        CHECK(res && res->status == 200);
+        revision = parseBody(res)["revision"].get<std::string>();
+        const Json pushed = nextMessageOfType(*ws, "config_changed");
+        CHECK(pushed["what"] == "integration" && pushed["stations"] == Json::array());
+        CHECK(pushed["revision"] == revision && pushed["by"] == "li");
+    };
+    const auto opcua = [&] { return parseBody(http.Get("/api/v1/integration", who))["opcua"]; };
+
+    CHECK(http.Post("/api/v1/run/start", who)->status == 200);
+    CHECK(waitUntil([&] { return cyclesOf(parseBody(http.Get("/api/v1/run", who)), 0) > 20; }));
+    const int port = freePort();
+    Json config = {{"format", "openinspect.integration"}, {"version", 1}, {"device", "AOI-01"}};
+    config["opcua"] = {{"port", port}};
+    save(config);
+    Client plc;
+    CHECK(waitUntil([&] { return plc.connect(port); }));
+    CHECK(plc.read(kTop + "Ready") == true && plc.read("Device") == "AOI-01");
+    CHECK(waitUntil([&] { return plc.read(kResult + "Sequence").get<int>() > 20; }));
+
+    // 只改 MES：还是同一个连接，接着数。
+    config["mes"] = {{"url", "http://127.0.0.1:" + std::to_string(freePort()) + "/"}};
+    const int sequence = plc.read(kResult + "Sequence").get<int>();
+    save(config);
+    CHECK(plc.read(kResult + "Sequence").get<int>() >= sequence);
+
+    // 换端口：旧的关掉，新的能连。
+    const int other = freePort();
+    config["opcua"]["port"] = other;
+    save(config);
+    CHECK(opcua()["endpoint"] == "opc.tcp://127.0.0.1:" + std::to_string(other));
+    Client next;
+    CHECK(waitUntil([&] { return next.connect(other); }));
+    CHECK(portFree(port));
+    CHECK(http.Post("/api/v1/run/stop", who)->status == 200);
+    CHECK(waitUntil([&] { return next.read("RunState") == "stopped"; }));
+    const Json total = parseBody(http.Get("/api/v1/run", who))["stations"][0]["total"];
+    CHECK(next.read(kTop + "Counters/Total") == total["cycles"]);
+    CHECK(next.read(kTop + "Counters/Pass") == total["pass_count"]);
+
+    config["opcua"]["enabled"] = false;
+    save(config);
+    CHECK(opcua().is_null() && portFree(other));
+}
+
 }  // namespace
 
 int main() {
-    testNodes();
-    testConsistentRead();
-    testSubscription();
-    testAccess();
-    testStationChange();
-    testPortInUse();
-    testService();
+    RUN_TEST(testNodes);
+    RUN_TEST(testConsistentRead);
+    RUN_TEST(testSubscription);
+    RUN_TEST(testAccess);
+    RUN_TEST(testStationChange);
+    RUN_TEST(testPortInUse);
+    RUN_TEST(testService);
+    RUN_TEST(testStartWhileRunning);
+    RUN_TEST(testSettings);
     if (g_failures.load() == 0) std::cout << "all OPC UA tests passed\n";
     return g_failures.load() == 0 ? 0 : 1;
 }

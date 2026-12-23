@@ -1,0 +1,156 @@
+// Copyright 2026 The OpenInspect Authors
+// SPDX-License-Identifier: Apache-2.0
+#include "integration.h"
+
+#include <filesystem>
+#include <utility>
+#include <vector>
+
+#include "station_log.h"
+
+namespace oi {
+namespace station {
+
+Integration::Integration(IntegrationOptions options) : options_(std::move(options)) {}
+
+Integration::~Integration() { stop(); }
+
+void Integration::start() {
+    if (options_.data_dir.empty()) return;
+    IntegrationConfig config;
+    const Status st = loadIntegrationConfig(options_.data_dir, &config);
+    if (st.ok()) {
+        apply(config);
+        return;
+    }
+    logError("[integration] not started: " + st.message());
+    std::lock_guard<std::mutex> lock(mutex_);
+    error_ = st.message();
+}
+
+void Integration::apply(const IntegrationConfig& next) {
+    std::lock_guard<std::mutex> applying(apply_mutex_);
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        error_.clear();
+    }
+    const bool renamed = next.device != config_.device;
+    if (renamed || next.opcua != config_.opcua) restartOpcUa(next);
+    if (renamed || next.mes != config_.mes) restartMes(next);
+    config_ = next;
+}
+
+void Integration::stop() { apply(IntegrationConfig()); }
+
+void Integration::restartOpcUa(const IntegrationConfig& config) {
+    std::shared_ptr<OpcUaServer> old;
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        old = std::move(opcua_);
+        opcua_.reset();
+    }
+    // 先停旧的：端口可能一样，OPC UA 库也只能有一个线程在用。
+    if (old) {
+        old->stop();
+        if (!config.opcua) logInfo("[opcua] stopped");
+    }
+    if (!config.opcua) return;
+    OpcUaServerOptions o;
+    o.config = *config.opcua;
+    o.device = config.device;
+    o.version = options_.version;
+    o.stations = [this] {
+        std::vector<std::string> ids;
+        const Json run = options_.run_status();
+        for (const auto& item : run.at("stations")) ids.push_back(item.at("id").get<std::string>());
+        return ids;
+    };
+    o.login = options_.login;
+    o.next_part_id = [this](const std::string& station) {
+        return options_.part_ids().next(station);
+    };
+    o.set_part_id = [this](const std::string& station, const std::string& part_id) {
+        options_.part_ids().set(station, part_id);
+    };
+    auto server = std::make_shared<OpcUaServer>(std::move(o));
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        opcua_ = server;
+    }
+    // 先接上运行中的事，再取现在的状态：中间发生的都在队列里，不会漏。
+    server->start(options_.run_status());
+}
+
+void Integration::restartMes(const IntegrationConfig& config) {
+    std::shared_ptr<MesSender> old;
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        old = std::move(mes_);
+        mes_.reset();
+    }
+    // 先停旧的：发到哪一条记在库里，两个一起发会重复。
+    if (old) {
+        old->stop();
+        if (!config.mes) logInfo("[mes] stopped");
+    }
+    if (!config.mes) return;
+    MesSenderOptions o;
+    o.config = *config.mes;
+    o.device = config.device;
+    o.database = (std::filesystem::u8path(options_.data_dir) / "records" / "records.db").u8string();
+    o.clock = options_.clock;
+    auto sender = std::make_shared<MesSender>(std::move(o));
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        mes_ = sender;
+    }
+    sender->start();
+    logInfo("[mes] sending results to " + config.mes->display_url);
+}
+
+std::shared_ptr<OpcUaServer> Integration::opcua() const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return opcua_;
+}
+
+std::shared_ptr<MesSender> Integration::mes() const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return mes_;
+}
+
+void Integration::recordsWritten() {
+    if (const auto sender = mes()) sender->wake();
+}
+
+Json Integration::toJson() const {
+    std::string error;
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        error = error_;
+    }
+    const auto server = opcua();
+    const auto sender = mes();
+    Json j;
+    j["config_error"] = error.empty() ? Json(nullptr) : Json(error);
+    j["opcua"] = server ? server->toJson() : Json(nullptr);
+    j["mes"] = sender ? sender->toJson() : Json(nullptr);
+    return j;
+}
+
+void Integration::onRunState(RunState state, const std::string& by, const Status* error,
+                             std::chrono::system_clock::time_point time) {
+    if (const auto server = opcua()) server->onRunState(state, by, error, time);
+}
+
+void Integration::onCycle(const cli::CycleResult& result,
+                          std::chrono::system_clock::time_point time) {
+    if (const auto server = opcua()) server->onCycle(result, time);
+}
+
+void Integration::onCamera(const cli::CameraEvent& event, const std::string& station_state,
+                           std::chrono::system_clock::time_point time) {
+    if (const auto server = opcua()) server->onCamera(event, station_state, time);
+}
+
+}  // namespace station
+}  // namespace oi

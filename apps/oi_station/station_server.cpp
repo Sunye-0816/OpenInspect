@@ -36,15 +36,14 @@
 #include "http_rules.h"
 #include "image_decode.h"
 #include "image_message.h"
+#include "integration.h"
 #include "integration_config.h"
 #include "live_runner.h"
 #include "lock_manager.h"
-#include "mes_sender.h"
 #include "model_library.h"
 #include "oi/flow.h"
 #include "oi/plugin_api.h"
 #include "oi/station.h"
-#include "opcua_server.h"
 #include "output_json.h"
 #include "password_hash.h"
 #include "recorder.h"
@@ -150,6 +149,8 @@ void sendError(Response& res, const ApiError& e) {
     if (!e.node.empty()) body["error"]["node"] = e.node;
     sendJson(res, e.http_status, body);
 }
+
+const ApiError kNoDataDir = {409, "FailedPrecondition", "", "the service has no data directory"};
 
 // Status 对应的错误（第 1 节的表）。
 ApiError errorFor(const Status& st, const std::string& reason = "") {
@@ -504,6 +505,7 @@ struct StationServer::Impl {
           auth(authOptionsFor(options)),
           hub(hubOptions()),
           locks(lockOptionsFor(options, &hub)),
+          integration(integrationOptions()),
           run(registry, runOptions()),
           uploads(uploadOptionsFor(options)),
           models((fs::u8path(options.station_file).parent_path() / "models").u8string()),
@@ -560,14 +562,26 @@ struct StationServer::Impl {
         RunManagerOptions r;
         r.station_file = options.station_file;
         r.data_dir = options.data_dir;
-        r.records.after_write = [this] {
-            if (mes) mes->wake();
-        };
+        r.records.after_write = [this] { integration.recordsWritten(); };
         r.keep_frames = options.keep_frames;
         r.write_image = options.write_image;
         r.listener = &listeners;
         r.clock = options.clock;
         return r;
+    }
+
+    // run 在 integration 之后构造，这些函数等服务启动以后才会被调用。
+    IntegrationOptions integrationOptions() {
+        IntegrationOptions i;
+        i.data_dir = options.data_dir;
+        i.version = OI_STATION_VERSION;
+        i.run_status = [this] { return run.toJson(); };
+        i.login = [this](const std::string& user, const std::string& password, Role* role) {
+            return loginOpcUa(user, password, role);
+        };
+        i.part_ids = [this]() -> PartIds& { return run.partIds(); };
+        i.clock = options.clock;
+        return i;
     }
 
     // 推送中心要的运行状态、统计和查令牌都在这里接上；hub 在 run 之前构造，这些函数等服务启动以后
@@ -590,27 +604,26 @@ struct StationServer::Impl {
     // hub 要比 run、locks 活得久：它们变化时会通知它。
     EventHub hub;
     LockManager locks;
-    // 对接（3.16），服务启动时按 integration.json 打开，那时还没有开始运行。要比 run 活得久：
-    // 记录写进库里时会通知它。
-    std::string integration_error;
-    std::unique_ptr<MesSender> mes;
-    std::unique_ptr<OpcUaServer> opcua;
-    // 运行中的事给界面的推送和 OPC UA。
+    // 对接（3.16）。要比 run 活得久：运行中的事、写进库里的记录都会通知它。
+    Integration integration;
+    // 一次只存一份对接设置。
+    std::mutex integration_mutex;
+    // 运行中的事给界面的推送和对接。
     struct Listeners final : RunListener {
         explicit Listeners(Impl* i) : impl(i) {}
         void onRunState(RunState state, const std::string& by, const Status* error,
                         TimePoint time) override {
             impl->hub.onRunState(state, by, error, time);
-            if (impl->opcua) impl->opcua->onRunState(state, by, error, time);
+            impl->integration.onRunState(state, by, error, time);
         }
         void onCycle(const cli::CycleResult& result, TimePoint time) override {
             impl->hub.onCycle(result, time);
-            if (impl->opcua) impl->opcua->onCycle(result, time);
+            impl->integration.onCycle(result, time);
         }
         void onCamera(const cli::CameraEvent& event, const std::string& station_state,
                       TimePoint time) override {
             impl->hub.onCamera(event, station_state, time);
-            if (impl->opcua) impl->opcua->onCamera(event, station_state, time);
+            impl->integration.onCamera(event, station_state, time);
         }
         Impl* impl;
     };
@@ -725,6 +738,8 @@ struct StationServer::Impl {
     void postFlowTry(const Request& req, Response& res, const Identity& who);
     void putPart(const Request& req, Response& res, const Identity& who);
     void getIntegration(const Request& req, Response& res, const Identity& who);
+    void getIntegrationConfig(const Request& req, Response& res, const Identity& who);
+    void putIntegrationConfig(const Request& req, Response& res, const Identity& who);
     bool queryRecords(Response&, const RecordFilter*, std::int64_t, Json*,
                       std::string* file = nullptr);
     bool recordImage(Response&, std::int64_t, Json*, Image*);
@@ -791,6 +806,10 @@ struct StationServer::Impl {
     bool checkReplace(const Request& req, Response& res, const Identity& who, LockTarget target,
                       const std::string& path, const std::string& what, bool create,
                       AuditRecord* record, ConfigText* current, Json* content);
+    // 其中第 3 步和正文，不看运行状态和锁（3.16 的设置只要这些）。
+    bool checkRevision(const Request& req, Response& res, const std::string& path,
+                       const std::string& what, bool create, AuditRecord* record,
+                       ConfigText* current, Json* content);
     // 替换失败：返回错误，同时写审计日志（result 是错误码，detail 带 reason 和 message）。
     void failReplace(Response& res, const ApiError& e, AuditRecord* record);
     // 锁定（续期）、解锁（3.7）。what 是错误信息里锁住的东西，例如 "the station file"。
@@ -802,8 +821,6 @@ struct StationServer::Impl {
     void writeLockBreakAudit(const Identity& who, const LockInfo& broken);
     Json locksJson() const;
     void sweepLocks();
-    void startIntegration();
-    void startOpcUa(const IntegrationConfig& config);
     bool loginOpcUa(const std::string& user, const std::string& password, Role* role);
 };
 
@@ -835,6 +852,8 @@ void StationServer::Impl::setup() {
     addRoute("POST", "/api/v1/stations/:id/flow/lock", Access::kEngineer, &Impl::postFlowLock);
     addRoute("DELETE", "/api/v1/stations/:id/flow/lock", Access::kEngineer, &Impl::deleteFlowLock);
     addRoute("GET", "/api/v1/integration", Access::kViewer, &Impl::getIntegration);
+    addRoute("GET", "/api/v1/integration/config", Access::kAdmin, &Impl::getIntegrationConfig);
+    addRoute("PUT", "/api/v1/integration/config", Access::kAdmin, &Impl::putIntegrationConfig);
     addRoute("GET", "/api/v1/locks", Access::kViewer, &Impl::getLocks);
     addRoute("GET", "/api/v1/stations/:id/frames", Access::kViewer, &Impl::getFrames);
     addRoute("GET", "/api/v1/stations/:id/frames/:seq/image", Access::kViewer,
@@ -1681,6 +1700,12 @@ bool StationServer::Impl::checkReplace(const Request& req, Response& res, const 
             failReplace(res, {500, "Internal", "", "unexpected lock check error"}, record);
             return false;
     }
+    return checkRevision(req, res, path, what, create, record, current, content);
+}
+
+bool StationServer::Impl::checkRevision(const Request& req, Response& res, const std::string& path,
+                                        const std::string& what, bool create, AuditRecord* record,
+                                        ConfigText* current, Json* content) {
     // 3. 新建：文件要不在（别人刚建好时要重新读一遍）。
     if (create) {
         if (req.get_header_value("If-None-Match") != "*") {
@@ -2908,10 +2933,87 @@ void StationServer::Impl::serveEvents(const Request& req, httplib::ws::WebSocket
 }
 
 void StationServer::Impl::getIntegration(const Request&, Response& res, const Identity&) {
+    sendJson(res, 200, integration.toJson());
+}
+
+void StationServer::Impl::getIntegrationConfig(const Request&, Response& res, const Identity&) {
+    if (options.data_dir.empty()) {
+        sendError(res, kNoDataDir);
+        return;
+    }
+    ConfigText file;
+    Status st = readConfigText(integrationConfigPath(options.data_dir), &file);
     Json j;
-    j["config_error"] = integration_error.empty() ? Json(nullptr) : Json(integration_error);
-    j["opcua"] = opcua ? opcua->toJson() : Json(nullptr);
-    j["mes"] = mes ? mes->toJson() : Json(nullptr);
+    j["path"] = displayPath(integrationConfigPath(options.data_dir));
+    j["revision"] = nullptr;
+    j["content"] = nullptr;
+    j["problem"] = nullptr;
+    if (st.ok()) {
+        j["revision"] = file.revision;
+        res.set_header("ETag", "\"" + file.revision + "\"");
+        IntegrationConfig parsed;
+        st = parseIntegrationConfig(file.bytes, &parsed);
+        if (st.ok()) {
+            Json content = Json::parse(file.bytes);
+            hideHeaderValues(&content);
+            j["content"] = std::move(content);
+        }
+    }
+    // 没有文件不算错。文件写错了不给原文：不知道口令写在哪。
+    if (!st.ok() && st.code() != StatusCode::kNotFound)
+        j["problem"] = {{"code", statusCodeName(st.code())}, {"message", st.message()}};
+    sendJson(res, 200, j);
+}
+
+void StationServer::Impl::putIntegrationConfig(const Request& req, Response& res,
+                                               const Identity& who) {
+    std::lock_guard<std::mutex> edit(integration_mutex);
+    if (options.data_dir.empty()) {
+        sendError(res, kNoDataDir);
+        return;
+    }
+    const std::string path = displayPath(integrationConfigPath(options.data_dir));
+    AuditRecord record = auditRecord(who, "integration.replace", path);
+    const bool create = !req.has_header("If-Match") && req.has_header("If-None-Match");
+    ConfigText current;
+    Json content;
+    if (!checkRevision(req, res, path, "the integration settings", create, &record, &current,
+                       &content))
+        return;
+    // 没改的口令沿用磁盘上的，再按要写的原文检查。
+    Status st = fillHeaderValues(Json::parse(current.bytes, nullptr, false), &content);
+    if (!st.ok()) {
+        failReplace(res, errorFor(st, "header_value_missing"), &record);
+        return;
+    }
+    const std::string text = configFileText(content);
+    IntegrationConfig parsed;
+    st = parseIntegrationConfig(text, &parsed);
+    if (!st.ok()) {
+        failReplace(res, errorFor(st), &record);
+        return;
+    }
+    std::string backup;
+    if (!create) {
+        st = writeBackup(options.data_dir, "integration", current.bytes, now(), &backup,
+                         FileAccess::kPrivate);
+    }
+    if (st.ok()) st = replaceFileDurably(path, text, FileAccess::kPrivate);
+    if (!st.ok()) {
+        failReplace(res, errorFor(st), &record);
+        return;
+    }
+    const std::string revision = contentRevision(text);
+    const Json backup_json = create ? Json(nullptr) : Json(backup);
+    record.detail["new_revision"] = revision;
+    record.detail["backup"] = backup_json;
+    writeAudit(record);
+    integration.apply(parsed);
+    hub.configChanged("integration", {}, revision, who.user, now());
+    res.set_header("ETag", "\"" + revision + "\"");
+    Json j;
+    j["revision"] = revision;
+    j["backup"] = backup_json;
     sendJson(res, 200, j);
 }
 
@@ -2939,52 +3041,6 @@ bool StationServer::Impl::loginOpcUa(const std::string& user, const std::string&
     }
     writeAudit(record);
     return outcome == LoginOutcome::kOk;
-}
-
-void StationServer::Impl::startOpcUa(const IntegrationConfig& config) {
-    OpcUaServerOptions o;
-    o.config = *config.opcua;
-    o.device = config.device;
-    o.version = OI_STATION_VERSION;
-    o.stations = [this] {
-        std::vector<std::string> ids;
-        const Json state = run.toJson();
-        for (const auto& item : state.at("stations"))
-            ids.push_back(item.at("id").get<std::string>());
-        return ids;
-    };
-    o.login = [this](const std::string& user, const std::string& password, Role* role) {
-        return loginOpcUa(user, password, role);
-    };
-    o.next_part_id = [this](const std::string& station) { return run.partIds().next(station); };
-    o.set_part_id = [this](const std::string& station, const std::string& part_id) {
-        run.partIds().set(station, part_id);
-    };
-    opcua = std::make_unique<OpcUaServer>(std::move(o));
-    opcua->start();
-}
-
-// 按数据目录的 integration.json 打开对接（3.16）。文件写错了只是不开，检测照常运行。
-void StationServer::Impl::startIntegration() {
-    if (options.data_dir.empty()) return;
-    IntegrationConfig config;
-    const Status st = loadIntegrationConfig(options.data_dir, &config);
-    if (!st.ok()) {
-        integration_error = st.message();
-        logError("[integration] not started: " + integration_error);
-        return;
-    }
-    if (config.opcua) startOpcUa(config);
-    if (config.mes) {
-        MesSenderOptions o;
-        o.config = *config.mes;
-        o.device = config.device;
-        o.database = (fs::u8path(options.data_dir) / "records" / "records.db").u8string();
-        o.clock = options.clock;
-        mes = std::make_unique<MesSender>(std::move(o));
-        mes->start();
-        logInfo("[mes] sending results to " + config.mes->display_url);
-    }
 }
 
 StationServer::StationServer(const Registry& registry, StationServerOptions options)
@@ -3046,7 +3102,7 @@ Status StationServer::start(const std::string& address, int port) {
     impl_->models.cleanUp();
     impl_->training.cleanUp();
     impl_->started = true;
-    impl_->startIntegration();
+    impl_->integration.start();
     impl_->hub.start();
     Impl* sweeper_impl = impl_.get();
     impl_->lock_sweeper = std::thread([sweeper_impl] { sweeper_impl->sweepLocks(); });
@@ -3079,13 +3135,12 @@ void StationServer::stop() {
         impl_->stopped = true;
         // 3.6：服务退出时先停止运行，等工位停下、存图队列写完。
         impl_->stopRun(Identity{}, true);
-        if (impl_->opcua) impl_->opcua->stop();
+        impl_->integration.stop();
         impl_->training.shutdown();
         AuditRecord record;
         record.action = "service.stop";
         record.target = impl_->options.station_file;
         impl_->writeAudit(record);
-        if (impl_->mes) impl_->mes->stop();  // 没发完的下次启动接着发
     }
     {
         std::lock_guard<std::mutex> lock(impl_->sweeper_mutex);

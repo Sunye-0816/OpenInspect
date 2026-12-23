@@ -46,7 +46,9 @@ public:
     OpcUaServer& operator=(const OpcUaServer&) = delete;
 
     // 启动线程。端口被占用这类错误不在这里报，看 toJson() 的 error，会一直重试。
-    void start();
+    // run 是现在的运行状态（GET /api/v1/run 的正文），运行中打开时工位的状态和计数从它接着；可以为
+    // null。要在接上运行中的事以后再取，中间漏不掉，也不会数两遍。
+    void start(const Json& run = nullptr);
     // 断开客户端，等线程退出。可以重复调用。
     void stop();
 
