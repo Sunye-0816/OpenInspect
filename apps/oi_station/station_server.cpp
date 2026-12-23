@@ -545,7 +545,9 @@ struct StationServer::Impl {
     TrainingServiceOptions trainingOptions() {
         TrainingServiceOptions t;
         t.data_dir = options.data_dir;
-        t.software_version = OI_STATION_VERSION;
+        t.tools = options.training_tools;
+        if (options.find_gpus) t.find_gpus = options.find_gpus;
+        if (options.check_sites) t.check_sites = options.check_sites;
         t.clock = options.clock;
         t.models = &models;
         t.uploads = &uploads;
@@ -759,6 +761,8 @@ struct StationServer::Impl {
     void postModel(const Request& req, Response& res, const Identity& who);
     void deleteModel(const Request& req, Response& res, const Identity& who);
     void getTraining(const Request& req, Response& res, const Identity& who);
+    void postTrainingEnv(const Request& req, Response& res, const Identity& who);
+    void deleteTrainingEnv(const Request& req, Response& res, const Identity& who);
     void getDatasets(const Request& req, Response& res, const Identity& who);
     void getDataset(const Request& req, Response& res, const Identity& who);
     void postDataset(const Request& req, Response& res, const Identity& who);
@@ -883,6 +887,8 @@ void StationServer::Impl::setup() {
     addRoute("DELETE", "/api/v1/models/:model", Access::kEngineer, &Impl::deleteModel);
     addRoute("GET", "/api/v1/models/:model/files/:file", Access::kEngineer, &Impl::getModelFile);
     addRoute("GET", "/api/v1/training", Access::kViewer, &Impl::getTraining);
+    addRoute("POST", "/api/v1/training/env", Access::kAdmin, &Impl::postTrainingEnv);
+    addRoute("DELETE", "/api/v1/training/env", Access::kAdmin, &Impl::deleteTrainingEnv);
     addRoute("GET", "/api/v1/training/datasets", Access::kEngineer, &Impl::getDatasets);
     addRoute("POST", "/api/v1/training/datasets", Access::kEngineer, &Impl::postDataset);
     addRoute("GET", "/api/v1/training/datasets/:dataset", Access::kEngineer, &Impl::getDataset);
@@ -2717,6 +2723,37 @@ void StationServer::Impl::getTraining(const Request&, Response& res, const Ident
     sendJson(res, 200, training.environmentJson());
 }
 
+void StationServer::Impl::postTrainingEnv(const Request& req, Response& res, const Identity& who) {
+    const Json body = Json::parse(req.body, nullptr, false);
+    const bool check_only =
+        body.is_object() && body.contains("check_only") && body["check_only"] == true;
+    AuditRecord record = auditRecord(who, "training.env_install", "");
+    Json job, check;
+    std::string reason;
+    // 只检查时要等网络，不拿锁；要装时拿着它，查完到任务开始之间不会开始运行。
+    std::unique_lock<std::mutex> edit(edit_mutex, std::defer_lock);
+    if (!check_only) edit.lock();
+    const Status st = training.installEnvironment(body, who.user, run.state() != RunState::kStopped,
+                                                  &job, &check, &reason);
+    if (!st.ok() && check_only) return sendStatus(res, st, reason);
+    if (!st.ok()) return failReplace(res, errorFor(st, reason), &record);
+    if (check_only) return sendJson(res, 200, Json{{"check", std::move(check)}});
+    record.target = std::to_string(job["id"].get<std::int64_t>());
+    record.detail = job["request"];
+    writeAudit(record);
+    sendJson(res, 202, Json{{"job", std::move(job)}});
+}
+
+void StationServer::Impl::deleteTrainingEnv(const Request&, Response& res, const Identity& who) {
+    AuditRecord record = auditRecord(who, "training.env_delete", "");
+    bool removed = false;
+    std::string reason;
+    const Status st = training.removeEnvironment(&removed, &reason);
+    if (!st.ok()) return failReplace(res, errorFor(st, reason), &record);
+    if (removed) writeAudit(record);
+    res.status = 204;
+}
+
 void StationServer::Impl::getDatasets(const Request&, Response& res, const Identity&) {
     Json body;
     std::string reason;
@@ -2857,6 +2894,12 @@ void StationServer::Impl::postJobStop(const Request& req, Response& res, const I
 }
 
 void StationServer::Impl::deleteJob(const Request& req, Response& res, const Identity& who) {
+    Json job;
+    if (training.jobs().find(jobIdOf(req), &job, nullptr) && job["kind"] == "install" &&
+        who.user_role != Role::kAdmin) {
+        sendError(res, {403, "PermissionDenied", "", "only an administrator can cancel this job"});
+        return;
+    }
     AuditRecord record = auditRecord(who, "training.job_cancel", req.path_params.at("job"));
     bool cancelled = false;
     if (!training.jobs().cancel(jobIdOf(req), &cancelled).ok()) return sendNoSuchJob(req, res);

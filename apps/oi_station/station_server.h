@@ -17,6 +17,7 @@
 #include "oi/registry.h"
 #include "oi/status.h"
 #include "oi/types.h"
+#include "training_setup.h"
 
 namespace oi {
 namespace station {
@@ -36,6 +37,8 @@ struct StationServerOptions {
     // 界面目录（UTF-8 路径）：不在 /api/ 下的 GET 从这里给文件（3.9）。空表示没有界面，这些路径
     // 都返回 404。
     std::string ui_dir;
+    // 安装程序带的训练工具（--training-tools）。没有时不能装训练环境（3.19）。
+    TrainingTools training_tools;
     // 每个工位留着最近几帧（3.8），0 表示不留。
     std::size_t keep_frames = 4;
     // 存图（工位文件的 save_images）写文件的函数，见 image_file.h。空表示这个版本不能存图：
@@ -43,12 +46,14 @@ struct StationServerOptions {
     std::function<Status(const std::string& utf8_path, const Image& image)> write_image;
 
     // 下面几项只有测试会改。
+    std::function<std::vector<GpuInfo>(const std::string& work_dir)> find_gpus;
+    std::function<Status(const std::string& source, const std::string& proxy)> check_sites;
     std::function<std::chrono::system_clock::time_point()> clock;  // 空时用系统时钟
     std::chrono::seconds token_lifetime{12 * 3600};
-    std::chrono::seconds lock_lifetime{120};                  // 锁多久没续期就失效（3.7）
-    std::chrono::milliseconds lock_sweep_interval{1000};      // 多久查一次过期的锁
+    std::chrono::seconds lock_lifetime{120};              // 锁多久没续期就失效（3.7）
+    std::chrono::milliseconds lock_sweep_interval{1000};  // 多久查一次过期的锁
     std::function<bool(const std::string& client)> is_local;  // 空时用 isLoopbackAddress
-    std::function<void()> on_record_decode;                   // 仅在实际解码记录图时调用
+    std::function<void()> on_record_decode;  // 仅在实际解码记录图时调用
 };
 
 class StationServer {

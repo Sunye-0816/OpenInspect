@@ -101,7 +101,8 @@ struct Fixture {
     }
     static JobStart job(const std::vector<Json>& script, const std::string& kind = "train") {
         JobStart start;
-        start.python = OI_FAKE_CHILD_PATH;
+        start.program = OI_FAKE_CHILD_PATH;
+        start.args = {"-I"};
         start.request = {{"kind", kind}, {"task", "detect"}, {"model", "零件A"}};
         start.worker["script"] = script;
         start.started_by = "zhang";
@@ -199,7 +200,7 @@ void testFailures() {
         CHECK(j["state"] == "failed" && j["error"]["reason"] == "crashed");
     }
     JobStart start = Fixture::job({});
-    start.python = (f.dir.path / "没有").u8string();
+    start.program = (f.dir.path / "没有").u8string();
     j = run(std::move(start));
     CHECK(j["state"] == "failed" && j["error"]["reason"] == "environment_broken");
     // 收不走的结果留着。

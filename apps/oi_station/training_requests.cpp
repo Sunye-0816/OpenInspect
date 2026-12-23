@@ -4,11 +4,15 @@
 
 #include <algorithm>
 #include <cstdint>
+#include <filesystem>
 #include <initializer_list>
 #include <limits>
+#include <utility>
 #include <vector>
 
+#include "config_files.h"
 #include "entry_name.h"
+#include "training_setup.h"
 #include "training_weights.h"
 #include "utf8_text.h"
 
@@ -262,6 +266,38 @@ Status parseJobRequest(const Json& body, Json* out, std::string* reason) {
     (*out)["kind"] = kind;
     for (const auto& item : fields.items()) (*out)[item.key()] = item.value();
     return Status::Ok();
+}
+
+Status parseSetupRequest(const Json& body, const std::string& default_dir, Json* out,
+                         std::string* reason) {
+    reason->clear();
+    if (!body.is_object()) {
+        return Status(StatusCode::kInvalidArgument, "the request body must be a JSON object");
+    }
+    Reader reader(body, reason);
+    for (const auto& item : body.items()) {
+        if (!contains({"check_only", "dir", "source", "proxy"}, item.key())) {
+            reader.fail(item.key() + " is not supported here");
+        }
+    }
+    Json fields;
+    fields["check_only"] = reader.flag("check_only");
+    const std::string dir = reader.text("dir", false);
+    if (!dir.empty() && !std::filesystem::u8path(dir).is_absolute()) {
+        reader.fail("dir must be an absolute path", "bad_dir");
+    }
+    fields["dir"] = dir.empty() ? default_dir : displayPath(dir);
+    fields["source"] =
+        reader.has("source") ? reader.choice("source", {"official", "china"}) : "official";
+    const std::string proxy = reader.text("proxy", false);
+    fields["proxy"] = proxy.empty() ? Json() : Json(proxy);
+    std::string host;
+    std::uint16_t port = 0;
+    if (!proxy.empty() && !parseProxy(proxy, &host, &port)) {
+        reader.fail("proxy must be http://<host>:<port> without a user name");
+    }
+    if (reader.status().ok()) *out = std::move(fields);
+    return reader.status();
 }
 
 }  // namespace station

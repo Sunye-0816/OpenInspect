@@ -100,6 +100,7 @@ Json weightJson(const WeightAsset& asset, bool ready) {
     j["license"] = asset.license;
     j["evaluation_only"] = asset.evaluation_only;
     j["url"] = asset.page;
+    j["download_url"] = asset.url;
     j["size_bytes"] = asset.size_bytes == 0 ? Json(nullptr) : Json(asset.size_bytes);
     j["state"] = ready ? "ready" : "missing";
     return j;

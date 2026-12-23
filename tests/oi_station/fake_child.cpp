@@ -141,7 +141,8 @@ int run(const std::string& self, const std::string& mode, int argc, char** argv)
         return 7;
     }
     if (mode == "crash") std::abort();
-    if (mode == "-I") return runScript(argv[argc - 1]);
+    // 训练程序（python -I …），或者带它起来的 uv（uv run … python -I …）
+    if (mode == "-I" || mode == "run") return runScript(argv[argc - 1]);
 #if !defined(_WIN32)
     if (mode == "fd") return ::lseek(std::atoi(argv[2]), 0, SEEK_CUR) >= 0 ? 1 : 0;
 #endif

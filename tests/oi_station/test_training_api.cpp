@@ -88,7 +88,6 @@ struct Fixture {
                         {"version", 1},
                         {"dir", training.u8string()},
                         {"python", OI_FAKE_CHILD_PATH},
-                        {"software_version", OI_STATION_VERSION},
                         {"source", "china"},
                         {"proxy", "http://10.0.0.1:8080"}};
         writeFile(data_dir / "training.json", j.dump());
@@ -197,7 +196,8 @@ void testServer() {
     j = parseBody(cli.Get(kTraining + "/weights", f.eng))["weights"];
     CHECK(j.size() == 11 && j[0]["id"] == "dinov2-small" && j[0]["state"] == "ready" &&
           j[0]["variant"].is_null() && j[1]["state"] == "missing" && j[1]["size_bytes"].is_null() &&
-          j[1]["evaluation_only"] == true);
+          j[1]["evaluation_only"] == true &&
+          j[1]["download_url"].get<std::string>().rfind("https://", 0) == 0);
 
     // 训练：任务不合适的数据集、别的模型的起点。
     Json changed = train;
@@ -355,25 +355,25 @@ void testDiskSpace() {
                       {"version", 1},
                       {"dir", (dir.path / "training").u8string()},
                       {"python", OI_FAKE_CHILD_PATH},
-                      {"software_version", "2"}};
+                      {"packages", "p2"}};
     writeFile(dir.path / "training.json", env.dump());
     std::uint64_t free = 0;
     oi::station::ModelLibrary models((dir.path / "models").u8string());
     oi::station::TrainingServiceOptions options;
     options.data_dir = dir.path.u8string();
-    options.software_version = "1";
+    options.tools.packages = "p1";
     options.free_bytes = [&](const std::string&) { return free; };
     options.models = &models;
     Json job;
     std::string reason;
     const Json fetch = {{"kind", "fetch_weights"}, {"weights", "dinov2-small"}};
     {
-        // 软件升级过，要先更新训练环境。
+        // 软件升级以后包清单变了，要先更新训练环境。
         oi::station::TrainingService service(options);
         CHECK(!service.startJob(fetch, "", false, &job, &reason).ok() &&
               reason == "training_unavailable");
     }
-    options.software_version = "2";
+    options.tools.packages = "p2";
     oi::station::TrainingService service(options);
     free = (std::uint64_t{512} << 20) + 88249959;
     CHECK(service.startJob(fetch, "", false, &job, &reason).code() ==

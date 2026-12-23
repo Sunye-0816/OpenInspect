@@ -7,6 +7,7 @@
 #include <utility>
 
 #include "config_files.h"
+#include "file_write.h"
 #include "named_dirs.h"
 #include "training_requests.h"
 
@@ -16,7 +17,16 @@ namespace {
 
 namespace fs = std::filesystem;
 
+// 从 sys.argv[1] 指的目录里运行 oi_tools.worker。
+constexpr char kRunWorker[] =
+    "import sys; sys.path.insert(0, sys.argv.pop(1)); "
+    "from oi_tools.worker import main; sys.exit(main())";
 constexpr char kStateFile[] = "training.json";
+// 装环境时一起下载的权重：训练从它开始。
+constexpr char kInitialWeights[] = "dinov2-small";
+// uv 从这里取 Python，校验值写死在 uv 里。
+constexpr char kChinaPythonMirror[] =
+    "https://registry.npmmirror.com/-/binary/python-build-standalone";
 constexpr char kDefaultDir[] = "training";
 constexpr char kDatasetsDir[] = "datasets";
 constexpr char kWeightsDir[] = "weights";
@@ -38,6 +48,23 @@ Json fieldOr(const Json& j, const char* name, bool (Json::*is_type)() const noex
 
 fs::path weightPath(const std::string& training_dir, const WeightAsset& asset) {
     return fs::u8path(training_dir) / kWeightsDir / fs::u8path(asset.file);
+}
+
+// 给训练程序的：从哪下载、叫什么、校验值。
+Json weightWorker(const WeightAsset& asset) {
+    return {{"url", asset.url},
+            {"file", asset.file},
+            {"size_bytes", asset.size_bytes == 0 ? Json() : Json(asset.size_bytes)},
+            {"algorithm", asset.algorithm},
+            {"digest", asset.digest}};
+}
+
+// 目录还不在时，最近的已经在的那一级：看磁盘剩多少用。
+std::string existingParent(const std::string& dir) {
+    fs::path path = fs::u8path(dir);
+    std::error_code ec;
+    while (!fs::exists(path, ec) && path != path.parent_path()) path = path.parent_path();
+    return path.u8string();
 }
 
 bool weightReady(const std::string& training_dir, const WeightAsset& asset) {
@@ -69,18 +96,21 @@ bool isChecking(const Json& job, const std::string& dataset) {
 }
 
 // 检测运行时不能跑的任务。
-bool isExclusive(const std::string& kind) { return kind == "train" || kind == "convert"; }
+bool isExclusive(const std::string& kind) {
+    return kind == "train" || kind == "convert" || kind == "install";
+}
 
 }  // namespace
 
 TrainingEnvironment readTrainingEnvironment(const std::string& data_dir,
-                                            const std::string& software_version) {
+                                            const TrainingTools& tools) {
     TrainingEnvironment env;
-    env.state = "unavailable";
+    env.state = tools.uv.empty() || data_dir.empty() ? "unavailable" : "not_installed";
     env.source = nullptr;
     env.proxy = nullptr;
     env.versions = Json::object();
     env.devices = Json::array();
+    env.gpu_error = nullptr;
     if (data_dir.empty()) return env;
     const fs::path root = fs::u8path(data_dir);
     env.dir = displayPath((root / kDefaultDir).u8string());
@@ -88,6 +118,7 @@ TrainingEnvironment readTrainingEnvironment(const std::string& data_dir,
     ConfigText text;
     const Status st = readConfigText((root / kStateFile).u8string(), &text);
     if (st.code() == StatusCode::kNotFound) return env;
+    const std::string without_python = env.state;
     env.state = "broken";
     if (!st.ok()) {
         env.error = st;
@@ -96,30 +127,51 @@ TrainingEnvironment readTrainingEnvironment(const std::string& data_dir,
     const Json json = Json::parse(text.bytes, nullptr, false);
     const std::string dir = json.is_object() ? stringOr(json, "dir", "") : "";
     const std::string python = json.is_object() ? stringOr(json, "python", "") : "";
-    if (dir.empty() || python.empty() || !fs::u8path(dir).is_absolute() ||
+    if (dir.empty() || !fs::u8path(dir).is_absolute() ||
         stringOr(json, "format", "") != "openinspect.training" || !json.contains("version") ||
         json["version"] != 1) {
         env.error = Status(StatusCode::kInvalidArgument, text.path + " is not valid");
         return env;
     }
     env.dir = displayPath(dir);
-    env.python = (fs::u8path(dir) / fs::u8path(python)).u8string();
+    env.has_dir = true;
     env.source = fieldOr(json, "source", &Json::is_string, nullptr);
     env.proxy = fieldOr(json, "proxy", &Json::is_string, nullptr);
+    if (python.empty()) {
+        env.state = without_python;
+        return env;
+    }
+    env.python = (fs::u8path(dir) / fs::u8path(python)).u8string();
     env.versions = fieldOr(json, "versions", &Json::is_object, Json::object());
     env.devices = fieldOr(json, "devices", &Json::is_array, Json::array());
+    env.gpu_error = fieldOr(json, "gpu_error", &Json::is_string, nullptr);
     std::error_code ec;
     if (!fs::exists(fs::u8path(env.python), ec)) {
         env.error = Status(StatusCode::kNotFound, "the training environment has no " + env.python);
     } else {
-        env.state =
-            stringOr(json, "software_version", "") == software_version ? "ready" : "outdated";
+        // 没有包清单可以比的（开发时自己装的环境）当成能用的。
+        env.state = tools.packages.empty() || stringOr(json, "packages", "") == tools.packages
+                        ? "ready"
+                        : "outdated";
     }
     return env;
 }
 
 TrainingService::TrainingService(TrainingServiceOptions options)
     : options_(std::move(options)), jobs_(jobOptions(options_)) {}
+
+void TrainingService::setWorker(const std::string& python, JobStart* start) const {
+    start->program = python;
+    // -I：不看环境变量和当前目录，只用装好的包；-X utf8：Windows 上读写文件也按 UTF-8。
+    start->args = {"-I", "-X", "utf8", "-u"};
+    if (options_.tools.dir.empty()) {
+        // 开发时：oi_tools 装在这个环境里
+        start->args.insert(start->args.end(), {"-m", "oi_tools.worker"});
+    } else {
+        // 用这个版本的软件带的 oi_tools，软件升级以后不用跟着重装环境。
+        start->args.insert(start->args.end(), {"-c", kRunWorker, options_.tools.dir});
+    }
+}
 
 std::uint64_t TrainingService::freeBytes(const std::string& dir) const {
     return options_.free_bytes ? options_.free_bytes(dir) : freeDiskBytes(dir);
@@ -132,8 +184,7 @@ void TrainingService::cleanUp() {
 }
 
 Json TrainingService::environmentJson() const {
-    const TrainingEnvironment env =
-        readTrainingEnvironment(options_.data_dir, options_.software_version);
+    const TrainingEnvironment env = readTrainingEnvironment(options_.data_dir, options_.tools);
     Json j;
     j["state"] = env.state;
     j["error"] = nullptr;
@@ -144,16 +195,174 @@ Json TrainingService::environmentJson() const {
     j["free_bytes"] = env.dir.empty() ? 0 : freeBytes(env.dir);
     j["versions"] = env.versions;
     j["devices"] = env.devices;
+    j["gpu_error"] = env.gpu_error;
     j["source"] = env.source;
     return j;
+}
+
+Status TrainingService::saveEnvironment(const Json& fields) const {
+    Json json = {{"format", "openinspect.training"}, {"version", 1}};
+    json.update(fields);
+    return replaceFileDurably((fs::u8path(options_.data_dir) / kStateFile).u8string(),
+                              json.dump(2) + "\n");
+}
+
+Status TrainingService::checkSetup(const Json& body, const TrainingEnvironment& env, Json* check,
+                                   std::string* reason) const {
+    const std::string dir = body["dir"].get<std::string>();
+    const std::string proxy = body["proxy"].is_string() ? body["proxy"].get<std::string>() : "";
+    const bool known = dir == env.dir;  // 默认的位置在数据目录里，已经有的训练目录也不用再查
+    if (!env.python.empty() && !known) {
+        *reason = "bad_dir";
+        return Status(StatusCode::kInvalidArgument,
+                      "delete the training environment in " + env.dir + " before moving it");
+    }
+    if (!known) {
+        const Status st = checkTrainingDir(dir);
+        if (!st.ok()) {
+            *reason = "bad_dir";
+            return st;
+        }
+    }
+    Json gpus = Json::array();
+    bool usable = false;
+    for (const auto& gpu : options_.find_gpus(options_.data_dir)) {
+        usable = usable || gpu.problem.empty();
+        gpus.push_back({{"name", gpu.name},
+                        {"driver", gpu.driver},
+                        {"usable", gpu.problem.empty()},
+                        {"problem", gpu.problem.empty() ? Json() : Json(gpu.problem)}});
+    }
+    const std::uint64_t needed = usable ? options_.tools.cuda_bytes : options_.tools.cpu_bytes;
+    *check = {{"gpus", std::move(gpus)},
+              {"device", usable ? "cuda" : "cpu"},
+              {"free_bytes", freeBytes(existingParent(dir))},
+              {"needed_bytes", needed},
+              {"network", "ok"},
+              {"network_error", nullptr}};
+    if (body["check_only"] == false) return Status::Ok();  // 真的要装：下载不了自然会报
+    const Status sites = options_.check_sites(body["source"].get<std::string>(), proxy);
+    if (!sites.ok()) {
+        (*check)["network"] = "failed";
+        (*check)["network_error"] = sites.message();
+    }
+    return Status::Ok();
+}
+
+Status TrainingService::installEnvironment(const Json& request, const std::string& user,
+                                           bool station_running, Json* job, Json* check,
+                                           std::string* reason) {
+    reason->clear();
+    std::unique_lock<std::shared_mutex> active(activity_);
+    const TrainingEnvironment env = readTrainingEnvironment(options_.data_dir, options_.tools);
+    if (options_.tools.uv.empty() || options_.data_dir.empty()) return unavailable(reason);
+    Json body;
+    Status st = parseSetupRequest(request, env.dir, &body, reason);
+    if (!st.ok()) return st;
+    const bool check_only = body["check_only"].get<bool>();
+    if (!check_only) {
+        if (!jobs_.current().is_null()) return jobRunning(reason);
+        if (station_running) {
+            *reason = "running";
+            return Status(StatusCode::kFailedPrecondition, "stop the run before starting this job");
+        }
+    }
+    st = checkSetup(body, env, check, reason);
+    if (!st.ok() || check_only) return st;
+    if ((*check)["free_bytes"].get<std::uint64_t>() <
+        options_.keep_free_bytes + (*check)["needed_bytes"].get<std::uint64_t>()) {
+        *reason = "disk_full";
+        return Status(StatusCode::kFailedPrecondition,
+                      "the training environment needs about " +
+                          std::to_string((*check)["needed_bytes"].get<std::uint64_t>() / kMiB) +
+                          " MiB of free disk space");
+    }
+
+    const std::string dir = body["dir"].get<std::string>();
+    if (dir != env.dir) {
+        st = createTrainingDir(dir);
+        if (!st.ok()) return st;
+    }
+    const Json chosen = {{"dir", dir}, {"source", body["source"]}, {"proxy", body["proxy"]}};
+    st = saveEnvironment(chosen);
+    std::shared_ptr<DatasetStore> store;
+    if (st.ok()) st = datasets(&store, reason);
+    if (!st.ok()) return st;
+
+    const fs::path root = fs::u8path(dir);
+    const WeightAsset& initial = *findWeightAsset(kInitialWeights);
+    JobStart start;
+    body.erase("check_only");
+    body["kind"] = "install";
+    start.request = std::move(body);
+    start.started_by = user;
+    start.program = options_.tools.uv;
+    start.args = {"run",      "--no-config",         "--no-project", "--managed-python",
+                  "--python", options_.tools.python, "python"};
+    JobStart python;
+    setWorker("", &python);
+    start.args.insert(start.args.end(), python.args.begin(), python.args.end());
+    start.env = {{"UV_PYTHON_INSTALL_DIR", (root / "python").u8string()},
+                 {"UV_CACHE_DIR", (root / "cache").u8string()},
+                 // 不往注册表和用户的 bin 目录里放东西
+                 {"UV_PYTHON_INSTALL_REGISTRY", "0"},
+                 {"UV_PYTHON_INSTALL_BIN", "0"}};
+    start.silent_exit_reason = "download_failed";
+    start.silent_exit_message = "cannot download Python " + options_.tools.python + ", see the log";
+    if (chosen["source"] == "china") {
+        start.env.emplace_back("UV_PYTHON_INSTALL_MIRROR", kChinaPythonMirror);
+    }
+    if (chosen["proxy"].is_string()) {
+        start.env.emplace_back("HTTPS_PROXY", chosen["proxy"].get<std::string>());
+    }
+    start.worker = chosen;
+    start.worker["uv"] = options_.tools.uv;
+    start.worker["device"] = (*check)["device"];
+    start.worker["weights"] = weightWorker(initial);
+    start.worker["weights"]["target"] = weightPath(dir, initial).u8string();
+    start.publish = [this, chosen](const std::string&, Json* result, std::string*) {
+        const Json& r = *result;
+        if (stringOr(r, "python", "").empty() || !r.contains("versions") ||
+            !r.contains("devices")) {
+            return Status(StatusCode::kInternal, "the training program returned no environment");
+        }
+        Json fields = chosen;
+        fields.update(r);
+        const Status saved = saveEnvironment(fields);
+        *result = {{"versions", fields["versions"]},
+                   {"devices", fields["devices"]},
+                   {"gpu_error", fieldOr(fields, "gpu_error", &Json::is_string, nullptr)}};
+        return saved;
+    };
+    return jobs_.start(std::move(start), job, reason);
+}
+
+Status TrainingService::removeEnvironment(bool* removed, std::string* reason) {
+    *removed = false;
+    reason->clear();
+    std::unique_lock<std::shared_mutex> active(activity_);
+    const TrainingEnvironment env = readTrainingEnvironment(options_.data_dir, options_.tools);
+    if (!env.has_dir) return Status::Ok();
+    if (!jobs_.current().is_null()) return jobRunning(reason);
+    Status st = saveEnvironment({{"dir", env.dir}, {"source", env.source}, {"proxy", env.proxy}});
+    if (!st.ok()) return st;
+    for (const char* name : {"env", "python", "cache", "download"}) {
+        bool one = false;
+        st = removeNamedDir(fs::u8path(env.dir), name, &one);
+        if (!st.ok()) return st;
+        *removed = *removed || one;
+    }
+    std::error_code ec;
+    fs::remove(fs::u8path(env.dir) / "installing", ec);
+    return Status::Ok();
 }
 
 Status TrainingService::datasets(std::shared_ptr<DatasetStore>* out, std::string* reason,
                                  TrainingEnvironment* env_out) {
     reason->clear();
-    TrainingEnvironment env = readTrainingEnvironment(options_.data_dir, options_.software_version);
-    // 要更新、要重装的时候，数据集还在，照样能看能放。
-    if (env.python.empty()) return unavailable(reason);
+    TrainingEnvironment env = readTrainingEnvironment(options_.data_dir, options_.tools);
+    // 要更新、要重装、删掉了环境的时候，数据集还在，照样能看能放。
+    if (!env.has_dir) return unavailable(reason);
     std::lock_guard<std::mutex> lock(mutex_);
     if (datasets_ == nullptr || dir_ != env.dir) {
         dir_ = env.dir;
@@ -301,7 +510,7 @@ Status TrainingService::startJob(const Json& body, const std::string& user, bool
         *reason = "running";
         return Status(StatusCode::kFailedPrecondition, "stop the run before starting this job");
     }
-    start.python = env.python;
+    setWorker(env.python, &start);
     start.started_by = user;
     start.low_priority = !isExclusive(kind);
     std::uint64_t need_bytes = 64 * kMiB;
@@ -361,12 +570,7 @@ Status TrainingService::prepareCheck(DatasetStore& store, JobStart* start, std::
 Status TrainingService::prepareWeights(const TrainingEnvironment& env, JobStart* start,
                                        std::uint64_t* need_bytes, std::string* reason) {
     const WeightAsset* asset = findWeightAsset(start->request["weights"].get<std::string>());
-    Json worker = {{"url", asset->url},
-                   {"file", asset->file},
-                   {"size_bytes", asset->size_bytes == 0 ? Json() : Json(asset->size_bytes)},
-                   {"algorithm", asset->algorithm},
-                   {"digest", asset->digest}};
-    start->worker["weights"] = std::move(worker);
+    start->worker["weights"] = weightWorker(*asset);
     start->worker["source"] = env.source;
     start->worker["proxy"] = env.proxy;
     *need_bytes = asset->size_bytes == 0 ? kUnknownWeightBytes : asset->size_bytes;
