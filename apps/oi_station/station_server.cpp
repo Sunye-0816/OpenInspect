@@ -35,8 +35,10 @@
 #include "http_rules.h"
 #include "image_decode.h"
 #include "image_message.h"
+#include "integration_config.h"
 #include "live_runner.h"
 #include "lock_manager.h"
+#include "mes_sender.h"
 #include "oi/flow.h"
 #include "oi/plugin_api.h"
 #include "oi/station.h"
@@ -448,7 +450,7 @@ struct StationServer::Impl {
           auth(authOptionsFor(options)),
           hub(hubOptions()),
           locks(lockOptionsFor(options, &hub)),
-          run(registry, runOptionsFor(options, &hub)) {
+          run(registry, runOptions()) {
         if (!options.data_dir.empty()) {
             audit = std::make_unique<AuditLog>(options.data_dir, AuditLog::kDefaultMaxBytes,
                                                options.clock);
@@ -472,14 +474,17 @@ struct StationServer::Impl {
         return l;
     }
 
-    static RunManagerOptions runOptionsFor(const StationServerOptions& o, RunListener* listener) {
+    RunManagerOptions runOptions() {
         RunManagerOptions r;
-        r.station_file = o.station_file;
-        r.data_dir = o.data_dir;
-        r.keep_frames = o.keep_frames;
-        r.write_image = o.write_image;
-        r.listener = listener;
-        r.clock = o.clock;
+        r.station_file = options.station_file;
+        r.data_dir = options.data_dir;
+        r.records.after_write = [this] {
+            if (mes) mes->wake();
+        };
+        r.keep_frames = options.keep_frames;
+        r.write_image = options.write_image;
+        r.listener = &hub;
+        r.clock = options.clock;
         return r;
     }
 
@@ -503,6 +508,10 @@ struct StationServer::Impl {
     // hub 要比 run、locks 活得久：它们变化时会通知它。
     EventHub hub;
     LockManager locks;
+    // 对接（3.16），服务启动时按 integration.json 打开，那时还没有开始运行。要比 run 活得久：
+    // 记录写进库里时会通知它。
+    std::string integration_error;
+    std::unique_ptr<MesSender> mes;
     RunManager run;
     std::unique_ptr<AuditLog> audit;  // 没有数据目录时为空
     httplib::Server http;
@@ -605,6 +614,7 @@ struct StationServer::Impl {
     void putFlow(const Request& req, Response& res, const Identity& who);
     void postFlowTry(const Request& req, Response& res, const Identity& who);
     void putPart(const Request& req, Response& res, const Identity& who);
+    void getIntegration(const Request& req, Response& res, const Identity& who);
     bool queryRecords(Response&, const RecordFilter*, std::int64_t, Json*,
                       std::string* file = nullptr);
     bool recordImage(Response&, std::int64_t, Json*, Image*);
@@ -655,6 +665,7 @@ struct StationServer::Impl {
     void writeLockBreakAudit(const Identity& who, const LockInfo& broken);
     Json locksJson() const;
     void sweepLocks();
+    void startIntegration();
 };
 
 void StationServer::Impl::setup() {
@@ -684,6 +695,7 @@ void StationServer::Impl::setup() {
     addRoute("PUT", "/api/v1/stations/:id/part", Access::kEngineer, &Impl::putPart);
     addRoute("POST", "/api/v1/stations/:id/flow/lock", Access::kEngineer, &Impl::postFlowLock);
     addRoute("DELETE", "/api/v1/stations/:id/flow/lock", Access::kEngineer, &Impl::deleteFlowLock);
+    addRoute("GET", "/api/v1/integration", Access::kViewer, &Impl::getIntegration);
     addRoute("GET", "/api/v1/locks", Access::kViewer, &Impl::getLocks);
     addRoute("GET", "/api/v1/stations/:id/frames", Access::kViewer, &Impl::getFrames);
     addRoute("GET", "/api/v1/stations/:id/frames/:seq/image", Access::kViewer,
@@ -2362,6 +2374,36 @@ void StationServer::Impl::serveEvents(const Request& req, httplib::ws::WebSocket
     hub.serve(socket, client);
 }
 
+void StationServer::Impl::getIntegration(const Request&, Response& res, const Identity&) {
+    Json j;
+    j["config_error"] = integration_error.empty() ? Json(nullptr) : Json(integration_error);
+    j["opcua"] = nullptr;
+    j["mes"] = mes ? mes->toJson() : Json(nullptr);
+    sendJson(res, 200, j);
+}
+
+// 按数据目录的 integration.json 打开对接（3.16）。文件写错了只是不开，检测照常运行。
+void StationServer::Impl::startIntegration() {
+    if (options.data_dir.empty()) return;
+    IntegrationConfig config;
+    const Status st = loadIntegrationConfig(options.data_dir, &config);
+    if (!st.ok()) {
+        integration_error = st.message();
+        logError("[integration] not started: " + integration_error);
+        return;
+    }
+    if (config.mes) {
+        MesSenderOptions o;
+        o.config = *config.mes;
+        o.device = config.device;
+        o.database = (fs::u8path(options.data_dir) / "records" / "records.db").u8string();
+        o.clock = options.clock;
+        mes = std::make_unique<MesSender>(std::move(o));
+        mes->start();
+        logInfo("[mes] sending results to " + config.mes->display_url);
+    }
+}
+
 StationServer::StationServer(const Registry& registry, StationServerOptions options)
     : impl_(std::make_unique<Impl>(registry, std::move(options))) {
     impl_->setup();
@@ -2418,6 +2460,7 @@ Status StationServer::start(const std::string& address, int port) {
         }
     }
     impl_->started = true;
+    impl_->startIntegration();
     impl_->hub.start();
     Impl* sweeper_impl = impl_.get();
     impl_->lock_sweeper = std::thread([sweeper_impl] { sweeper_impl->sweepLocks(); });
@@ -2454,6 +2497,7 @@ void StationServer::stop() {
         record.action = "service.stop";
         record.target = impl_->options.station_file;
         impl_->writeAudit(record);
+        if (impl_->mes) impl_->mes->stop();  // 没发完的下次启动接着发
     }
     {
         std::lock_guard<std::mutex> lock(impl_->sweeper_mutex);

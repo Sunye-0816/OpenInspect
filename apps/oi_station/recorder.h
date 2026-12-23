@@ -28,6 +28,7 @@ struct RecordOptions {
     std::int64_t image_max_bytes = 0;
     std::function<void(int)> age_scan;   // 测试观察按天清理的全扫描步数
     std::function<void()> before_write;  // 测试时暂停写线程
+    std::function<void()> after_write;  // 写完一批，在写线程里调用，不能慢，不能抛异常
 };
 
 struct RecordFilter {
@@ -53,11 +54,33 @@ public:
     static Json list(const std::filesystem::path& path, const RecordFilter& filter);
     static Json find(const std::filesystem::path& path, std::int64_t id,
                      std::string* file = nullptr);
+    // 最大的记录编号，没有记录时为 0。
+    static std::int64_t lastId(const std::filesystem::path& path);
 
 private:
     friend class Recorder;
     std::shared_ptr<sqlite3> db_;
     std::atomic<bool> ready_{false};
+};
+
+// 按编号从小到大读记录，在库里记住处理到哪一条（推给 MES 用）。位置和记录在同一个库里，坏库换成
+// 新的以后不会错位。自己开一个连接，出错时抛异常。
+class RecordCursor {
+public:
+    // 库里还没有这个名字的位置时，从 since 以后的第一条开始，更早的不管。
+    RecordCursor(const std::filesystem::path& path, std::string name,
+                 std::chrono::system_clock::time_point since);
+    std::int64_t position() const { return position_; }
+    std::int64_t lastId();
+    // position() 后面的第一条（带流程输出），没有时返回 false。摘要或输出坏了时 *record 为 null。
+    bool next(std::int64_t* id, Json* record);
+    // 记下处理到 id 了。
+    void advance(std::int64_t id);
+
+private:
+    std::shared_ptr<sqlite3> db_;
+    std::string name_;
+    std::int64_t position_ = 0;
 };
 
 class Recorder {

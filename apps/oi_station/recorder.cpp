@@ -365,6 +365,54 @@ std::vector<ReplayInput> RecordStore::selectReplay(const fs::path& path, const R
     return rows;
 }
 
+std::int64_t RecordStore::lastId(const fs::path& path) {
+    auto db = openDb(path, SQLITE_OPEN_READONLY);
+    return scalar(db.get(), "SELECT max(id) FROM records");
+}
+
+RecordCursor::RecordCursor(const fs::path& path, std::string name, system_clock::time_point since)
+    : db_(openDb(path, SQLITE_OPEN_READWRITE)), name_(std::move(name)) {
+    exec(db_.get(), "CREATE TABLE IF NOT EXISTS cursors(name TEXT PRIMARY KEY,id INTEGER)");
+    std::int64_t start = 0;
+    {
+        Query saved(db_.get(), "SELECT id FROM cursors WHERE name=?", {name_});
+        if (saved.next()) {
+            position_ = saved.num();
+            return;
+        }
+        Query first(db_.get(), "SELECT min(id) FROM records WHERE time_ms>=CAST(? AS INTEGER)",
+                    {to_string(millis(since))});
+        if (first.next()) start = first.num();  // 没有时是 0
+    }
+    // 读完了再写：读没结束就写，中间别的连接写过时会失败。
+    advance(start > 0 ? start - 1 : lastId());
+}
+
+std::int64_t RecordCursor::lastId() { return scalar(db_.get(), "SELECT max(id) FROM records"); }
+
+bool RecordCursor::next(std::int64_t* id, Json* record) {
+    Query q(db_.get(),
+            "SELECT id,summary,image,path,outputs FROM records WHERE id>CAST(? AS INTEGER)"
+            " ORDER BY id LIMIT 1",
+            {to_string(position_)});
+    if (!q.next()) return false;
+    *id = q.num();
+    try {
+        *record = summary(q);
+        (*record)["outputs"] = Json::parse(q.text(4));
+    } catch (const Json::exception&) {
+        *record = nullptr;
+    }
+    return true;
+}
+
+void RecordCursor::advance(std::int64_t id) {
+    Query(db_.get(), "INSERT OR REPLACE INTO cursors VALUES(?,CAST(? AS INTEGER))",
+          {name_, to_string(id)})
+        .next();
+    position_ = id;
+}
+
 Recorder::Recorder(RecordStore& store, const StationFile& config, RecordOptions options,
                    std::function<Time()> clock)
     : store_(store),
@@ -478,6 +526,7 @@ void Recorder::loop() {
                 count(batch, &cli::SaveCounts::saved);
             }
             batch.clear();
+            if (options_.after_write) options_.after_write();
         }
     } catch (const std::exception& e) {
         sqlite3_exec(db, "ROLLBACK", nullptr, nullptr, nullptr);
