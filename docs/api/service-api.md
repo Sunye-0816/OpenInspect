@@ -912,8 +912,9 @@ model.json”），可以另有训练时写的 `train_report.json` 和 `checkpoi
   "error": null,
   "dir": "D:/OpenInspect-training",
   "free_bytes": 512110190592,
-  "versions": {"python": "3.12.13", "torch": "2.16.0+cu130", "rfdetr": "1.14.0", "anomalib": "2.9.1"},
+  "versions": {"python": "3.12.16", "torch": "2.16.0+cu132", "rfdetr": "1.14.0", "anomalib": "2.9.1"},
   "devices": [{"id": "cuda", "name": "NVIDIA GeForce RTX 4070", "memory_bytes": 12878610432}],
+  "gpu_error": null,
   "source": "official"
 }
 ```
@@ -925,12 +926,12 @@ model.json”），可以另有训练时写的 `train_report.json` 和 `checkpoi
   | `unavailable` | 安装时没勾“模型训练”，这台电脑不能装训练环境。界面只显示模型库 |
   | `not_installed` | 能装，还没装 |
   | `ready` | 能用 |
-  | `outdated` | 软件升级过，训练环境要更新才能用 |
+  | `outdated` | 软件升级过，要装的包变了，训练环境要更新才能用 |
   | `broken` | 装过，但用不了，原因在 `error`（`{"code", "message"}`），要重新装 |
 
 - `dir`：训练目录，没装时为默认的位置。`free_bytes`：这个目录所在的盘剩多少。
-- `versions`、`devices`：装好时查到的，没装时为空对象、空数组。`devices` 是能用来训练的显卡，`id` 为 `cuda` 或 `mps`；空数组表示
-  只能用 CPU。
+- `versions`、`devices`：装好时查到的，没装时为空对象、空数组。`devices` 是能用来训练的显卡，`id` 为 `cuda` 或 `mps`，不知道显存多大时
+  `memory_bytes` 为 `null`；空数组表示只能用 CPU，这时 `gpu_error` 是用不了显卡的原因（英文），别的时候为 `null`。
 - `source`：装的时候选的下载来源，没装时为 `null`。
 
 `POST /api/v1/training/env`（`admin`）：装、更新训练环境，或者只检查能不能装：
@@ -939,20 +940,38 @@ model.json”），可以另有训练时写的 `train_report.json` 和 `checkpoi
 {"check_only": false, "dir": "D:/OpenInspect-training", "source": "official", "proxy": null}
 ```
 
-- `check_only`：为 `true` 时只查显卡、驱动、磁盘和下载的网站连不连得上，不下载、不改东西。默认 `false`。
-- `dir`：可选，训练目录的绝对路径，默认数据目录里的 `training`。要是本机的盘，目录不在、是空的，或者本来就是训练目录；
-  不合要求返回 400，`reason` 为 `bad_dir`。服务把它设成只有系统和管理员能写。更新时不能改，要换地方先删掉再装。
+- `check_only`：为 `true` 时只查显卡、驱动、磁盘和下载的网站连不连得上，不下载、不改东西，查完直接返回 200（见下）。有任务在跑、
+  检测在运行时也能查。默认 `false`。
+- `dir`：可选，训练目录的绝对路径，默认数据目录里的 `training`。要是本机的盘，目录不在、是空的，或者本来就是训练目录。Windows 上
+  放在别处时，只能直接放在 NTFS 盘的根目录下（如 `D:\OpenInspect-training`），不然别人改上一级目录的名字就能把它换掉。
+  不合要求返回 400，`reason` 为 `bad_dir`。目录由服务新建，只有系统、管理员和运行服务的账号能写。更新时不能改，要换地方先删掉再装。
 - `source`：`official` 或 `china`（国内镜像），默认 `official`。具体地址跟着软件走，包按清单里的校验值核对。
+  镜像上没有的包从官方网站下。
 - `proxy`：可选，`http://<主机>:<端口>`，不能带用户名和密码。之后下载权重也用它。
-- 返回 202，正文是一个 `install` 任务（3.22）。只检查时结果在任务的 `result` 里：
+- 安装返回 202，正文是一个 `install` 任务（3.22）。磁盘不够返回 409，`reason` 为 `disk_full`。取消或者中途断了，下好的留着，
+  再装一次接着来。装好以后任务的 `result` 是 `{"versions", "devices", "gpu_error"}`，同 `GET /api/v1/training`。
+- 只检查返回 200：
 
 ```json
-{"gpus": [{"name": "NVIDIA GeForce RTX 4070", "driver": "591.44", "usable": true}], "free_bytes": 512110190592, "needed_bytes": 16106127360, "network": "ok"}
+{
+  "check": {
+    "gpus": [{"name": "NVIDIA GeForce RTX 4070", "driver": "591.44", "usable": true, "problem": null}],
+    "device": "cuda",
+    "free_bytes": 512110190592,
+    "needed_bytes": 16106127360,
+    "network": "ok",
+    "network_error": null
+  }
+}
 ```
 
-  `network` 为 `ok` 或 `failed`；`needed_bytes` 是估计值，含下载和展开时的临时文件。
+  - `gpus`：找到的 NVIDIA 显卡。用不了时 `usable` 为 `false`，`problem` 是原因：`driver_too_old` 驱动太旧，`not_supported` 型号太旧。
+  - `device`：现在装的话装哪种 PyTorch，`cuda` 或 `cpu`。
+  - `needed_bytes` 是估计值，含下载和展开时的临时文件。
+  - `network` 为 `ok` 或 `failed`，`network_error` 是连不上的原因（英文）。
 
-`DELETE /api/v1/training/env`（`admin`）：删掉训练环境，返回 204。数据集、权重、模型和任务记录都留着。有任务在跑时返回 409，
+`DELETE /api/v1/training/env`（`admin`）：删掉训练环境，返回 204。数据集、权重、模型和任务记录都留着，`state` 回到 `not_installed`；
+再装时默认还用原来的训练目录。有任务在跑时返回 409，
 `reason` 为 `job_running`。
 
 ### 3.20 数据集 `/api/v1/training/datasets`
@@ -1015,14 +1034,15 @@ model.json”），可以另有训练时写的 `train_report.json` 和 `checkpoi
 ```json
 {
   "weights": [
-    {"id": "dinov2-small", "use": "init", "tasks": ["detect", "segment"], "variant": null, "license": "Apache-2.0", "evaluation_only": false, "url": "https://huggingface.co/facebook/dinov2-small", "size_bytes": 88249856, "state": "ready"},
-    {"id": "rf-detr-nano-coco", "use": "convert", "tasks": ["detect"], "variant": "nano", "license": "Apache-2.0", "evaluation_only": true, "url": "https://github.com/roboflow/rf-detr", "size_bytes": null, "state": "missing"}
+    {"id": "dinov2-small", "use": "init", "tasks": ["detect", "segment"], "variant": null, "license": "Apache-2.0", "evaluation_only": false, "url": "https://huggingface.co/facebook/dinov2-small", "download_url": "https://huggingface.co/facebook/dinov2-small/resolve/<版本>/model.safetensors", "size_bytes": 88249856, "state": "ready"},
+    {"id": "rf-detr-nano-coco", "use": "convert", "tasks": ["detect"], "variant": "nano", "license": "Apache-2.0", "evaluation_only": true, "url": "https://github.com/roboflow/rf-detr", "download_url": "https://repo.roboflow.com/rfdetr/<文件>", "size_bytes": null, "state": "missing"}
   ]
 }
 ```
 
 - `use`：`init` 是训练的初始权重，`convert` 是能直接转成模型的。`variant`：模型尺寸，不分尺寸的为 `null`。
 - `evaluation_only`：为 `true` 的只能用来开发测试，转出来的模型也是，不能拿来训练。
+- `url`：给人看的发布页。`download_url`：要下的那个文件的地址，不能上网的电脑可以在别的电脑上用浏览器下好再导入。
 - `size_bytes`：不知道多大时为 `null`。`state`：`missing` 还没有，`ready` 下好了、校验值对。
 
 下载和从文件导入都用 `fetch_weights` 任务（3.22）。`DELETE /api/v1/training/weights/{id}`：删掉下好的文件，返回 204。
@@ -1073,13 +1093,13 @@ model.json”），可以另有训练时写的 `train_report.json` 和 `checkpoi
 1. 训练环境不是 `ready`：409，`reason` 为 `training_unavailable`。
 2. 有任务在跑：409，`reason` 为 `job_running`。同一时间只跑一个，不排队。
 3. `train`、`convert`、`install` 遇到检测正在运行（包括正在开始、正在停止）：409，`reason` 为 `running`，免得抢 CPU 和显卡。
-   `check_dataset`、`fetch_weights` 和只检查的 `install` 运行时也能跑。
+   `check_dataset`、`fetch_weights` 运行时也能跑。
 4. 数据集不是 `ready`：409，`reason` 为 `dataset_not_ready`。分割要 `has_polygons`，`kind` 要对得上任务，不对返回 400，`reason`
    为 `dataset_mismatch`。权重没下好：409，`reason` 为 `weights_missing`。`init` 的模型不能接着训练：400，`reason` 为
    `cannot_continue`。
 5. 磁盘剩下的不够：409，`reason` 为 `disk_full`。
 
-反过来，`train`、`convert`、`install`（不含只检查的）在跑时开始运行（3.6）返回 409，`reason` 为 `job_running`。
+反过来，`train`、`convert`、`install` 在跑时开始运行（3.6）返回 409，`reason` 为 `job_running`。
 
 任务对象：
 
@@ -1108,7 +1128,7 @@ model.json”），可以另有训练时写的 `train_report.json` 和 `checkpoi
   第几轮和总轮数，`done_bytes`、`total_bytes` 下载；不知道的不写。
 - `stopping`：正在提前结束。
 - `error`：`{"code", "reason", "message"}`。`reason` 取 `out_of_memory`（显存或内存不够）、`disk_full`、`download_failed`、
-  `checksum_mismatch`、`unsafe_checkpoint`（`.pth` 里有张量以外的东西，不读）、`evaluation_only`、`dataset_invalid`、
+  `checksum_mismatch`、`unsafe_checkpoint`（`.pth` 里有张量以外的东西，不读）、`wrong_variant`（`.pth` 不是选的那个尺寸）、`evaluation_only`、`dataset_invalid`、
   `environment_broken`、`crashed`；别的原因不写 `reason`。
 - `result`：做完以后，`train`、`convert` 是 `{"model": "零件A-第3版"}`，漏检、误报在模型的 `report` 里；`check_dataset` 是
   `{"dataset": "零件A"}`，结果在数据集里；`install` 见 3.19；`fetch_weights` 是 `{"weights": "..."}`。
