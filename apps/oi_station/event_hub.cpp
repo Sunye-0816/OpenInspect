@@ -247,7 +247,7 @@ struct EventHub::Event {
     // kLock：哪个文件（lock 的 target、path、stations），解开时 has_lock 为 false。
     LockInfo lock;
     bool has_lock = false;
-    // kBroadcast：写好的 config_changed 或 replay 消息。
+    // kBroadcast：写好的 config_changed、models_changed 或 replay 消息。
     Json broadcast;
 };
 
@@ -373,6 +373,20 @@ void EventHub::configChanged(const std::string& what, const std::vector<std::str
     for (const auto& s : stations) j["stations"].push_back(s);
     j["revision"] = revision;
     j["by"] = by.empty() ? Json(nullptr) : Json(by);
+    push(std::move(e));
+}
+
+void EventHub::modelsChanged(const std::string& model, const std::string& change,
+                             const std::string& by, std::chrono::system_clock::time_point time) {
+    if (connection_count_.load() == 0) return;
+    Event e;
+    e.kind = Event::Kind::kBroadcast;
+    e.time = time;
+    e.broadcast = {{"type", "models_changed"},
+                   {"time", formatLocalTime(time)},
+                   {"model", model},
+                   {"change", change},
+                   {"by", by}};
     push(std::move(e));
 }
 
@@ -513,7 +527,7 @@ void EventHub::dispatch(Event& event, std::vector<std::shared_ptr<Connection>>& 
 void EventHub::dispatchCycle(const Event& event,
                              const std::vector<std::shared_ptr<Connection>>& connections) {
     const cli::CycleResult& r = event.cycle;
-    std::shared_ptr<const std::string> cycle_text;               // 第一个要的连接来了再转
+    std::shared_ptr<const std::string> cycle_text;  // 第一个要的连接来了再转
     std::map<int, std::shared_ptr<const std::string>> previews;  // 按长边，几个连接共用
     const auto steady_now = SteadyClock::now();
     for (const auto& c : connections) {

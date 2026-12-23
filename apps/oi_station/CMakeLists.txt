@@ -66,6 +66,7 @@ add_library(oi_station_server STATIC
   integration_config.cpp
   lock_manager.cpp
   mes_sender.cpp
+  model_library.cpp
   opcua_server.cpp
   output_json.cpp
   part_ids.cpp

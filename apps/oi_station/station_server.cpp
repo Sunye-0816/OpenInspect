@@ -29,6 +29,7 @@
 #include "audit_log.h"
 #include "auth.h"
 #include "config_files.h"
+#include "entry_name.h"
 #include "event_hub.h"
 #include "file_write.h"
 #include "flow_try.h"
@@ -39,6 +40,7 @@
 #include "live_runner.h"
 #include "lock_manager.h"
 #include "mes_sender.h"
+#include "model_library.h"
 #include "oi/flow.h"
 #include "oi/plugin_api.h"
 #include "oi/station.h"
@@ -312,6 +314,26 @@ bool parseNameQuery(const Request& req, Response& res, std::string* name) {
     return false;
 }
 
+// 3.18 的模型对象。
+Json modelJson(const ModelInfo& model, const std::vector<FlowPaths>& flows) {
+    Json j;
+    j["name"] = model.name;
+    j["path"] = model.dir + "/model.onnx";
+    j["meta"] = model.meta;
+    j["problem"] = nullptr;
+    if (!model.problem_code.empty()) {
+        j["problem"] = {{"code", model.problem_code}, {"message", model.problem_message}};
+    }
+    j["evaluation_only"] = model.evaluation_only;
+    j["suggested_threshold"] =
+        model.suggested_threshold ? Json(*model.suggested_threshold) : Json(nullptr);
+    j["can_continue"] = model.can_continue;
+    j["size_bytes"] = model.size_bytes;
+    j["time"] = formatLocalTime(model.time);
+    j["used_by"] = stringsJson(stationsUsing(flows, model.dir));
+    return j;
+}
+
 // 3.12 的 sample 对象。
 Json sampleJson(const Sample& sample) {
     Json j;
@@ -471,7 +493,8 @@ struct StationServer::Impl {
           hub(hubOptions()),
           locks(lockOptionsFor(options, &hub)),
           run(registry, runOptions()),
-          uploads(uploadOptionsFor(options)) {
+          uploads(uploadOptionsFor(options)),
+          models((fs::u8path(options.station_file).parent_path() / "models").u8string()) {
         if (!options.data_dir.empty()) {
             audit = std::make_unique<AuditLog>(options.data_dir, AuditLog::kDefaultMaxBytes,
                                                options.clock);
@@ -615,7 +638,9 @@ struct StationServer::Impl {
     // 样图（3.12）。上传的同一时间只解码一张：解码时内存里会多出一张最大 256 MiB 的图。
     SampleStore samples;
     std::mutex sample_decode_mutex;
-    UploadStore uploads;  // 上传的大文件（3.17）
+    // 上传的大文件（3.17）和模型库（3.18）。
+    UploadStore uploads;
+    ModelLibrary models;
     std::string started_at;
     int port = 0;
     bool started = false;
@@ -681,6 +706,15 @@ struct StationServer::Impl {
     void postUpload(const Request& req, Response& res, const Identity& who,
                     const httplib::ContentReader& reader);
     void deleteUpload(const Request& req, Response& res, const Identity& who);
+    void getModels(const Request& req, Response& res, const Identity& who);
+    void getModel(const Request& req, Response& res, const Identity& who);
+    void getModelFile(const Request& req, Response& res, const Identity& who);
+    void postModel(const Request& req, Response& res, const Identity& who);
+    void deleteModel(const Request& req, Response& res, const Identity& who);
+    // 找路径里的模型；找不到时写好错误返回，返回 false。
+    bool lookupModel(const Request& req, Response& res, ModelInfo* model);
+    // 各个工位的流程用到的文件；工位文件读不了时为空。
+    std::vector<FlowPaths> flowPaths() const;
     // 放掉试跑留着的流程（算子在插件的锁里放掉）。拿着 edit_mutex 调用。
     void releaseTriedFlow();
     // 3.9：界面目录里的文件（GET、HEAD，不用登录）。
@@ -777,6 +811,11 @@ void StationServer::Impl::setup() {
                   postUpload(req, res, *res.user_data.get<Identity>(kIdentityKey), reader);
               });
     addRoute("DELETE", "/api/v1/uploads/:upload", Access::kEngineer, &Impl::deleteUpload);
+    addRoute("GET", "/api/v1/models", Access::kViewer, &Impl::getModels);
+    addRoute("POST", "/api/v1/models", Access::kEngineer, &Impl::postModel);
+    addRoute("GET", "/api/v1/models/:model", Access::kViewer, &Impl::getModel);
+    addRoute("DELETE", "/api/v1/models/:model", Access::kEngineer, &Impl::deleteModel);
+    addRoute("GET", "/api/v1/models/:model/files/:file", Access::kEngineer, &Impl::getModelFile);
     // WebSocket 在 hello 里查令牌（浏览器的 WebSocket 不能带 Authorization 头），握手本身不用登录。
     // 不升级的 GET 返回 400。
     addRoute("GET", kEventsPath, Access::kPublic, &Impl::getEvents);
@@ -2426,6 +2465,154 @@ void StationServer::Impl::deleteUpload(const Request& req, Response& res, const 
     res.status = 204;
 }
 
+std::vector<FlowPaths> StationServer::Impl::flowPaths() const {
+    StationFile file;
+    if (!loadStationFile(options.station_file, &file).ok()) return {};
+    return readFlowPaths(file);
+}
+
+void StationServer::Impl::getModels(const Request&, Response& res, const Identity&) {
+    const std::vector<FlowPaths> flows = flowPaths();
+    Json list = Json::array();
+    for (const auto& model : models.list()) list.push_back(modelJson(model, flows));
+    sendJson(res, 200, Json{{"models", std::move(list)}});
+}
+
+bool StationServer::Impl::lookupModel(const Request& req, Response& res, ModelInfo* model) {
+    const std::string name = req.path_params.at("model");
+    if (models.find(name, model)) return true;
+    if (!isValidEntryName(name)) {
+        sendError(res, {400, "InvalidArgument", "bad_name", "not a valid model name"});
+    } else {
+        sendError(res, {404, "NotFound", "model_not_found", "no model named '" + name + "'"});
+    }
+    return false;
+}
+
+void StationServer::Impl::getModel(const Request& req, Response& res, const Identity&) {
+    ModelInfo model;
+    if (!lookupModel(req, res, &model)) return;
+    Json j = modelJson(model, flowPaths());
+    j["report"] = std::move(model.report);
+    sendJson(res, 200, Json{{"model", std::move(j)}});
+}
+
+void StationServer::Impl::getModelFile(const Request& req, Response& res, const Identity&) {
+    ModelInfo model;
+    if (!lookupModel(req, res, &model)) return;
+    const std::string file = req.path_params.at("file");
+    std::string path;
+    if (!ModelLibrary::downloadPath(model, file, &path)) {
+        sendError(res, {404, "NotFound", "file_not_found",
+                        "model '" + model.name + "' has no file " + file + " to download"});
+        return;
+    }
+    res.set_header("X-Content-Type-Options", "nosniff");
+    res.set_file_content(path, "application/octet-stream");
+}
+
+void StationServer::Impl::postModel(const Request& req, Response& res, const Identity& who) {
+    const auto bad = [&](const std::string& message) {
+        sendError(res, {400, "InvalidArgument", "", message});
+    };
+    const Json body = Json::parse(req.body, nullptr, false);
+    if (!body.is_object() || !body.contains("name") || !body["name"].is_string() ||
+        !body.contains("files") || !body["files"].is_object()) {
+        return bad("the request body must be {\"name\": \"...\", \"files\": {...}}");
+    }
+    const std::string name = body["name"].get<std::string>();
+    std::map<std::string, std::string> ids;
+    for (const auto& item : body["files"].items()) {
+        if (item.key() != "model.onnx" && item.key() != "model.json" &&
+            item.key() != "train_report.json") {
+            return bad("a model has no file \"" + item.key() + "\"");
+        }
+        if (!item.value().is_string()) return bad("files must hold upload ids");
+        ids[item.key()] = item.value().get<std::string>();
+    }
+    if (ids.count("model.onnx") == 0 || ids.count("model.json") == 0) {
+        return bad("files needs model.onnx and model.json");
+    }
+    std::set<std::string> distinct;
+    for (const auto& item : ids) distinct.insert(item.second);
+    if (distinct.size() != ids.size()) return bad("each file needs its own upload");
+
+    AuditRecord record = auditRecord(who, "model.import", name);
+    std::map<std::string, std::string> files;
+    for (const auto& item : ids) {
+        Upload upload;
+        if (!uploads.find(item.second, &upload)) {
+            failReplace(res,
+                        {404, "NotFound", "upload_not_found",
+                         "the upload for " + item.first + " is not kept, upload the file again"},
+                        &record);
+            return;
+        }
+        files[item.first] = upload.path;
+    }
+    ModelInfo model;
+    std::string reason;
+    const Status st = models.import(name, files, &model, &reason);
+    if (!st.ok()) {
+        failReplace(res, errorFor(st, reason), &record);
+        return;
+    }
+    for (const auto& item : ids) uploads.remove(item.second);  // 文件已经挪走，只去掉登记
+    record.detail["size_bytes"] = model.size_bytes;
+    record.detail["evaluation_only"] = model.evaluation_only;
+    writeAudit(record);
+    hub.modelsChanged(name, "added", who.user, now());
+    sendJson(res, 200, Json{{"model", modelJson(model, flowPaths())}});
+}
+
+void StationServer::Impl::deleteModel(const Request& req, Response& res, const Identity& who) {
+    // 查完“谁在用”到删完之间流程不能换；试跑和开始运行也等着。
+    std::lock_guard<std::mutex> edit(edit_mutex);
+    ModelInfo model;
+    const std::string name = req.path_params.at("model");
+    if (!models.find(name, &model)) {
+        if (isValidEntryName(name)) {
+            res.status = 204;  // 本来就不在
+        } else {
+            sendError(res, {400, "InvalidArgument", "bad_name", "not a valid model name"});
+        }
+        return;
+    }
+    AuditRecord record = auditRecord(who, "model.delete", name);
+    const std::vector<std::string> used_by = stationsUsing(flowPaths(), model.dir);
+    if (!used_by.empty()) {
+        const std::string message = "the flow of " + joinComma(used_by) + " uses this model";
+        record.result = "FailedPrecondition";
+        record.detail["reason"] = "model_in_use";
+        record.detail["message"] = message;
+        writeAudit(record);
+        Json body = errorBody("FailedPrecondition", "model_in_use", message);
+        body["used_by"] = stringsJson(used_by);
+        sendJson(res, 409, body);
+        return;
+    }
+    bool replaying;
+    {
+        std::lock_guard<std::mutex> lock(replay_mutex);
+        replaying = !replay.is_null() && replay["state"] == "running";
+    }
+    // 试跑留着的流程可能正开着这个模型的文件（没保存的流程不算在用）。批量重跑正在用它时不能放。
+    if (!replaying) releaseTriedFlow();
+    bool removed = false;
+    const Status st = models.remove(name, &removed);
+    if (!st.ok()) {
+        const std::string reason =
+            st.code() == StatusCode::kFailedPrecondition ? "model_in_use" : "";
+        failReplace(res, errorFor(st, reason), &record);
+        return;
+    }
+    if (removed) {
+        writeAudit(record);
+        hub.modelsChanged(name, "deleted", who.user, now());
+    }
+    res.status = 204;
+}
+
 void StationServer::Impl::sweepLocks() {
     std::unique_lock<std::mutex> lock(sweeper_mutex);
     while (!sweeper_stop) {
@@ -2629,6 +2816,7 @@ Status StationServer::start(const std::string& address, int port) {
         }
     }
     impl_->uploads.clear();
+    impl_->models.cleanUp();
     impl_->started = true;
     impl_->startIntegration();
     impl_->hub.start();
