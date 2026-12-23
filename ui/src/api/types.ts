@@ -285,8 +285,31 @@ export interface TrainingEnvironment {
     dir: string;
     free_bytes: number;
     versions: Record<string, string>;
-    devices: { id: string; name: string; memory_bytes: number }[];
+    devices: { id: string; name: string; memory_bytes: number | null }[];
+    // 装的是显卡版，但显卡用不上的原因（英文原文）。
+    gpu_error: string | null;
     source: string | null;
+}
+
+export type DownloadSource = "official" | "china";
+export interface TrainingSetupRequest {
+    dir?: string; // 不写时用默认的位置
+    source: DownloadSource;
+    proxy: string | null;
+}
+// 只检查时给出的：装之前先让用户看清楚。
+export interface TrainingSetupCheck {
+    gpus: {
+        name: string;
+        driver: string;
+        usable: boolean;
+        problem: "driver_too_old" | "not_supported" | null;
+    }[];
+    device: "cuda" | "cpu";
+    free_bytes: number;
+    needed_bytes: number;
+    network: "ok" | "failed";
+    network_error: string | null;
 }
 
 // 3.20 数据集：标好的训练图片，或者良品图加可选的缺陷图。
@@ -327,7 +350,8 @@ export interface WeightsInfo {
     variant: string | null;
     license: string;
     evaluation_only: boolean;
-    url: string;
+    url: string; // 发布页
+    download_url: string; // 要下的那个文件
     size_bytes: number | null;
     state: "missing" | "ready";
 }

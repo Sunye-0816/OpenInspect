@@ -3,7 +3,14 @@
 //
 // 训练任务用的纯函数：任务叫什么、做到哪一步、出错的原因怎么说（docs/api/service-api.md 3.22）。
 
-import type { ModelInfo, TrainingJob, TrainOptions, TrainRequest } from "./api/types";
+import type {
+    ModelInfo,
+    TrainingEnvironment,
+    TrainingJob,
+    TrainingSetupCheck,
+    TrainOptions,
+    TrainRequest,
+} from "./api/types";
 import { modelNameError, sizeText } from "./models";
 
 // 下载、转换只能测试的权重之前，用户要勾上的那句话。
@@ -101,6 +108,7 @@ const REASON_TEXT: Record<string, string> = {
         "下载不了。看看这台电脑能不能上网；也可以在别的电脑上下好文件，再点“从文件导入”",
     checksum_mismatch: "文件的校验值不对：没下完整，或者不是这个文件",
     unsafe_checkpoint: "这个 .pth 里除了模型参数还有别的东西，为了安全不读",
+    wrong_variant: "这个 .pth 是别的尺寸的模型，换成训练时用的那个尺寸",
     evaluation_only: "这是 RF-DETR 的官方权重，只能用来测试。确认只用来测试，要在转换时勾上那句话",
     dataset_invalid: "数据集有问题，看数据集的检查结果",
     environment_broken: "训练环境用不了，要重新安装",
@@ -157,7 +165,11 @@ export function progressText(job: TrainingJob): string {
 export function jobFailure(job: TrainingJob): string | null {
     if (job.state === "interrupted") return "检测服务中途停了，没做完，要重新开始";
     if (job.state !== "failed") return null;
-    return REASON_TEXT[job.error?.reason ?? ""] ?? `没做成：${job.error?.message ?? "原因不明"}`;
+    const reason = job.error?.reason ?? "";
+    if (job.kind === "install" && reason === "download_failed") {
+        return "下载断了。再装一次会接着下；一直不行就换一个下载来源，或者填上网用的代理";
+    }
+    return REASON_TEXT[reason] ?? `没做成：${job.error?.message ?? "原因不明"}`;
 }
 
 // 训练曲线上的点：第几轮和这一轮的值。没有值的轮跳过。
@@ -172,6 +184,63 @@ export function curve(job: TrainingJob | null, field: "loss" | "val_ap50"): Curv
         const y = row[field];
         return typeof x === "number" && typeof y === "number" ? [{ x, y }] : [];
     });
+}
+
+// 装训练环境以前查出来的，一条一句；ok 为 false 的是要留意的。
+export function setupNotes(check: TrainingSetupCheck): { ok: boolean; text: string }[] {
+    const notes = check.gpus.map(({ name, driver, problem }) => {
+        switch (problem) {
+            case null:
+                return { ok: true, text: `用显卡训练：${name}（驱动 ${driver}）` };
+            case "driver_too_old":
+                return {
+                    ok: false,
+                    text: `${name} 的驱动 ${driver} 太旧，要 580 以上。先到 NVIDIA 网站更新驱动，再来安装`,
+                };
+            case "not_supported":
+                return { ok: false, text: `${name} 太旧，现在的 PyTorch 不支持` };
+        }
+    });
+    if (notes.length === 0) notes.push({ ok: false, text: "没有找到 NVIDIA 显卡" });
+    if (check.device === "cpu") {
+        notes.push({ ok: false, text: "现在装的话只能用处理器训练，能用但慢很多" });
+    }
+    const space = `大约要占 ${sizeText(check.needed_bytes)}，这个盘还剩 ${sizeText(check.free_bytes)}`;
+    const enough = check.free_bytes >= check.needed_bytes;
+    notes.push({ ok: enough, text: enough ? space : `${space}，不够，换一个盘或者腾出空间` });
+    notes.push(
+        check.network === "ok"
+            ? { ok: true, text: "下载的网站连得上" }
+            : {
+                  ok: false,
+                  text: "下载的网站连不上：换一个下载来源，或者填上网用的代理，再检查一次",
+              },
+    );
+    return notes;
+}
+
+// 训练环境现在能不能用，能用时为 null；action 是管理员能点的按钮。
+export function environmentNote(
+    env: TrainingEnvironment | null,
+): { text: string; action: string | null } | null {
+    switch (env?.state) {
+        case "unavailable":
+            return { text: "训练和转换请到装了训练环境的电脑上做。", action: null };
+        case "not_installed":
+            return {
+                text: "这台电脑还没装训练环境，现在只能管理模型。",
+                action: "安装训练环境",
+            };
+        case "outdated":
+            return { text: "软件升级过，训练环境要更新才能用。", action: "更新训练环境" };
+        case "broken":
+            return {
+                text: `训练环境用不了，要重新安装（${env.error?.message ?? "原因不明"}）。`,
+                action: "重新安装训练环境",
+            };
+        default:
+            return null;
+    }
 }
 
 // 跑了多久；还在跑时算到 now。

@@ -22,8 +22,30 @@
     font-weight: 600;
 }
 .training-note {
-    margin: 0;
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 4px 12px;
     color: var(--muted);
+}
+.environment-view .facts {
+    display: grid;
+    grid-template-columns: max-content 1fr;
+    gap: 6px 16px;
+}
+.environment-view dd {
+    margin: 0;
+}
+.environment-view .actions {
+    display: flex;
+    gap: 8px;
+}
+.setup-check {
+    margin: 0;
+    padding-left: 1.2em;
+}
+.setup-check .warn {
+    color: var(--ng);
 }
 .training-bar {
     display: flex;

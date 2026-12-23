@@ -29,6 +29,8 @@ import type {
     ServiceInfo,
     StationFileInfo,
     TrainingEnvironment,
+    TrainingSetupCheck,
+    TrainingSetupRequest,
     TrainingJob,
     TrainingJobRequest,
     TryRequest,
@@ -318,6 +320,15 @@ export const api = {
     // 3.19~3.22：训练电脑上的训练环境、数据集、权重和任务。没装的电脑上除了 training 和 jobs 都是
     // 409 training_unavailable。有别的任务在跑时开始不了（409 job_running）。
     training: () => request<TrainingEnvironment>("GET", "/training"),
+    // 装训练环境要管理员。只检查时什么都不改，要连一下下载的网站，最多十几秒。
+    checkTrainingSetup: (body: TrainingSetupRequest) =>
+        request<{ check: TrainingSetupCheck }>("POST", "/training/env", {
+            ...body,
+            check_only: true,
+        }),
+    installTraining: (body: TrainingSetupRequest) =>
+        request<{ job: TrainingJob }>("POST", "/training/env", body),
+    removeTraining: () => request<null>("DELETE", "/training/env"),
     datasets: () => request<{ datasets: DatasetInfo[] }>("GET", "/training/datasets"),
     dataset: (name: string) =>
         request<{ dataset: DatasetInfo }>("GET", `/training/datasets/${encodeURIComponent(name)}`),
