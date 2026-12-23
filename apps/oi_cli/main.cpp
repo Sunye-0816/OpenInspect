@@ -350,10 +350,7 @@ int runFlow(const std::string& flow_path, const std::string& image_path,
     return verdict == oi::Verdict::kFail ? kExitFail : kExitOk;
 }
 
-}  // namespace
-
-int main(int argc, char** argv) {
-    const std::vector<std::string> args(argv + 1, argv + argc);
+int runCommand(const std::vector<std::string>& args) {
     if (!args.empty() && (args[0] == "-h" || args[0] == "--help")) {
         printUsage();
         return kExitOk;
@@ -399,4 +396,18 @@ int main(int argc, char** argv) {
         return kExitError;
     }
     return listOperators(args.empty() ? "plugins" : args[0]);
+}
+
+}  // namespace
+
+int main(int argc, char** argv) {
+    const int code = runCommand(std::vector<std::string>(argv + 1, argv + argc));
+    // 不留给进程退出时去写：Windows 上进程退出时偶尔会丢掉还在缓冲区里的输出，退出码却是 0。
+    // 输出写不出去（比如重定向到的磁盘满了）也要让调用方知道。
+    std::cout.flush();
+    if (!std::cout) {
+        std::cerr << "error: cannot write to standard output\n";
+        return code == kExitOk ? kExitError : code;
+    }
+    return code;
 }
