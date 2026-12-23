@@ -798,7 +798,7 @@ OPC UA 服务器和 MES 推送由数据目录的 `integration.json` 打开，写
    `header_value_missing`。
 3. 检查格式，不通过返回 400 `InvalidArgument`，`message` 写明是哪个键，不带填的值。
 4. 备份旧文件（同 3.4），写新文件。这两个文件只有系统、管理员和运行服务的账号能读写。
-5. 写审计日志，WebSocket 推 `config_changed`，再按新设置重启改到的那一样（`device` 改了两样都重启），重启完才返回：
+5. 写审计日志，按新设置重启改到的那一样（`device` 改了两样都重启），重启完 WebSocket 推 `config_changed`，再返回：
    - MES 正在发的那一条中断以后重发，从停下的地方接着发，不丢件。以前关掉过的，再打开时把中间的件补发出去；第一次打开从
      这时候以后的第一件开始。
    - OPC UA 的客户端要重新连，`Result/Sequence` 从 0 重新数。
