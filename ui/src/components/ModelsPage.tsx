@@ -7,49 +7,40 @@
 import { type ReactNode, useEffect, useState } from "react";
 import { api } from "../api/client";
 import type { RunStateName, TrainingEnvironment } from "../api/types";
+import { environmentNote } from "../training";
 import { jobPhase, useLatestJob } from "../trainingJob";
 import { DatasetsView } from "./DatasetsView";
+import { EnvironmentView } from "./EnvironmentView";
 import { ModelsView } from "./ModelsView";
+import { SetupDialog } from "./SetupDialog";
 import { TrainView } from "./TrainView";
 import { TrainingBar } from "./TrainingBar";
 import { WeightsView } from "./WeightsView";
 
-type Tab = "library" | "datasets" | "train" | "weights";
+type Tab = "library" | "datasets" | "train" | "weights" | "environment";
 
 const TABS: { id: Tab; text: string }[] = [
     { id: "library", text: "模型库" },
     { id: "datasets", text: "数据集" },
     { id: "train", text: "训练" },
     { id: "weights", text: "权重和转换" },
+    { id: "environment", text: "训练环境" },
 ];
-
-// 训练环境现在能不能用，能用时为 null。
-function environmentNote(env: TrainingEnvironment | null): string | null {
-    switch (env?.state) {
-        case "unavailable":
-            return "训练和转换请到装了训练环境的电脑上做。";
-        case "not_installed":
-            return "这台电脑还没装训练环境，现在只能管理模型。";
-        case "outdated":
-            return "软件升级过，训练环境要更新才能用。";
-        case "broken":
-            return `训练环境用不了，要重新安装（${env.error?.message ?? "原因不明"}）。`;
-        default:
-            return null;
-    }
-}
 
 interface Props {
     canEdit: boolean;
+    isAdmin: boolean;
     runState: RunStateName | null; // 检测的运行状态；null：还不知道
 }
 
-export function ModelsPage({ canEdit, runState }: Props) {
+export function ModelsPage({ canEdit, isAdmin, runState }: Props) {
     const latest = useLatestJob();
     const phase = jobPhase(latest);
     const [env, setEnv] = useState<TrainingEnvironment | null>(null);
     const [tab, setTab] = useState<Tab>("library");
     const [selected, setSelected] = useState<string | null>(null);
+    const [settingUp, setSettingUp] = useState(false);
+    const [removals, setRemovals] = useState(0); // 删掉过几次训练环境，变了就重新读
 
     useEffect(() => {
         let cancelled = false;
@@ -63,13 +54,14 @@ export function ModelsPage({ canEdit, runState }: Props) {
         return () => {
             cancelled = true;
         };
-    }, [phase]);
+    }, [phase, removals]);
 
     const note = environmentNote(env);
     const training =
         canEdit && env !== null && env.state !== "unavailable" && env.state !== "not_installed";
     const shown: Tab = training ? tab : "library";
-    const blocked = note ?? (latest.job?.state === "running" ? "有任务在跑，做完再开始" : null);
+    const busy = latest.job?.state === "running";
+    const blocked = note?.text ?? (busy ? "有任务在跑，做完再开始" : null);
     const openModel = (name: string) => {
         setTab("library");
         setSelected(name);
@@ -89,14 +81,44 @@ export function ModelsPage({ canEdit, runState }: Props) {
                 />
             ),
         weights: () => <WeightsView phase={phase} blocked={blocked} />,
+        environment: () =>
+            env !== null && (
+                <EnvironmentView
+                    env={env}
+                    isAdmin={isAdmin}
+                    busy={busy}
+                    onSetup={() => setSettingUp(true)}
+                    onRemoved={() => setRemovals((n) => n + 1)}
+                />
+            ),
     };
     return (
         <div className="models-page">
             <TrainingBar latest={latest} canEdit={canEdit} onOpenModel={openModel} />
-            {canEdit && note !== null && (
-                <p className="training-note" data-testid="training-note">
-                    {note}
-                </p>
+            {canEdit && note !== null && !(busy && latest.job?.kind === "install") && (
+                <div className="training-note" data-testid="training-note">
+                    <span>{note.text}</span>
+                    {note.action !== null &&
+                        (isAdmin ? (
+                            <button
+                                type="button"
+                                disabled={busy}
+                                onClick={() => setSettingUp(true)}
+                            >
+                                {note.action}
+                            </button>
+                        ) : (
+                            <span>请管理员登录后在这里{note.action}。</span>
+                        ))}
+                </div>
+            )}
+            {settingUp && env !== null && (
+                <SetupDialog
+                    env={env}
+                    title={note?.action ?? "重新安装训练环境"}
+                    onDone={() => setSettingUp(false)}
+                    onCancel={() => setSettingUp(false)}
+                />
             )}
             {training && (
                 <div className="model-tabs" role="tablist" aria-label="模型页的内容">

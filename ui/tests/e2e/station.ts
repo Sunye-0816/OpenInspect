@@ -6,7 +6,15 @@
 // 界面目录用 ui/dist。监听 0.0.0.0，测试可以从本机地址以外的地址打开，当成别的电脑。
 
 import { type ChildProcess, spawn, spawnSync } from "node:child_process";
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import {
+    copyFileSync,
+    cpSync,
+    existsSync,
+    mkdirSync,
+    mkdtempSync,
+    rmSync,
+    writeFileSync,
+} from "node:fs";
 import { createServer } from "node:net";
 import { networkInterfaces, tmpdir } from "node:os";
 import path from "node:path";
@@ -22,6 +30,7 @@ const FAKE_CHILD = path.join(BUILD_DIR, "bin", `oi_fake_child${EXE}`);
 const START_TIMEOUT_MS = 20_000;
 
 export const ENGINEER = { name: "eng", password: "engineer-pass-1" };
+export const ADMIN = { name: "boss", password: "admin-pass-12" };
 
 // 测试相机的一个工位；features 是 Width、Height、PixelFormat、AcquisitionFrameRate 等。
 export interface StationSpec {
@@ -83,6 +92,7 @@ export class TestStation {
     readonly port: number;
     private process: ChildProcess | null = null;
     private output = "";
+    private moreArgs: string[] = [];
 
     private constructor(dir: string, port: number) {
         this.dir = dir;
@@ -123,23 +133,21 @@ export class TestStation {
             })),
         };
         writeFileSync(path.join(dir, "station.json"), JSON.stringify(stationFile, null, 2));
+        const station = new TestStation(dir, await freePort());
+        station.addUser(ENGINEER, "engineer");
+        await station.launch();
+        return station;
+    }
+
+    private addUser(user: typeof ENGINEER, role: string): void {
+        const users = path.join(this.dir, "users.json");
         // 密码从标准输入读（不是终端时只读一行）。
         const add = spawnSync(
             STATION_BIN,
-            [
-                "--users",
-                path.join(dir, "users.json"),
-                "--add-user",
-                ENGINEER.name,
-                "--role",
-                "engineer",
-            ],
-            { input: `${ENGINEER.password}\n`, encoding: "utf8" },
+            ["--users", users, "--add-user", user.name, "--role", role],
+            { input: `${user.password}\n`, encoding: "utf8" },
         );
         if (add.status !== 0) throw new Error(`cannot add the test user: ${add.stderr}`);
-        const station = new TestStation(dir, await freePort());
-        await station.launch();
-        return station;
     }
 
     url(host = "127.0.0.1"): string {
@@ -179,9 +187,6 @@ export class TestStation {
 
     // 当成装好了训练环境的电脑，Python 是假的训练程序。服务每次都现读 training.json，不用重启。
     async installTraining(): Promise<void> {
-        const info = (await (await fetch(`${this.url()}api/v1/info`)).json()) as {
-            service_version: string;
-        };
         mkdirSync(path.join(this.trainingDir, "jobs"), { recursive: true });
         writeFileSync(
             path.join(this.dir, "data", "training.json"),
@@ -190,9 +195,24 @@ export class TestStation {
                 version: 1,
                 dir: this.trainingDir,
                 python: FAKE_CHILD,
-                software_version: info.service_version,
             }),
         );
+    }
+
+    // 当成安装时勾了“模型训练”的电脑：能装训练环境，uv 是假的训练程序。加上管理员，重新起服务。
+    async addTrainingTools(): Promise<void> {
+        const tools = path.join(this.dir, "training-tools");
+        mkdirSync(path.join(tools, "oi_tools"), { recursive: true });
+        mkdirSync(path.join(this.trainingDir, "jobs"), { recursive: true });
+        const manifest = { version: "p1", python: "3.12.16", packages: [{ size: 1024 }] };
+        writeFileSync(
+            path.join(tools, "oi_tools", "training_packages.json"),
+            JSON.stringify(manifest),
+        );
+        cpSync(FAKE_CHILD, path.join(tools, `uv${EXE}`));
+        this.addUser(ADMIN, "admin");
+        this.moreArgs = ["--training-tools", tools];
+        await this.restart();
     }
 
     // 之后开始的任务照着做的步骤。
@@ -265,6 +285,7 @@ export class TestStation {
                 path.join(this.dir, "data"),
             ],
             ...["--listen", "0.0.0.0", "--port", String(this.port)],
+            ...this.moreArgs,
         ];
         const child = spawn(STATION_BIN, args, { stdio: ["ignore", "pipe", "pipe"] });
         this.process = child;

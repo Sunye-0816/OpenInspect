@@ -101,7 +101,11 @@ export function TrainingBar({ latest, canEdit, onOpenModel }: Props) {
             {confirming && running && (
                 <ConfirmDialog
                     title="取消这个任务？"
-                    message={`${jobTitle(job)}：已经做的都不留，要用时得从头再来。`}
+                    message={
+                        job.kind === "install"
+                            ? "已经下载好的留着，再点一次安装会接着来。"
+                            : `${jobTitle(job)}：已经做的都不留，要用时得从头再来。`
+                    }
                     confirmText="取消任务"
                     onCancel={() => setConfirming(false)}
                     onConfirm={() => void cancel(job)}

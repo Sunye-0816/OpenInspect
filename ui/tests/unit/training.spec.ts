@@ -9,6 +9,7 @@ import {
     DEFAULT_OPTIONS,
     durationText,
     elapsedText,
+    environmentNote,
     jobFailure,
     jobModel,
     jobTitle,
@@ -166,4 +167,24 @@ test("跑了多久", () => {
     expect(elapsedText(job({}), now)).toBe("约 1 小时 30 分钟");
     const finished_at = "2026-12-24T10:40:00.000+08:00";
     expect(elapsedText(job({ state: "done", finished_at }), now)).toBe("约 10 分钟");
+});
+
+test("训练环境的说明和按钮", () => {
+    const env = {
+        error: null,
+        dir: "D:/Training",
+        free_bytes: 0,
+        versions: {},
+        devices: [],
+        gpu_error: null,
+        source: null,
+    };
+    expect(environmentNote(null)).toBeNull();
+    expect(environmentNote({ ...env, state: "ready" })).toBeNull();
+    expect(environmentNote({ ...env, state: "unavailable" })?.action).toBeNull();
+    expect(environmentNote({ ...env, state: "outdated" })?.action).toBe("更新训练环境");
+    const broken = { code: "NotFound", message: "no python" };
+    expect(environmentNote({ ...env, state: "broken", error: broken })?.text).toContain(
+        "（no python）",
+    );
 });

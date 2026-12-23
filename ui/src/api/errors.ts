@@ -114,6 +114,7 @@ const REASON_TEXT: Record<string, string> = {
     model_not_found: "这个模型已经删了",
     model_in_use: "还在用这个模型，现在不能删",
     training_unavailable: "这台电脑的训练环境现在不能用",
+    bad_dir: "这个位置不能放训练环境：要直接放在本机硬盘的根目录下，而且是新的或者空的",
     job_running: "有训练任务在跑，等它做完再来",
     job_not_found: "这个任务的记录已经删了",
     dataset_exists: "已经有同名的数据集，请换个名字",

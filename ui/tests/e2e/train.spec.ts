@@ -64,7 +64,7 @@ async function openTraining(page: Page) {
     await page.addInitScript((t) => sessionStorage.setItem("openinspect.token", t), token);
     await page.goto(station.url());
     await page.getByRole("button", { name: "模型", exact: true }).click();
-    await page.getByRole("tab", { name: "训练" }).click();
+    await page.getByRole("tab", { name: "训练", exact: true }).click();
 }
 
 test.beforeEach(async () => {
@@ -162,7 +162,7 @@ test("从头训练：下载 DINOv2，停止运行再开始，看曲线，提前�
     await expect(model).toContainText("images/0031.png误报 1 个划痕");
 
     // 接着上一版训练；检测已经停了，按钮不再提停止运行。
-    await page.getByRole("tab", { name: "训练" }).click();
+    await page.getByRole("tab", { name: "训练", exact: true }).click();
     await page.getByRole("button", { name: "开始训练" }).click();
     await dataset(page).selectOption("零件A");
     await expect(dialog(page).getByLabel("模型的名字")).toHaveValue("零件A-第2版");

@@ -449,6 +449,7 @@ export function App() {
                         <ModelsPage
                             key={token ?? ""}
                             canEdit={me.role !== "viewer"}
+                            isAdmin={me.role === "admin"}
                             runState={runConfirmed ? (run?.state ?? null) : null}
                         />
                     )}

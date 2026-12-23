@@ -71,8 +71,8 @@ function FetchWeightsDialog({ weights, fromFile, onDone, onCancel }: FetchProps)
                     <>
                         <p>
                             在能上网的电脑上从
-                            <a href={weights.url} target="_blank" rel="noreferrer">
-                                发布页
+                            <a href={weights.download_url} target="_blank" rel="noreferrer">
+                                这个地址
                             </a>
                             下好文件，拷过来在这里选。服务会核对校验值，不是这个文件就不收。
                         </p>
