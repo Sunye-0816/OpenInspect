@@ -886,7 +886,7 @@ WebSocket 的预览图和 HTTP 的 `.../image`、`.../region` 用同一种格式
 {"kind": "mask", "mask": {"width": 2448, "height": 2048, "channels": 1, "depth": "u8"}}
 ```
 
-掩膜（`Region` 的 `mask`、`Detection` 的 `mask`）版本 1 只给尺寸，不给像素。
+掩膜（`Region` 的 `mask`、`Detection` 的 `mask`）版本 1 只给尺寸（`Detection` 的还有位置），不给像素。
 
 `Pose2D`：
 
@@ -903,8 +903,20 @@ WebSocket 的预览图和 HTTP 的 `.../image`、`.../region` 用同一种格式
 `std::vector<Detection>`，没做分割时 `mask` 为 `null`：
 
 ```json
-[{"class_id": 2, "class_name": "scratch", "confidence": 0.9100000262260437, "box": {"kind": "rect", "cx": 300.0, "cy": 220.0, "width": 40.0, "height": 18.0, "angle_deg": 0.0}, "mask": null}]
+[{"class_id": 2, "class_name": "scratch", "confidence": 0.9100000262260437, "box": {"kind": "rect", "cx": 300.0, "cy": 220.0, "width": 40.0, "height": 18.0, "angle_deg": 0.0}, "mask": null, "contours": []}]
 ```
+
+做了分割时，`mask` 是截取下来的那一块，`x`、`y` 是它左上角的像素在原图里的列、行；`contours` 是原图坐标的轮廓：
+
+```json
+[{"class_id": 2, "class_name": "scratch", "confidence": 0.875, "box": {"kind": "rect", "cx": 300.0, "cy": 220.0, "width": 40.0, "height": 18.0, "angle_deg": 0.0}, "mask": {"x": 281, "y": 212, "width": 39, "height": 17, "channels": 1, "depth": "u8"}, "contours": [[281, 214, 300, 212, 319, 220.5, 298, 228]]}]
+```
+
+- 一条轮廓写成一个平铺的数组 `[x1, y1, x2, y2, ...]`，不用 `{"x", "y"}`：每件的结果都存进运行记录，这样省一半以上。
+  坐标保留到 0.1 像素，是整数时写成整数。首尾两点不重复，至少 3 个点。
+- 外轮廓和孔都在 `contours` 里，不分先后，填充时用奇偶规则。
+- 没做分割，或者没有目标像素时，`mask` 为 `null`，`contours` 为 `[]`。以前存的运行记录里没有 `contours` 和
+  `mask` 的 `x`、`y`，客户端按没有轮廓处理。
 
 `std::vector<Measurement>`，`verdict` 取 `pass`、`fail`、`unknown`：
 

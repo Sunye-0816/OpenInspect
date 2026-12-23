@@ -73,7 +73,14 @@ struct Detection {
     std::string class_name;
     float confidence = 0.0f;
     Region box;  // kRect 或 kRotatedRect
-    Image mask;  // 可选的实例掩膜（未做分割时为空）
+    // 可选的实例掩膜：U8 单通道，0/255，只截取目标所在的那一块，不是整张图；
+    // 没做分割或者没有目标像素时为空。mask 的像素 (u, v) 对应原图的像素 (mask_x + u, mask_y + v)。
+    Image mask;
+    int mask_x = 0;
+    int mask_y = 0;
+    // 掩膜的轮廓，原图像素坐标（和 Pose2D 相同），没做分割时为空。外轮廓和孔都在里面，
+    // 每条首尾不重复；填充时用奇偶规则。点数可能简化过，精确的形状以 mask 为准。
+    std::vector<std::vector<Point2D>> contours;
 };
 
 enum class Verdict : std::uint8_t { kUnknown, kPass, kFail };
