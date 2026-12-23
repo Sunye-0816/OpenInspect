@@ -125,6 +125,154 @@ def test_reasons(error: Exception, reason: str | None) -> None:
     assert described["message"]
 
 
+def make_channel() -> tuple[worker.Channel, list[dict[str, Any]]]:
+    sent: list[dict[str, Any]] = []
+    return worker.Channel(lambda data: sent.append(json.loads(data))), sent
+
+
+CONVERT = {
+    "kind": "convert",
+    "name": "零件B",
+    "variant": "seg-nano",
+    "license": "MIT",
+    "source": "旧电脑上训练",
+}
+
+
+@pytest.mark.parametrize("official", [False, True])
+def test_convert(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, official: bool) -> None:
+    upload = tmp_path / "8c1f4be27a905d36"
+    upload.write_bytes(b"checkpoint")
+    md5 = {hashlib.md5(b"checkpoint").hexdigest(): "rf-detr-nano.pth"} if official else {}
+    exported: list[dict[str, Any]] = []
+    monkeypatch.setattr(worker, "official_weight_md5", lambda: md5)
+    monkeypatch.setattr(worker, "check_checkpoint_size", lambda checkpoint, variant: None)
+    monkeypatch.setattr(worker, "export_rfdetr", lambda **kwargs: exported.append(kwargs))
+    out = tmp_path / "out"
+    out.mkdir()
+    channel, _ = make_channel()
+    job = {**CONVERT, "checkpoint": str(upload), "accept_evaluation_only": False}
+    if official:
+        # 没确认过只用来测试：说清楚是官方权重，什么也不转。
+        with pytest.raises(worker.JobError) as caught:
+            worker.convert(job, out, channel)
+        assert caught.value.reason == "evaluation_only" and exported == []
+        job["accept_evaluation_only"] = True
+    worker.convert(job, out, channel)
+    assert exported == [
+        {
+            "variant": "seg-nano",
+            "out_dir": out,
+            "checkpoint": upload if official else out / "checkpoint.pth",
+            "license_expr": "MIT",
+            "name": "零件B",
+            "extra_source": "旧电脑上训练",
+            "evaluation_only": official,
+        }
+    ]
+    # 自己的检查点留着，以后接着训练；官方权重不能当起点，不留。
+    assert (out / "checkpoint.pth").exists() != official
+
+
+OPTIONS = {
+    "epochs": 50,
+    "batch_size": 4,
+    "lr": 0.0002,
+    "flip": False,
+    "val_ratio": 0.25,
+    "val_dataset": None,
+    "seed": 3,
+    "device": "cuda",
+}
+
+
+def checked_dataset(root: Path, name: str, images: int = 8) -> dict[str, str]:
+    """检查过的数据集；图片只是空文件，划分时不会打开。"""
+    files, coco = root / name / "files", root / name / "coco"
+    files.mkdir(parents=True)
+    coco.mkdir()
+    ids = range(1, images + 1)
+    for n in ids:
+        (files / f"{n}.png").touch()
+    data = {
+        "images": [{"id": n, "file_name": f"{n}.png", "width": 20, "height": 10} for n in ids],
+        "annotations": [
+            {"id": n, "image_id": n, "category_id": 0, "bbox": [1, 1, 5, 5]} for n in ids
+        ],
+        "categories": [{"id": 0, "name": "孔", "supercategory": "none"}],
+    }
+    (coco / "annotations.json").write_text(json.dumps(data), encoding="utf-8")
+    return {"name": name, "files": str(files), "coco": str(coco)}
+
+
+def train_job(tmp_path: Path, **changes: Any) -> dict[str, Any]:
+    job = {
+        "kind": "train",
+        "name": "零件A-第2版",
+        "task": "detect",
+        "variant": "nano",
+        "dataset": checked_dataset(tmp_path, "零件A"),
+        "val_dataset": None,
+        "init": {"weights": "w/dinov2.safetensors"},
+        "license": "Apache-2.0",
+        "source": None,
+        "options": OPTIONS,
+    }
+    return {**job, **changes}
+
+
+def test_train_passes_the_options_on(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    calls: list[tuple[Any, Any, Any]] = []
+    monkeypatch.setattr(worker, "train_on", lambda *args: calls.append(args))
+    channel, _ = make_channel()
+    worker.train(train_job(tmp_path), tmp_path / "out", channel)
+    checkpoint = tmp_path / "checkpoint.pth"
+    checkpoint.touch()
+    val = checked_dataset(tmp_path, "验证", images=3)
+    changes = {"init": {"checkpoint": str(checkpoint)}, "val_dataset": val, "source": "产线 2"}
+    worker.train(train_job(tmp_path / "2", **changes), tmp_path / "out", channel)
+
+    (split, args, _), (split2, args2, _) = calls
+    assert split.classes == ["孔"] and (len(split.train), len(split.val)) == (6, 2)
+    assert (args.init, args.backbone_weights) == ("dinov2", Path("w/dinov2.safetensors"))
+    assert (args.data.name, args.name, args.source) == ("零件A", "零件A-第2版", "")
+    assert (args.epochs, args.batch_size, args.lr) == (50, 4, 0.0002)
+    assert args.no_flip and args.seed == 3 and args.device == "cuda"
+    assert (len(split2.train), len(split2.val)) == (8, 3)
+    assert (args2.init, args2.backbone_weights) == (str(checkpoint), None)
+    assert args2.source == "产线 2"
+
+
+def test_train_reports_unusable_data(tmp_path: Path) -> None:
+    channel, _ = make_channel()
+    job = train_job(tmp_path, variant="seg-nano")
+    with pytest.raises(worker.JobError, match="polygon") as caught:
+        worker.train(job, tmp_path / "out", channel)
+    assert caught.value.reason == "dataset_invalid"
+
+
+def test_training_progress(monkeypatch: pytest.MonkeyPatch) -> None:
+    now = [100.0]
+    monkeypatch.setattr(worker.time, "monotonic", lambda: now[0])
+    channel, sent = make_channel()
+    hooks = worker._TrainingProgress(channel)
+    hooks.stage("train")
+    for seconds, epoch, fraction in ((5, 1, 0.5), (0.1, 1, 0.6), (45, 2, 0.5)):
+        now[0] += seconds
+        hooks.training(epoch, 10, fraction)
+    hooks.epoch_finished(2, 9.5, None)
+    hooks.stage("export")
+    assert [m["stage"] for m in sent if m["type"] == "progress"] == ["train"] * 3 + ["export"]
+    first, second = sent[1], sent[2]  # 隔得太近的那次没发
+    assert (first["epoch"], first["epochs"]) == (1, 10) and "remaining_sec" not in first
+    assert second["fraction"] == pytest.approx(0.02 + 0.15 * 0.93)
+    assert second["remaining_sec"] == pytest.approx(50.1 * 0.85 / 0.15)
+    assert sent[3] == {"type": "history", "epoch": 2, "loss": 9.5}
+    assert not hooks.should_stop()
+    channel.stop.set()
+    assert hooks.should_stop()
+
+
 class _Server(ThreadingHTTPServer):
     ranges: list[str | None]
     cut_after: int | None  # 第一次只给这么多字节就断

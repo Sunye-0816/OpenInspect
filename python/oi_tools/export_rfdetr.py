@@ -11,9 +11,11 @@ rfdetr / torch / onnx 均在函数内部按需导入，未安装时仍可导入�
 from __future__ import annotations
 
 import argparse
+import pickle
 import shutil
 import sys
 import tempfile
+import warnings
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from importlib import metadata as importlib_metadata
@@ -213,17 +215,18 @@ def build_source_description(
     rfdetr_version: str,
     checkpoint: str | Path | None = None,
     extra_source: str = "",
+    evaluation_only: bool = False,
 ) -> str:
     """生成写入 model.json 的 source 字段，注明 rfdetr 版本、权重来源和附加说明。"""
-    extra = extra_source.strip()
     if checkpoint is None:
         parts = [f"rfdetr {rfdetr_version} official {variant} COCO weights"]
-        if extra:
-            parts.append(extra)
+    else:
+        parts = [f"rfdetr {rfdetr_version} checkpoint {Path(checkpoint).name}"]
+    if extra := extra_source.strip():
+        parts.append(extra)
+    if checkpoint is None or evaluation_only:
         parts.append(OFFICIAL_SOURCE_NOTICE)
-        return "; ".join(parts)
-    base = f"rfdetr {rfdetr_version} checkpoint {Path(checkpoint).name}"
-    return f"{base}; {extra}" if extra else base
+    return "; ".join(parts)
 
 
 def build_model_meta(
@@ -238,8 +241,9 @@ def build_model_meta(
     checkpoint: str | Path | None = None,
     rfdetr_version: str = "unknown",
     extra_source: str = "",
+    evaluation_only: bool = False,
 ) -> ModelMeta:
-    """根据导出结果构造并校验 ModelMeta。"""
+    """根据导出结果构造并校验 ModelMeta。官方权重（checkpoint 为空）总是只能测试。"""
     _, resolution = validate_variant(variant)
     task = task_for_variant(variant)
     if checkpoint is None:
@@ -262,7 +266,9 @@ def build_model_meta(
         input_width=resolution,
         input_height=resolution,
         input_channels=3,
-        source=build_source_description(variant, rfdetr_version, checkpoint, extra_source),
+        source=build_source_description(
+            variant, rfdetr_version, checkpoint, extra_source, evaluation_only
+        ),
         color="rgb",
         resize="stretch",
         mean=[float(v) for v in mean],
@@ -271,6 +277,7 @@ def build_model_meta(
         max_detections=int(max_detections),
         onnx_opset=EXPECTED_OPSET,
         schema_version=SCHEMA_VERSION,
+        evaluation_only=evaluation_only or checkpoint is None,
     )
     meta.validate()
     return meta
@@ -410,6 +417,63 @@ def _safe_print(text: str, *, file: Any | None = None) -> None:
         print(safe_text, file=stream)
 
 
+class WrongVariantError(ValueError):
+    """检查点不是这个尺寸的模型。"""
+
+
+class UnsafeCheckpointError(ValueError):
+    """检查点里有张量以外的 Python 对象：读它等于运行别人的代码，不读。"""
+
+
+def checkpoint_input_size(checkpoint: Path) -> int | None:
+    """检查点是给多大的输入训练的，从骨干的 patch 大小和位置编码的格数算；看不出来时为 None。"""
+    import types
+
+    import torch
+
+    try:
+        # 旧版 rfdetr 存的参数是 Namespace，里面只有数字和文字。
+        with torch.serialization.safe_globals([argparse.Namespace, types.SimpleNamespace]):
+            content = torch.load(checkpoint, map_location="cpu", weights_only=True)
+    except pickle.UnpicklingError as exc:
+        raise UnsafeCheckpointError(
+            f"{checkpoint.name} holds something other than tensors and was not loaded"
+        ) from exc
+    except (RuntimeError, EOFError) as exc:
+        raise ValueError(f"{checkpoint.name} is not a PyTorch checkpoint") from exc
+    state = None
+    if isinstance(content, dict):
+        state = content.get("model", content.get("state_dict"))
+    if not isinstance(state, dict):
+        raise ValueError(f"{checkpoint.name} is not an RF-DETR checkpoint")
+    shapes = {name: tuple(value.shape) for name, value in state.items()}
+    patch = _shape_of(shapes, "embeddings.patch_embeddings.projection.weight")
+    positions = _shape_of(shapes, "embeddings.position_embeddings")
+    if patch is None or positions is None:
+        return None
+    return round((positions[1] - 1) ** 0.5) * patch[-1]
+
+
+def _shape_of(shapes: Mapping[str, tuple[int, ...]], suffix: str) -> tuple[int, ...] | None:
+    return next((shape for name, shape in shapes.items() if name.endswith(suffix)), None)
+
+
+def check_checkpoint_size(checkpoint: Path, variant: str) -> None:
+    """检查点不是这个尺寸的模型时抛 WrongVariantError。
+
+    rfdetr 自己只查 patch 大小，同一种任务的别的尺寸照样装进去：位置编码插值，多出来的解码层留着随机
+    参数，导出的模型看着正常，结果全是错的。检测 nano 和分割 seg-small 的输入都是 384，但 patch 大小
+    不同，rfdetr 会报错。
+    """
+    _, expected = validate_variant(variant)
+    actual = checkpoint_input_size(checkpoint)
+    if actual is not None and actual != expected:
+        raise WrongVariantError(
+            f"{checkpoint.name} was trained for {actual}x{actual} input, "
+            f"but {variant} takes {expected}x{expected}; choose the size it was trained with"
+        )
+
+
 def export_rfdetr(
     *,
     variant: str,
@@ -418,8 +482,12 @@ def export_rfdetr(
     license_expr: str | None = None,
     name: str | None = None,
     extra_source: str = "",
+    evaluation_only: bool = False,
 ) -> ModelMeta:
-    """执行 RF-DETR ONNX 导出并写出 model.onnx 与 model.json。"""
+    """执行 RF-DETR ONNX 导出并写出 model.onnx 与 model.json。
+
+    evaluation_only：checkpoint 其实是官方权重，转出的模型只能测试。
+    """
     class_name, resolution = validate_variant(variant)
     task = task_for_variant(variant)
     if checkpoint is None and license_expr is not None:
@@ -442,15 +510,18 @@ def export_rfdetr(
 
     with tempfile.TemporaryDirectory(prefix="oi_rfdetr_export_") as tmp:
         tmp_dir = Path(tmp)
-        model.export(
-            format="onnx",
-            output_dir=str(tmp_dir),
-            output_name="model",
-            opset_version=EXPECTED_OPSET,
-            batch_size=1,
-            dynamic_batch=False,
-            verbose=False,
-        )
+        with warnings.catch_warnings():
+            # 输入尺寸本来就是固定的，几十条“跟踪时当成常量”的警告只会盖住有用的日志。
+            warnings.filterwarnings("ignore", message=".* the trace")
+            model.export(
+                format="onnx",
+                output_dir=str(tmp_dir),
+                output_name="model",
+                opset_version=EXPECTED_OPSET,
+                batch_size=1,
+                dynamic_batch=False,
+                verbose=False,
+            )
         exported_onnx = _find_exported_onnx(tmp_dir)
         inputs, outputs, default_opset = _inspect_exported_onnx(exported_onnx)
         num_queries, num_classes = validate_onnx_io(
@@ -472,6 +543,7 @@ def export_rfdetr(
             checkpoint=checkpoint,
             rfdetr_version=_rfdetr_version(),
             extra_source=extra_source,
+            evaluation_only=evaluation_only,
         )
 
         staged_json = tmp_dir / "model.json"
@@ -567,6 +639,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     if args.checkpoint is not None and not args.license_expr:
         parser.error("--license is required when --checkpoint is specified")
     try:
+        if args.checkpoint is not None and args.checkpoint.is_file():
+            check_checkpoint_size(args.checkpoint, args.variant)
         export_rfdetr(
             variant=args.variant,
             out_dir=args.out,

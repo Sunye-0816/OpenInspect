@@ -8,17 +8,19 @@ cv2、PIL 都在函数内部按需导入，未安装时仍可导入本模块并�
 from __future__ import annotations
 
 import argparse
+import contextlib
+import functools
 import json
 import math
 import os
 import shutil
 import sys
 import time
-from collections.abc import Sequence
+from collections.abc import Iterator, Sequence
 from dataclasses import dataclass
 from importlib import metadata as importlib_metadata
 from pathlib import Path
-from typing import Any
+from typing import Any, NamedTuple
 
 from oi_tools import detection_metrics as metrics
 from oi_tools.detection_data import (
@@ -32,6 +34,7 @@ from oi_tools.detection_data import (
 from oi_tools.export_rfdetr import (
     _configure_console_streams,
     _safe_print,
+    check_checkpoint_size,
     export_rfdetr,
     task_for_variant,
     validate_variant,
@@ -62,6 +65,30 @@ def augmentation(flip: bool) -> dict[str, dict[str, Any]]:
         "GaussNoise": {"std_range": (0.01, 0.05), "p": 0.2},
     }
     return {"HorizontalFlip": {"p": 0.5}, **config} if flip else config
+
+
+class TrainingHooks:
+    """训练时告诉调用者做到哪了、问要不要提前结束。命令行用不着，都是空的。"""
+
+    def stage(self, name: str) -> None:
+        """换了一步：prepare、train、export、evaluate。"""
+
+    def training(self, epoch: int, epochs: int, fraction: float) -> None:
+        """正在练第几轮（从 1 开始），fraction 是这一轮练了多少（0~1）。每批图调用一次。"""
+
+    def epoch_finished(self, epoch: int, loss: float | None, val_ap50: float | None) -> None:
+        """一轮练完，也在验证集上算过了。"""
+
+    def should_stop(self) -> bool:
+        """要不要提前结束：马上停下，在验证集上算一次，用目前最好的一轮出模型。"""
+        return False
+
+
+class DataSplit(NamedTuple):
+    classes: list[str]
+    train: list[LabeledImage]
+    val: list[LabeledImage]
+    notes: list[str]  # 要告诉用户的事
 
 
 def validate_args(args: argparse.Namespace) -> None:
@@ -97,14 +124,26 @@ def check_output_dir(out_dir: Path) -> None:
 
 def prepare_split(
     data_dir: Path, val_dir: Path | None, val_ratio: float, seed: int, need_polygons: bool
-) -> tuple[list[str], list[LabeledImage], list[LabeledImage], list[str]]:
-    """读数据并划分，返回 (类别, 训练集, 验证集, 要告诉用户的事)。"""
-    dataset = drop_unused_classes(load_dataset(data_dir))
+) -> DataSplit:
+    """读数据并划分。"""
+    val_data = None if val_dir is None else load_dataset(val_dir)
+    return split_dataset(load_dataset(data_dir), val_data, val_ratio, seed, need_polygons)
+
+
+def split_dataset(
+    data: DetectionDataset,
+    val_data: DetectionDataset | None,
+    val_ratio: float,
+    seed: int,
+    need_polygons: bool,
+) -> DataSplit:
+    """分成训练集和验证集；有单独的验证集就用它。数据不合用时抛 ValueError。"""
+    dataset = drop_unused_classes(data)
     notes = list(dataset.notes)
-    if val_dir is None:
+    if val_data is None:
         train, val = split_images(dataset, val_ratio, seed)
     else:
-        separate = align_classes(load_dataset(val_dir), dataset.classes)
+        separate = align_classes(val_data, dataset.classes)
         train, val = dataset.images, separate.images
         notes += [f"validation set: {note}" for note in separate.notes]
         shared = {i.path.resolve() for i in train} & {i.path.resolve() for i in val}
@@ -126,7 +165,7 @@ def prepare_split(
             "no images without objects in the validation set; "
             "false alarms on good parts are not measured"
         )
-    return dataset.classes, train, val, notes
+    return DataSplit(dataset.classes, train, val, notes)
 
 
 def format_dataset(
@@ -323,6 +362,7 @@ def _initial_checkpoint(args: argparse.Namespace, num_classes: int, work_dir: Pa
     if args.init != "dinov2":
         checkpoint = Path(args.init).resolve()
         reject_official_weights(checkpoint, official_weight_md5())
+        check_checkpoint_size(checkpoint, args.variant)
         return str(checkpoint)
     path = work_dir / "init.pth"
     model_class = getattr(rfdetr, validate_variant(args.variant)[0])
@@ -330,11 +370,51 @@ def _initial_checkpoint(args: argparse.Namespace, num_classes: int, work_dir: Pa
     return str(path)
 
 
+@contextlib.contextmanager
+def _report_epochs(hooks: TrainingHooks) -> Iterator[list[int]]:
+    """让 rfdetr 训练时调用 hooks；给出的列表里是练完的轮。
+
+    RFDETR.train() 没有进度回调的参数，但它每次都从 rfdetr.training 取 build_trainer，所以换成带着
+    我们的 Lightning 回调的那一个。升级 rfdetr 时要重测。
+    """
+    import rfdetr.training
+    from pytorch_lightning import Callback
+
+    finished: list[int] = []
+
+    class Progress(Callback):  # type: ignore[misc]
+        def on_train_batch_end(
+            self, trainer: Any, pl_module: Any, outputs: Any, batch: Any, batch_idx: int
+        ) -> None:
+            fraction = (batch_idx + 1) / trainer.num_training_batches
+            hooks.training(trainer.current_epoch + 1, trainer.max_epochs, fraction)
+            if hooks.should_stop():
+                trainer.should_stop = True  # 和 rfdetr 自己的早停一样
+
+        def on_train_epoch_end(self, trainer: Any, pl_module: Any) -> None:
+            loss, ap50 = (
+                None if value is None else float(value)
+                for value in map(trainer.callback_metrics.get, ("train/loss", "val/mAP_50"))
+            )
+            finished.append(trainer.current_epoch + 1)
+            hooks.epoch_finished(finished[-1], loss, ap50)
+
+    original = rfdetr.training.build_trainer
+    rfdetr.training.build_trainer = functools.partial(original, extra_callbacks=[Progress()])
+    try:
+        yield finished
+    finally:
+        rfdetr.training.build_trainer = original
+
+
 def _source_text(args: argparse.Namespace, num_images: int) -> str:
     start = {
         "dinov2": f"backbone {DINOV2_REPO} (Apache-2.0)",
         "random": "random initialization",
-    }.get(args.init, f"fine-tuned from {Path(args.init).name}")
+    }.get(args.init)
+    if start is None:
+        checkpoint = Path(args.init).resolve()
+        start = f"fine-tuned from {checkpoint.parent.name}/{checkpoint.name}"
     parts = [start, f"trained on {args.data.resolve().name} ({num_images} images)"]
     return "; ".join([*parts, args.source.strip()] if args.source.strip() else parts)
 
@@ -343,14 +423,21 @@ def train(args: argparse.Namespace) -> dict[str, Any]:
     """完整流程：检查、准备数据、训练、导出、在验证集上评估、写出结果。返回报告内容。"""
     validate_args(args)
     check_output_dir(args.out)
-    class_name, resolution = validate_variant(args.variant)
-    classes, train_images, val_images, notes = prepare_split(
+    split = prepare_split(
         args.data,
         args.val_data,
         args.val_ratio,
         args.seed,
         need_polygons=task_for_variant(args.variant) == "segment",
     )
+    return train_on(split, args, TrainingHooks())
+
+
+def train_on(split: DataSplit, args: argparse.Namespace, hooks: TrainingHooks) -> dict[str, Any]:
+    """用分好的数据训练，args.data 只用来起名字；别的同 train()，args 要先过 validate_args。"""
+    class_name, resolution = validate_variant(args.variant)
+    classes, train_images, val_images, notes = split
+    hooks.stage("prepare")
     _safe_print(format_dataset(classes, train_images, val_images))
     for note in notes:
         _safe_print(f"note: {note}")
@@ -375,30 +462,33 @@ def train(args: argparse.Namespace) -> dict[str, Any]:
     except BaseException:  # 还没开始训练，没有要留的东西
         shutil.rmtree(work_dir, ignore_errors=True)
         raise
+    hooks.stage("train")
     start = time.perf_counter()
-    model.train(
-        dataset_dir=str(dataset_dir),
-        output_dir=str(fit_dir),
-        epochs=args.epochs,
-        batch_size=min(args.batch_size, len(train_images)),
-        lr=args.lr,
-        lr_encoder=args.lr * 1.5,  # rfdetr 默认的比例
-        lr_scheduler="cosine",
-        lr_scheduler_kwargs={"min_factor": 0.05},
-        warmup_epochs=1.0,
-        checkpoint_interval=args.epochs,  # 每个完整检查点约 480 MB，不逐个留
-        # 软件只用一个分辨率、缩放不带抗锯齿。下面三项让训练图也从原图一次缩放到 R × R，方式一样
-        # （rfdetr 默认先放大到几个尺寸里最大的再缩小；torchvision 和 kornia 的缩放带抗锯齿）。
-        multi_scale=False,
-        augmentation_backend="albumentations",
-        aug_config=augmentation(not args.no_flip),
-        num_workers=args.workers,
-        device=device,
-        seed=args.seed,
-        tensorboard=False,
-    )
+    with _report_epochs(hooks) as finished_epochs:
+        model.train(
+            dataset_dir=str(dataset_dir),
+            output_dir=str(fit_dir),
+            epochs=args.epochs,
+            batch_size=min(args.batch_size, len(train_images)),
+            lr=args.lr,
+            lr_encoder=args.lr * 1.5,  # rfdetr 默认的比例
+            lr_scheduler="cosine",
+            lr_scheduler_kwargs={"min_factor": 0.05},
+            warmup_epochs=1.0,
+            checkpoint_interval=args.epochs,  # 每个完整检查点约 480 MB，不逐个留
+            # 软件只用一个分辨率、缩放不带抗锯齿。下面三项让训练图也从原图一次缩放到 R × R，方式一样
+            # （rfdetr 默认先放大到几个尺寸里最大的再缩小；torchvision 和 kornia 的缩放带抗锯齿）。
+            multi_scale=False,
+            augmentation_backend="albumentations",
+            aug_config=augmentation(not args.no_flip),
+            num_workers=args.workers,
+            device=device,
+            seed=args.seed,
+            tensorboard=False,
+        )
     seconds = time.perf_counter() - start
 
+    hooks.stage("export")
     # 检查点用复制不用移动：Windows 上还被打开着的文件不能移动，不能为此丢掉训练几个小时的结果。
     checkpoint = work_dir / "checkpoint.pth"
     shutil.copyfile(fit_dir / "checkpoint_best_total.pth", checkpoint)
@@ -414,6 +504,7 @@ def train(args: argparse.Namespace) -> dict[str, Any]:
     if [name for name in meta.classes if name] != classes:
         raise RuntimeError(f"exported classes {meta.classes} do not match the dataset {classes}")
 
+    hooks.stage("evaluate")
     report = {
         "model": meta.name,
         "variant": args.variant,
@@ -421,6 +512,7 @@ def train(args: argparse.Namespace) -> dict[str, Any]:
         "versions": {p: importlib_metadata.version(p) for p in ("rfdetr", "torch")},
         "device": device,
         "epochs": args.epochs,
+        "finished_epochs": len(finished_epochs),  # 提前结束时比 epochs 少
         "batch_size": args.batch_size,
         "lr": args.lr,
         "seed": args.seed,

@@ -10,10 +10,12 @@
 """
 from __future__ import annotations
 
+import argparse
 import errno
 import json
 import math
 import os
+import shutil
 import sys
 import threading
 import time
@@ -23,6 +25,16 @@ from pathlib import Path
 from typing import Any
 
 from oi_tools import dataset_check, weight_download
+from oi_tools.detection_data import DetectionDataset, load_coco
+from oi_tools.export_rfdetr import (
+    UnsafeCheckpointError,
+    WrongVariantError,
+    check_checkpoint_size,
+    export_rfdetr,
+    task_for_variant,
+)
+from oi_tools.rfdetr_init import file_digest, official_weight_md5
+from oi_tools.train_rfdetr import TrainingHooks, split_dataset, train_on, validate_args
 
 JOB_FORMAT = "openinspect.training_job"
 JOB_VERSION = 1
@@ -132,6 +144,10 @@ def describe_error(exc: BaseException) -> dict[str, Any]:
         reason = "download_failed"
     elif isinstance(exc, weight_download.ChecksumError):
         reason = "checksum_mismatch"
+    elif isinstance(exc, UnsafeCheckpointError):
+        reason = "unsafe_checkpoint"
+    elif isinstance(exc, WrongVariantError):
+        reason = "wrong_variant"
     elif _is_out_of_memory(exc):
         reason = "out_of_memory"
     elif _is_disk_full(exc):
@@ -202,8 +218,117 @@ def fetch_weights(job: Mapping[str, Any], out: Path, channel: Channel) -> dict[s
     return {}
 
 
+def convert(job: Mapping[str, Any], out: Path, channel: Channel) -> dict[str, Any]:
+    checkpoint = Path(job["checkpoint"])
+    channel.progress("prepare")
+    official = file_digest(checkpoint, "md5") in official_weight_md5()
+    if official and not job["accept_evaluation_only"]:
+        raise JobError("evaluation_only", "this file holds official RF-DETR weights")
+    if not official:
+        # 自己训练的检查点留在模型旁边，以后能接着训练。
+        checkpoint = Path(shutil.copyfile(checkpoint, out / "checkpoint.pth"))
+    check_checkpoint_size(checkpoint, job["variant"])
+    channel.progress("export")
+    export_rfdetr(
+        variant=job["variant"],
+        out_dir=out,
+        checkpoint=checkpoint,
+        license_expr=job["license"],
+        name=job["name"],
+        extra_source=job["source"] or "",
+        evaluation_only=official,
+    )
+    return {}
+
+
+class _TrainingProgress(TrainingHooks):
+    """把训练的进展报给服务。整个任务的进度按时间估：几乎都花在训练上，其余几步算很小的一块。"""
+
+    _BEFORE_TRAINING, _TRAINED = 0.02, 0.95
+
+    def __init__(self, channel: Channel) -> None:
+        self._channel = channel
+        self._start = 0.0
+
+    def stage(self, name: str) -> None:
+        self._start = time.monotonic()
+        fractions = {
+            "prepare": 0.0,
+            "train": self._BEFORE_TRAINING,
+            "export": self._TRAINED,
+            "evaluate": 0.98,
+        }
+        self._channel.progress(name, fraction=fractions[name])
+
+    def training(self, epoch: int, epochs: int, fraction: float) -> None:
+        done = (epoch - 1 + fraction) / epochs
+        elapsed = time.monotonic() - self._start
+        self._channel.frequent_progress(
+            "train",
+            epoch=epoch,
+            epochs=epochs,
+            fraction=self._BEFORE_TRAINING + done * (self._TRAINED - self._BEFORE_TRAINING),
+            # 第一批图要等读图的进程起来，刚开始算不准。
+            remaining_sec=elapsed * (1 - done) / done if elapsed > 30 else None,
+        )
+
+    def epoch_finished(self, epoch: int, loss: float | None, val_ap50: float | None) -> None:
+        self._channel.history(epoch, loss=loss, val_ap50=val_ap50)
+        print(f"epoch {epoch}: loss {loss}, validation AP50 {val_ap50}")
+
+    def should_stop(self) -> bool:
+        return self._channel.stop.is_set()
+
+
+def _load_checked(dataset: Mapping[str, Any]) -> DetectionDataset:
+    """读检查数据集时存的那份标注。"""
+    return load_coco(Path(dataset["coco"]) / dataset_check.COCO_FILE, Path(dataset["files"]))
+
+
+def train(job: Mapping[str, Any], out: Path, channel: Channel) -> dict[str, Any]:
+    channel.progress("prepare")
+    options, init, val_dataset = job["options"], job["init"], job["val_dataset"]
+    from_dinov2 = "weights" in init
+    args = argparse.Namespace(
+        data=Path(job["dataset"]["name"]),
+        variant=job["variant"],
+        out=out,
+        init="dinov2" if from_dinov2 else init["checkpoint"],
+        backbone_weights=Path(init["weights"]) if from_dinov2 else None,
+        epochs=options["epochs"],
+        batch_size=options["batch_size"],
+        lr=options["lr"],
+        no_flip=not options["flip"],
+        val_ratio=options["val_ratio"],
+        seed=options["seed"],
+        workers=2,
+        device=options["device"],
+        name=job["name"],
+        license_expr=job["license"],
+        source=job["source"] or "",
+    )
+    validate_args(args)
+    try:
+        split = split_dataset(
+            _load_checked(job["dataset"]),
+            None if val_dataset is None else _load_checked(val_dataset),
+            args.val_ratio,
+            args.seed,
+            need_polygons=task_for_variant(args.variant) == "segment",
+        )
+    except ValueError as exc:
+        raise JobError("dataset_invalid", str(exc)) from exc
+    train_on(split, args, _TrainingProgress(channel))
+    return {}
+
+
 Task = Callable[[Mapping[str, Any], Path, Channel], dict[str, Any]]
-TASKS: dict[str, Task] = {"check_dataset": check_dataset, "fetch_weights": fetch_weights}
+TASKS: dict[str, Task] = {
+    "check_dataset": check_dataset,
+    "fetch_weights": fetch_weights,
+    "convert": convert,
+    "train": train,
+}
 
 
 def read_job(path: Path) -> dict[str, Any]:
@@ -237,6 +362,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     if len(arguments) != 1:
         print("usage: python -m oi_tools.worker <job file>", file=sys.stderr)
         return 2
+    os.environ["TERM"] = "dumb"  # rfdetr 打印的表格不要带颜色代码，日志是给人看的
     stdin, stdout = _take_stdio()
     channel = Channel(lambda data: _write_all(stdout, data))
     threading.Thread(target=_listen, args=(stdin, channel.stop), daemon=True).start()
