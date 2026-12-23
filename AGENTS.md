@@ -144,6 +144,7 @@ OpenInspect 是一套开源的机器视觉标准检测软件：C++17 核心框�
    - 没分到机器被取消（日志写 not acquired by Runner）：等整轮结束后重跑失败的作业；已经有更新的 macOS 运行时不重跑，
      看最新那次。
    - 连续合并时排队的只留最新一次，中间被取消的不用管。
+   - 改了平台相关的代码、想合并前先看 macOS 时，可以在分支上手动跑一次，办法写在 `macos.yml` 开头。
 8. 提交信息用英文，格式 `<类型>(<范围>): <说明>`，类型为 `feat`、`fix`、`refactor`、`test`、`docs`、
    `build`、`ci`、`chore`。例：`feat(locate): add shape matching plugin`。
 9. 审查和合并：Antigravity 和 Codex 写的 PR 由 Claude 审（在 PR 里评论“合并前需要改的”和“建议”），改好、

@@ -1,6 +1,6 @@
 name: C++
 
-# C++ 的编译和测试，由别的工作流调用：ci.yml 在 PR 和 main 上跑 Windows、Linux，macos.yml 只在 main 上跑 macOS。
+# C++ 的编译和测试，由别的工作流调用：ci.yml 在 PR 和 main 上跑 Windows、Linux，macos.yml 合并后在 main 上跑 macOS。
 on:
   workflow_call:
     inputs:
