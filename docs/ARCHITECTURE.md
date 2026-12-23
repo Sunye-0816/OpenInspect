@@ -1006,7 +1006,7 @@ React + TypeScript 写的网页（任务 023 起），用 Vite 编译成 `ui/dis
 |---|---|
 | `ui/src/api/` | HTTP 接口、出错的格式和中文说明（`errors.ts`）、登录令牌（`client.ts`）。帧和样图的图是二进制（接口文档第 5 节），取来用 `live/oiim.ts` 解开 |
 | `ui/src/live/` | 实时连接：Web Worker（`liveWorker.ts`）里连 WebSocket、断线重连、把二进制图像解码成 `ImageBitmap`；`runState.ts` 按推送更新运行状态；`stationLive.ts`、`previewStore.ts` 攒着每个工位最近一件的结果和预览图，每一帧画一次；`overlay.ts` 把流程输出画在预览图上；`subscription.ts` 算订阅 |
-| `ui/src/components/` | 顶栏、登录、服务信息、运行画面（`RunView.tsx` 排格子，`StationTile.tsx` 一个工位）、流程页（`FlowView.tsx` 选工位、读流程，`FlowEditor.tsx` 编辑按钮、锁和撤销记录，`FlowCanvas.tsx` 用 React Flow 画、在画布上改，`OperatorPalette.tsx` 算子列表，`ParamPanel.tsx` 参数面板，`TryPanel.tsx` 试跑面板，`TryImageView.tsx` 试跑的图和画在上面的结果，`TryZoom.tsx` 铺满窗口放大看，`TryOutputs.tsx` 选中节点的试跑输出）、模型页（`ModelsPage.tsx` 外壳，`ModelsView.tsx` 模型库的列表和详情，`ImportModelDialog.tsx` 导入，`TrainingBar.tsx` 训练任务的进度条，`DatasetsView.tsx` 数据集，`AddDatasetDialog.tsx` 选文件夹上传，`WeightsView.tsx` 权重，`ConvertDialog.tsx` 转换）、确认框（`ConfirmDialog.tsx`）、要填东西的对话框的外壳（`ModalDialog.tsx`） |
+| `ui/src/components/` | 顶栏、登录、服务信息、运行画面（`RunView.tsx` 排格子，`StationTile.tsx` 一个工位）、流程页（`FlowView.tsx` 选工位、读流程，`FlowEditor.tsx` 编辑按钮、锁和撤销记录，`FlowCanvas.tsx` 用 React Flow 画、在画布上改，`OperatorPalette.tsx` 算子列表，`ParamPanel.tsx` 参数面板，`TryPanel.tsx` 试跑面板，`TryImageView.tsx` 试跑的图和画在上面的结果，`TryZoom.tsx` 铺满窗口放大看，`TryOutputs.tsx` 选中节点的试跑输出）、模型页（`ModelsPage.tsx` 外壳，`ModelsView.tsx` 模型库的列表和详情，`ImportModelDialog.tsx` 导入，`TrainingBar.tsx` 训练任务的进度条，`JobLog.tsx` 任务的日志，`TrainView.tsx` 训练记录和详情，`TrainDialog.tsx` 开始训练，`DatasetsView.tsx` 数据集，`AddDatasetDialog.tsx` 选文件夹上传，`WeightsView.tsx` 权重，`ConvertDialog.tsx` 转换）、确认框（`ConfirmDialog.tsx`）、要填东西的对话框的外壳（`ModalDialog.tsx`） |
 | `ui/src/outputs.ts`、`ui/src/layout.ts`、`ui/src/deviceSize.ts` | 图旁边列哪些输出；格子怎么排；画布的分辨率跟着框的实际像素走 |
 | `ui/src/flow/` | 流程图：读流程文件（`flowFile.ts`），和注册表合成节点、端口和连线（`graph.ts`），没写位置的节点自动排（`layout.ts`），端口类型的颜色和中文名（`portTypes.ts`），改流程的操作（`edit.ts`），撤销和重做（`history.ts`），参数的值和问题（`params.ts`），保存前的检查（`check.ts`），保存出错的说明（`saveErrors.ts`），试跑结果和样图上传的说明（`tryRun.ts`） |
 | `ui/src/models.ts`、`ui/src/modelList.ts` | 模型库：选来导入的文件哪个是哪个、名字能不能用、训练报告里要显示的；列表在 `models_changed`、`config_changed`、重新连上时重新读 |
@@ -1045,6 +1045,9 @@ React + TypeScript 写的网页（任务 023 起），用 Vite 编译成 `ui/dis
   只能测试的下载前要勾上“我知道它不能交付给客户……”。下好的官方权重和自己的 `.pth` 在这里转换成模型，做完自动进模型库。
 - 数据集（任务 030）：选整个文件夹，先在浏览器里挑出图片和标注、查名字和大小，再 4 个一起传，断了自己再试，出错了点“接着传”只传剩下的；
   中途取消就把传了一半的删掉。传完自动开始检查。标注错了改好以后用“补充文件”传同一个文件夹，路径一样的换成新的。
+- 开始训练（任务 030）：对话框里只有数据集、检测还是分割、尺寸、从哪开始、轮数和名字，其余收在“更多参数”里；参数范围在界面里先查
+  一遍（`trainProblem`），和服务的一样。没下 DINOv2 时就地能下。检测正在运行时按钮变成“停止运行并开始训练”，确认以后先停再开始，
+  训练完不自动恢复运行。训练记录的列表只放 `train` 任务；正在跑的那个以推送为准。
   训练这几页的端到端测试把 `training.json` 里的 Python 指到假的训练程序 `oi_fake_child`，不联网。
 - 流程图（任务 024）：流程文件宽松地读，认不出的地方（节点没有 `id`、ID 重复、输入不是字符串等）列出来，能画的
   照画。流程输入画成节点（`Image` 类型的叫“相机图像”）；注册表里没有的算子（插件没加载）照样画、标红，输出端口

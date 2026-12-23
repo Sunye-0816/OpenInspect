@@ -120,6 +120,10 @@ const REASON_TEXT: Record<string, string> = {
     dataset_not_found: "这个数据集已经删了",
     bad_path: "有文件的名字或位置不能用",
     too_many_files: "文件太多，一个数据集最多 20000 个",
+    dataset_not_ready: "数据集还没检查通过，先去“数据集”里检查",
+    dataset_mismatch: "这个数据集不能做这种训练",
+    cannot_continue: "这个模型不能接着训练：任务和尺寸要一样，还要带着检查点",
+    cannot_stop: "现在不能提前结束：还没跑完一轮，或者已经在转换了",
     weights_missing: "权重还没下好",
 };
 

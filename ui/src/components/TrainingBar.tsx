@@ -10,47 +10,12 @@ import type { TrainingJob } from "../api/types";
 import { jobFailure, jobModel, jobTitle, progressText } from "../training";
 import { dismissJob, type LatestJob } from "../trainingJob";
 import { ConfirmDialog } from "./ConfirmDialog";
+import { JobLog } from "./JobLog";
 import { ModalDialog } from "./ModalDialog";
 
 const LOG_LINES = 200;
-const LOG_REFRESH_MS = 2000;
 
 const errorText = (e: unknown) => (e instanceof ApiError ? describeError(e) : "操作没成功");
-
-function LogDialog({ job, onClose }: { job: TrainingJob; onClose(): void }) {
-    const [text, setText] = useState("正在读日志…");
-    const running = job.state === "running";
-    useEffect(() => {
-        let cancelled = false;
-        const read = () =>
-            api.trainingJobLog(job.id, LOG_LINES).then(
-                (log) => {
-                    if (!cancelled) setText(log.lines.join("\n") || "日志是空的");
-                },
-                (e: unknown) => {
-                    if (!cancelled) setText(errorText(e));
-                },
-            );
-        void read();
-        const timer = running ? setInterval(() => void read(), LOG_REFRESH_MS) : undefined;
-        return () => {
-            cancelled = true;
-            clearInterval(timer);
-        };
-    }, [job.id, running]);
-    return (
-        <ModalDialog title={`日志：${jobTitle(job)}`} className="job-log" onCancel={onClose}>
-            <pre data-testid="job-log" tabIndex={0}>
-                {text}
-            </pre>
-            <div className="actions">
-                <button type="button" onClick={onClose}>
-                    关闭
-                </button>
-            </div>
-        </ModalDialog>
-    );
-}
 
 interface Props {
     latest: LatestJob;
@@ -142,7 +107,20 @@ export function TrainingBar({ latest, canEdit, onOpenModel }: Props) {
                     onConfirm={() => void cancel(job)}
                 />
             )}
-            {showLog && <LogDialog job={job} onClose={() => setShowLog(false)} />}
+            {showLog && (
+                <ModalDialog
+                    title={`日志：${jobTitle(job)}`}
+                    className="job-log"
+                    onCancel={() => setShowLog(false)}
+                >
+                    <JobLog job={job} lines={LOG_LINES} />
+                    <div className="actions">
+                        <button type="button" onClick={() => setShowLog(false)}>
+                            关闭
+                        </button>
+                    </div>
+                </ModalDialog>
+            )}
         </section>
     );
 }

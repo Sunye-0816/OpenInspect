@@ -2,8 +2,19 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import { expect, test } from "@playwright/test";
-import type { TrainingJob } from "../../src/api/types";
-import { durationText, jobFailure, jobModel, jobTitle, progressText } from "../../src/training";
+import type { ModelInfo, TrainingJob, TrainRequest } from "../../src/api/types";
+import {
+    continuable,
+    DEFAULT_OPTIONS,
+    durationText,
+    elapsedText,
+    jobFailure,
+    jobModel,
+    jobTitle,
+    nextModelName,
+    progressText,
+    trainProblem,
+} from "../../src/training";
 
 function job(more: Partial<TrainingJob>): TrainingJob {
     return {
@@ -69,4 +80,74 @@ test("做完以后的模型", () => {
     expect(jobModel(job({ state: "done", result: { model: "零件A-第3版" } }))).toBe("零件A-第3版");
     expect(jobModel(job({ state: "done", result: { weights: "dinov2-small" } }))).toBeNull();
     expect(jobModel(job({}))).toBeNull();
+});
+
+function model(name: string, more: object = {}): ModelInfo {
+    return { name, can_continue: true, meta: META, ...more } as unknown as ModelInfo;
+}
+
+const META = { task: "detect", architecture: "rf-detr-nano" };
+
+test("新模型的名字比已有的大一版", () => {
+    expect(nextModelName("零件A", [])).toBe("零件A-第1版");
+    const names = [
+        "零件A-第2版",
+        "零件A-第10版",
+        "零件A-第x版",
+        "零件AB-第99版",
+        "零件A-第11版备份",
+    ];
+    expect(
+        nextModelName(
+            "零件A",
+            names.map((n) => model(n)),
+        ),
+    ).toBe("零件A-第11版");
+});
+
+test("能接着训练的模型：任务和尺寸要一样，还要有检查点", () => {
+    const models = [
+        model("能"),
+        model("没有检查点", { can_continue: false }),
+        model("读不了", { meta: null }),
+        model("分割", { meta: { task: "segment", architecture: "rf-detr-nano" } }),
+        model("小号", { meta: { task: "detect", architecture: "rf-detr-small" } }),
+    ];
+    expect(continuable(models, "detect", "nano").map((m) => m.name)).toEqual(["能"]);
+});
+
+test("训练的参数：范围和服务一样", () => {
+    const request: TrainRequest = {
+        kind: "train",
+        model: "零件A-第1版",
+        task: "detect",
+        variant: "nano",
+        dataset: "零件A",
+        init: { weights: "dinov2-small" },
+        options: DEFAULT_OPTIONS,
+    };
+    expect(trainProblem(request)).toBeNull();
+    expect(trainProblem({ ...request, dataset: "" })).toContain("数据集");
+    expect(trainProblem({ ...request, model: "a/b" })).toContain("名字");
+    const bad = {
+        epochs: [0, 10001, 1.5, NaN],
+        batch_size: [0, 257, NaN],
+        lr: [0, 1, NaN],
+        val_ratio: [0, 1, NaN],
+        seed: [-1, 0.5, NaN],
+        val_dataset: ["零件A"],
+    };
+    for (const [key, values] of Object.entries(bad)) {
+        for (const value of values) {
+            const options = { ...DEFAULT_OPTIONS, [key]: value };
+            expect(trainProblem({ ...request, options }), `${key}=${value}`).not.toBeNull();
+        }
+    }
+});
+
+test("跑了多久", () => {
+    const now = Date.parse("2026-12-24T12:00:00.000+08:00");
+    expect(elapsedText(job({}), now)).toBe("约 1 小时 30 分钟");
+    const finished_at = "2026-12-24T10:40:00.000+08:00";
+    expect(elapsedText(job({ state: "done", finished_at }), now)).toBe("约 10 分钟");
 });
