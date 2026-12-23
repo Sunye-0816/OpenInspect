@@ -43,11 +43,12 @@ const char* stationStateFor(cli::CameraEventKind kind) {
 }
 
 Json stationJson(const std::string& id, const std::string& state, const std::string& camera_message,
-                 const Json& total) {
+                 const std::string& next_part_id, const Json& total) {
     Json j;
     j["id"] = id;
     j["state"] = state;
     j["camera_message"] = camera_message;
+    j["next_part_id"] = next_part_id.empty() ? Json(nullptr) : Json(next_part_id);
     j["total"] = total;
     return j;
 }
@@ -106,6 +107,7 @@ Json cycleFields(const cli::CycleResult& r, std::chrono::system_clock::time_poin
     j["station"] = r.station_id;
     j["seq"] = r.seq;
     j["frame_id"] = r.frame_id;
+    j["part_id"] = r.part_id.empty() ? Json(nullptr) : Json(r.part_id);
     j["outcome"] = cycleOutcomeName(r.outcome);
     j["error"] = nullptr;
     if (r.outcome == cli::CycleOutcome::kError) {
@@ -205,6 +207,8 @@ Status RunManager::start(const std::string& by, bool* conflict) {
                           std::string("the run is ") + runStateName(state_) + ", stop it first");
         }
         state_ = RunState::kStarting;
+        // 停线前留下的编号不能配给新的第一件；从这时起写进来的留着。
+        part_ids_.clear();
         notifyState(RunState::kStarting, by, nullptr);
     }
     state_changed_.notify_all();
@@ -291,6 +295,9 @@ Status RunManager::startSession(Session* session, const std::string& by) {
     };
     cli::LiveRunOptions run_options;
     run_options.collect_outputs = true;
+    run_options.take_part_id = [this](const std::string& station_id, std::int64_t frame_time_ns) {
+        return part_ids_.take(station_id, frame_time_ns);
+    };
     auto runner = std::make_shared<cli::LiveRunner>();
     st = runner->init(station_file, registry_, std::move(callbacks), run_options);
     if (st.ok()) {
@@ -456,7 +463,7 @@ Json RunManager::idleStationsJson() const {
     if (!loadStationFile(options_.station_file, &station_file).ok()) return stations;
     const Json zero = stationStatsJson(cli::StationStatsSnapshot{}, cli::SaveCounts{});
     for (const auto& cfg : station_file.stations) {
-        stations.push_back(stationJson(cfg.id, "stopped", "", zero));
+        stations.push_back(stationJson(cfg.id, "stopped", "", part_ids_.next(cfg.id), zero));
     }
     return stations;
 }
@@ -499,7 +506,8 @@ Json RunManager::toJson() const {
     {
         std::lock_guard<std::mutex> lock(session->mutex);
         for (const auto& station : session->stations) {
-            rows.push_back(stationJson(station.id, station.state, station.camera_message, nullptr));
+            rows.push_back(stationJson(station.id, station.state, station.camera_message,
+                                       part_ids_.next(station.id), nullptr));
         }
         if (session->finished) {
             stats = session->final_stats;

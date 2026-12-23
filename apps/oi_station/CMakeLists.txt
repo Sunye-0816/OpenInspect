@@ -48,6 +48,7 @@ add_library(oi_station_server STATIC
   image_message.cpp
   lock_manager.cpp
   output_json.cpp
+  part_ids.cpp
   password_hash.cpp
   recorder.cpp
   run_manager.cpp

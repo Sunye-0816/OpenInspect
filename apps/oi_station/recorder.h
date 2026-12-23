@@ -32,6 +32,7 @@ struct RecordOptions {
 
 struct RecordFilter {
     std::set<std::string> stations, outcomes;
+    std::string part_id;  // 空表示不限
     std::int64_t from = INT64_MIN, to = INT64_MAX, before = 0, limit = 100;
 };
 

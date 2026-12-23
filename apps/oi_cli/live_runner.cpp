@@ -617,6 +617,11 @@ void LiveRunner::runStation(StationRuntime& rt) {
         has_prev_frame_id = true;
         prev_frame_id = frame.frame_id;
 
+        std::string part_id;
+        if (options_.take_part_id) {
+            part_id = options_.take_part_id(cfg.id, frame.image.timestamp_ns);
+        }
+
         // 5. 运行流程与总判定。
         ctx.clear();
         ctx.set(rt.input_key, frame.image);
@@ -667,6 +672,7 @@ void LiveRunner::runStation(StationRuntime& rt) {
             result.station_id = cfg.id;
             result.seq = seq;
             result.frame_id = frame.frame_id;
+            result.part_id = std::move(part_id);
             result.outcome = outcome;
             result.error_code = error_code;
             result.error_message = std::move(error_msg);

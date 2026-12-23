@@ -819,6 +819,16 @@ if(TARGET oi_station_server)
     add_test(NAME oi_station_replay_tests COMMAND oi_station_replay_tests)
     set_tests_properties(oi_station_replay_tests PROPERTIES TIMEOUT 300)
 
+    # 工件编号（任务 029）：按时间对应、只用一次、接口、记录库的升级。
+    add_executable(oi_station_part_ids_tests oi_station/test_part_ids.cpp)
+    target_link_libraries(oi_station_part_ids_tests PRIVATE oi_station_server)
+    add_dependencies(oi_station_part_ids_tests oi_plugin_example_threshold)
+    target_compile_definitions(oi_station_part_ids_tests PRIVATE
+      OI_TEST_PLUGIN_PATH="$<TARGET_FILE:oi_plugin_example_threshold>"
+      OI_CLI_TEST_DATA_DIR="${CMAKE_CURRENT_SOURCE_DIR}/data/cli")
+    add_test(NAME oi_station_part_ids_tests COMMAND oi_station_part_ids_tests)
+    set_tests_properties(oi_station_part_ids_tests PROPERTIES TIMEOUT 300)
+
     # WebSocket 推送：订阅、发送队列、推送中心（假的连接），再起服务用 WebSocket 客户端连。
     add_executable(oi_station_events_tests oi_station/test_events.cpp)
     target_link_libraries(oi_station_events_tests PRIVATE oi_station_server)
