@@ -22,6 +22,14 @@ Json outputToJson(const Value& value);
 // 一件的全部输出：{"<节点ID>.<端口名>": {"type": ..., "value": ...}, ...}，按给的顺序。
 Json outputsToJson(const std::vector<std::pair<std::string, Value>>& outputs);
 
+// 测量列表的 value（第 6 节的 std::vector<Measurement>）。
+Json measurementsJson(const std::vector<Measurement>& measurements);
+
+// 给 MES 和 OPC UA 的一件，平铺成一层（docs/io-mes-http.md）。record 是记录编号，为 null 时不写；
+// fields 是单件摘要（cycleFields），measurements 是 measurementsJson 的写法。
+Json pieceMessage(const std::string& device, const Json& record, const Json& fields,
+                  Json measurements);
+
 // 图像的尺寸：{"width", "height", "channels", "depth"}，depth 为 "u8"、"u16"、"f32"。
 Json imageSizeJson(const Image& image);
 

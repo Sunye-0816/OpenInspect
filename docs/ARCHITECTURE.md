@@ -861,6 +861,11 @@ while (running) {
 位置记在同一个库的 `cursors` 表里。记录线程写完一批只通知它一声，工位线程和它没有关系，所以 MES 慢、停机都不影响检测，
 重启以后从断的地方接着发。放在库里而不是另存一个文件：库坏了换成新的，位置跟着一起重来，不会错位。
 
+**OPC UA 服务器**（`apps/oi_station/opcua_server.h`，变量和用法见 [io-opcua.md](io-opcua.md)）：`integration.json` 里写了
+`opcua` 才开。用 open62541，它只在 `OpcUaServer` 自己的线程里跑：工位线程把一件的结果放进队列就走，这个线程每 10 毫秒取一次，
+把一件的全部变量一起换掉，再去应答客户端，所以一次读请求读到的一定是同一件，客户端再多、再慢也不影响检测。登录用现有的
+账号文件；不加密，默认只监听本机。
+
 ```sh
 ./build/dev/bin/oi_station station.json --plugins build/dev/bin/plugins
 # 浏览器打开 http://127.0.0.1:8640/api/v1/info 能看到服务信息和版本
@@ -917,6 +922,7 @@ oi_station D:/line1/station.json --plugins plugins --ui-dir ui --listen 0.0.0.0 
 - `backups/`：每次替换工位文件、流程之前的旧文件，名字是 `<年月日>_<时分秒>_<毫秒>_station.json` 和
   `<年月日>_<时分秒>_<毫秒>_flow_<工位 ID>.json`（同一毫秒重名时再加 `_2`、`_3`），不自动删。新建流程文件
   （接口文档 3.5 的 `If-None-Match: *`）没有旧文件，不备份。
+- `integration.json`：OPC UA 和 MES 对接的配置，要用时自己写，服务只在启动时读（见上面“推给 MES”“OPC UA 服务器”）。
 - 写不了审计日志时服务不启动：之后的登录和改动都记不下来。
 
 **试跑**（接口文档 3.11，`POST /api/v1/stations/{id}/flow/try`）：工程师改流程时用工位留着的一帧或一张样图把流程跑

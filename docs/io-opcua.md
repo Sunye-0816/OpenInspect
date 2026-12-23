@@ -1,0 +1,157 @@
+# OPC UA 服务器
+
+写给 PLC、SCADA 工程师和现场调试的人：检测服务 `oi_station` 可以当 OPC UA **服务器**，PLC、SCADA、MES 当客户端来连，
+读每个工位的状态和结果，也可以在拍照前把工件编号写进来。本文说明怎么打开、有哪些变量、PLC 程序怎么写。
+
+PLC 不支持 OPC UA 时用 [Modbus TCP](io-modbus-tcp.md)（那边是视觉主动写 PLC）；结果直接发给 MES 用
+[HTTP 推送](io-mes-http.md)。几样可以同时开。
+
+## 打开
+
+在数据目录里写一个 `integration.json`（UTF-8），重启服务生效。用 [Windows 安装包](install-windows.md) 装的，就是
+`C:\ProgramData\OpenInspect\data\integration.json`；自己启动的，是 `--data-dir` 指的目录，默认是工位文件旁边的
+`oi_station_data`。和 MES 推送是同一个文件，两样都要时写在一起。
+
+```json
+{
+  "format": "openinspect.integration",
+  "version": 1,
+  "device": "AOI-01",
+  "opcua": {
+    "listen": "0.0.0.0",
+    "port": 4840,
+    "anonymous": "read",
+    "max_measurements": 32
+  }
+}
+```
+
+| 键 | 说明 |
+|---|---|
+| `device` | 必填。这台设备的名字，最多 128 字节 |
+| `opcua.listen` | 可选，监听的 IP 地址。默认 `127.0.0.1`，**只有本机能连**；要让 PLC 连，写接 PLC 那块网卡的 IP，或者写 `0.0.0.0` 监听全部网卡 |
+| `opcua.port` | 可选，默认 4840 |
+| `opcua.anonymous` | 可选，不登录的客户端能做什么：`none` 不能连，`read`（默认）只能读，`write` 还能写工件编号 |
+| `opcua.max_measurements` | 可选，默认 32，1~1000。测量值数组的长度，见“测量值数组” |
+
+- 文件写错、写了不认识的键时，OPC UA 不开，检测照常运行，日志和状态接口（见“看状态”）写明哪里错了。
+- 端口被占用、网卡还没好时，每 5 秒再试一次，不用重启服务。
+- Windows 安装包已经给 `oi_station.exe` 加了“专用网络”和“域网络”的防火墙规则，不用另开 4840 端口。网口被识别成“公用网络”
+  时连不上，先在 Windows 网络设置里改成专用网络。
+
+## 连接
+
+| 项 | 值 |
+|---|---|
+| 地址 | `opc.tcp://<工控机 IP>:4840` |
+| 安全策略、安全模式 | `None`、`None`（不加密，见“安全”） |
+| 身份 | 匿名，或者用户名和密码（和网页界面是同一套账号）。不支持用证书登录 |
+| 命名空间 | `urn:openinspect:station`，下标一般是 2；下标可能变，程序里最好按这个 URI 去查 |
+
+写工件编号要 `engineer` 角色的账号，或者配置 `"anonymous": "write"`；`viewer` 角色只能读。服务没配账号文件时，用密码登录一律
+被拒绝。密码连续输错会锁一段时间，规则和网页登录一样，但是分开计数：全部 OPC UA 客户端的同一个用户名算在一起，网页登录
+不受影响。
+
+## 变量
+
+节点 ID 都是字符串，下表写的是 `s=` 后面的部分，例如 `ns=2;s=Stations/top/Result/Outcome`。`<工位>` 是工位 ID，里面的 `/` 写成
+`%2F`，`%` 写成 `%25`。在 UaExpert 这类软件里，从 `Objects` → `OpenInspect` 往下找。
+
+| 节点 | 类型 | 说明 |
+|---|---|---|
+| `Device` | String | 配置里的设备名 |
+| `Version` | String | OpenInspect 的版本 |
+| `RunState` | String | `stopped`、`starting`、`running`、`stopping` |
+| `Stations/<工位>/State` | String | `stopped`、`waiting_camera`、`running`、`reconnecting` |
+| `Stations/<工位>/Ready` | Boolean | 正在运行，而且相机连着，可以触发拍照 |
+| `Stations/<工位>/NextPartId` | String，**可写** | 下一件的工件编号，用过以后变空 |
+| `Stations/<工位>/Counters/Total` | UInt32 | 这次运行检测了几件 |
+| `…/Counters/Pass`、`Fail`、`None`、`Error` | UInt32 | 其中合格、不合格、没有判定、流程出错的件数 |
+
+最近一件的结果，都在 `Stations/<工位>/Result/` 下面：
+
+| 节点 | 类型 | 说明 |
+|---|---|---|
+| `Sequence` | UInt32 | 服务启动以来的第几件，**变了就是有新结果**。0 表示还没有 |
+| `Time` | DateTime | 检测完成的时间（OPC UA 规定用 UTC，比北京时间早 8 小时） |
+| `PartId` | String | 工件编号，没给时为空 |
+| `RunSeq` | UInt32 | 这次运行里的第几件，每次开始运行从 1 数 |
+| `Outcome` | Int32 | 总判定：0 没有判定，1 OK，2 NG，3 流程出错（没找到工件等） |
+| `Error` | String | 流程出错的原因，没出错时为空 |
+| `FlowMs` | Double | 流程用了多少毫秒 |
+| `MeasurementCount` | Int32 | 测量项数，可能比数组长 |
+| `Names`、`Units` | String 数组 | 测量项的名字、单位 |
+| `Values` | Double 数组 | 测量值，没量出来是 NaN |
+| `Lower`、`Upper` | Double 数组 | 下限、上限，这一边不限时是负、正无穷大 |
+| `Verdicts` | Int32 数组 | 各项判定：0 没有判定，1 OK，2 NG |
+| `Json` | String | 这一件的全部内容，和[发给 MES 的消息](io-mes-http.md)一样，只是没有 `record` |
+
+**测量值数组**：六个数组的长度固定，都是 `max_measurements`，第 i 个元素说的是同一项，顺序和流程里一样。没用到的位置是 0 或空
+字符串，有效的只有前 `MeasurementCount` 个；项数比数组长时，多出来的只在 `Json` 里。PLC 里的数组也按这个长度建。
+
+开始运行、停止都不清掉最近一件的结果。换了工位文件、下一次开始运行时，工位节点跟着增减，没变的工位不受影响。
+
+## PLC 程序怎么读结果
+
+1. 记住上次的 `Sequence`，定时读它（或者订阅它），**变了**就说明有新结果。只判断“变了”，不要判断“加了 1”：读得慢时会跳过
+   几件；视觉服务重启后从 0 重新数。
+2. 变了以后，用**一次读请求**把 `Sequence` 和要用的变量一起读回来（西门子用 `OPC_UA_ReadList`，别的平台找“读多个变量”的
+   指令）。一次读请求读到的一定是同一件；分成几次读，中间可能换成了下一件。只订阅也行，但是各变量的通知可能不在同一条里，
+   要按同一件用时改用读，或者只订阅 `Json`。
+3. 先看 `Outcome`。3（流程出错）按 NG 处理，还是停线报警，由现场定。
+4. 建议设看门狗：触发拍照后，规定时间内 `Sequence` 没变就按视觉故障处理。
+
+每件都要、一件都不能少的客户端（SCADA、数据采集软件），订阅 `Json`：采样间隔写 0，队列长度写大一些（比如 100，最大 1000），
+丢弃方式选“丢最旧的”。视觉最快每 10 毫秒发布一次，两次发布之间的几件都在队列里。断线期间的件补不回来，要补的用
+[MES 推送](io-mes-http.md) 或者[记录接口](api/service-api.md)。
+
+## 工件编号
+
+视觉不读码。要让结果带上工件编号，在**触发拍照之前**写给视觉：
+
+1. 等 `Ready` 为 true。
+2. 把编号写进 `NextPartId`，等写请求返回成功。
+3. 触发拍照。
+4. `Sequence` 变了以后读结果，核对 `Result/PartId` 是不是刚才写的。
+
+- 编号是 String，1~128 字节，不能有控制字符，不合要求返回 `BadOutOfRange`。写空字符串表示清掉。
+- 每个编号只用一次，用过以后 `NextPartId` 变空。没写新编号就拍照的件，`PartId` 是空的，不会带上一件的编号。
+- 按时间对应：一张图用的是它到达之前最后写进来的编号。所以要等写成功了再触发，不要同时做。
+- 开始运行时清空所有工位的编号，所以要先开始运行，再写编号。
+- [接口文档](api/service-api.md) 3.15 的 HTTP 接口写的是同一个编号。
+
+## 安全
+
+- 这个版本**不加密**，密码和数据在网线上都是明文。只在设备专用的网络里用，不要接到办公网或互联网；`listen` 写接 PLC 那块
+  网卡的 IP，比 `0.0.0.0` 好。
+- `"anonymous": "write"` 让这个网络里的任何设备都能写编号，只在 PLC 不方便用密码登录时用。
+- 客户端只能写 `NextPartId`，不能开始、停止运行，也不能改流程。
+- 登录会记进审计日志，客户端一栏写 `opcua`。
+
+## 看状态
+
+`GET /api/v1/integration`（[接口文档](api/service-api.md) 3.16）的 `opcua`：`sessions` 是现在连着的客户端数，`error` 是没启动
+起来的原因，正常时为 `null`。日志里以 `[opcua]` 开头的行是同样的内容。
+
+| 现象 | 多半是 |
+|---|---|
+| 连不上，超时 | `listen` 还是默认的 `127.0.0.1`；防火墙或者网络类型是“公用网络” |
+| 连不上，被拒绝 | 服务没启动，`integration.json` 有错（看日志），或者端口写错 |
+| 提示安全策略不支持 | 客户端选了加密，改成 `None` |
+| `BadIdentityTokenRejected`、`BadUserAccessDenied` | 配置了 `"anonymous": "none"` 却没登录；用户名、密码不对，或者输错太多次被锁住 |
+| 写编号返回 `BadUserAccessDenied` | 没登录，或者登录的账号是 `viewer` 角色 |
+| 写编号返回 `BadTypeMismatch` | 写的不是 String |
+
+用 Python 的 [asyncua](https://pypi.org/project/asyncua/) 可以先不接 PLC 试一下（`pip install asyncua`，它是 LGPL，只在调试的电脑上
+用，不随产品发布）：
+
+```python
+from asyncua import ua
+from asyncua.sync import Client
+
+with Client("opc.tcp://127.0.0.1:4840") as client:
+    ns = client.get_namespace_index("urn:openinspect:station")
+    names = ["Sequence", "PartId", "Outcome", "Values"]
+    nodes = [client.get_node(ua.NodeId(f"Stations/top/Result/{name}", ns)) for name in names]
+    print(client.read_values(nodes))  # 一次读请求
+```

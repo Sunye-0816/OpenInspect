@@ -205,6 +205,21 @@ Json imageSizeJson(const Image& image) {
     return j;
 }
 
+Json measurementsJson(const std::vector<Measurement>& measurements) {
+    return arrayOf(measurements, measurementJson);
+}
+
+Json pieceMessage(const std::string& device, const Json& record, const Json& fields,
+                  Json measurements) {
+    Json j;
+    j["device"] = device;
+    if (!record.is_null()) j["record"] = record;
+    for (const char* key : {"time", "station", "part_id", "seq", "outcome", "error"})
+        j[key] = fields.at(key);
+    j["measurements"] = std::move(measurements);
+    return j;
+}
+
 Json outputToJson(const Value& value) {
     Json j;
     j["type"] = valueTypeName(value);
