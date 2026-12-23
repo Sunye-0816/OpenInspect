@@ -1,0 +1,162 @@
+// Copyright 2026 The OpenInspect Authors
+// SPDX-License-Identifier: Apache-2.0
+//
+// 权重清单和开始训练任务的请求（docs/api/service-api.md 3.21、3.22）的测试。退出码 = 失败的检查数。
+#include <cstdint>
+#include <iostream>
+#include <set>
+#include <string>
+#include <vector>
+
+#include "run_test_support.h"
+#include "training_requests.h"
+#include "training_weights.h"
+
+namespace {
+
+using namespace station_test;
+using oi::StatusCode;
+using oi::station::parseJobRequest;
+
+void testWeights() {
+    std::set<std::string> ids, files, variants;
+    for (const auto& a : oi::station::weightAssets()) {
+        ids.insert(a.id);
+        files.insert(a.file);
+        CHECK(a.digest.size() == (a.algorithm == "sha256" ? 64u : 32u) &&
+              a.digest.find_first_not_of("0123456789abcdef") == std::string::npos);
+        CHECK(a.url.compare(0, 8, "https://") == 0 && a.license == "Apache-2.0");
+        // 能用来训练的都能交付，官方权重都只能测试。
+        CHECK(a.evaluation_only == (a.use == "convert"));
+        if (a.use == "convert") variants.insert(a.variant);
+    }
+    CHECK(ids.size() == oi::station::weightAssets().size() && files.size() == ids.size());
+    CHECK(variants.size() ==
+          oi::station::detectVariants().size() + oi::station::segmentVariants().size());
+    CHECK(oi::station::findWeightAsset("nope") == nullptr);
+}
+
+void testRequests() {
+    Json out;
+    std::string reason;
+    const auto ok = [&](const Json& body) { return parseJobRequest(body, &out, &reason).ok(); };
+    const auto bad = [&](const Json& body, const std::string& why = "") {
+        return parseJobRequest(body, &out, &reason).code() == StatusCode::kInvalidArgument &&
+               reason == why;
+    };
+    CHECK(bad(Json()) && bad(Json::object()) && bad({{"kind", "install"}}) && bad({{"kind", 1}}));
+    CHECK(ok({{"kind", "check_dataset"}, {"dataset", "零件A"}, {"other", 1}}));
+    CHECK(out == Json({{"kind", "check_dataset"}, {"dataset", "零件A"}}));
+    CHECK(bad({{"kind", "check_dataset"}}) && bad({{"kind", "check_dataset"}, {"dataset", ""}}));
+
+    Json fetch = {{"kind", "fetch_weights"}, {"weights", "dinov2-small"}};
+    CHECK(ok(fetch) && out["accept_evaluation_only"] == false && !out.contains("upload"));
+    fetch["weights"] = "rf-detr-nano-coco";
+    CHECK(bad(fetch, "evaluation_only"));
+    fetch["accept_evaluation_only"] = true;
+    CHECK(ok(fetch));
+    fetch["accept_evaluation_only"] = "true";
+    CHECK(bad(fetch));
+    CHECK(bad({{"kind", "fetch_weights"}, {"weights", "nope"}}));
+
+    Json convert = {
+        {"kind", "convert"}, {"model", "a"}, {"variant", "nano"}, {"weights", "rf-detr-nano-coco"}};
+    CHECK(bad(convert, "evaluation_only"));
+    convert["accept_evaluation_only"] = true;
+    CHECK(ok(convert));
+    Json changed = convert;
+    changed["variant"] = "small";
+    CHECK(bad(changed));
+    changed = convert;
+    changed["weights"] = "dinov2-small";
+    CHECK(bad(changed));
+    changed = convert;
+    changed["upload"] = "1";
+    CHECK(bad(changed));
+    changed = convert;
+    changed["model"] = "a/b";
+    CHECK(bad(changed, "bad_name"));
+    changed = {{"kind", "convert"}, {"model", "a"}, {"variant", "seg-nano"}, {"upload", "1"}};
+    CHECK(bad(changed));  // 自己的检查点要写许可证和来源
+    changed["license"] = "Apache-2.0";
+    changed["source"] = "旧电脑";
+    CHECK(ok(changed) && !out.contains("weights") && out["source"] == "旧电脑");
+
+    const Json train = {{"kind", "train"},    {"model", "a"},
+                        {"task", "detect"},   {"variant", "nano"},
+                        {"dataset", "零件A"}, {"init", {{"weights", "dinov2-small"}}}};
+    CHECK(ok(train));
+    CHECK(out["options"] == Json({{"epochs", 100},
+                                  {"batch_size", 8},
+                                  {"lr", 0.0001},
+                                  {"flip", true},
+                                  {"val_ratio", 0.2},
+                                  {"val_dataset", nullptr},
+                                  {"seed", 0},
+                                  {"device", "auto"}}));
+    const auto with = [&](const char* key, const Json& value) {
+        Json j = train;
+        j[key] = value;
+        return j;
+    };
+    CHECK(bad(with("task", "other")) && bad(with("variant", "seg-nano")) &&
+          bad(with("variant", "xlarge")) && bad(with("init", nullptr)) &&
+          bad(with("init", {{"weights", "rf-detr-nano-coco"}})) &&
+          bad(with("init", {{"weights", "dinov2-small"}, {"model", "b"}})) &&
+          bad(with("license", 1)) && bad(with("source", std::string(501, 'x'))) &&
+          bad(with("options", 1)));
+    CHECK(ok(with("init", {{"model", "b"}})));
+    for (const Json& options : std::vector<Json>{{{"epochs", 1}, {"batch_size", 256}},
+                                                 {{"lr", 0.5}, {"val_ratio", 0.99}},
+                                                 {{"flip", false}, {"val_dataset", "b"}},
+                                                 {{"device", "cuda"}, {"seed", 7}}}) {
+        CHECK(ok(with("options", options)));
+        for (const auto& item : options.items()) CHECK(out["options"][item.key()] == item.value());
+    }
+    for (const Json& options : std::vector<Json>{{{"epochs", 0}},
+                                                 {{"epochs", 10001}},
+                                                 {{"epochs", 1.5}},
+                                                 {{"epochs", UINT64_MAX}},
+                                                 {{"epochs", "1"}},
+                                                 {{"batch_size", 257}},
+                                                 {{"lr", 0}},
+                                                 {{"lr", 1}},
+                                                 {{"val_ratio", 1.0}},
+                                                 {{"flip", 1}},
+                                                 {{"val_dataset", 1}},
+                                                 {{"device", "tpu"}},
+                                                 {{"seed", -1}},
+                                                 {{"max_steps", 5}},
+                                                 {{"command", "x"}}}) {
+        CHECK(bad(with("options", options)));
+    }
+    Json anomaly = {{"kind", "train"},
+                    {"model", "a"},
+                    {"task", "anomaly"},
+                    {"variant", "small"},
+                    {"dataset", "b"}};
+    CHECK(ok(anomaly) && !out.contains("init") &&
+          out["options"] == Json({{"max_steps", 5000},
+                                  {"size", 392},
+                                  {"batch_size", 8},
+                                  {"val_ratio", 0.2},
+                                  {"seed", 0},
+                                  {"device", "auto"}}));
+    anomaly["options"] = {{"size", 400}};
+    CHECK(bad(anomaly));
+    anomaly["options"] = {{"epochs", 5}};
+    CHECK(bad(anomaly));
+    anomaly["options"] = {{"size", 448}};
+    CHECK(ok(anomaly));
+    anomaly["init"] = {{"weights", "dinov2-small"}};
+    CHECK(bad(anomaly));
+}
+
+}  // namespace
+
+int main() {
+    testWeights();
+    testRequests();
+    if (g_failures.load() == 0) std::cout << "all training request tests passed\n";
+    return g_failures.load();
+}

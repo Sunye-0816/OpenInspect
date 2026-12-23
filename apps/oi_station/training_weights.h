@@ -1,0 +1,45 @@
+// Copyright 2026 The OpenInspect Authors
+// SPDX-License-Identifier: Apache-2.0
+//
+// 训练和转换能用的公开权重（docs/api/service-api.md 3.21）。清单写死在程序里：地址和校验值跟着软件走，
+// 界面不能自己加。下好的放在训练目录的 weights/ 里。
+#pragma once
+
+#include <cstdint>
+#include <string>
+#include <vector>
+
+#include "api_json.h"
+
+namespace oi {
+namespace station {
+
+struct WeightAsset {
+    std::string id;
+    std::string use;                 // "init" 或 "convert"
+    std::vector<std::string> tasks;  // "detect"、"segment"
+    std::string variant;             // 模型尺寸，不分尺寸的为空
+    std::string license;
+    bool evaluation_only = false;  // 只能用来开发测试
+    std::string page;              // 给人看的网页
+    std::string url;               // 从哪下载
+    std::string file;              // 存成什么名字
+    std::uint64_t size_bytes = 0;  // 不知道时为 0
+    std::string algorithm;         // 校验值是哪一种："sha256" 或 "md5"
+    std::string digest;            // 小写十六进制
+};
+
+const std::vector<WeightAsset>& weightAssets();
+
+// 不认识时返回空指针。
+const WeightAsset* findWeightAsset(const std::string& id);
+
+// 检测、分割的模型尺寸（不含付费许可的检测 XL、2XL）。
+const std::vector<std::string>& detectVariants();
+const std::vector<std::string>& segmentVariants();
+
+// 3.21 的权重对象。
+Json weightJson(const WeightAsset& asset, bool ready);
+
+}  // namespace station
+}  // namespace oi

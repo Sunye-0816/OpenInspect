@@ -1,0 +1,268 @@
+// Copyright 2026 The OpenInspect Authors
+// SPDX-License-Identifier: Apache-2.0
+#include "training_requests.h"
+
+#include <algorithm>
+#include <cstdint>
+#include <initializer_list>
+#include <limits>
+#include <vector>
+
+#include "entry_name.h"
+#include "training_weights.h"
+#include "utf8_text.h"
+
+namespace oi {
+namespace station {
+namespace {
+
+constexpr std::size_t kMaxTextBytes = 500;
+
+bool contains(const std::vector<std::string>& all, const std::string& value) {
+    return std::find(all.begin(), all.end(), value) != all.end();
+}
+
+// 一边读字段一边记第一个错误，最后一起看。
+class Reader {
+public:
+    Reader(const Json& body, std::string* reason) : body_(body), reason_(reason) {}
+
+    void fail(const std::string& message, const std::string& reason = "") {
+        if (!status_.ok()) return;
+        status_ = Status(StatusCode::kInvalidArgument, message);
+        *reason_ = reason;
+    }
+    const Status& status() const { return status_; }
+
+    bool has(const char* name) const { return body_.contains(name) && !body_[name].is_null(); }
+
+    std::string text(const char* name, bool required) {
+        if (!has(name)) {
+            if (required) fail(std::string(name) + " is required");
+            return "";
+        }
+        const Json& value = body_[name];
+        if (!value.is_string() || value.get_ref<const std::string&>().empty() ||
+            value.get_ref<const std::string&>().size() > kMaxTextBytes ||
+            !isValidUtf8(value.get_ref<const std::string&>())) {
+            fail(std::string(name) + " must be a non-empty text of at most " +
+                 std::to_string(kMaxTextBytes) + " bytes");
+            return "";
+        }
+        return value.get<std::string>();
+    }
+    std::string choice(const char* name, const std::vector<std::string>& allowed) {
+        const std::string value = text(name, true);
+        if (status_.ok() && !contains(allowed, value)) {
+            fail(std::string(name) + " \"" + value + "\" is not supported here");
+        }
+        return value;
+    }
+    bool flag(const char* name) {
+        if (!has(name)) return false;
+        if (!body_[name].is_boolean()) fail(std::string(name) + " must be true or false");
+        return body_[name] == true;
+    }
+    // 新模型的名字。
+    std::string modelName() {
+        const std::string name = text("model", true);
+        if (status_.ok() && !isValidEntryName(name)) {
+            fail("not a valid model name: " + name, "bad_name");
+        }
+        return name;
+    }
+
+private:
+    const Json& body_;
+    std::string* reason_;
+    Status status_;
+};
+
+// 训练的选项：没写的填默认值 missing，写了的查范围。
+void addInteger(const Json& options, const char* name, std::int64_t missing, std::int64_t min,
+                std::int64_t max, Json* out, Reader* reader) {
+    if (!options.contains(name)) {
+        (*out)[name] = missing;
+        return;
+    }
+    const Json& value = options[name];
+    // 太大的无符号数换成有符号的会变成负数，范围检查一样挡得住。
+    const std::int64_t number = value.is_number_integer() ? value.get<std::int64_t>() : min - 1;
+    if (!value.is_number_integer() || number < min || number > max) {
+        reader->fail(std::string("options.") + name + " must be an integer from " +
+                     std::to_string(min) + " to " + std::to_string(max));
+        return;
+    }
+    (*out)[name] = number;
+}
+
+// 大于 0、小于 max。
+void addFraction(const Json& options, const char* name, double missing, double max, Json* out,
+                 Reader* reader) {
+    if (!options.contains(name)) {
+        (*out)[name] = missing;
+        return;
+    }
+    const Json& value = options[name];
+    if (!value.is_number() || !(value.get<double>() > 0.0) || !(value.get<double>() < max)) {
+        reader->fail(std::string("options.") + name + " must be a number between 0 and " +
+                     std::to_string(static_cast<int>(max)));
+        return;
+    }
+    (*out)[name] = value;
+}
+
+Json parseOptions(const Json& body, bool anomaly, Reader* reader) {
+    const Json options = reader->has("options") ? body["options"] : Json::object();
+    if (!options.is_object()) {
+        reader->fail("options must be an object");
+        return Json::object();
+    }
+    const std::vector<std::string> known =
+        anomaly ? std::vector<std::string>{"max_steps", "size", "batch_size",
+                                           "val_ratio", "seed", "device"}
+                : std::vector<std::string>{"epochs",    "batch_size",  "lr",   "flip",
+                                           "val_ratio", "val_dataset", "seed", "device"};
+    for (const auto& item : options.items()) {
+        if (!contains(known, item.key())) {
+            reader->fail("options." + item.key() + " is not supported for this task");
+        }
+    }
+    Json out;
+    if (anomaly) {
+        addInteger(options, "max_steps", 5000, 1, 1000000, &out, reader);
+        addInteger(options, "size", 392, 112, 1008, &out, reader);
+        if (reader->status().ok() && out["size"].get<int>() % 14 != 0) {
+            reader->fail("options.size must be a multiple of 14");
+        }
+    } else {
+        addInteger(options, "epochs", 100, 1, 10000, &out, reader);
+    }
+    addInteger(options, "batch_size", 8, 1, 256, &out, reader);
+    if (!anomaly) {
+        addFraction(options, "lr", 0.0001, 1.0, &out, reader);
+        out["flip"] = options.contains("flip") ? options["flip"] : Json(true);
+        if (!out["flip"].is_boolean()) reader->fail("options.flip must be true or false");
+    }
+    addFraction(options, "val_ratio", 0.2, 1.0, &out, reader);
+    if (!anomaly) {
+        out["val_dataset"] = options.contains("val_dataset") ? options["val_dataset"] : Json();
+        if (!out["val_dataset"].is_null() && !out["val_dataset"].is_string()) {
+            reader->fail("options.val_dataset must be the name of a dataset");
+        }
+    }
+    addInteger(options, "seed", 0, 0, std::numeric_limits<std::int32_t>::max(), &out, reader);
+    out["device"] = options.contains("device") ? options["device"] : Json("auto");
+    if (!out["device"].is_string() ||
+        !contains({"auto", "cpu", "cuda", "mps"}, out["device"].get<std::string>())) {
+        reader->fail("options.device must be auto, cpu, cuda or mps");
+    }
+    return out;
+}
+
+Json parseTrain(const Json& body, Reader* reader) {
+    Json out;
+    out["model"] = reader->modelName();
+    const std::string task = reader->choice("task", {"detect", "segment", "anomaly"});
+    const bool anomaly = task == "anomaly";
+    out["task"] = task;
+    out["variant"] =
+        reader->choice("variant", anomaly ? std::vector<std::string>{"small", "base", "large"}
+                                  : task == "segment" ? segmentVariants()
+                                                      : detectVariants());
+    out["dataset"] = reader->text("dataset", true);
+    if (anomaly) {
+        if (reader->has("init")) reader->fail("init is not supported for this task");
+    } else {
+        const Json init = reader->has("init") ? body["init"] : Json();
+        const bool valid = init.is_object() && init.size() == 1 &&
+                           (init.contains("weights") || init.contains("model")) &&
+                           init.begin().value().is_string();
+        if (!valid) reader->fail("init must be {\"weights\": \"...\"} or {\"model\": \"...\"}");
+        out["init"] = init;
+    }
+    out["options"] = parseOptions(body, anomaly, reader);
+    // license 的默认值要看是不是接着别的模型训练，由 TrainingService 填。
+    out["license"] = reader->text("license", false);
+    out["source"] = reader->text("source", false);
+    return out;
+}
+
+Json parseConvert(Reader* reader) {
+    Json out;
+    out["model"] = reader->modelName();
+    std::vector<std::string> variants = detectVariants();
+    variants.insert(variants.end(), segmentVariants().begin(), segmentVariants().end());
+    out["variant"] = reader->choice("variant", variants);
+    const bool own = reader->has("upload");
+    if (own == reader->has("weights")) reader->fail("give either weights or upload");
+    if (own) {
+        out["upload"] = reader->text("upload", true);
+        out["license"] = reader->text("license", true);
+        out["source"] = reader->text("source", true);
+    } else {
+        out["weights"] = reader->text("weights", true);
+    }
+    out["accept_evaluation_only"] = reader->flag("accept_evaluation_only");
+    return out;
+}
+
+// 只能用来开发测试的权重，要用户在界面上确认过。
+void checkWeights(const Json& request, const std::string& use, Reader* reader) {
+    if (!reader->status().ok() || !request.contains("weights")) return;
+    const WeightAsset* asset = findWeightAsset(request["weights"].get<std::string>());
+    if (asset == nullptr) {
+        reader->fail("unknown weights " + request["weights"].get<std::string>());
+    } else if (!use.empty() && asset->use != use) {
+        reader->fail("the weights " + asset->id + " cannot be used for this");
+    } else if (request.contains("variant") && request["variant"] != asset->variant) {
+        reader->fail("the weights " + asset->id + " are for the variant " + asset->variant);
+    } else if (asset->evaluation_only && request["accept_evaluation_only"] == false) {
+        reader->fail("the weights " + asset->id +
+                         " are for development and testing only and must not be shipped; set "
+                         "accept_evaluation_only to use them",
+                     "evaluation_only");
+    }
+}
+
+}  // namespace
+
+Status parseJobRequest(const Json& body, Json* out, std::string* reason) {
+    reason->clear();
+    if (!body.is_object()) {
+        return Status(StatusCode::kInvalidArgument, "the request body must be a JSON object");
+    }
+    Reader reader(body, reason);
+    const std::string kind =
+        reader.choice("kind", {"check_dataset", "fetch_weights", "convert", "train"});
+    Json fields;
+    if (kind == "check_dataset") {
+        fields["dataset"] = reader.text("dataset", true);
+    } else if (kind == "fetch_weights") {
+        fields["weights"] = reader.text("weights", true);
+        if (reader.has("upload")) fields["upload"] = reader.text("upload", true);
+        fields["accept_evaluation_only"] = reader.flag("accept_evaluation_only");
+        checkWeights(fields, "", &reader);
+    } else if (kind == "convert") {
+        fields = parseConvert(&reader);
+        checkWeights(fields, "convert", &reader);
+    } else if (kind == "train") {
+        fields = parseTrain(body, &reader);
+        if (reader.status().ok() && fields.contains("init") && fields["init"].contains("weights")) {
+            const WeightAsset* asset =
+                findWeightAsset(fields["init"]["weights"].get<std::string>());
+            if (asset == nullptr || asset->use != "init" ||
+                !contains(asset->tasks, fields["task"].get<std::string>())) {
+                reader.fail("these weights cannot be used to start this training");
+            }
+        }
+    }
+    if (!reader.status().ok()) return reader.status();
+    *out = Json::object();
+    (*out)["kind"] = kind;
+    for (const auto& item : fields.items()) (*out)[item.key()] = item.value();
+    return Status::Ok();
+}
+
+}  // namespace station
+}  // namespace oi
