@@ -81,7 +81,7 @@ OpenInspect 是一套开源的机器视觉标准检测软件：C++17 核心框�
 | `core/src/license_policy.cpp` + `third_party/license_policy.json` | 许可证白名单（两处必须一致） |
 | `third_party/dependencies.json` | 第三方组件登记表 |
 | `python/oi_tools/model_meta.py` + `core/include/oi/model_meta.h` | `model.json` 格式，C++ 和 Python 共用（两处必须一致） |
-| `AGENTS.md`、`CLAUDE.md`、`.github/`、根 `CMakeLists.txt`、`vcpkg.json`、`cmake/OiOnnxRuntime.cmake`、`cmake/OiOpenVINO.cmake`、`cmake/OiAravis.cmake`、`cmake/OiInstall.cmake`、`cmake/vcpkg-triplets/` | 协作规则、CI、构建和安装规则、ONNX Runtime 和 OpenVINO 的版本和 SHA256、LGPL 库的链接方式 |
+| `AGENTS.md`、`CLAUDE.md`、`.github/`、根 `CMakeLists.txt`、`vcpkg.json`、`cmake/OiOnnxRuntime.cmake`、`cmake/OiOpenVINO.cmake`、`cmake/OiAravis.cmake`、`cmake/OiInstall.cmake`、`cmake/OiTrainingTools.cmake`、`cmake/vcpkg-triplets/` | 协作规则、CI、构建和安装规则、ONNX Runtime、OpenVINO 和 uv 的版本和 SHA256、LGPL 库的链接方式 |
 | `docs/api/service-api.md` | 检测服务 `oi_station` 的 HTTP 和 WebSocket 接口，服务和界面共用 |
 | `ui/package.json`、`ui/package-lock.json`、`ui/.npmrc` | 界面的 npm 依赖和版本（同 `vcpkg.json`：加依赖、升版本都单独提契约 PR） |
 
@@ -103,7 +103,7 @@ OpenInspect 是一套开源的机器视觉标准检测软件：C++17 核心框�
 | `tests/` | C++ 测试（零依赖的迷你框架，退出码 = 失败数） |
 | `third_party/` | 许可证策略、依赖登记表、需要直接带源码的第三方代码 |
 | `tools/` | 脚本：`check_licenses.py` 等 |
-| `cmake/` | 构建和安装规则：插件和第三方库的 CMake 函数、ONNX Runtime、OpenVINO、Aravis 的接入，vcpkg 三元组 |
+| `cmake/` | 构建和安装规则：插件和第三方库的 CMake 函数、ONNX Runtime、OpenVINO、Aravis、训练工具的接入，vcpkg 三元组 |
 | `packaging/` | 安装包。`windows/`：NSIS 安装程序、加账号脚本和示例工位 |
 | `docs/` | `ARCHITECTURE.md`、Windows 安装指南 `install-windows.md`、模型准备指南 `prepare-models.md`、对接说明 `io-modbus-tcp.md`、`io-opcua.md`（PLC）和 `io-mes-http.md`（MES）、决策记录 `adr/`、任务单 `tasks/`、检测服务接口 `api/` |
 | `models/` | 只放说明。模型文件不提交 |
@@ -287,6 +287,15 @@ npm run e2e             # 端到端测试：起 build/dev 里的 oi_station，�
   工控机上不装 Node.js。
 - 界面不带字体文件，用系统字体（Windows 上是微软雅黑）；CI 为了截图装的中文字体不分发。
 - Mac 上没有 Homebrew 时，从 nodejs.org 下载 macOS 的 `.tar.gz` 包解压到用户目录，把里面的 `bin` 加进 `PATH`。
+
+**训练工具（装训练环境用）**：打开 `OI_WITH_TRAINING_TOOLS=ON` 后，`cmake --install` 多装一个 `training/`（组件 `training`）：
+`python/oi_tools` 和 uv。`oi_station --training-tools <这个目录>` 才能在界面里装训练环境，只给训练电脑，工控机不装。
+
+- uv 由 `cmake/OiTrainingTools.cmake` 从 PyPI 下载官方 wheel、校验 SHA256（目前 0.14.0；Windows x64、macOS arm64、Linux x86_64）。
+  升级版本：改这个文件的版本号、下载地址和 SHA256，同时更新 `third_party/dependencies.json`，单独提契约 PR。
+- 训练环境里装哪些包写死在 `python/oi_tools/training_packages.json`（版本、大小、SHA256），用
+  `python3 tools/update_training_packages.py` 按 `python/pyproject.toml` 生成，不手改。
+- `python/oi_tools` 里训练程序要用的文件只放 `.py` 和 `.json`，别的不会装出去。
 
 **装出来（`cmake --install`）**：`cmake --install <编译目录> --prefix <目录>`（Visual Studio 这类多配置生成器再加
 `--config Release`）得到和编译目录里 `bin/` 一样的程序目录，外加 `ui/` 和 `licenses/`。Windows 安装包从这里取文件。
