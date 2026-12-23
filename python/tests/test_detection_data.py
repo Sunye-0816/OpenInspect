@@ -146,14 +146,14 @@ def test_load_coco_rejects_bad_annotations(
 def test_load_coco_reports_missing_image(tmp_path: Path) -> None:
     touch_images(tmp_path, "b.png")
     write_coco(tmp_path)
-    with pytest.raises(FileNotFoundError, match="件一.png"):
+    with pytest.raises(ValueError, match="件一.png"):
         dd.load_dataset(tmp_path)
 
 
 def test_load_dataset_rejects_ambiguous_or_empty(tmp_path: Path) -> None:
     with pytest.raises(FileNotFoundError, match="not found"):
         dd.load_dataset(tmp_path / "没有")
-    with pytest.raises(FileNotFoundError, match="classes.txt"):
+    with pytest.raises(ValueError, match="classes.txt"):
         dd.load_dataset(tmp_path)
     touch_images(tmp_path, "件一.png", "b.png")
     write_coco(tmp_path)

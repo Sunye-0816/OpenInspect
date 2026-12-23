@@ -1,0 +1,247 @@
+# Copyright 2026 The OpenInspect Authors
+# SPDX-License-Identifier: Apache-2.0
+"""检测服务（oi_station）起的训练程序：读一个任务文件，做一件事，边做边报进度。
+
+    python -I -X utf8 -u -m oi_tools.worker <任务文件>
+
+任务文件和输出的格式见 apps/oi_station/training_jobs.h 的开头。标准输出一行一条 JSON，只有这里写；
+别的库往标准输出打的东西全部改到标准错误，进日志。标准输入收到一行 stop 时提前结束训练，断了
+（服务没了）就马上退出。
+"""
+from __future__ import annotations
+
+import errno
+import json
+import math
+import os
+import sys
+import threading
+import time
+import traceback
+from collections.abc import Callable, Mapping, Sequence
+from pathlib import Path
+from typing import Any
+
+from oi_tools import dataset_check, weight_download
+
+JOB_FORMAT = "openinspect.training_job"
+JOB_VERSION = 1
+EXIT_FAILED = 1
+EXIT_ORPHANED = 9  # 标准输入断了
+
+_PROGRESS_INTERVAL_SEC = 0.5
+# 磁盘满了；配额用完的 EDQUOT 不是每个系统都有。
+_DISK_FULL = (errno.ENOSPC, getattr(errno, "EDQUOT", errno.ENOSPC))
+# Windows 上磁盘满了是这两个错误码（ERROR_HANDLE_DISK_FULL、ERROR_DISK_FULL），errno 不一定对得上。
+_WINDOWS_DISK_FULL = (39, 112)
+
+
+class JobError(RuntimeError):
+    """知道原因的失败。reason 见 docs/api/service-api.md 3.22 的 error。"""
+
+    def __init__(self, reason: str, message: str) -> None:
+        super().__init__(message)
+        self.reason = reason
+
+
+class Channel:
+    """和服务说话的通道：往外报进度，从里收“提前结束”。"""
+
+    def __init__(self, write: Callable[[bytes], object]) -> None:
+        self._write = write
+        self._lock = threading.Lock()
+        self._sent = 0.0
+        self.stop = threading.Event()  # 要提前结束
+
+    def send(self, message: Mapping[str, Any]) -> None:
+        line = json.dumps(_finite(message), ensure_ascii=False, allow_nan=False) + "\n"
+        with self._lock:
+            self._write(line.encode("utf-8", "replace"))
+
+    def progress(self, stage: str, **values: float | int | None) -> None:
+        """现在哪一步、做到哪了；不知道的（None）不写。"""
+        self._sent = time.monotonic()
+        self.send({"type": "progress", "stage": stage, **_known(values)})
+
+    def frequent_progress(self, stage: str, **values: float | int | None) -> None:
+        """同 progress，给每张图、每块数据都报一次的地方用：太密的不发。"""
+        if time.monotonic() - self._sent >= _PROGRESS_INTERVAL_SEC:
+            self.progress(stage, **values)
+
+    def history(self, epoch: int, **values: float | None) -> None:
+        """跑完了一轮。"""
+        self.send({"type": "history", "epoch": epoch, **_known(values)})
+
+
+def _known(values: Mapping[str, float | int | None]) -> dict[str, float | int]:
+    return {k: v for k, v in values.items() if v is not None}
+
+
+def _finite(value: Any) -> Any:
+    """JSON 里没有 NaN 和无穷大（训练发散时的损失），写成 null。"""
+    if isinstance(value, float) and not math.isfinite(value):
+        return None
+    if isinstance(value, Mapping):
+        return {k: _finite(v) for k, v in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_finite(v) for v in value]
+    return value
+
+
+def _take_stdio() -> tuple[int, int]:
+    """把标准输入、输出换成只有这里知道的两个文件描述符，返回它们。
+
+    之后别的代码（包括 C 库和读图的子进程）往标准输出写的都进日志，读标准输入读到空的。Windows 上还
+    非换不可：有线程在等标准输入时，继承了同一个管道的子进程一启动就卡住。
+    """
+    sys.stdout.flush()
+    stdin, stdout = os.dup(0), os.dup(1)
+    null = os.open(os.devnull, os.O_RDONLY)
+    os.dup2(null, 0)
+    os.close(null)
+    os.dup2(2, 1)
+    return stdin, stdout
+
+
+def _listen(fd: int, stop: threading.Event) -> None:
+    """等服务说话。直接读文件描述符：用 sys.stdin 时，Linux 上 fork 出来的子进程会卡在它的锁上。"""
+    pending = b""
+    while True:
+        try:
+            chunk = os.read(fd, 4096)
+        except OSError:
+            chunk = b""
+        if not chunk:
+            os._exit(EXIT_ORPHANED)
+        *lines, pending = (pending + chunk).split(b"\n")
+        if any(line.strip() == b"stop" for line in lines):
+            stop.set()
+
+
+def _write_all(fd: int, data: bytes) -> None:
+    while data:
+        data = data[os.write(fd, data) :]
+
+
+def describe_error(exc: BaseException) -> dict[str, Any]:
+    """异常怎么告诉服务：认得出原因的带 reason，界面据此写中文的说明。"""
+    reason = None
+    if isinstance(exc, JobError):
+        reason = exc.reason
+    elif isinstance(exc, weight_download.DownloadError):
+        reason = "download_failed"
+    elif isinstance(exc, weight_download.ChecksumError):
+        reason = "checksum_mismatch"
+    elif _is_out_of_memory(exc):
+        reason = "out_of_memory"
+    elif _is_disk_full(exc):
+        reason = "disk_full"
+    elif isinstance(exc, ImportError):
+        reason = "environment_broken"
+    error = {"code": "Internal", "message": str(exc) or type(exc).__name__}
+    return error if reason is None else {**error, "reason": reason}
+
+
+def _is_out_of_memory(exc: BaseException) -> bool:
+    # torch 的 OutOfMemoryError 是 RuntimeError 的子类；CPU、苹果显卡上只是一般的 RuntimeError。
+    text = str(exc).lower()
+    return isinstance(exc, MemoryError) or (
+        isinstance(exc, RuntimeError)
+        and ("out of memory" in text or "not enough memory" in text)
+    )
+
+
+def _is_disk_full(exc: BaseException) -> bool:
+    return isinstance(exc, OSError) and (
+        exc.errno in _DISK_FULL
+        or getattr(exc, "winerror", None) in _WINDOWS_DISK_FULL
+    )
+
+
+def check_dataset(job: Mapping[str, Any], out: Path, channel: Channel) -> dict[str, Any]:
+    dataset = job["dataset"]
+    files = Path(dataset["files"])
+    channel.progress("verify")
+
+    def on_image(done: int, total: int) -> None:
+        channel.frequent_progress("verify", fraction=done / total)
+
+    if dataset["kind"] == "good_defect":
+        return dataset_check.check_good_defect(files, on_image)
+    return dataset_check.check_labeled(files, out / "coco", on_image)
+
+
+def fetch_weights(job: Mapping[str, Any], out: Path, channel: Channel) -> dict[str, Any]:
+    weights = job["weights"]
+    start = time.monotonic()
+    channel.progress("download" if job.get("upload") is None else "verify")
+
+    def on_bytes(done: int, total: int | None) -> None:
+        elapsed = time.monotonic() - start
+        channel.frequent_progress(
+            "download",
+            done_bytes=done,
+            total_bytes=total,
+            fraction=done / total if total else None,
+            remaining_sec=elapsed * (total - done) / done if total and elapsed > 2 else None,
+        )
+
+    upload = job.get("upload")
+    weight_download.fetch_weights(
+        url=weights["url"],
+        target=out / weights["file"],
+        size_bytes=weights["size_bytes"],
+        algorithm=weights["algorithm"],
+        digest=weights["digest"],
+        source=job.get("source"),
+        proxy=job.get("proxy"),
+        upload=None if upload is None else Path(upload),
+        on_bytes=on_bytes,
+        on_verify=lambda: channel.progress("verify"),
+    )
+    return {}
+
+
+Task = Callable[[Mapping[str, Any], Path, Channel], dict[str, Any]]
+TASKS: dict[str, Task] = {"check_dataset": check_dataset, "fetch_weights": fetch_weights}
+
+
+def read_job(path: Path) -> dict[str, Any]:
+    job = json.loads(path.read_text(encoding="utf-8"))
+    if job.get("format") != JOB_FORMAT or job.get("version") != JOB_VERSION:
+        # 软件升级了，训练环境还是旧的。
+        raise JobError(
+            "environment_broken",
+            f"expected a job file of {JOB_FORMAT} version {JOB_VERSION}, "
+            f"got {job.get('format')!r} version {job.get('version')!r}",
+        )
+    if job.get("kind") not in TASKS:
+        raise JobError("environment_broken", f"unknown job kind {job.get('kind')!r}")
+    return job
+
+
+def run(job_file: Path, channel: Channel) -> int:
+    try:
+        job = read_job(job_file)
+        result = TASKS[job["kind"]](job, Path(job["out"]), channel)
+    except Exception as exc:
+        traceback.print_exc()
+        channel.send({"type": "error", **describe_error(exc)})
+        return EXIT_FAILED
+    channel.send({"type": "result", "result": result})
+    return 0
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    arguments = sys.argv[1:] if argv is None else argv
+    if len(arguments) != 1:
+        print("usage: python -m oi_tools.worker <job file>", file=sys.stderr)
+        return 2
+    stdin, stdout = _take_stdio()
+    channel = Channel(lambda data: _write_all(stdout, data))
+    threading.Thread(target=_listen, args=(stdin, channel.stop), daemon=True).start()
+    return run(Path(arguments[0]), channel)
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
