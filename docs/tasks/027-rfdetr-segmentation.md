@@ -1,8 +1,9 @@
 # 027 分割：RF-DETR-Seg 导出、算子 segment.rf_detr、画轮廓、按个数和面积判定
 
-- 负责人：antigravity 写导出工具和分割算子，codex 写轮廓显示和判定算子，claude 写契约并审查
+- 负责人：antigravity 写导出工具和分割算子，codex 写轮廓显示和判定算子，claude 写契约并审查（Max 2026-12-23 在
+  本任务单 PR 的卡片上选“批准，不下载权重”）
 - 分支：六个 PR。
-  1. `claude/project-thread-e5njdi`：[契约]
+  1. `claude/project-thread-e5njdi`：[契约]（本任务单合并后开）
   2. `agy/027-export-seg`：导出工具（不等第 1 个，可以先开始）
   3. `agy/027-rfdetr-common`：把 `detect.rf_detr` 里共用的代码抽出来，行为不变
   4. `agy/027-segment-op`：分割算子（等 1、3 合并）
@@ -27,7 +28,11 @@
 - 官方分割权重：声明 Apache-2.0，但[论文](https://arxiv.org/pdf/2511.09554v2)写明先在 Objects365（用 SAM 2 生成的
   掩膜）上预训练，和检测权重是同一个问题。沿用 Max 2026-12-09 的决定，保持 `pending`：只用于开发、测试和对比，
   不随产品发布，也不用来初始化要发布的模型。
-- 下载要 Max 同意（AGENTS.md 第 10 节），见“待确认”。同意后只下 Nano 和 Medium，放在仓库外（`~/oi-models/`），不提交。
+- **本任务不下载官方分割权重**（Max 2026-12-23 定）。验证导出、和 rfdetr 对比、测耗时都用随机初始化的模型：
+  `rfdetr.RFDETRSegNano(pretrain_weights=None, device="cpu")`。它能查出算得对不对、要多久，看不出真实图片上的效果。
+  注意不带 `pretrain_weights=None` 时 rfdetr 会自动下载，不带 `--checkpoint` 运行导出工具也会下载，都不要这样跑。
+  要走一遍导出工具，先把随机模型存成检查点，再用 `--checkpoint` 导出（在云端试过，存下的参数能原样读回来）：
+  `torch.save({"model": model.model.model.state_dict(), "args": {}}, "random-seg-nano.pth")`。
 - 所以做完本任务，**产线上还要有自己训练的分割模型才能用**；训练工具是清单上的下一项，不在这里做。
 
 ## 调研结论（rfdetr 1.13.2，2026-12-12 发布）
@@ -151,12 +156,12 @@ python3 -m oi_tools.export_rfdetr --variant seg-small --checkpoint best.pth --li
 
 本地对比和文档（同一个 PR）：
 
-- Max 同意下载后，导出 Nano 和 Medium，用 `oi_cli run` 和 rfdetr 的 `predict(图片, threshold=0.5)` 对比至少 5 张自己拍的
-  PNG。要求：个数和类别相同，框相差不超过 1 像素，得分相差不超过 1e-3；掩膜 IoU ≥ 0.99，目标不到 1000 像素的 ≥ 0.97。
-  ONNX Runtime 和 OpenVINO 各跑一遍。对比用的程序放在仓库外。
-- Max 不同意下载时，改用随机初始化的模型（`RFDETRSegNano(pretrain_weights=None)`）和很低的阈值对比，要求相同；
-  这一项也可以由 Claude 审查时在云端跑。
-- `oi_cli bench` 测 Release 编译的耗时：Nano、Small、Medium，两种后端，均值和 p95。另外写出后处理用了多久：
+- 用随机初始化的 Nano 和 Medium（固定随机种子，类别数用默认的 COCO 91 个槽位），按导出工具同样的参数导出，写好
+  `model.json`，用 `oi_cli run` 和 rfdetr 的 `predict(图片, threshold=0.0)` 对比至少 5 张自己拍的或合成的 PNG，
+  `score_threshold` 也设 0。两边都去掉落在空槽位上的结果。随机模型的得分都很接近，先后可能对调，所以按类别和框配对，
+  不比较顺序。要求：个数相同、都能配上，框相差不超过 1 像素，得分相差不超过 1e-3；掩膜 IoU ≥ 0.99，目标不到 1000 像素的
+  ≥ 0.97。ONNX Runtime 和 OpenVINO 各跑一遍。对比用的程序和模型放在仓库外。Claude 审查时在云端再跑一遍。
+- `oi_cli bench` 测 Release 编译的耗时：Nano、Small、Medium，两种后端，均值和 p95（推理耗时和参数是不是随机的无关）。另外写出后处理用了多久：
   2448 × 2048 的图、10 个约 400 × 400 像素的目标，目标是不超过 10 ms，达不到就写实测值。
 - `docs/ARCHITECTURE.md` 加一节“实例分割（segment.rf_detr）”：模型目录、参数、输出、坐标约定、掩膜有多粗、怎么导出、
   权重的状态、实测耗时、一个“分割加判定”的示例流程。
@@ -213,15 +218,13 @@ python3 -m oi_tools.export_rfdetr --variant seg-small --checkpoint best.pth --li
 ## 验收
 
 - [ ] 六个 PR 的 CI 全绿，`python3 tools/check_licenses.py` 通过
-- [ ] 第 2 个 PR：`ruff check python tools`、`python3 -m pytest -q python/tests` 通过；PR 里写明本地导出了哪些尺寸
+- [ ] 第 2 个 PR：`ruff check python tools`、`python3 -m pytest -q python/tests` 通过；PR 里写明用随机参数导出了哪些尺寸
 - [ ] 第 3 个 PR：`tests/opencv/test_detect_rf_detr.cpp` 没有改动，全部通过
 - [ ] 第 4 个 PR：PR 里有和 rfdetr 的对比结果和耗时
 - [ ] 第 5 个 PR：运行画面、试跑、记录页都画出轮廓，有截图
 - [ ] 第 6 个 PR：示例流程“分割 → 判定”跑出 NG，运行画面显示 NG
-- [ ] （不挡合并）Max 在界面里搭一个“分割 → 判定”的流程，试跑一张图，看到轮廓和判定
+- [ ] （不挡合并，等有了自己训练的模型）Max 在界面里搭一个“分割 → 判定”的流程，试跑一张图，看到轮廓和判定
 
 ## 待确认
 
-- 任务单、分工和第 6 个 PR（判定算子）要不要做：等 Max 定。
-- 是否同意 Antigravity 在 Mac 上下载 RF-DETR-Seg Nano、Medium 的官方权重（来源 `repo.roboflow.com/rfdetr/`，每个
-  一百多 MB），只用于和 rfdetr 对比：等 Max 定。
+- 无。任务单、分工、第 6 个 PR（判定算子）和“不下载官方分割权重”，Max 2026-12-23 都在卡片上定了。
