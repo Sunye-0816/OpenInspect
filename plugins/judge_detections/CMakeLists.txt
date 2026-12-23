@@ -1,0 +1,1 @@
+oi_add_plugin(judge_detections SOURCES judge_detections_op.cpp)

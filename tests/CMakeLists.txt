@@ -214,6 +214,20 @@ if(TARGET oi_plugin_calib_to_world)
   add_test(NAME oi_calib_to_world_tests COMMAND oi_calib_to_world_tests)
 endif()
 
+# 插件只依赖核心。构建了命令行时，额外验证运行画面的总判定。
+if(TARGET oi_plugin_judge_detections)
+  add_executable(oi_judge_detections_tests plugins/test_judge_detections.cpp)
+  target_link_libraries(oi_judge_detections_tests PRIVATE oi::core)
+  if(TARGET oi_cli_live)
+    target_link_libraries(oi_judge_detections_tests PRIVATE oi_cli_live)
+    target_compile_definitions(oi_judge_detections_tests PRIVATE OI_TEST_LIVE)
+  endif()
+  add_dependencies(oi_judge_detections_tests oi_plugin_judge_detections)
+  target_compile_definitions(oi_judge_detections_tests PRIVATE
+    OI_JUDGE_PLUGIN_PATH="$<TARGET_FILE:oi_plugin_judge_detections>")
+  add_test(NAME oi_judge_detections_tests COMMAND oi_judge_detections_tests)
+endif()
+
 # measure_geometry 插件：只依赖核心，不带 OpenCV 也编译。
 if(TARGET oi_plugin_measure_geometry)
   add_executable(oi_measure_geometry_tests plugins/test_measure_geometry.cpp)
