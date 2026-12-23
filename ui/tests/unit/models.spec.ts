@@ -2,7 +2,65 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import { expect, test } from "@playwright/test";
-import { classResults, sizeText } from "../../src/models";
+import {
+    classResults,
+    MAX_UPLOAD_BYTES,
+    modelNameError,
+    type PickedFile,
+    sizeText,
+    sortPickedFiles,
+} from "../../src/models";
+
+const META = { name: "孔-第3版", task: "detect", architecture: "rf-detr-nano" };
+const onnx: PickedFile = { name: "model.onnx", size: 100 };
+const meta: PickedFile = { name: "model.json", size: 10, json: META };
+const report: PickedFile = { name: "train_report.json", size: 10, json: { classes: [] } };
+
+test("选来导入的文件：JSON 看内容认，不看文件名，默认用 model.json 里的名字", () => {
+    const first = { ...report, name: "孔.json" };
+    const second = { ...meta, name: "model (1).json" };
+    const model = sortPickedFiles([first, { ...onnx, name: "孔.model.ONNX" }, second]);
+    expect(model.problem).toBeNull();
+    expect(model.name).toBe("孔-第3版");
+    expect(model.files.get("train_report.json")).toBe(first);
+    expect(model.files.get("model.json")).toBe(second);
+    expect(model.files.get("model.onnx")?.name).toBe("孔.model.ONNX");
+    // 没有训练报告也行。
+    expect(sortPickedFiles([onnx, meta]).problem).toBeNull();
+});
+
+test("选来导入的文件：缺文件、多文件、不对的文件说明原因", () => {
+    const problem = (...files: PickedFile[]) => sortPickedFiles(files).problem;
+    expect(problem(onnx)).toBe("还缺 model.json");
+    expect(problem(report)).toBe("还缺 model.onnx、model.json");
+    expect(problem(onnx, meta, { ...meta, name: "b.json" })).toContain("两个 model.json");
+    expect(problem(onnx, { ...meta, json: undefined })).toBe("model.json 不是合法的 JSON 文件");
+    expect(problem(onnx, { ...meta, json: [1] })).toBe("model.json 不是合法的 JSON 文件");
+    expect(problem({ name: "checkpoint.pth", size: 1 }, meta)).toContain("用不着 checkpoint.pth");
+    expect(problem({ ...onnx, size: 0 }, meta)).toBe("model.onnx 是空的");
+    expect(problem({ ...onnx, size: MAX_UPLOAD_BYTES + 1 }, meta)).toBe("model.onnx 超过 2 GB");
+});
+
+test("模型的名字：规则同服务", () => {
+    for (const good of ["零件A-第3版", "a b", "字".repeat(64), "v1.2"]) {
+        expect(modelNameError(good), good).toBeNull();
+    }
+    for (const bad of [
+        "",
+        "字".repeat(65),
+        "🙂".repeat(51),
+        "a/b",
+        "a\\b",
+        "a:b",
+        "a\nb",
+        "a\u0085",
+    ]) {
+        expect(modelNameError(bad), JSON.stringify(bad)).not.toBeNull();
+    }
+    for (const bad of [" a", "a ", ".a", "a.", "..", "."]) {
+        expect(modelNameError(bad), JSON.stringify(bad)).not.toBeNull();
+    }
+});
 
 test("训练报告里每个类别一行；没有、格式不对时为空", () => {
     const row = { class: "孔", objects: 40, found: 38, missed: 2, false_alarms: 1, ap50: 0.96 };

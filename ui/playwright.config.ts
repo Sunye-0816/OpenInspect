@@ -31,6 +31,8 @@ export default defineConfig({
                 // 只连本机起的服务，不走系统设的代理。
                 launchOptions: {
                     args: ["--no-proxy-server"],
+                    // Linux 上没设 UTF-8 时，浏览器会把下载的中文文件名换成 download。
+                    env: { LC_ALL: "C.UTF-8", ...process.env },
                     ...(chromiumPath === undefined ? {} : { executablePath: chromiumPath }),
                 },
             },

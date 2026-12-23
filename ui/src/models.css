@@ -119,3 +119,59 @@
 .model-broken {
     background: var(--warn);
 }
+
+.confirm-dialog.import-model {
+    width: 560px;
+    max-width: 92vw;
+}
+.models-view .import-model h2 {
+    margin-bottom: 16px;
+}
+.import-model form {
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+}
+.import-model p {
+    margin: 0;
+}
+.import-model label {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+}
+.import-model input[type="text"] {
+    min-height: 44px;
+    padding: 0 10px;
+    border: 1px solid var(--line);
+    border-radius: 6px;
+    font: inherit;
+}
+.import-files {
+    margin: 0;
+    padding: 8px 12px;
+    border-radius: 6px;
+    background: var(--bg);
+    list-style: none;
+    font-size: 14px;
+}
+.import-files li {
+    display: flex;
+    justify-content: space-between;
+    gap: 12px;
+    white-space: nowrap;
+}
+.import-files span {
+    color: var(--muted);
+}
+.import-files .picked-name {
+    flex: 1;
+    overflow: hidden;
+    text-align: right;
+    text-overflow: ellipsis;
+}
+.import-progress progress {
+    display: block;
+    width: 100%;
+    margin-bottom: 4px;
+}
