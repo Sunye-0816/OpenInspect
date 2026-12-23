@@ -45,6 +45,9 @@ class ModelMeta:
     max_detections: int = 0         # 检测、分割：按得分最多取多少个结果再按阈值过滤，0 表示不限制
     onnx_opset: int = 17
     schema_version: int = SCHEMA_VERSION
+    # 为 True 时只能用来开发测试，不能交付（例如官方预训练权重转出的模型）。为 False 时不写进文件，
+    # 这样加这个字段以前的版本也能读。
+    evaluation_only: bool = False
 
     def validate(self) -> None:
         """检查内容，规则与 C++ 的 oi::parseModelMeta 相同。不合格时抛 ValueError。"""
@@ -92,12 +95,17 @@ class ModelMeta:
             raise ValueError(f"max_detections must be an integer in [0, {_MAX_COUNT}]")
         if not _is_int(self.onnx_opset) or self.onnx_opset < 17:
             raise ValueError("ONNX opset must be >= 17")
+        if not isinstance(self.evaluation_only, bool):
+            raise ValueError("evaluation_only must be true or false")
         if self.task != "anomaly" and not any(self.classes):
             raise ValueError(f"task {self.task!r} needs at least one non-empty class name")
 
     def save(self, path: str | Path) -> None:
         self.validate()
-        Path(path).write_text(json.dumps(asdict(self), indent=2, ensure_ascii=False) + "\n",
+        data = asdict(self)
+        if not self.evaluation_only:
+            del data["evaluation_only"]
+        Path(path).write_text(json.dumps(data, indent=2, ensure_ascii=False) + "\n",
                               encoding="utf-8")
 
     @classmethod

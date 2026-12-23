@@ -43,6 +43,16 @@ def test_shared_sample(tmp_path):
     assert json.loads(out.read_text(encoding="utf-8")) == sample_dict()
 
 
+def test_evaluation_only_is_written_only_when_true(tmp_path):
+    p = tmp_path / "model.json"
+    make().save(p)
+    assert "evaluation_only" not in json.loads(p.read_text(encoding="utf-8"))
+    assert ModelMeta.load(p).evaluation_only is False
+    make(evaluation_only=True).save(p)
+    assert json.loads(p.read_text(encoding="utf-8"))["evaluation_only"] is True
+    assert ModelMeta.load(p).evaluation_only is True
+
+
 def test_load_accepts_bom(tmp_path):
     p = tmp_path / "model.json"
     p.write_text(SAMPLE.read_text(encoding="utf-8"), encoding="utf-8-sig")
@@ -83,6 +93,7 @@ def test_gray_model():
     (dict(license=""), "license is required"),
     (dict(task="track"), "task must be one of"),
     (dict(classes=[1, 2]), "classes must be a list of strings"),
+    (dict(evaluation_only=1), "evaluation_only must be true or false"),
 ])
 def test_rejects_invalid_fields(change, message):
     with pytest.raises(ValueError, match=message):

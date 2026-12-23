@@ -63,7 +63,8 @@ OpenInspect 是一套开源的机器视觉标准检测软件：C++17 核心框�
 - **核心不依赖任何第三方库**（包括 OpenCV）。`oi::Image` 是自有结构，插件内部用零拷贝的 `cv::Mat` 视图转换。
 - 亚像素精定位只用传统几何算法，深度学习只负责"在哪、是什么、有没有缺陷"。
 - 训练（PyTorch）和运行完全分离：`python/oi_tools` 负责训练和导出 ONNX（opset ≥ 17）+ `model.json`，
-  工控机上不装 PyTorch。
+  工控机上不装 PyTorch。装了训练环境的训练电脑上，由 `oi_station` 按界面的操作启动训练，仍然是单独的进程，
+  服务和插件里不嵌 Python。
 - 一次检测的数据放在 `oi::Context` 里，键名为 `<节点ID>.<端口名>`，如 `locate.pose`。
 - 流程用有向无环图描述，存成 JSON（格式见 `docs/ARCHITECTURE.md` 的“流程 JSON”）。
 - 不在插件边界抛异常，一律返回 `oi::Status`。

@@ -45,6 +45,9 @@ struct ModelMeta {
     int max_detections = 0;
     int onnx_opset = 17;
     int schema_version = kModelMetaSchemaVersion;
+    // 为 true 时只能用来开发测试，不能交付（例如官方预训练权重转出的模型）。
+    // 算子不看它，由界面标出来。
+    bool evaluation_only = false;
 };
 
 // 解析 model.json 的文本并检查内容（与 Python 的 ModelMeta.validate 规则相同）。
