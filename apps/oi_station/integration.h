@@ -1,0 +1,84 @@
+// Copyright 2026 The OpenInspect Authors
+// SPDX-License-Identifier: Apache-2.0
+//
+// 对接（docs/api/service-api.md 3.16）：按 integration.json 开关 OPC UA 服务器和 MES
+// 推送，运行中也能换
+// 设置。运行中的事、写好的记录都先到这里，再转给开着的那几样；换的时候工位线程不用等。
+#pragma once
+
+#include <chrono>
+#include <functional>
+#include <memory>
+#include <mutex>
+#include <string>
+
+#include "api_json.h"
+#include "integration_config.h"
+#include "mes_sender.h"
+#include "opcua_server.h"
+#include "run_manager.h"
+#include "users_file.h"
+
+namespace oi {
+namespace station {
+
+struct IntegrationOptions {
+    std::string data_dir;  // UTF-8 路径，空表示没有，什么都不开
+    std::string version;   // OpenInspect 的版本
+    // GET /api/v1/run 的正文。
+    std::function<Json()> run_status;
+    // OPC UA 的登录：核对名字和密码，成功时给出角色。
+    std::function<bool(const std::string& user, const std::string& password, Role* role)> login;
+    // 工位下一件的工件编号（3.15）。
+    std::function<PartIds&()> part_ids;
+    std::function<std::chrono::system_clock::time_point()> clock;  // 空时用系统时钟
+};
+
+// 可以从任意线程同时调用。上面的函数在 OPC UA 的线程和调用 apply() 的线程里调用。
+class Integration final : public RunListener {
+public:
+    explicit Integration(IntegrationOptions options);
+    ~Integration() override;  // 会先 stop()
+
+    Integration(const Integration&) = delete;
+    Integration& operator=(const Integration&) = delete;
+
+    // 服务启动时：读配置文件，按它打开。文件写错了只是不开，原因在 toJson() 里。
+    void start();
+    // 换成新的设置：只重启改到的，重启完才返回。
+    void apply(const IntegrationConfig& next);
+    // 都关掉。MES 没发完的下次启动接着发。可以重复调用。
+    void stop();
+
+    // 运行记录库里有新记录了。
+    void recordsWritten();
+
+    // GET /api/v1/integration 的正文。
+    Json toJson() const;
+
+    void onRunState(RunState state, const std::string& by, const Status* error,
+                    std::chrono::system_clock::time_point time) override;
+    void onCycle(const cli::CycleResult& result,
+                 std::chrono::system_clock::time_point time) override;
+    void onCamera(const cli::CameraEvent& event, const std::string& station_state,
+                  std::chrono::system_clock::time_point time) override;
+
+private:
+    void restartOpcUa(const IntegrationConfig& config);
+    void restartMes(const IntegrationConfig& config);
+    std::shared_ptr<OpcUaServer> opcua() const;
+    std::shared_ptr<MesSender> mes() const;
+
+    const IntegrationOptions options_;
+    std::mutex apply_mutex_;    // 一次只换一份设置，也保护 config_
+    IntegrationConfig config_;  // 正在用的
+
+    // 只在取、换指针的时候拿着：拿着它时不调用别的东西，RunManager 会拿着自己的锁进来。
+    mutable std::mutex mutex_;
+    std::string error_;
+    std::shared_ptr<OpcUaServer> opcua_;
+    std::shared_ptr<MesSender> mes_;
+};
+
+}  // namespace station
+}  // namespace oi

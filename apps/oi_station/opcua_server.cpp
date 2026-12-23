@@ -58,6 +58,24 @@ struct Counters {
     std::uint32_t fail = 0;
     std::uint32_t none = 0;
     std::uint32_t error = 0;
+
+    void add(cli::CycleOutcome outcome) {
+        ++total;
+        switch (outcome) {
+            case cli::CycleOutcome::kPass:
+                ++pass;
+                break;
+            case cli::CycleOutcome::kFail:
+                ++fail;
+                break;
+            case cli::CycleOutcome::kNone:
+                ++none;
+                break;
+            case cli::CycleOutcome::kError:
+                ++error;
+                break;
+        }
+    }
 };
 
 struct Station {
@@ -65,6 +83,7 @@ struct Station {
     std::string state = "stopped";
     std::uint32_t sequence = 0;  // 服务启动以来第几件，0 表示还没有
     Counters counters;           // 这次运行的
+    std::uint64_t counted = 0;  // 打开时计数里已经有这次运行的前几件，它们还可能在队列里
     std::optional<Piece> last;
     std::chrono::system_clock::time_point last_time;
 };
@@ -169,6 +188,7 @@ struct OpcUaServer::Impl {
         return stopping;
     }
 
+    void restore(const Json& run);
     void loop();
     bool open(std::string* problem);
     void close();
@@ -242,6 +262,27 @@ UA_Variant array(const std::vector<T>& values, int type) {
 }
 
 }  // namespace
+
+// 打开时的状态和计数，在线程启动以前调用。
+void OpcUaServer::Impl::restore(const Json& run) {
+    if (!run.is_object()) return;
+    for (const RunState s :
+         {RunState::kStopped, RunState::kStarting, RunState::kRunning, RunState::kStopping}) {
+        if (run.at("state") == runStateName(s)) run_state = s;
+    }
+    for (const auto& item : run.at("stations")) {
+        Station& s = station(item.at("id").get<std::string>());
+        s.state = item.at("state").get<std::string>();
+        const Json& total = item.at("total");
+        if (!total.is_object()) continue;
+        s.counted = total.at("cycles").get<std::uint64_t>();
+        s.counters.total = total.at("cycles").get<std::uint32_t>();
+        s.counters.pass = total.at("pass_count").get<std::uint32_t>();
+        s.counters.fail = total.at("fail_count").get<std::uint32_t>();
+        s.counters.none = total.at("none_count").get<std::uint32_t>();
+        s.counters.error = total.at("error_count").get<std::uint32_t>();
+    }
+}
 
 // ---------------------------------------------------------------------------
 // 线程：启动不了就隔一会儿再试
@@ -612,7 +653,10 @@ void OpcUaServer::Impl::apply(Event event) {
             write("RunState", scalar(value, UA_TYPES_STRING), event.time);
             if (run_state == RunState::kRunning) syncStations();
             for (auto& item : stations) {
-                if (run_state == RunState::kStarting) item.second.counters = Counters();
+                if (run_state == RunState::kStarting) {
+                    item.second.counters = Counters();
+                    item.second.counted = 0;
+                }
                 if (run_state == RunState::kStarting || run_state == RunState::kStopped)
                     item.second.state = "stopped";
                 writeStatus(item.second, event.time);
@@ -628,21 +672,7 @@ void OpcUaServer::Impl::apply(Event event) {
         case Event::Kind::kPiece: {
             Station& s = station(event.piece.cycle.station_id);
             ++s.sequence;
-            ++s.counters.total;
-            switch (event.piece.cycle.outcome) {
-                case cli::CycleOutcome::kPass:
-                    ++s.counters.pass;
-                    break;
-                case cli::CycleOutcome::kFail:
-                    ++s.counters.fail;
-                    break;
-                case cli::CycleOutcome::kNone:
-                    ++s.counters.none;
-                    break;
-                case cli::CycleOutcome::kError:
-                    ++s.counters.error;
-                    break;
-            }
+            if (event.piece.cycle.seq > s.counted) s.counters.add(event.piece.cycle.outcome);
             s.last = std::move(event.piece);
             s.last_time = event.time;
             writeStatus(s, event.time);
@@ -750,8 +780,9 @@ OpcUaServer::OpcUaServer(OpcUaServerOptions options)
 
 OpcUaServer::~OpcUaServer() { stop(); }
 
-void OpcUaServer::start() {
+void OpcUaServer::start(const Json& run) {
     if (impl_->thread.joinable() || impl_->stopRequested()) return;
+    impl_->restore(run);
     impl_->thread = std::thread([impl = impl_.get()] { impl->loop(); });
 }
 
