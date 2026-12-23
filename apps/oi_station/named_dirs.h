@@ -33,8 +33,8 @@ bool findNamedDir(const std::filesystem::path& root, const std::string& name,
 // root 下的一个临时目录名，以 . 开头，不和已有的重。
 std::filesystem::path temporaryDir(const std::filesystem::path& root);
 
-// 改名。Windows
-// 上杀毒软件会打开刚写好的文件看一眼，这时改名报没有权限，过一会儿就好，所以多试几次。
+// 改名，to 是已经有的文件时换掉它。Windows 上有人开着 from 或者 to 时（杀毒软件看一眼刚写好的文件，
+// 别的请求正在读要换掉的文件）报没有权限，过一会儿就好，所以多试几次，最多约 2 秒。
 void renameWithRetry(const std::filesystem::path& from, const std::filesystem::path& to,
                      std::error_code& ec);
 

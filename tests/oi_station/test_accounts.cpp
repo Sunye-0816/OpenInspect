@@ -12,6 +12,7 @@
 // 退出码 = 失败的检查数。
 #include <monocypher.h>
 
+#include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <deque>
@@ -22,10 +23,12 @@
 #include <sstream>
 #include <string>
 #include <system_error>
+#include <thread>
 #include <vector>
 
 #include "account_cli.h"
 #include "base64.h"
+#include "file_write.h"
 #include "password_hash.h"
 #include "secure_random.h"
 #include "users_file.h"
@@ -784,6 +787,36 @@ void testAccountChangeRecords() {
               .ok());
 }
 
+// 要替换的文件正好有人在读（别的请求、杀毒软件）：Windows 上这时换不掉，要等它读完。
+void testReplaceWhileOpen() {
+    TempDir dir;
+    const auto replaceWhileOpen = [](const fs::path& path, const auto& replace) {
+        std::ofstream(path) << "old";
+        std::ifstream reader(path);
+        CHECK(reader.is_open());
+        std::thread closer([&reader] {
+            std::this_thread::sleep_for(std::chrono::milliseconds(250));
+            reader.close();
+        });
+        const oi::Status st = replace(path.u8string());
+        CHECK(st.ok());
+        if (!st.ok()) std::cerr << st.message() << "\n";
+        closer.join();
+    };
+    const fs::path text = dir.path / "text.json";
+    replaceWhileOpen(
+        text, [](const std::string& path) { return oi::station::replaceFileDurably(path, "new"); });
+    std::string back;
+    std::ifstream(text) >> back;
+    CHECK(back == "new");
+    const fs::path users = dir.path / "users.json";
+    replaceWhileOpen(users, [](const std::string& path) {
+        return oi::station::saveUsersFile(path, oi::station::UsersFile());
+    });
+    oi::station::UsersFile file;
+    CHECK(oi::station::loadUsersFile(users.u8string(), &file).ok());
+}
+
 }  // namespace
 
 int main() {
@@ -796,6 +829,7 @@ int main() {
     testNamesAndPasswords();
     testUsersFileParse();
     testUsersFileSaveLoad();
+    testReplaceWhileOpen();
     testAccountCommands();
     testAccountChangeRecords();
     if (g_failures == 0) std::cout << "all tests passed (0 failures)\n";
