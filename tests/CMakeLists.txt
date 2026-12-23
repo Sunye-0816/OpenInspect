@@ -962,6 +962,14 @@ if(TARGET oi_station_server)
     add_test(NAME oi_station_jobs_tests COMMAND oi_station_jobs_tests)
     set_tests_properties(oi_station_jobs_tests PROPERTIES TIMEOUT 120)
 
+    # 权重清单和开始训练任务的请求（接口文档 3.21、3.22）。
+    add_executable(oi_station_training_requests_tests oi_station/test_training_requests.cpp)
+    target_link_libraries(oi_station_training_requests_tests PRIVATE oi_station_server)
+    target_compile_definitions(oi_station_training_requests_tests PRIVATE
+      OI_TEST_PLUGIN_PATH="$<TARGET_FILE:oi_plugin_example_threshold>"
+      OI_CLI_TEST_DATA_DIR="${CMAKE_CURRENT_SOURCE_DIR}/data/cli")
+    add_test(NAME oi_station_training_requests_tests COMMAND oi_station_training_requests_tests)
+
     # 界面的静态文件和 --check 的自检请求：路径检查的纯函数，再起服务用客户端请求。
     add_executable(oi_station_ui_tests oi_station/test_ui_files.cpp)
     target_link_libraries(oi_station_ui_tests PRIVATE oi_station_server)
