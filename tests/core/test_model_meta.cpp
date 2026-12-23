@@ -120,6 +120,11 @@ void testDefaults() {
     CHECK(meta.mean.size() == 3 && meta.stddev.size() == 3);
     CHECK(meta.classes.size() == 3 && meta.classes[2].empty());
     CHECK(meta.max_detections == 0 && meta.onnx_opset == 17);
+    CHECK(!meta.evaluation_only);
+    CHECK(oi::parseModelMeta(modelJson({{"evaluation_only", "true"}}), &meta).ok());
+    CHECK(meta.evaluation_only);
+    CHECK(oi::parseModelMeta(modelJson({{"evaluation_only", "false"}}), &meta).ok());
+    CHECK(!meta.evaluation_only);
 
     // 文件开头的 BOM 允许；灰度模型。
     const std::string gray =
@@ -167,6 +172,8 @@ void testInvalid() {
     expectInvalid(modelJson({{"max_detections", "-1"}}), "\"max_detections\" must be");
     expectInvalid(modelJson({{"onnx_opset", "13"}}), "opset must be >= 17");
     expectInvalid(modelJson({{"source", "5"}}), "\"source\" must be a string");
+    expectInvalid(modelJson({{"evaluation_only", "1"}}),
+                  "\"evaluation_only\" must be true or false");
 
     oi::Status st = oi::parseModelMeta(modelJson(), nullptr);
     CHECK(st.code() == oi::StatusCode::kInvalidArgument);

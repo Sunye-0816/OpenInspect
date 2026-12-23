@@ -23,10 +23,12 @@ namespace {
 const std::set<std::string> kTasks = {"detect", "segment", "anomaly", "classify"};
 const std::set<std::string> kColors = {"rgb", "bgr", "gray"};
 const std::set<std::string> kResizes = {"stretch"};
-const std::set<std::string> kKeys = {"name",    "task",           "architecture", "license",
-                                     "source",  "input_width",    "input_height", "input_channels",
-                                     "color",   "resize",         "mean",         "std",
-                                     "classes", "max_detections", "onnx_opset",   "schema_version"};
+const std::set<std::string> kKeys = {"name",           "task",           "architecture",
+                                     "license",        "source",         "input_width",
+                                     "input_height",   "input_channels", "color",
+                                     "resize",         "mean",           "std",
+                                     "classes",        "max_detections", "onnx_opset",
+                                     "schema_version", "evaluation_only"};
 // 输入尺寸和数量类字段的上限，防止写错的大数造成后续分配失败。
 constexpr std::int64_t kMaxInputSize = 16384;
 constexpr std::int64_t kMaxCount = 1000000;
@@ -60,6 +62,14 @@ Status readInt(const json::Value& root, const char* key, bool required, std::int
                                std::to_string(lo) + ", " + std::to_string(hi) + "]");
     }
     *out = static_cast<int>(v->asInt());
+    return Status::Ok();
+}
+
+Status readBool(const json::Value& root, const char* key, bool* out) {
+    const json::Value* v = root.find(key);
+    if (v == nullptr) return Status::Ok();
+    if (!v->isBool()) return invalid(*v, "\"" + std::string(key) + "\" must be true or false");
+    *out = v->asBool();
     return Status::Ok();
 }
 
@@ -169,6 +179,7 @@ Status parseRoot(const json::Value& root, ModelMeta* out) {
     if (st.ok()) st = readStrings(root, "classes", &m.classes);
     if (st.ok()) st = readInt(root, "max_detections", false, 0, kMaxCount, &m.max_detections);
     if (st.ok()) st = readInt(root, "onnx_opset", false, 1, kMaxCount, &m.onnx_opset);
+    if (st.ok()) st = readBool(root, "evaluation_only", &m.evaluation_only);
     if (!st.ok()) return st;
 
     st = validate(m);

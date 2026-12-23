@@ -11,8 +11,8 @@
 - 不在 `/api/` 下的路径给界面的静态文件（3.9）。
 - 正文是 UTF-8 JSON（`Content-Type: application/json`），图像是二进制（第 5 节）。带正文的请求必须声明
   `Content-Type: application/json`，否则返回 415；请求正文最大 8 MiB，超过返回 413。正文要带 `Content-Length`，
-  分块传输（带 `Transfer-Encoding`）的不收，返回 411：收下来才知道有多大。上传样图（3.12）例外：
-  正文是图片文件本身，`Content-Type: application/octet-stream`，最大 64 MiB。
+  分块传输（带 `Transfer-Encoding`）的不收，返回 411：收下来才知道有多大。例外：上传样图（3.12）、
+  数据集文件（3.20）的正文是文件本身，`Content-Type: application/octet-stream`，最大 64 MiB；上传大文件（3.17）同样，最大 2 GiB。
 - 时间写成带时区的 RFC 3339 本地时间，精确到毫秒，例如 `"2026-12-10T13:05:00.123+08:00"`。
   耗时是数字，单位看字段名的后缀（`_ms` 毫秒，`_sec` 秒）。
 - 返回都带 `Cache-Control: no-store`。不发 CORS 头，所以浏览器里只有服务自己给的页面（同源）能调接口。
@@ -53,9 +53,9 @@
 
 | 角色 | 谁 | 能做什么 |
 |---|---|---|
-| `viewer` | 操作工 | 只看：服务信息、注册表、相机、工位文件、流程、运行状态、结果、预览图、原图局部、锁 |
-| `engineer` | 工程师 | `viewer` 能做的，加上开始和停止运行、锁定和替换工位文件和流程、给下一件的工件编号、看审计日志 |
-| `admin` | 管理员 | `engineer` 能做的，加上解开别人的锁。版本 1 的账号用命令行管（任务 022），管账号的接口以后加 |
+| `viewer` | 操作工 | 只看：服务信息、注册表、相机、工位文件、流程、运行状态、结果、预览图、原图局部、锁、模型库、训练任务 |
+| `engineer` | 工程师 | `viewer` 能做的，加上开始和停止运行、锁定和替换工位文件和流程、给下一件的工件编号、导入和删除模型、管数据集、转换和训练、看审计日志 |
+| `admin` | 管理员 | `engineer` 能做的，加上解开别人的锁、装和删训练环境。版本 1 的账号用命令行管（任务 022），管账号的接口以后加 |
 
 角色不够返回 403 `PermissionDenied`。
 
@@ -141,6 +141,10 @@
 | `flow.replace` | 替换流程 | 工位 ID |
 | `flow.create` | 新建流程文件（3.5） | 工位 ID |
 | `lock.break` | 管理员解开别人的锁 | 锁住的文件路径 |
+| `model.import`、`model.delete` | 导入、删除模型（3.18） | 模型名 |
+| `training.env_install`、`training.env_remove` | 装或更新、删除训练环境（3.19） | 训练目录 |
+| `training.dataset_create`、`training.dataset_delete` | 新建、删除数据集（3.20） | 数据集名 |
+| `training.job_start`、`training.job_stop`、`training.job_cancel` | 开始、提前结束、取消训练任务（3.22） | 任务编号；`detail` 里有 `kind` 和参数 |
 | `user.add`、`user.remove`、`user.set_password`、`user.set_role` | 用命令行改账号 | 名字 |
 
 - `user`、`role`：谁做的；本机没登录、服务自己（启动、退出）、命令行时为 `null`。
@@ -183,6 +187,19 @@
 | `GET`、`DELETE /api/v1/stations/{id}/flow/replay/{n}` | `viewer`、`engineer` | 重跑的进度和结果、取消 |
 | `PUT /api/v1/stations/{id}/part` | `engineer` | 给下一件的工件编号（3.15） |
 | `GET /api/v1/integration` | `viewer` | OPC UA 和 MES 对接的状态（3.16） |
+| `POST /api/v1/uploads`、`DELETE /api/v1/uploads/{编号}` | `engineer` | 上传大文件、丢掉（3.17） |
+| `GET`、`POST /api/v1/models` | `viewer`、`engineer` | 列出、导入模型（3.18） |
+| `GET`、`DELETE /api/v1/models/{名}` | `viewer`、`engineer` | 一个模型的详情、删除 |
+| `GET /api/v1/models/{名}/files/{文件}` | `engineer` | 下载模型的文件 |
+| `GET /api/v1/training` | `viewer` | 训练环境（3.19） |
+| `POST`、`DELETE /api/v1/training/env` | `admin` | 装（更新）、删除训练环境 |
+| `GET`、`POST /api/v1/training/datasets` | `engineer` | 列出、新建数据集（3.20） |
+| `GET`、`DELETE /api/v1/training/datasets/{名}` | `engineer` | 一个数据集的检查结果、删除 |
+| `PUT /api/v1/training/datasets/{名}/files` | `engineer` | 往数据集里放一个文件 |
+| `GET /api/v1/training/weights`、`DELETE /api/v1/training/weights/{id}` | `engineer` | 能用的公开权重、删掉下好的（3.21） |
+| `GET`、`POST /api/v1/training/jobs` | `viewer`、`engineer` | 列出、开始训练任务（3.22） |
+| `GET`、`DELETE /api/v1/training/jobs/{n}` | `viewer`、`engineer` | 任务的进度和结果、取消 |
+| `GET /api/v1/training/jobs/{n}/log`、`POST /api/v1/training/jobs/{n}/stop` | `engineer` | 任务的日志、提前结束训练 |
 | `GET /api/v1/audit` | `engineer` | 审计日志（第 2 节） |
 | `GET /api/v1/events` | `viewer` | WebSocket（第 4 节） |
 
@@ -417,7 +434,8 @@
 - 每次开始都重新读磁盘上的工位文件，为每个工位加载流程、创建驱动、打开相机、设参数，规则同 `oi_cli live`。
   请求一直等到这些做完才返回，带模型的流程可能要几秒到几十秒；期间 `state` 为 `starting`，WebSocket 推 `run_state`。
 - 成功返回 200，正文同 `GET /api/v1/run`。相机打不开不算失败，那个工位进入 `waiting_camera`。
-- 不是 `stopped` 时返回 409，`reason` 为 `running`。
+- 不是 `stopped` 时返回 409，`reason` 为 `running`。正在训练、转换或者装训练环境时也返回 409，`reason` 为
+  `job_running`（3.22）。
 - 工位文件、流程或设参数出错时返回那个错误码（多为 400 `InvalidArgument`），`message` 带工位 ID，同时记进
   `last_error`，状态回到 `stopped`。
 
@@ -733,6 +751,317 @@ OPC UA 服务器和 MES 推送由数据目录的 `integration.json` 打开，服
 - `mes.last_error`：最近一次没发成或被拒收的原因，服务启动以来没有过时为 `null`；之后发成功了也留着，看 `state` 判断现在
   好不好。
 
+### 3.17 名字和上传
+
+模型、数据集的名字就是磁盘上的目录名，路径里写成 URL 编码的 UTF-8。名字要合这些规则，不合返回 400，`reason` 为
+`bad_name`：
+
+- 1~64 个字符、最多 200 字节的 UTF-8，可以用中文和空格；不能有控制字符和 `\ / : * ? " < > |`。
+- 不能以 `.` 或空格开头、结尾；不能是 Windows 的保留名（`CON`、`NUL`、`COM1` 等，带扩展名也不行）。
+- 比较重名时不分大小写。
+
+`POST /api/v1/uploads?name=model.onnx`（`engineer`）：先把一个大文件传上来，再在别的请求里用它的编号。
+
+- 正文是文件本身，`Content-Type: application/octet-stream`，最大 2 GiB。服务边收边写盘，不放进内存。
+- `name`：可选，给人看的名字，规则同样图（3.12）。
+- 同时最多传 4 个，再多的返回 503，`reason` 为 `too_many_uploads`。磁盘剩下的不够时返回 409，`reason` 为 `disk_full`。
+- 返回 200：
+
+```json
+{"upload": {"id": "8c1f4be27a905d36", "name": "model.onnx", "size_bytes": 113246208, "uploaded_by": "zhang", "time": "2026-12-24T10:00:00.000+08:00"}}
+```
+
+编号是不透明的字符串，用过一次就没了（文件挪到了该去的地方）；24 小时没用、服务重启以后也没了。用没有的编号返回 404，
+`reason` 为 `upload_not_found`。`DELETE /api/v1/uploads/{编号}`（`engineer`）：不要了，返回 204；本来就不在也返回 204。
+
+### 3.18 模型库 `/api/v1/models`
+
+工位文件旁边 `models/` 目录里的模型，一个模型一个子目录，里面是 `model.onnx` 和 `model.json`（ARCHITECTURE.md 的“模型元数据
+model.json”），可以另有训练时写的 `train_report.json` 和 `checkpoint.pth`。直接拷进目录的模型也认，不用登记。没装训练环境的
+电脑也有这一节的全部接口。
+
+`GET /api/v1/models`（`viewer`），按修改时间从新到旧：
+
+```json
+{
+  "models": [
+    {
+      "name": "零件A-第3版",
+      "path": "C:/ProgramData/OpenInspect/models/零件A-第3版/model.onnx",
+      "meta": {"name": "rf-detr-nano-零件A", "task": "detect", "architecture": "rf-detr-nano", "...": "model.json 的内容"},
+      "problem": null,
+      "evaluation_only": false,
+      "suggested_threshold": 0.43,
+      "can_continue": true,
+      "size_bytes": 113246208,
+      "time": "2026-12-24T12:30:00.000+08:00",
+      "used_by": ["top"]
+    }
+  ]
+}
+```
+
+- `path`：`model.onnx` 的绝对路径。界面选模型时，把它换算成相对流程文件所在目录的路径，写进流程的 `..._path` 参数。
+- `meta`：`model.json` 的内容；读不了、不合格式或者缺 `model.onnx` 时为 `null`，`problem` 是 `{"code", "message"}`。
+- `evaluation_only`：为 `true` 时**只能用来开发测试，不能交付**，界面要明显标出来。`model.json` 里写了 `evaluation_only`，
+  或者 `source` 里有 `do not ship`（加这个字段以前转出来的官方权重）就算。
+- `suggested_threshold`：训练报告里的建议阈值，没有报告、没有建议值时为 `null`。
+- `can_continue`：能不能在它的基础上接着训练（3.22）：有 `checkpoint.pth`，而且不是 `evaluation_only`。
+- `used_by`：哪些工位保存着的流程在用它，按以 `_path` 结尾的参数解析后的路径找。流程文件读不了的工位不算。
+
+`GET /api/v1/models/{名}`（`viewer`）：`{"model": { ...同上..., "report": { ... } }}`，`report` 是 `train_report.json` 的全文，
+没有时为 `null`。模型不在返回 404，`reason` 为 `model_not_found`，下同。
+
+`GET /api/v1/models/{名}/files/{文件}`（`engineer`）：下载，返回文件原样的字节（`application/octet-stream`，带
+`Content-Length`）。`{文件}` 只能是 `model.onnx`、`model.json`、`train_report.json`，别的、或者文件不在，返回 404，`reason` 为
+`file_not_found`。
+
+`POST /api/v1/models`（`engineer`）：导入。文件先按 3.17 传好：
+
+```json
+{"name": "零件A-第3版", "files": {"model.onnx": "8c1f4be27a905d36", "model.json": "0d7b61f3c2a84e95", "train_report.json": "b2e60c57d19f438a"}}
+```
+
+- `model.onnx`、`model.json` 必填，`train_report.json` 可以没有，不收别的文件名（400）。
+- 先检查再放进去，不会留下半个模型：`model.json` 不合格式、`train_report.json` 不是 JSON 对象返回 400，`reason` 为
+  `bad_model`；已有同名的返回 409，`reason` 为 `model_exists`，不覆盖。不检查 `model.onnx` 能不能推理，那要在流程里试跑才知道。
+- 返回 200，`{"model": { ...同上... }}`。
+
+`DELETE /api/v1/models/{名}`（`engineer`）：连目录一起删，返回 204；本来就不在也返回 204。还有工位的流程在用时返回 409，
+`reason` 为 `model_in_use`，正文在 `error` 之外再带 `used_by`；正拿它接着训练时返回 409 `job_running`（3.22）。
+
+模型多了、少了，WebSocket 推 `models_changed`（4.3）。
+
+### 3.19 训练环境 `/api/v1/training`
+
+训练、转换要用 Python 和 PyTorch，只装在训练电脑上，作为单独的进程由服务启动。工控机不装，这时 3.19~3.22 里只有
+`GET /api/v1/training` 和 `GET /api/v1/training/jobs` 能用，别的返回 409，`reason` 为 `training_unavailable`。
+
+`GET /api/v1/training`（`viewer`）：
+
+```json
+{
+  "state": "ready",
+  "error": null,
+  "dir": "D:/OpenInspect-training",
+  "free_bytes": 512110190592,
+  "versions": {"python": "3.12.13", "torch": "2.16.0+cu130", "rfdetr": "1.14.0", "anomalib": "2.9.1"},
+  "devices": [{"id": "cuda", "name": "NVIDIA GeForce RTX 4070", "memory_bytes": 12878610432}],
+  "source": "official"
+}
+```
+
+- `state`：
+
+  | 取值 | 含义 |
+  |---|---|
+  | `unavailable` | 安装时没勾“模型训练”，这台电脑不能装训练环境。界面只显示模型库 |
+  | `not_installed` | 能装，还没装 |
+  | `ready` | 能用 |
+  | `outdated` | 软件升级过，训练环境要更新才能用 |
+  | `broken` | 装过，但用不了，原因在 `error`（`{"code", "message"}`），要重新装 |
+
+- `dir`：训练目录，没装时为默认的位置。`free_bytes`：这个目录所在的盘剩多少。
+- `versions`、`devices`：装好时查到的，没装时为空对象、空数组。`devices` 是能用来训练的显卡，`id` 为 `cuda` 或 `mps`；空数组表示
+  只能用 CPU。
+- `source`：装的时候选的下载来源，没装时为 `null`。
+
+`POST /api/v1/training/env`（`admin`）：装、更新训练环境，或者只检查能不能装：
+
+```json
+{"check_only": false, "dir": "D:/OpenInspect-training", "source": "official", "proxy": null}
+```
+
+- `check_only`：为 `true` 时只查显卡、驱动、磁盘和下载的网站连不连得上，不下载、不改东西。默认 `false`。
+- `dir`：可选，训练目录的绝对路径，默认数据目录里的 `training`。要是本机的盘，目录不在、是空的，或者本来就是训练目录；
+  不合要求返回 400，`reason` 为 `bad_dir`。服务把它设成只有系统和管理员能写。更新时不能改，要换地方先删掉再装。
+- `source`：`official` 或 `china`（国内镜像），默认 `official`。具体地址跟着软件走，包按清单里的校验值核对。
+- `proxy`：可选，`http://<主机>:<端口>`，不能带用户名和密码。之后下载权重也用它。
+- 返回 202，正文是一个 `install` 任务（3.22）。只检查时结果在任务的 `result` 里：
+
+```json
+{"gpus": [{"name": "NVIDIA GeForce RTX 4070", "driver": "591.44", "usable": true}], "free_bytes": 512110190592, "needed_bytes": 16106127360, "network": "ok"}
+```
+
+  `network` 为 `ok` 或 `failed`；`needed_bytes` 是估计值，含下载和展开时的临时文件。
+
+`DELETE /api/v1/training/env`（`admin`）：删掉训练环境，返回 204。数据集、权重、模型和任务记录都留着。有任务在跑时返回 409，
+`reason` 为 `job_running`。
+
+### 3.20 数据集 `/api/v1/training/datasets`
+
+标好的训练图片，放在训练目录的 `datasets/` 里，一个数据集一个子目录。这一节都要 `engineer`。
+
+数据集对象：
+
+```json
+{
+  "name": "零件A",
+  "kind": "labeled",
+  "state": "ready",
+  "size_bytes": 734003200,
+  "time": "2026-12-24T10:20:00.000+08:00",
+  "summary": {
+    "images": 212, "good_images": 20, "skipped_images": 3, "has_polygons": false,
+    "classes": [{"name": "划痕", "objects": 180, "images": 96}, {"name": "压伤", "objects": 41, "images": 38}]
+  },
+  "problem_count": 0,
+  "problems": []
+}
+```
+
+- `kind`：`labeled` 是图片加标注（COCO JSON 或 YOLO txt，目录怎么放见 `docs/train-models.md`），训练检测和分割用；`good_defect`
+  是良品图和可选的缺陷图，训练缺陷检测用。
+- `state`：`unchecked` 还没检查，或者检查以后文件又变了；`checking` 正在检查；`ready` 能拿来训练；`invalid` 有问题，不能训练。
+- `summary`：检查的结果，没检查过为 `null`。`good_images` 是确认没有目标的图，`skipped_images` 是还没标、不会用的图；
+  `has_polygons` 为 `true` 才能训练分割。`good_defect` 只有 `images`、`good_images`、`defect_images` 三项。
+- `problems`：检查出的问题，最多 100 条，总数在 `problem_count`：
+  `{"code": "box_outside_image", "file": "labels/0012.txt", "line": 3, "message": "..."}`。没有对应的文件、行号时为 `null`。
+  界面按 `code` 写中文说明，不认识的显示 `message`。
+
+| `code` | 含义 |
+|---|---|
+| `no_labels`、`no_objects` | 找不到标注文件；一个目标都没有 |
+| `bad_label_file` | 标注文件打不开、不是这种格式、某一行写得不对 |
+| `missing_image`、`bad_image` | 标注里的图不在；图打不开 |
+| `size_mismatch` | 图的尺寸和标注里写的不一样 |
+| `bad_class` | 类别名为空、重复，或者类别号超出范围 |
+| `bad_box`、`box_outside_image` | 框或多边形的数字不对；框在图外 |
+| `too_few_images` | 某个类别的图太少，分不出训练集和验证集；良品图不够 |
+
+- `GET /api/v1/training/datasets`：`{"datasets": [ ... ]}`，按时间从新到旧，不带 `problems`。
+  `GET /api/v1/training/datasets/{名}`：`{"dataset": { ... }}`，全部字段。不在返回 404，`reason` 为 `dataset_not_found`，下同。
+- `POST /api/v1/training/datasets`：`{"name": "零件A", "kind": "labeled"}`，新建一个空的，返回 200 和数据集对象。已有同名的返回 409，
+  `reason` 为 `dataset_exists`。
+- `PUT /api/v1/training/datasets/{名}/files?path=images/0001.jpg`：放一个文件，正文是文件本身
+  （`application/octet-stream`，最大 64 MiB），返回 204。同一个路径再传就换掉，所以断了重传一遍就行。
+  - `path`：用 `/` 分隔的相对路径，每一段都合 3.17 的名字规则，最多 4 段；扩展名只能是 `png`、`jpg`、`jpeg`、`bmp`、`pgm`、`ppm`、
+    `txt`、`json`，不合要求返回 400，`reason` 为 `bad_path`。`good_defect` 的第一段只能是 `good` 或 `defect`。
+  - 一个数据集最多 20000 个文件，超过返回 409，`reason` 为 `too_many_files`。
+- 传完以后用 `check_dataset` 任务（3.22）检查。`DELETE /api/v1/training/datasets/{名}`：删掉，返回 204；本来就不在也返回 204。
+- 正在检查、正在用它训练时，不能放文件和删除，返回 409 `job_running`。
+
+### 3.21 权重 `GET /api/v1/training/weights`
+
+训练和转换能用的公开权重（`engineer`）。清单跟着软件走，不能自己加地址；自己训练的检查点走上传（3.17）。
+
+```json
+{
+  "weights": [
+    {"id": "dinov2-small", "use": "init", "tasks": ["detect", "segment"], "variant": null, "license": "Apache-2.0", "evaluation_only": false, "url": "https://huggingface.co/facebook/dinov2-small", "size_bytes": 88249856, "state": "ready"},
+    {"id": "rf-detr-nano-coco", "use": "convert", "tasks": ["detect"], "variant": "nano", "license": "Apache-2.0", "evaluation_only": true, "url": "https://github.com/roboflow/rf-detr", "size_bytes": null, "state": "missing"}
+  ]
+}
+```
+
+- `use`：`init` 是训练的初始权重，`convert` 是能直接转成模型的。`variant`：模型尺寸，不分尺寸的为 `null`。
+- `evaluation_only`：为 `true` 的只能用来开发测试，转出来的模型也是，不能拿来训练。
+- `size_bytes`：不知道多大时为 `null`。`state`：`missing` 还没有，`ready` 下好了、校验值对。
+
+下载和从文件导入都用 `fetch_weights` 任务（3.22）。`DELETE /api/v1/training/weights/{id}`：删掉下好的文件，返回 204。
+
+### 3.22 训练任务 `/api/v1/training/jobs`
+
+检查数据集、下载权重、转换、训练都是在后台跑的任务，关掉浏览器照样跑。
+
+`POST /api/v1/training/jobs`（`engineer`），按 `kind` 写参数，返回 202 和任务对象：
+
+```json
+{"kind": "check_dataset", "dataset": "零件A"}
+{"kind": "fetch_weights", "weights": "rf-detr-nano-coco", "accept_evaluation_only": true}
+{"kind": "convert", "model": "nano-官方", "variant": "nano", "weights": "rf-detr-nano-coco"}
+{"kind": "convert", "model": "零件B", "variant": "seg-nano", "upload": "8c1f4be27a905d36", "license": "Apache-2.0", "source": "2026-11 在旧电脑上训练"}
+{"kind": "train", "model": "零件A-第3版", "task": "detect", "variant": "nano", "dataset": "零件A", "init": {"weights": "dinov2-small"}, "options": {"epochs": 100}}
+```
+
+- `fetch_weights`：带 `upload` 时不联网，用传上来的文件，照样核对校验值。`evaluation_only` 的权重必须带
+  `"accept_evaluation_only": true`，否则返回 400，`reason` 为 `evaluation_only`；下载和转换都要，表示用户在界面上确认过
+  不能交付。
+- `convert`：来源是 `weights`（要先下好）或者 `upload`（自己的 `.pth`），只能写一个。用 `upload` 时 `license`（SPDX 表达式）
+  和 `source` 必填。传上来的其实是 RF-DETR 官方权重时，照官方权重算：没带 `accept_evaluation_only` 就失败，带了就把转出的模型
+  标成 `evaluation_only`。
+- `train`：
+  - `task`：`detect`、`segment` 或 `anomaly`。`variant`：检测 `nano`~`large`，分割 `seg-nano`~`seg-2xlarge`，缺陷检测 `small`、
+    `base`、`large`。
+  - `init`：从哪开始，`{"weights": "dinov2-small"}` 或者 `{"model": "零件A-第2版"}`（`can_continue` 的模型，任务和尺寸要一样）。
+    缺陷检测不写。
+  - `options`：可选，没写的用默认值，不认识的键返回 400：
+
+    | 键 | 任务 | 默认 | 说明 |
+    |---|---|---|---|
+    | `epochs` | 检测、分割 | 100 | 轮数，1~10000 |
+    | `max_steps`、`size` | 缺陷检测 | 5000、392 | 步数；输入边长（14 的倍数，112~1008） |
+    | `batch_size` | 全部 | 8 | 批大小，1~256，显存不够时调小 |
+    | `lr`、`flip` | 检测、分割 | 0.0001、`true` | 学习率；做不做左右翻转（分左右的零件要关掉） |
+    | `val_ratio` | 全部 | 0.2 | 留多少图做验证，大于 0、小于 1 |
+    | `val_dataset` | 检测、分割 | `null` | 用另一个数据集做验证，这时不看 `val_ratio` |
+    | `seed` | 全部 | 0 | 随机种子 |
+    | `device` | 全部 | `auto` | `auto`、`cpu`、`cuda`、`mps` |
+
+  - `license`、`source`：可选，写进 `model.json`；`license` 默认 `Apache-2.0`，接着自己的模型训练时默认用它的。
+- `model` 是新模型的名字，已有同名的返回 409 `model_exists`。做完以后模型自动进模型库（3.18）。
+
+开始以前按顺序检查，参数和数据的问题在这里就报出来：
+
+1. 训练环境不是 `ready`：409，`reason` 为 `training_unavailable`。
+2. 有任务在跑：409，`reason` 为 `job_running`。同一时间只跑一个，不排队。
+3. `train`、`convert`、`install` 遇到检测正在运行（包括正在开始、正在停止）：409，`reason` 为 `running`，免得抢 CPU 和显卡。
+   `check_dataset`、`fetch_weights` 和只检查的 `install` 运行时也能跑。
+4. 数据集不是 `ready`：409，`reason` 为 `dataset_not_ready`。分割要 `has_polygons`，`kind` 要对得上任务，不对返回 400，`reason`
+   为 `dataset_mismatch`。权重没下好：409，`reason` 为 `weights_missing`。`init` 的模型不能接着训练：400，`reason` 为
+   `cannot_continue`。
+5. 磁盘剩下的不够：409，`reason` 为 `disk_full`。
+
+反过来，`train`、`convert`、`install`（不含只检查的）在跑时开始运行（3.6）返回 409，`reason` 为 `job_running`。
+
+任务对象：
+
+```json
+{
+  "id": 12,
+  "kind": "train",
+  "state": "running",
+  "request": {"kind": "train", "model": "零件A-第3版", "...": "同请求，没写的填上默认值"},
+  "started_by": "zhang",
+  "started_at": "2026-12-24T10:30:00.000+08:00",
+  "finished_at": null,
+  "stage": "train",
+  "progress": {"fraction": 0.37, "remaining_sec": 1860, "epoch": 37, "epochs": 100},
+  "stopping": false,
+  "error": null,
+  "result": null
+}
+```
+
+- `id`：从 1 开始递增，服务重启后接着编。任务的参数、结果和日志存在训练目录里，留最近 100 个。
+- `state`：`running`；`done` 做完了；`failed` 出错，看 `error`；`cancelled` 取消了；`interrupted` 服务中途退出，没做完，要重新
+  开始。
+- `stage`：现在哪一步：`prepare` 准备、`download` 下载、`install` 装包、`train` 训练、`export` 转换、`evaluate` 在验证集上算结果、
+  `verify` 检查。`progress` 里能给什么就给什么：`fraction` 整个任务做完多少（0~1），`remaining_sec` 大约还要多久，`epoch`、`epochs`
+  第几轮和总轮数，`done_bytes`、`total_bytes` 下载；不知道的不写。
+- `stopping`：正在提前结束。
+- `error`：`{"code", "reason", "message"}`。`reason` 取 `out_of_memory`（显存或内存不够）、`disk_full`、`download_failed`、
+  `checksum_mismatch`、`unsafe_checkpoint`（`.pth` 里有张量以外的东西，不读）、`evaluation_only`、`dataset_invalid`、
+  `environment_broken`、`crashed`；别的原因不写 `reason`。
+- `result`：做完以后，`train`、`convert` 是 `{"model": "零件A-第3版"}`，漏检、误报在模型的 `report` 里；`check_dataset` 是
+  `{"dataset": "零件A"}`，结果在数据集里；`install` 见 3.19；`fetch_weights` 是 `{"weights": "..."}`。
+
+`GET /api/v1/training/jobs?before=<编号>&limit=20`（`viewer`）：从新到旧最多 `limit` 个（1~100，默认 20），
+`{"jobs": [ ... ], "more": false}`。
+
+`GET /api/v1/training/jobs/12`（`viewer`）：`{"job": { ... }}`，训练任务另带 `history`，每轮一条，画曲线用：
+`[{"epoch": 1, "loss": 14.2, "val_ap50": 0.31}]`，缺陷检测是 `{"step", "loss"}`。没有这个任务返回 404，`reason` 为 `job_not_found`，下同。
+
+`GET /api/v1/training/jobs/12/log?tail=200`（`engineer`）：日志的最后几行（1~2000，默认 200），`{"lines": ["..."], "truncated": true}`。
+
+`POST /api/v1/training/jobs/12/stop`（`engineer`）：提前结束训练，用目前最好的一轮出模型，返回 202 和任务对象。只有正在训练的
+检测、分割任务能用；还没有跑完一轮、已经在导出时返回 409，`reason` 为 `cannot_stop`。
+
+`DELETE /api/v1/training/jobs/12`（`engineer`，`install` 任务要 `admin`）：取消，等进程都退出以后返回 204，什么都不留；已经做完的也返回
+204，任务记录留着。
+
+状态变了、有新进度，WebSocket 推 `training_job`（4.3）。服务退出时取消正在跑的任务，状态记成 `interrupted`。
+
 ## 4. WebSocket `GET /api/v1/events`
 
 - 地址 `ws://<主机>:<端口>/api/v1/events`。同时最多 8 个连接，再多的在握手前返回 503，`reason` 为 `too_many_connections`。
@@ -782,7 +1111,7 @@ OPC UA 服务器和 MES 推送由数据目录的 `integration.json` 打开，服
 | `preview.max_side` | 0 | 预览图的长边最多多少像素（16~4096）；0 表示不要预览图 |
 | `preview.max_fps` | 10 | 每个工位每秒最多几张预览图（0.1~30） |
 
-`run_state`、`config_changed`、`lock`、`replay`、`dropped` 不用订阅，总会发。看不懂的消息服务回一条
+`run_state`、`config_changed`、`lock`、`replay`、`models_changed`、`training_job`、`dropped` 不用订阅，总会发。看不懂的消息服务回一条
 `{"type": "error", "code": "InvalidArgument", "message": "..."}`，连接不断。
 
 ### 4.3 服务推的消息
@@ -854,6 +1183,19 @@ OPC UA 服务器和 MES 推送由数据目录的 `integration.json` 打开，服
 
 ```json
 {"type": "replay", "time": "2026-12-10T14:05:03.000+08:00", "replay": {"id": 7, "station": "top", "state": "running", "total": 120, "done": 37, "skipped": 3, "changed": 5, "errors": 0, "started_at": "2026-12-10T14:05:00.000+08:00", "finished_at": null, "error": null}}
+```
+
+`models_changed`：模型库（3.18）里多了、少了一个模型。`change` 为 `added` 或 `deleted`；直接在磁盘上改的不推。
+
+```json
+{"type": "models_changed", "time": "2026-12-24T12:30:00.000+08:00", "model": "零件A-第3版", "change": "added", "by": "zhang"}
+```
+
+`training_job`：训练任务的进度（3.22），`job` 同列表里的任务对象（不带 `history`）。每个连接每秒最多一条，状态变了一定推一条。
+训练每跑完一轮，`epoch_result` 是 `history` 里新加的那一条，平时为 `null`。
+
+```json
+{"type": "training_job", "time": "2026-12-24T10:52:00.000+08:00", "job": {"id": 12, "kind": "train", "state": "running", "...": "同 3.22"}, "epoch_result": {"epoch": 37, "loss": 3.8, "val_ap50": 0.88}}
 ```
 
 `dropped`：这个连接有消息被丢掉了，最多每秒一条，数字是上一条 `dropped` 以后丢掉的条数。
@@ -1007,6 +1349,9 @@ WebSocket 的预览图和 HTTP 的 `.../image`、`.../region` 用同一种格式
 - MES 的口令写在数据目录的 `integration.json` 里，接口和日志都不给出来。OPC UA 版本 1 也不加密。
 - 暴力猜密码靠登录的失败次数限制挡；DNS 重绑定和跨站请求靠 3.10 的检查挡。
 - 样图（3.12）由服务用 OpenCV 解码，只有登录的工程师能传，大小和张数都有上限。
+- 训练（3.19~3.22）在单独的进程里跑，和服务用同一个系统账号，所以：训练环境的目录只有系统和管理员能写；接口只收名字、编号和
+  规定好的参数，不收命令行，除了管理员装训练环境时选目录，也不收路径；传上来的 `.pth` 只按张量读，里面夹带别的对象就报错，
+  不会执行。
 
 ## 8. 以后加的（只加资源或字段，不升版本）
 
