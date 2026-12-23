@@ -120,7 +120,7 @@ test("下载权重：先确认只能测试，下好了能删；有任务在跑�
     await station.installTraining();
     await openModels(page, station.url(), await station.login());
     await page.getByRole("tab", { name: "权重和转换" }).click();
-    await expect(page.getByTestId("weights").locator("tbody tr")).toHaveCount(11);
+    await expect(page.getByTestId("weights").locator("tbody tr")).toHaveCount(14);
     const nano = row(page, "rf-detr-nano-coco");
     const dinov2 = row(page, "dinov2-small");
     await expect(nano).toContainText("仅测试");
