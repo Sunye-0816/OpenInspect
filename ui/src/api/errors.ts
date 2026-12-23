@@ -113,8 +113,10 @@ const REASON_TEXT: Record<string, string> = {
     model_exists: "已经有同名的模型，请换个名字",
     model_not_found: "这个模型已经删了",
     model_in_use: "还在用这个模型，现在不能删",
+    training_unavailable: "这台电脑的训练环境现在不能用",
     job_running: "有训练任务在跑，等它做完再来",
     job_not_found: "这个任务的记录已经删了",
+    weights_missing: "权重还没下好",
 };
 
 const CODE_TEXT: Record<string, string> = {

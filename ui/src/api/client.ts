@@ -28,9 +28,11 @@ import type {
     StationFileInfo,
     TrainingEnvironment,
     TrainingJob,
+    TrainingJobRequest,
     TryRequest,
     TryResult,
     UploadInfo,
+    WeightsInfo,
 } from "./types";
 
 const API_ROOT = "/api/v1";
@@ -311,10 +313,16 @@ export const api = {
         }
     },
 
-    // 3.19、3.22：训练电脑上的训练环境和任务。
+    // 3.19、3.21、3.22：训练电脑上的训练环境、权重和任务。没装的电脑上除了 training 和 jobs 都是
+    // 409 training_unavailable。有别的任务在跑时开始不了（409 job_running）。
     training: () => request<TrainingEnvironment>("GET", "/training"),
+    weights: () => request<{ weights: WeightsInfo[] }>("GET", "/training/weights"),
+    deleteWeights: (id: string) =>
+        request<null>("DELETE", `/training/weights/${encodeURIComponent(id)}`),
     trainingJobs: (limit: number) =>
         request<{ jobs: TrainingJob[]; more: boolean }>("GET", `/training/jobs?limit=${limit}`),
+    startTrainingJob: (body: TrainingJobRequest) =>
+        request<{ job: TrainingJob }>("POST", "/training/jobs", body),
     // 取消：等进程都退出了才返回。
     cancelTrainingJob: (id: number) => request<null>("DELETE", `/training/jobs/${id}`),
     trainingJobLog: (id: number, tail: number) =>
