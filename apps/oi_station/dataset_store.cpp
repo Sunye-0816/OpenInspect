@@ -104,6 +104,17 @@ Status internalError(const std::string& what, const std::error_code& ec) {
     return Status(StatusCode::kInternal, what + ": " + ec.message());
 }
 
+// 小写的扩展名，不带点。
+std::string extensionOf(const std::string& path) {
+    const std::size_t dot = path.rfind('.');
+    return dot == std::string::npos ? "" : foldEntryName(path.substr(dot + 1));
+}
+
+// 标注文件，不是图片。
+bool isLabelExtension(const std::string& extension) {
+    return extension == "txt" || extension == "json";
+}
+
 }  // namespace
 
 bool isValidDatasetPath(const std::string& kind, const std::string& path) {
@@ -112,10 +123,7 @@ bool isValidDatasetPath(const std::string& kind, const std::string& path) {
         !std::all_of(parts.begin(), parts.end(), &isValidEntryName)) {
         return false;
     }
-    const std::string& file = parts.back();
-    const std::size_t dot = file.rfind('.');
-    if (dot == std::string::npos) return false;
-    const std::string extension = foldEntryName(file.substr(dot + 1));
+    const std::string extension = extensionOf(parts.back());
     static const char* const kExtensions[] = {"png", "jpg", "jpeg", "bmp",
                                               "pgm", "ppm", "txt",  "json"};
     if (std::none_of(std::begin(kExtensions), std::end(kExtensions),
@@ -124,6 +132,10 @@ bool isValidDatasetPath(const std::string& kind, const std::string& path) {
     }
     if (kind != "good_defect") return true;
     return parts.size() > 1 && (parts[0] == "good" || parts[0] == "defect");
+}
+
+bool isDatasetImage(const std::string& kind, const std::string& path) {
+    return isValidDatasetPath(kind, path) && !isLabelExtension(extensionOf(path));
 }
 
 Json datasetJson(const DatasetInfo& info, bool full) {

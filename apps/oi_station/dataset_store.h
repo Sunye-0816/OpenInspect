@@ -84,6 +84,8 @@ private:
 // 数据集里的路径合不合规则（3.20）：用 / 分隔，1~4 段，每一段都合名字的规则，扩展名是图片或标注；
 // good_defect 的第一段是 good 或 defect。
 bool isValidDatasetPath(const std::string& kind, const std::string& path);
+// 合规则，而且是图片。
+bool isDatasetImage(const std::string& kind, const std::string& path);
 
 // 界面看的 JSON（3.20）。full 为 false 时不带 problems。
 Json datasetJson(const DatasetInfo& info, bool full);
