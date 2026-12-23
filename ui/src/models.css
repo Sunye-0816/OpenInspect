@@ -184,6 +184,12 @@
 .weights-view p {
     margin: 12px 16px;
 }
+.weights-view > header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 8px 16px 8px 0;
+}
 .weights-view td:first-child {
     white-space: nowrap;
 }
@@ -234,6 +240,7 @@
     flex-direction: column;
     gap: 4px;
 }
+.form-dialog select,
 .form-dialog input[type="text"] {
     min-height: 44px;
     padding: 0 10px;

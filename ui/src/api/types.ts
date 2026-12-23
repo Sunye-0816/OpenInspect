@@ -328,12 +328,24 @@ export interface TrainingJob {
     result: Record<string, unknown> | null;
 }
 
-export type TrainingJobRequest = {
-    kind: "fetch_weights";
-    weights: string;
-    upload?: string;
-    accept_evaluation_only: boolean;
-};
+export type TrainingJobRequest =
+    | {
+          kind: "fetch_weights";
+          weights: string;
+          upload?: string;
+          accept_evaluation_only: boolean;
+      }
+    | {
+          kind: "convert";
+          model: string;
+          variant: string;
+          // weights 和 upload 写一个；用 upload 时 license、source 必填。
+          weights?: string;
+          upload?: string;
+          license?: string;
+          source?: string;
+          accept_evaluation_only: boolean;
+      };
 
 // 3.12 样图：只在服务的内存里，最多 16 张，服务重启就没了。
 export interface SampleInfo {

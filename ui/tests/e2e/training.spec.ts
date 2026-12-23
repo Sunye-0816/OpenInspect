@@ -4,7 +4,7 @@
 // “模型”页上训练的部分：没装训练环境的电脑上只有一句话；任务的进度、日志、取消和结果；权重的下载、
 // 导入、删除。用真服务，训练程序是假的（oi_fake_child），不联网。
 
-import { existsSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { expect, type Page, test } from "@playwright/test";
 import { watchPolicyViolations } from "./pages";
@@ -119,7 +119,7 @@ test("下载权重：先确认只能测试，下好了能删；有任务在跑�
     const violations = watchPolicyViolations(page);
     await station.installTraining();
     await openModels(page, station.url(), await station.login());
-    await page.getByRole("tab", { name: "权重" }).click();
+    await page.getByRole("tab", { name: "权重和转换" }).click();
     await expect(page.getByTestId("weights").locator("tbody tr")).toHaveCount(11);
     const nano = row(page, "rf-detr-nano-coco");
     const dinov2 = row(page, "dinov2-small");
@@ -163,7 +163,7 @@ test("下载权重：先确认只能测试，下好了能删；有任务在跑�
 test("从文件导入权重：文件交给任务；校验值不对时说明原因", async ({ page }) => {
     await station.installTraining();
     await openModels(page, station.url(), await station.login());
-    await page.getByRole("tab", { name: "权重" }).click();
+    await page.getByRole("tab", { name: "权重和转换" }).click();
     station.setTrainingScript([
         { say: { type: "error", code: "Internal", reason: "checksum_mismatch", message: "bad" } },
         { exit: 1 },
@@ -190,4 +190,98 @@ test("从文件导入权重：文件交给任务；校验值不对时说明原�
     await expect(dialog).toBeHidden();
     await expect(bar(page)).toContainText("导入权重 dinov2-small");
     await expect(bar(page)).toContainText("文件的校验值不对");
+});
+
+test("转换官方权重：做完进模型库，标着仅测试；点“看模型”打开它", async ({ page }) => {
+    await station.installTraining();
+    const weights = path.join(station.trainingDir, "weights");
+    mkdirSync(weights);
+    writeFileSync(path.join(weights, "rf-detr-nano.pth"), "weights");
+    const meta = {
+        schema_version: 2,
+        name: "rf-detr-nano-coco",
+        task: "detect",
+        architecture: "rf-detr-nano",
+        license: "Apache-2.0",
+        source: "https://github.com/roboflow/rf-detr",
+        evaluation_only: true,
+        input_width: 384,
+        input_height: 384,
+        input_channels: 3,
+        color: "rgb",
+        resize: "stretch",
+        mean: [0.485, 0.456, 0.406],
+        std: [0.229, 0.224, 0.225],
+        classes: ["", "person"],
+    };
+    station.setTrainingScript([
+        { say: { type: "progress", stage: "export", fraction: 0.5 } },
+        { write: "model.onnx", text: "onnx" },
+        { write: "model.json", text: JSON.stringify(meta) },
+        { say: { type: "result", result: {} } },
+    ]);
+    await openModels(page, station.url(), await station.login());
+    await page.getByRole("tab", { name: "权重和转换" }).click();
+    await row(page, "rf-detr-nano-coco").getByRole("button", { name: "转换" }).click();
+    const dialog = page.getByRole("dialog", { name: "转换 rf-detr-nano-coco" });
+    const submit = dialog.getByRole("button", { name: "开始转换" });
+    await expect(submit).toBeDisabled();
+    await dialog.getByLabel("我知道它不能交付给客户").check();
+    await dialog.getByLabel("模型的名字").fill("nano-官方");
+    await submit.click();
+    await expect(dialog).toBeHidden();
+    await expect(bar(page)).toContainText("转换出模型“nano-官方”做完了");
+    await bar(page).getByRole("button", { name: "看模型" }).click();
+    await expect(page.getByTestId("model-detail")).toContainText("nano-官方");
+    await expect(page.getByTestId("model-detail")).toContainText("只能用来开发测试");
+});
+
+test("转换自己的 .pth：许可证和来源必填，名字重了改名不重传", async ({ page }) => {
+    await station.installTraining();
+    const taken = path.join(station.dir, "models", "零件B");
+    mkdirSync(taken, { recursive: true });
+    writeFileSync(path.join(taken, "model.json"), "{}");
+    station.setTrainingScript([{ wait: "never" }]);
+    await openModels(page, station.url(), await station.login());
+    let uploads = 0;
+    page.on("request", (r) => {
+        if (r.method() === "POST" && new URL(r.url()).pathname === "/api/v1/uploads") uploads++;
+    });
+    await page.getByRole("tab", { name: "权重和转换" }).click();
+    await page.getByRole("button", { name: "转换自己的 .pth" }).click();
+    const dialog = page.getByRole("dialog", { name: "转换自己的 .pth" });
+    const submit = dialog.getByRole("button", { name: "开始转换" });
+    await submit.click();
+    await expect(dialog.getByRole("alert")).toHaveText("还没选 .pth 文件");
+    await dialog.getByLabel("检查点文件").setInputFiles({
+        name: "checkpoint_best_total.pth",
+        mimeType: "application/octet-stream",
+        buffer: Buffer.alloc(300_000, 7),
+    });
+    await dialog.getByLabel("训练时用的尺寸").selectOption("seg-nano");
+    await submit.click();
+    await expect(dialog.getByRole("alert")).toHaveText("还没填许可证");
+    await dialog.getByLabel("许可证").fill("Apache-2.0");
+    await submit.click();
+    await expect(dialog.getByRole("alert")).toHaveText("还没填来源");
+    await dialog.getByLabel("来源").fill("2026-11 在旧电脑上训练");
+    await dialog.getByLabel("模型的名字").fill("零件B");
+    await submit.click();
+    await expect(dialog.getByRole("alert")).toHaveText("已经有同名的模型，请换个名字");
+    await dialog.getByLabel("模型的名字").fill("零件B-第2版");
+    await submit.click();
+    await expect(dialog).toBeHidden();
+    await expect(bar(page)).toContainText("转换出模型“零件B-第2版”");
+    expect(uploads).toBe(1);
+    const job = JSON.parse(
+        readFileSync(path.join(station.trainingDir, "jobs", "1", "worker.json"), "utf8"),
+    ) as Record<string, unknown>;
+    expect(job).toMatchObject({
+        kind: "convert",
+        name: "零件B-第2版",
+        variant: "seg-nano",
+        license: "Apache-2.0",
+        source: "2026-11 在旧电脑上训练",
+        accept_evaluation_only: false,
+    });
 });
