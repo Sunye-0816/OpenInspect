@@ -3,7 +3,7 @@
 开源机器视觉标准检测软件：C++17 核心 + 可替换的算法插件，覆盖定位、亚像素测量、目标检测/分割、
 无监督缺陷检测和 PLC 输出。所有依赖都允许闭源商用。
 
-Open-source machine vision inspection software. C++17 core with pluggable C++/Python operators.
+Open-source machine vision inspection software. C++17 core with pluggable C++ operators.
 Licensed under Apache-2.0; every dependency permits closed-source commercial use.
 
 > 状态：v0.1.0，开发中。已有核心框架、12 个插件（GigE 相机、标定换算、形状匹配、卡尺、找线找圆、几何测量、
