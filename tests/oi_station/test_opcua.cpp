@@ -319,7 +319,11 @@ void testConsistentRead() {
     });
     std::map<std::uint64_t, int> seen;
     int torn = 0;
-    for (int i = 0; i < 3000; ++i) {
+    // 至少读 3000 次，并且读到 20 件以上：变量每 10 ms 左右才换一次，
+    // 读得快的机器读 3000 次的工夫里换不了几件。
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+    for (int i = 0; i < 3000 || seen.size() <= 20; ++i) {
+        if (std::chrono::steady_clock::now() > deadline) break;
         const auto v = c.read({kResult + "Sequence", kResult + "RunSeq", kResult + "PartId",
                                kResult + "Values", kResult + "Outcome", kResult + "Json"});
         const auto seq = v[1].get<std::uint64_t>();
