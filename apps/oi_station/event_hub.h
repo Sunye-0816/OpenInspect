@@ -204,6 +204,10 @@ public:
     void modelsChanged(const std::string& model, const std::string& change, const std::string& by,
                        std::chrono::system_clock::time_point time);
 
+    // 训练任务的进度（4.3 的 training_job），推给所有连接。epoch_result 是新加的一轮，平时为 null。
+    void trainingJob(const Json& job, const Json& epoch_result,
+                     std::chrono::system_clock::time_point time);
+
     // LockListener：锁的变化推给所有连接（lock 消息不用订阅）。
     void onLock(LockTarget target, const std::string& path,
                 const std::vector<std::string>& stations, const LockInfo* lock,

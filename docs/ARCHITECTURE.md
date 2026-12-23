@@ -986,6 +986,15 @@ oi_station D:/line1/station.json --plugins plugins --ui-dir ui --listen 0.0.0.0 
 - 进度最多每秒推一次；任务对象只在状态变了时写盘。服务退出时取消正在跑的任务，记成 `interrupted`；服务崩溃、断电的，下次启动时
   补记。
 
+**权重和开始任务**（接口文档 3.21、3.22，`training_weights.h`、`training_requests.h`）：
+
+- 能用的公开权重写死在 `training_weights.cpp`：地址、文件名、校验值、能不能交付。DINOv2 的版本和 SHA256 同
+  `python/oi_tools/rfdetr_init.py`；RF-DETR 官方权重照 rfdetr 自带的清单，升级 rfdetr 时一起核对。下好的放在训练目录的 `weights/`，
+  由训练程序核对校验值，对了服务才挪过去，所以文件在就能用。
+- 接口只收名字和编号：路径由服务拼好写进任务文件，请求里带不进路径和命令行。
+- 训练、转换和检测运行互斥：开始任务和开始运行都拿着 `edit_mutex` 查对方。检查数据集和下载在运行时也能跑，用低优先级。
+- 模型做好以后和导入走同一个函数。训练的时候名字被别人占了就在后面加 `-2`、`-3`，不会白训练。
+
 ## 界面（`ui/`）
 
 React + TypeScript 写的网页（任务 023 起），用 Vite 编译成 `ui/dist/`，由 `oi_station --ui-dir ui/dist` 当静态文件

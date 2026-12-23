@@ -1,19 +1,25 @@
 // Copyright 2026 The OpenInspect Authors
 // SPDX-License-Identifier: Apache-2.0
 //
-// 训练用的资源（docs/api/service-api.md 3.19、3.20）：训练环境的状态和数据集。只管内容和检查，请求、
-// 权限、审计日志由 station_server.cpp 管。线程安全。
+// 训练用的资源（docs/api/service-api.md 3.19~3.22）：训练环境的状态、数据集、权重和训练任务。只管内容和
+// 检查，请求、权限、审计日志由 station_server.cpp 管。线程安全。
 #pragma once
 
+#include <chrono>
 #include <cstdint>
 #include <functional>
 #include <memory>
 #include <mutex>
+#include <shared_mutex>
 #include <string>
 
 #include "api_json.h"
 #include "dataset_store.h"
+#include "model_library.h"
 #include "oi/status.h"
+#include "training_jobs.h"
+#include "training_weights.h"
+#include "upload_store.h"
 
 namespace oi {
 namespace station {
@@ -28,7 +34,7 @@ struct TrainingEnvironment {
     Status error;        // state 为 "broken" 时的原因
     std::string dir;     // 训练目录，没装时是默认的位置；没有数据目录时为空
     std::string python;  // Python 的绝对路径
-    Json source, versions, devices;
+    Json source, proxy, versions, devices;
 };
 
 // 每次都现看磁盘。software_version 是现在这个软件的版本。
@@ -41,6 +47,15 @@ struct TrainingServiceOptions {
     std::uint64_t keep_free_bytes = std::uint64_t{512} << 20;  // 放完文件盘上至少还要剩这么多
     // 目录所在的盘还剩多少字节，只有测试会改。空时问系统。
     std::function<std::uint64_t(const std::string& utf8_dir)> free_bytes;
+    std::function<std::chrono::system_clock::time_point()> clock;  // 空时用系统时钟
+
+    // 下面几项要开始训练任务才用得到，都要比 TrainingService 活得久。
+    ModelLibrary* models = nullptr;  // 训练、转换出的模型放进这里
+    UploadStore* uploads = nullptr;  // 传上来的权重、检查点
+    // 任务开始、结束、有新进度（见 JobRunnerOptions::on_change，只能放进队列）。
+    std::function<void(const Json& job, const Json& epoch_result)> on_job;
+    // 模型库里多了一个训练、转换出来的模型。
+    std::function<void(const std::string& model, const std::string& by)> on_model_added;
 };
 
 class TrainingService {
@@ -62,15 +77,55 @@ public:
                           const std::string& bytes, std::string* reason);
     Status deleteDataset(const std::string& name, bool* removed, std::string* reason);
 
+    // 3.21：列出权重、删掉下好的。
+    Status listWeights(Json* out, std::string* reason);
+    Status deleteWeights(const std::string& id, std::string* reason);
+
+    // 3.22 的
+    // POST：检查请求，开始任务。station_running：检测正在运行（包括正在开始、正在停止），这时
+    // 只能检查数据集和下载；调用者要保证返回以前这一点不变。
+    Status startJob(const Json& body, const std::string& user, bool station_running, Json* job,
+                    std::string* reason);
+    // 正在跑的任务要占着 CPU 和显卡（训练、转换），不能开始运行。
+    bool blocksRun() const;
+    // 列出、看日志、提前结束、取消。没装训练环境时是空的。
+    JobRunner& jobs();
+
+    // 推出太密没推的进度，隔一会儿调用一次。
+    void flush() { jobs_.flush(); }
+    // 服务退出：取消正在跑的任务。
+    void shutdown() { jobs_.shutdown(); }
+
 private:
-    // 数据集所在的地方。这台电脑没装训练环境时 *reason 是 "training_unavailable"。
-    Status datasets(std::shared_ptr<DatasetStore>* out, std::string* reason);
+    // 数据集所在的地方，也给出训练环境。这台电脑没装训练环境时 *reason 是 "training_unavailable"。
+    Status datasets(std::shared_ptr<DatasetStore>* out, std::string* reason,
+                    TrainingEnvironment* env = nullptr);
     std::uint64_t freeBytes(const std::string& dir) const;
+    // 正在跑的任务用着这个数据集（检查、训练、验证）时返回 kFailedPrecondition。
+    Status checkUnused(const std::string& dataset, std::string* reason) const;
+
+    // 查一种任务的数据集、权重、模型，填好 *start；*need_bytes 是大约要用多少磁盘。
+    Status prepareCheck(DatasetStore& store, JobStart* start, std::string* reason);
+    Status prepareWeights(const TrainingEnvironment& env, JobStart* start,
+                          std::uint64_t* need_bytes, std::string* reason);
+    Status prepareConvert(const TrainingEnvironment& env, JobStart* start, std::string* reason);
+    Status prepareTrain(const TrainingEnvironment& env, DatasetStore& store, JobStart* start,
+                        std::uint64_t* need_bytes, std::string* reason);
+    // 训练用的数据集：检查过、对得上任务，*worker 是给训练程序的。
+    Status trainingDataset(DatasetStore& store, const std::string& name, const std::string& task,
+                           Json* worker, std::uint64_t* size_bytes, std::string* reason);
+    // 要新建的模型还没有。
+    Status checkNewModel(const std::string& name, std::string* reason) const;
+    Status publishModel(const std::string& out_dir, const std::string& name,
+                        const std::string& user, Json* result);
 
     const TrainingServiceOptions options_;
     std::mutex mutex_;
     std::string dir_;                         // datasets_ 是哪个训练目录的
     std::shared_ptr<DatasetStore> datasets_;  // 换了训练目录就换一个，正在用旧的请求照样做完
+    // 放文件、删数据集、删权重的时候不能开始任务，几个文件能一起放。
+    std::shared_mutex activity_;
+    JobRunner jobs_;
 };
 
 }  // namespace station

@@ -86,15 +86,21 @@ void startBeatForever(const std::string& self, const std::string& file) {
 // 写标准错误，write、text 往 out 里写文件，wait 等标准输入的一行（断了退出码 9），exit 退出。
 int runScript(const std::string& job_file) {
     std::ifstream file(fs::u8path(job_file), std::ios::binary);
-    const oi::station::Json job = oi::station::Json::parse(file);
+    oi::station::Json job = oi::station::Json::parse(file);
+    const fs::path out = fs::u8path(job["out"].get<std::string>());
+    if (!job.contains("script")) {
+        // 从接口开始的任务：测试把 script 放在 jobs/script.json。
+        std::ifstream script(out.parent_path().parent_path() / "script.json", std::ios::binary);
+        job["script"] = oi::station::Json::parse(script);
+    }
     for (const auto& step : job["script"]) {
         if (step.contains("say")) std::cout << step["say"].dump() << std::endl;
         if (step.contains("print")) std::cout << step["print"].get<std::string>() << std::endl;
         if (step.contains("log")) std::cerr << step["log"].get<std::string>() << std::flush;
         if (step.contains("write")) {
-            std::ofstream(fs::u8path(job["out"].get<std::string>()) /
-                          fs::u8path(step["write"].get<std::string>()))
-                << step["text"].get<std::string>();
+            const fs::path path = out / fs::u8path(step["write"].get<std::string>());
+            fs::create_directories(path.parent_path());
+            std::ofstream(path) << step["text"].get<std::string>();
         }
         if (step.contains("wait")) {
             for (std::string line; line != step["wait"];) {

@@ -64,9 +64,10 @@ public:
                    std::string* reason);
 
     // 记下一次检查的结果。fingerprint 是检查开始前的：检查时文件变了的话，结果不算数。
-    // ok 为 false 时数据集是 "invalid"。
+    // ok 为 false 时数据集是 "invalid"。coco_dir 是训练程序写好的统一格式，挪成数据集的
+    // coco/；空的、 不在的话没有。
     Status saveCheck(const std::string& name, const std::string& fingerprint, bool ok,
-                     const Json& result);
+                     const Json& result, const std::string& coco_dir = "");
 
     // 删掉整个目录；本来就不在时返回成功，*removed 为 false。文件正开着时返回 kFailedPrecondition。
     Status remove(const std::string& name, bool* removed);
