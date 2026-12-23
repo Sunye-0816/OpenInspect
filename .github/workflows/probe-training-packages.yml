@@ -1,0 +1,38 @@
+name: Probe training packages
+
+# 临时用一次，不合并：只读 PyPI、download.pytorch.org 和国内镜像上的文件名、大小、校验值，生成训练环境的包清单，
+# 打印在日志里。不下载安装包。
+on:
+  push:
+    branches: [claude/probe-training-packages]
+
+permissions:
+  contents: read
+
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v6
+      - run: pipx install uv==0.14.0
+      - name: Generate the package list
+        id: generate
+        continue-on-error: true
+        run: python3 tools/update_training_packages.py --check-mirrors
+      - name: Print the package list
+        run: |
+          echo BEGIN-MANIFEST
+          cat python/oi_tools/training_packages.json || true
+          echo END-MANIFEST
+          sha256sum python/oi_tools/training_packages.json || true
+      - name: Print what the PyTorch index offers
+        run: |
+          for name in torch torchvision torchcodec torchaudio; do
+            echo "== $name"
+            curl -fsS "https://download.pytorch.org/whl/cu132/$name/" | grep -E "cp312-cp312-win_amd64" | tail -4 || true
+          done
+          echo "av ; sys_platform == 'never'" > /tmp/overrides.txt
+          uv pip compile python/pyproject.toml --extra detect-train --extra anomaly --no-header --no-annotate \
+            --override /tmp/overrides.txt --python-version 3.12.16 --python-platform x86_64-pc-windows-msvc \
+            --no-config --torch-backend cu132 || true
