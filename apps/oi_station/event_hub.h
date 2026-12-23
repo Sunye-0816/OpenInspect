@@ -199,6 +199,11 @@ public:
                        const std::string& revision, const std::string& by,
                        std::chrono::system_clock::time_point time);
 
+    // 模型库里多了、少了一个模型（4.3 的 models_changed），推给所有连接。change 为 "added" 或
+    // "deleted"。
+    void modelsChanged(const std::string& model, const std::string& change, const std::string& by,
+                       std::chrono::system_clock::time_point time);
+
     // LockListener：锁的变化推给所有连接（lock 消息不用订阅）。
     void onLock(LockTarget target, const std::string& path,
                 const std::vector<std::string>& stations, const LockInfo* lock,
