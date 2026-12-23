@@ -1,7 +1,7 @@
 // Copyright 2026 The OpenInspect Authors
 // SPDX-License-Identifier: Apache-2.0
 //
-// 运行画面上一个工位的格子：工位名、相机状态、这一件的判定，预览图，图旁边的输出和计数，
+// 运行画面上一个工位的格子：工位名、工件编号、相机状态、这一件的判定，预览图，图旁边的输出和计数，
 // 最下面是流程出错和相机事件的原因。放不下的名字和原因用省略号截断，鼠标停上去看全文。
 
 import { memo } from "react";
@@ -94,6 +94,11 @@ export const StationTile = memo(function StationTile({
                 <span className="station-id" title={station.id}>
                     {station.id}
                 </span>
+                {cycle !== null && cycle.part_id !== null && (
+                    <span className="part-id" data-testid="part-id" title={cycle.part_id}>
+                        {cycle.part_id}
+                    </span>
+                )}
                 <span className={`badge camera-${station.state}`} data-testid="camera-state">
                     {STATION_STATE_TEXT[station.state]}
                 </span>

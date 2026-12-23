@@ -224,6 +224,21 @@ export interface Replay {
     results?: ReplayRow[];
 }
 
+// 3.16 对接状态。没打开的为 null。
+export interface IntegrationState {
+    config_error: string | null;
+    opcua: { endpoint: string; sessions: number; error: string | null } | null;
+    mes: {
+        url: string;
+        state: "idle" | "sending" | "retrying" | "unavailable";
+        pending: number;
+        sent: number;
+        rejected: number;
+        last_sent_at: string | null;
+        last_error: { time: string; record: number; message: string } | null;
+    } | null;
+}
+
 // 3.12 样图：只在服务的内存里，最多 16 张，服务重启就没了。
 export interface SampleInfo {
     id: number;

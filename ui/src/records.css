@@ -24,7 +24,8 @@
     cursor: pointer;
 }
 .record-filters select,
-.record-filters input[type="datetime-local"] {
+.record-filters input[type="datetime-local"],
+.record-filters input[type="search"] {
     font: inherit;
     padding: 6px;
     border: 1px solid var(--line);
@@ -57,9 +58,9 @@
 }
 .record-row {
     display: grid;
-    grid-template-columns: 185px 1fr 72px 64px 94px 40px;
+    grid-template-columns: 185px minmax(0, 1fr) minmax(0, 1.4fr) 72px 64px 94px 40px;
     width: 100%;
-    min-width: 565px;
+    min-width: 700px;
     text-align: left;
     align-items: center;
     gap: 6px;
@@ -71,6 +72,11 @@
     font-size: 14px;
     font-variant-numeric: tabular-nums;
     overflow-wrap: anywhere;
+}
+.record-row .part {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
 }
 .record-row:first-child {
     position: sticky;

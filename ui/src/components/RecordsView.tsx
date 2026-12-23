@@ -30,6 +30,9 @@ export function RecordsView({ onTry }: Actions) {
         [to, setTo] = useState("");
     const [stations, setStations] = useState<string[]>([]),
         [outcomes, setOutcomes] = useState<string[]>([]);
+    // 输入框里的工件编号，和按回车、离开输入框以后真正拿去查的。
+    const [partText, setPartText] = useState(""),
+        [part, setPart] = useState("");
     const [ids, setIds] = useState<string[]>([]);
     const [refresh, reload] = useState(0);
     const [offline, setOffline] = useState(false);
@@ -40,7 +43,7 @@ export function RecordsView({ onTry }: Actions) {
             .catch(() => setIds([]));
     }, []);
     const badRange = when === "自定义" && from && to && from >= to;
-    const query = recordQuery(when, stations, outcomes, from, to).toString();
+    const query = recordQuery(when, stations, outcomes, from, to, part).toString();
     const retry = () => {
         setOffline(false);
         reload(refresh + 1);
@@ -93,6 +96,23 @@ export function RecordsView({ onTry }: Actions) {
                     </div>
                 )}
                 <div>判定 {checks(VERDICTS, outcomes, setOutcomes)}</div>
+                <div>
+                    <input
+                        aria-label="工件编号"
+                        placeholder="工件编号，回车查找"
+                        type="search"
+                        maxLength={128}
+                        value={partText}
+                        onChange={(e) => {
+                            setPartText(e.target.value);
+                            if (e.target.value === "") setPart("");
+                        }}
+                        onKeyDown={(e) => {
+                            if (e.key === "Enter") setPart(partText.trim());
+                        }}
+                        onBlur={() => setPart(partText.trim())}
+                    />
+                </div>
                 <button onClick={retry}>刷新</button>
             </div>
             {badRange ? (
@@ -101,6 +121,11 @@ export function RecordsView({ onTry }: Actions) {
                 <Results
                     key={refresh + ":" + query}
                     query={query}
+                    empty={
+                        part !== "" && when !== "全部"
+                            ? `${when === "自定义" ? "这段时间里" : when}没有这个编号，时间范围改成“全部”再找`
+                            : "没有符合条件的记录"
+                    }
                     onOffline={setOffline}
                     onTry={onTry}
                 />
@@ -112,7 +137,12 @@ export function RecordsView({ onTry }: Actions) {
 type Offline = (v: boolean) => void;
 
 // 每组条件单独挂载，翻页只追加，切换条件或刷新时丢弃旧请求。
-function Results({ query, onOffline, onTry }: Actions & { query: string; onOffline: Offline }) {
+function Results({
+    query,
+    empty,
+    onOffline,
+    onTry,
+}: Actions & { query: string; empty: string; onOffline: Offline }) {
     const [rows, setRows] = useState<RecordSummary[]>([]);
     const [selected, select] = useState<number>();
     const [error, setError] = useState("");
@@ -152,6 +182,7 @@ function Results({ query, onOffline, onTry }: Actions & { query: string; onOffli
                 <div className="record-row">
                     <span>时间</span>
                     <span>工位</span>
+                    <span>工件编号</span>
                     <span>序号</span>
                     <span>判定</span>
                     <span>流程耗时</span>
@@ -167,6 +198,9 @@ function Results({ query, onOffline, onTry }: Actions & { query: string; onOffli
                     >
                         <time title={r.time}>{stamp(r.time)}</time>
                         <span>{r.station}</span>
+                        <span className="part" title={r.part_id ?? undefined}>
+                            {r.part_id ?? "—"}
+                        </span>
                         <span>{r.seq}</span>
                         <b className={r.outcome}>{OUTCOME_TEXT[r.outcome]}</b>
                         <span>{formatFixed(r.flow_ms)} ms</span>
@@ -174,8 +208,7 @@ function Results({ query, onOffline, onTry }: Actions & { query: string; onOffli
                     </button>
                 ))}
                 <div className="placeholder" ref={end}>
-                    {error ||
-                        (more ? "正在读取…" : rows.length ? "已全部加载" : "没有符合条件的记录")}
+                    {error || (more ? "正在读取…" : rows.length ? "已全部加载" : empty)}
                 </div>
             </div>
             {selected === undefined ? (
@@ -224,6 +257,7 @@ function Detail({ id, onOffline, onTry }: Actions & { id: number; onOffline: Off
             <div>
                 {stamp(detail.time)} · 记录 #{id}
             </div>
+            {detail.part_id !== null && <div>工件编号 {detail.part_id}</div>}
             <div>
                 流程 {formatFixed(detail.flow_ms)} ms　延迟 {formatFixed(detail.latency_ms)} ms
             </div>

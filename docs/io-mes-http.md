@@ -113,6 +113,7 @@
 
 ## 看状态
 
+界面“运行”页最上面一行写着 MES 正不正常、积压多少条、最近一次没发成的原因。程序要读时用
 `GET /api/v1/integration`（[接口文档](api/service-api.md) 3.16）的 `mes`：
 
 | `state` | 意思 |

@@ -62,6 +62,7 @@ export interface CycleMessage {
     station: string;
     seq: number;
     frame_id: number;
+    part_id: string | null; // 工件编号，外面没给时为 null
     outcome: "pass" | "fail" | "none" | "error";
     error: RunError | null;
     flow_ms: number;

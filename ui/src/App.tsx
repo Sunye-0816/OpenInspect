@@ -387,7 +387,12 @@ export function App() {
                         />
                     )}
                     {ready && view === "run" && (
-                        <RunView run={run} live={liveStore} previews={previewStore} />
+                        <RunView
+                            run={run}
+                            live={liveStore}
+                            previews={previewStore}
+                            welcomeCount={welcomes}
+                        />
                     )}
                     {/* 仅在需要重置（登录、退出、无改动失效、放弃草稿）时换 key；同账号重登保留草稿。 */}
                     {ready && view === "flow" && (
