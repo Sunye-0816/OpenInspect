@@ -146,15 +146,22 @@ void testStructs() {
     det.box.height = 18.0;
     oi::Detection segmented = det;
     segmented.mask = oi::Image::allocate(40, 18, 1, oi::PixelDepth::kU8);
-    CHECK(sameJson(roundTrip(oi::Value(std::vector<oi::Detection>{det, segmented})),
+    segmented.mask_x = 280;
+    segmented.mask_y = 211;
+    segmented.contours = {{{280.01, 211}, {319, 211.96}, {317.25, 228}, {281, 227.84}},
+                          {{290, 215}, {296, 215}, {294, 220.06}}};
+    const auto detections = roundTrip(oi::Value(std::vector<oi::Detection>{det, segmented}));
+    CHECK(detections["value"][1]["contours"][0].dump() == "[280,211,319,212,317.3,228,281,227.8]");
+    CHECK(sameJson(detections,
                    R"({"type": "std::vector<Detection>", "value": [
                        {"class_id": 2, "class_name": "scratch", "confidence": 0.5,
                         "box": {"kind": "rect", "cx": 300.0, "cy": 220.0, "width": 40.0,
-                                "height": 18.0, "angle_deg": 0.0}, "mask": null},
+                                "height": 18.0, "angle_deg": 0.0}, "mask": null, "contours": []},
                        {"class_id": 2, "class_name": "scratch", "confidence": 0.5,
                         "box": {"kind": "rect", "cx": 300.0, "cy": 220.0, "width": 40.0,
                                 "height": 18.0, "angle_deg": 0.0},
-                        "mask": {"width": 40, "height": 18, "channels": 1, "depth": "u8"}}]})"));
+                        "mask": {"x": 280, "y": 211, "width": 40, "height": 18, "channels": 1, "depth": "u8"},
+                        "contours": [[280,211,319,212,317.3,228,281,227.8], [290,215,296,215,294,220.1]]}]})"));
     // float 转成 double 写，可能多出几位小数。
     det.confidence = 0.91f;
     const Json conf =

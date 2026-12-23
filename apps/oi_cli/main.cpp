@@ -183,7 +183,17 @@ struct ValuePrinter {
         os << " " << v.size() << " detection(s)\n";
         for (const auto& d : v) {
             os << "  " << d.class_name << " (" << d.class_id << ") confidence=" << fmt(d.confidence)
-               << " " << describeRegion(d.box) << "\n";
+               << " " << describeRegion(d.box);
+            if (!d.mask.empty()) {
+                std::size_t pixels = 0;
+                for (int y = 0; y < d.mask.height; ++y) {
+                    const auto* row = d.mask.data.get() + y * d.mask.stride;
+                    for (int x = 0; x < d.mask.width; ++x) pixels += row[x] != 0;
+                }
+                os << " mask=(" << d.mask_x << ", " << d.mask_y << ") " << d.mask.width << "x"
+                   << d.mask.height << " pixels=" << pixels << " contours=" << d.contours.size();
+            }
+            os << "\n";
         }
     }
     void operator()(const std::vector<oi::Measurement>& v) const {

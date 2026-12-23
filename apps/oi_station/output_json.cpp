@@ -4,7 +4,9 @@
 
 #include <cmath>
 #include <cstdint>
+#include <limits>
 #include <string>
+#include <utility>
 #include <variant>
 
 #include "oi/flow.h"
@@ -79,13 +81,38 @@ Json poseJson(const Pose2D& p) {
     return j;
 }
 
+// 按十分之一像素取整，整像素不用浮点写法，减小每件记录的体积。
+Json coordinate(double value) {
+    const double v = std::round(value * 10) / 10;
+    if (v >= std::numeric_limits<int>::min() && v <= std::numeric_limits<int>::max() &&
+        v == std::trunc(v))
+        return static_cast<int>(v);
+    return number(v);
+}
+
 Json detectionJson(const Detection& d) {
     Json j;
     j["class_id"] = d.class_id;
     j["class_name"] = d.class_name;
     j["confidence"] = number(static_cast<double>(d.confidence));
     j["box"] = regionJson(d.box);
-    j["mask"] = optionalImage(d.mask);
+    Json mask = nullptr;
+    if (!d.mask.empty()) {
+        mask["x"] = d.mask_x;
+        mask["y"] = d.mask_y;
+        mask.update(imageSizeJson(d.mask));
+    }
+    j["mask"] = std::move(mask);
+    auto& contours = j["contours"] = Json::array();
+    for (const auto& ring : d.contours) {
+        Json::array_t coords;
+        coords.reserve(2 * ring.size());
+        for (const auto& p : ring) {
+            coords.push_back(coordinate(p.x));
+            coords.push_back(coordinate(p.y));
+        }
+        contours.push_back(std::move(coords));
+    }
     return j;
 }
 

@@ -1,7 +1,7 @@
 // Copyright 2026 The OpenInspect Authors
 // SPDX-License-Identifier: Apache-2.0
 //
-// 画在预览图上的流程输出（docs/api/service-api.md 第 6 节）：Pose2D 画十字和方向，Detection 画框和类别、
+// 画在预览图上的流程输出（docs/api/service-api.md 第 6 节）：Pose2D 画十字和方向，Detection 画轮廓或框和类别、
 // 置信度，Region 画矩形、旋转矩形、多边形，Line2D 画线段，Circle2D 画圆。坐标是原图的像素；掩膜和热力图
 // 版本 1 只有尺寸、没有像素，不画。线宽、十字、字按屏幕像素固定，不随图缩放。
 // 输出是服务发来的 JSON，形状不对的跳过，不报错。
@@ -16,6 +16,7 @@ export interface Point {
 export type Shape =
     | { kind: "pose"; at: Point; angleDeg: number }
     | { kind: "polygon"; style: "detection" | "region"; points: Point[]; label: string | null }
+    | { kind: "contours"; rings: number[][]; label: string | null }
     | { kind: "line"; from: Point; to: Point }
     | { kind: "circle"; center: Point; radius: number };
 
@@ -90,6 +91,11 @@ function detectionLabel(d: Record<string, unknown>): string | null {
     return label === "" ? null : label;
 }
 
+// 保留平铺坐标，绘制时直接读，避免为大轮廓的每个点建对象。
+function validRing(v: unknown): v is number[] {
+    return Array.isArray(v) && v.length >= 6 && v.length % 2 === 0 && v.every(finite);
+}
+
 function shapeOf(type: string, v: unknown): Shape | null {
     if (!isRecord(v)) return null;
     switch (type) {
@@ -102,6 +108,10 @@ function shapeOf(type: string, v: unknown): Shape | null {
                   }
                 : null;
         case "Detection": {
+            if (Array.isArray(v.contours)) {
+                const rings = v.contours.filter(validRing);
+                if (rings.length > 0) return { kind: "contours", rings, label: detectionLabel(v) };
+            }
             const points = regionPoints(v.box);
             if (points === null) return null;
             return { kind: "polygon", style: "detection", points, label: detectionLabel(v) };
@@ -182,6 +192,18 @@ export function drawShapes(
         x: place.x + (p.x + 0.5) * place.scaleX,
         y: place.y + (p.y + 0.5) * place.scaleY,
     });
+    // 最高点上方放不下时改放下方，靠近右边时往左挪。
+    const drawLabel = (label: string, topX: number, topY: number) => {
+        const color = COLOR.detection;
+        const w = ctx.measureText(label).width + 6 * ratio;
+        const h = 17 * ratio;
+        const x = Math.max(0, Math.min(topX, ctx.canvas.width - w));
+        const y = topY - h >= 0 ? topY - h : Math.max(0, topY);
+        ctx.fillStyle = color;
+        ctx.fillRect(x, y, w, h);
+        ctx.fillStyle = "#111827";
+        ctx.fillText(label, x + 3 * ratio, y + h - 2 * ratio);
+    };
     const width = 2 * ratio;
     ctx.save();
     ctx.lineJoin = "round";
@@ -205,6 +227,37 @@ export function drawShapes(
                 strokeTwice(ctx, COLOR.pose, width);
                 break;
             }
+            case "contours": {
+                // 一个目标的所有环共用一个路径，孔的方向和先后都不影响填色。
+                let topX = 0,
+                    topY = Infinity,
+                    bottom = -Infinity,
+                    left = Infinity,
+                    right = -Infinity;
+                for (const ring of shape.rings) {
+                    for (let i = 0; i < ring.length; i += 2) {
+                        const x = place.x + (ring[i]! + 0.5) * place.scaleX;
+                        const y = place.y + (ring[i + 1]! + 0.5) * place.scaleY;
+                        if (i === 0) ctx.moveTo(x, y);
+                        else ctx.lineTo(x, y);
+                        if (y < topY) {
+                            topX = x;
+                            topY = y;
+                        }
+                        bottom = Math.max(bottom, y);
+                        left = Math.min(left, x);
+                        right = Math.max(right, x);
+                    }
+                    ctx.closePath();
+                }
+                if (bottom < 0 || topY > ctx.canvas.height || right < 0 || left > ctx.canvas.width)
+                    break;
+                ctx.fillStyle = COLOR.detection + "33";
+                ctx.fill("evenodd");
+                strokeTwice(ctx, COLOR.detection, width);
+                if (shape.label !== null) drawLabel(shape.label, topX, topY);
+                break;
+            }
             case "polygon": {
                 const points = shape.points.map(px);
                 // 放大平移后整框在画布外，标签也要跟着离开，不能被挤到画布边缘。
@@ -221,17 +274,8 @@ export function drawShapes(
                 const color = COLOR[shape.style];
                 strokeTwice(ctx, color, width);
                 if (shape.label !== null) {
-                    // 字写在框的最上面一个角的上方，带底色；贴着画布上边时写在角的下方，
-                    // 贴着右边时往左挪，不出画布。
                     const top = points.reduce((a, b) => (b.y < a.y ? b : a));
-                    const w = ctx.measureText(shape.label).width + 6 * ratio;
-                    const h = 17 * ratio;
-                    const x = Math.max(0, Math.min(top.x, ctx.canvas.width - w));
-                    const y = top.y - h >= 0 ? top.y - h : Math.max(0, top.y);
-                    ctx.fillStyle = color;
-                    ctx.fillRect(x, y, w, h);
-                    ctx.fillStyle = "#111827";
-                    ctx.fillText(shape.label, x + 3 * ratio, y + h - 2 * ratio);
+                    drawLabel(shape.label, top.x, top.y);
                 }
                 break;
             }

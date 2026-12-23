@@ -41,7 +41,7 @@ public:
             "(x1, y1, x2, y2), clamped to [0, width] x [0, height], then converted via "
             "cx = (x1 + x2) / 2 - 0.5, cy = (y1 + y2) / 2 - 0.5, width = x2 - x1, height = y2 - y1";
         i.inputs = {{"image", "Image", "图像"}};
-        i.outputs = {{"detections", "std::vector<Detection>", "检测框"},
+        i.outputs = {{"detections", "std::vector<Detection>", "检测结果"},
                      {"count", "std::int64_t", "个数"}};
         i.params = commonParams();
         return i;

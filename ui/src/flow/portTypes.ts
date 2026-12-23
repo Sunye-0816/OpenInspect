@@ -13,7 +13,7 @@ const BASE_TYPES: Record<string, TypeStyle> = {
     Image: { color: "#2563eb", label: "图像" },
     Region: { color: "#0d9488", label: "区域" },
     Pose2D: { color: "#7c3aed", label: "位姿" },
-    Detection: { color: "#ea580c", label: "检测框" },
+    Detection: { color: "#ea580c", label: "检测结果" },
     Measurement: { color: "#16a34a", label: "测量值" },
     AnomalyResult: { color: "#db2777", label: "缺陷结果" },
     Line2D: { color: "#0891b2", label: "直线" },

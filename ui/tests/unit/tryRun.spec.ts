@@ -32,7 +32,7 @@ test("输出简要：几何类型写个数，测量写数值和合格，简单�
         "2 个位姿",
     );
     expect(outputBrief({ found: { type: "std::vector<Detection>", value: [] } })).toBe(
-        "0 个检测框",
+        "0 个检测结果",
     );
     expect(outputBrief({ edges: { type: "std::vector<Line2D>", value: [{}] } })).toBe("1 条直线");
     expect(
