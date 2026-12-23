@@ -207,6 +207,29 @@
   - 带 `_fixtured` 的算子按 `poses[pose_index]` 做平移、旋转和缩放（中心/端点换算为 `参考点 + scale·R(θ)·v`，搜索长度、投影宽度与半径乘以 `scale`，起始角加上位姿角度）。
 - **毫米模式**：配置 `calibration_path` 后，按标定核对图像尺寸和 `camera_id`；仍在像素坐标上筛选内点，再把全部内点用 `oi::pixelToPlane` 换算到测量平面后用 `oi::geom::fitLine` / `oi::geom::fitCircle` 重拟合，填写 `_mm` 字段、`has_physical = true`、平面 `rms`（毫米）和平面测量值（找线为平面角度，单位 `deg`；找圆为平面直径，单位 `mm`），同时保留像素字段供显示。若有内点无法换算到平面，测量值为 `NaN` 且判定 `FAIL`，几何结果只留像素字段（`has_physical = false`）。
 
+## 检测结果判定（judge.detections）
+
+把原图接到 `image`，把检测或分割结果接到 `detections`。将 `judge.measurements` 列入流程输出即可参与总判定，
+也可以接给 `io.modbus_tcp`。例如，只要有一处面积至少为 12 px² 的划痕或凹坑，就判 NG：
+
+```json
+{
+  "id": "judge", "op": "judge.detections",
+  "inputs": {"image": "input.image", "detections": "segment.detections"},
+  "params": {"classes": "划痕, 凹坑", "min_area": 12}
+}
+```
+
+- `classes` 用英文逗号分隔类别名，去掉两端空白，留空选全部。按类别筛选后，剔除小于 `min_area`（默认 0）的目标。
+  有掩膜按非零像素计面积，没掩膜按框算。各目标独立统计，重叠部分分别计入。
+- 输出依次为个数 `count`、最大单个面积 `max_area` 和总面积 `total_area`。没有目标时三项都为 0。
+  个数总是判，合格范围为闭区间 `[min_count, max_count]`，默认 `[0, 0]`，上限 -1 表示不限。
+  `max_area`、`max_total_area` 各自为 0（默认）时该项不判（`unknown`），否则小于或等于上限就合格。
+  不限的上限记正无穷，服务 JSON 写 `null`。个数无单位。
+- 默认面积和阈值都用 px²。填了 `calibration_path` 后都用 mm²，图像尺寸、相机 ID 核对同 `calib.to_world`。
+  掩膜按 64 × 64 分块，在每块的原图中心位置用中心差分估算每像素对应的平面面积，再乘目标像素数并累加。
+  没掩膜时将框的四个角投到平面求四边形面积。换算失败的目标保留在计数中，两项面积均为 NaN，三项全部判 FAIL。
+
 ## 几何测量（measure_geometry）
 
 `plugins/measure_geometry/` 只依赖核心（不依赖 OpenCV），把上游找线、找圆、定位或卡尺得到的点（`std::vector<Pose2D>`）、直线（`std::vector<Line2D>`）和圆（`std::vector<Circle2D>`）组合成几何特征或带公差判定的测量值（`std::vector<Measurement>`）。单个插件注册六个算子：
