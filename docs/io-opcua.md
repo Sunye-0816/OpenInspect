@@ -130,8 +130,9 @@ PLC 不支持 OPC UA 时用 [Modbus TCP](io-modbus-tcp.md)（那边是视觉主�
 
 ## 看状态
 
-`GET /api/v1/integration`（[接口文档](api/service-api.md) 3.16）的 `opcua`：`sessions` 是现在连着的客户端数，`error` 是没启动
-起来的原因，正常时为 `null`。日志里以 `[opcua]` 开头的行是同样的内容。
+界面“运行”页最上面一行写着 OPC UA 正不正常、连着几个客户端。程序要读时用
+`GET /api/v1/integration`（[接口文档](api/service-api.md) 3.16）的 `opcua`：`sessions` 是现在连着的客户端数，`error` 是
+没启动起来的原因，正常时为 `null`。日志里以 `[opcua]` 开头的行是同样的内容。
 
 | 现象 | 多半是 |
 |---|---|
