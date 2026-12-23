@@ -9,6 +9,20 @@ import { sizeText } from "./models";
 // 下载、转换只能测试的权重之前，用户要勾上的那句话。
 export const EVALUATION_ONLY_TEXT = "我知道它不能交付给客户，也不能用来训练要交付的模型";
 
+// RF-DETR 能训练、转换的尺寸和输入边长（docs/prepare-models.md 第 2 节），从小到大。
+export const MODEL_SIZES = [
+    { task: "detect", variant: "nano", input: 384 },
+    { task: "detect", variant: "small", input: 512 },
+    { task: "detect", variant: "medium", input: 576 },
+    { task: "detect", variant: "large", input: 704 },
+    { task: "segment", variant: "seg-nano", input: 312 },
+    { task: "segment", variant: "seg-small", input: 384 },
+    { task: "segment", variant: "seg-medium", input: 432 },
+    { task: "segment", variant: "seg-large", input: 504 },
+    { task: "segment", variant: "seg-xlarge", input: 624 },
+    { task: "segment", variant: "seg-2xlarge", input: 768 },
+] as const;
+
 const STAGE_TEXT: Record<string, string> = {
     prepare: "正在准备",
     download: "正在下载",

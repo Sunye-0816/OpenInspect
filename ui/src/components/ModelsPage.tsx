@@ -1,7 +1,7 @@
 // Copyright 2026 The OpenInspect Authors
 // SPDX-License-Identifier: Apache-2.0
 //
-// “模型”页的外壳：模型库每台电脑都有；装了训练环境的电脑上，工程师另有权重这一块，最上面是正在跑的
+// “模型”页的外壳：模型库每台电脑都有；装了训练环境的电脑上，工程师另有权重和转换这一块，最上面是正在跑的
 // 任务。工控机上只看得到模型库。
 
 import { type ReactNode, useEffect, useState } from "react";
@@ -16,7 +16,7 @@ type Tab = "library" | "weights";
 
 const TABS: { id: Tab; text: string }[] = [
     { id: "library", text: "模型库" },
-    { id: "weights", text: "权重" },
+    { id: "weights", text: "权重和转换" },
 ];
 
 // 训练环境现在能不能用，能用时为 null。

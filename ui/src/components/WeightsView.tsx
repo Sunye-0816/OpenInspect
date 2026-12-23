@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 //
 // “权重”：训练和转换能用的公开权重（docs/api/service-api.md 3.21）。联网下载，或者选在别的电脑上下好的
-// 文件。只能用来测试的标红，下载前要勾上那句话。
+// 文件。只能用来测试的标红，下载前要勾上那句话。下好的官方权重和自己的 .pth 从这里转换成模型。
 
 import { type FormEvent, useCallback, useEffect, useState } from "react";
 import { api } from "../api/client";
@@ -13,6 +13,7 @@ import { sizeText, taskText } from "../models";
 import { EVALUATION_ONLY_TEXT } from "../training";
 import { updateJob } from "../trainingJob";
 import { ConfirmDialog } from "./ConfirmDialog";
+import { ConvertDialog } from "./ConvertDialog";
 import { ModalDialog } from "./ModalDialog";
 import { EvaluationBadge } from "./ModelsView";
 
@@ -129,7 +130,9 @@ function FetchWeightsDialog({ weights, fromFile, onDone, onCancel }: FetchProps)
     );
 }
 
-type Asking = { what: "download" | "file" | "delete"; weights: WeightsInfo };
+type Asking =
+    | { what: "download" | "file" | "convert" | "delete"; weights: WeightsInfo }
+    | { what: "convert"; weights: null };
 
 interface Props {
     // 任务开始、结束时会变，变了就重新读列表。
@@ -174,6 +177,17 @@ export function WeightsView({ phase, blocked }: Props) {
 
     return (
         <section className="weights-view">
+            <header>
+                <p>自己训练出的 .pth 也能转换成检测能用的模型，转换好了自动进模型库。</p>
+                <button
+                    type="button"
+                    disabled={blocked !== null}
+                    title={blocked ?? undefined}
+                    onClick={() => setAsking({ what: "convert", weights: null })}
+                >
+                    转换自己的 .pth
+                </button>
+            </header>
             {error !== null && (
                 <p className="error" role="alert">
                     {error}
@@ -236,6 +250,18 @@ export function WeightsView({ phase, blocked }: Props) {
                                     ) : (
                                         <>
                                             <span className="weights-ready">已下好</span>
+                                            {w.use === "convert" && (
+                                                <button
+                                                    type="button"
+                                                    disabled={blocked !== null}
+                                                    title={blocked ?? undefined}
+                                                    onClick={() =>
+                                                        setAsking({ what: "convert", weights: w })
+                                                    }
+                                                >
+                                                    转换
+                                                </button>
+                                            )}
                                             <button
                                                 type="button"
                                                 onClick={() =>
@@ -252,7 +278,7 @@ export function WeightsView({ phase, blocked }: Props) {
                     </tbody>
                 </table>
             )}
-            {asking !== null && asking.what === "delete" && (
+            {asking?.what === "delete" && (
                 <ConfirmDialog
                     title={`删除权重 ${asking.weights.id}？`}
                     message="以后要用得重新下载。用它转换、训练出的模型不受影响。"
@@ -261,7 +287,10 @@ export function WeightsView({ phase, blocked }: Props) {
                     onConfirm={() => void remove(asking.weights.id)}
                 />
             )}
-            {asking !== null && asking.what !== "delete" && (
+            {asking?.what === "convert" && (
+                <ConvertDialog weights={asking.weights} onDone={close} onCancel={close} />
+            )}
+            {(asking?.what === "download" || asking?.what === "file") && (
                 <FetchWeightsDialog
                     weights={asking.weights}
                     fromFile={asking.what === "file"}
