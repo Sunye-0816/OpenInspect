@@ -15,10 +15,10 @@ interface Props {
     run: RunState | null;
     live: LiveStore;
     previews: PreviewStore;
-    welcomeCount: number; // 每次连上服务加一
+    integrationKey: number; // 重新连上服务、有人改了对接设置就加一
 }
 
-export function RunView({ run, live, previews, welcomeCount }: Props) {
+export function RunView({ run, live, previews, integrationKey }: Props) {
     const snapshot = useSyncExternalStore(live.subscribe, live.getSnapshot);
     // 工位列表（换行隔开）；还没读到运行状态时为 null。
     const stationKey = run === null ? null : run.stations.map((s) => s.id).join("\n");
@@ -37,7 +37,7 @@ export function RunView({ run, live, previews, welcomeCount }: Props) {
     const running = run.state === "running";
     return (
         <section className="run-view">
-            <IntegrationBar reloadKey={welcomeCount} />
+            <IntegrationBar reloadKey={integrationKey} />
             {run.state === "stopped" && run.last_error !== null && (
                 <p className="run-error" role="alert" data-testid="run-error">
                     开始运行失败：{run.last_error.message}

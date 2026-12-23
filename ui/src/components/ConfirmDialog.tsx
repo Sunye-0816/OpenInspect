@@ -1,7 +1,7 @@
 // Copyright 2026 The OpenInspect Authors
 // SPDX-License-Identifier: Apache-2.0
 //
-// 确认框：例如有没保存的改动时换工位、离开流程页。按 Esc 等于取消。
+// 确认框：例如有没保存的改动时换工位、离开流程页。按 Esc 等于取消。danger：会丢东西，确认按钮用红色。
 
 import { useEffect, useRef } from "react";
 
@@ -9,11 +9,13 @@ interface Props {
     title: string;
     message: string;
     confirmText: string;
+    danger?: boolean;
     onConfirm(): void;
     onCancel(): void;
 }
 
-export function ConfirmDialog({ title, message, confirmText, onConfirm, onCancel }: Props) {
+export function ConfirmDialog(props: Props) {
+    const { title, message, confirmText, danger = true, onConfirm, onCancel } = props;
     const dialog = useRef<HTMLDialogElement>(null);
     useEffect(() => {
         const d = dialog.current;
@@ -36,7 +38,7 @@ export function ConfirmDialog({ title, message, confirmText, onConfirm, onCancel
                 <button type="button" onClick={onCancel}>
                     取消
                 </button>
-                <button type="button" className="danger" onClick={onConfirm}>
+                <button type="button" className={danger ? "danger" : "primary"} onClick={onConfirm}>
                     {confirmText}
                 </button>
             </div>

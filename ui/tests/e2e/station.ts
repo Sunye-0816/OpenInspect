@@ -139,7 +139,8 @@ export class TestStation {
         return station;
     }
 
-    private addUser(user: typeof ENGINEER, role: string): void {
+    // 用命令行加一个账号，服务下次启动时读。
+    addUser(user: typeof ENGINEER, role: string): void {
         const users = path.join(this.dir, "users.json");
         // 密码从标准输入读（不是终端时只读一行）。
         const add = spawnSync(

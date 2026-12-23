@@ -1,7 +1,7 @@
 // Copyright 2026 The OpenInspect Authors
 // SPDX-License-Identifier: Apache-2.0
 //
-// 顶栏：工位文件名、页面切换（运行、记录、流程、模型、服务信息）、运行状态、和服务的连接、开始和停止（只给工程师和管理员）、
+// 顶栏：工位文件名、页面切换（运行、记录、流程、模型、对接、服务信息）、运行状态、和服务的连接、开始和停止（只给工程师和管理员）、
 // 当前用户和角色、登录退出。
 
 import { useEffect, useState } from "react";
@@ -9,7 +9,7 @@ import type { Me, RunState, ServiceInfo } from "../api/types";
 import type { ConnectionStatus } from "../live/liveClient";
 import { RUN_STATE_TEXT, userText } from "../text";
 
-export type View = "run" | "records" | "flow" | "models" | "info";
+export type View = "run" | "records" | "flow" | "models" | "integration" | "info";
 export type RunAction = "start" | "stop";
 
 interface Props {
@@ -19,7 +19,7 @@ interface Props {
     connection: ConnectionStatus | null; // null：还没开始连
     view: View | null; // null：不显示页面切换（还没登录时）
     pending: RunAction | null; // 点了开始或停止、请求还没返回
-    authExpired?: boolean; // 流程页暂存未保存草稿、等待重新登录
+    authExpired?: boolean; // 有没保存的改动，留着等重新登录
     onView(view: View): void;
     onRun(action: RunAction): void;
     onLogin(): void;
@@ -146,6 +146,13 @@ export function TopBar(props: Props) {
                         onClick={() => onView("models")}
                     >
                         模型
+                    </button>
+                    <button
+                        type="button"
+                        aria-pressed={view === "integration"}
+                        onClick={() => onView("integration")}
+                    >
+                        对接
                     </button>
                     <button
                         type="button"

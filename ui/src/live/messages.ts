@@ -85,7 +85,7 @@ export interface StatsMessage {
 export interface ConfigChangedMessage {
     type: "config_changed";
     time: string;
-    what: "station_file" | "flow";
+    what: "station_file" | "flow" | "integration";
     stations: string[];
     revision: string;
     by: string | null;

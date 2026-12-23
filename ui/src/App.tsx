@@ -20,6 +20,7 @@ import type { LockInfo, LoginResult, Me, RunState, ServiceInfo } from "./api/typ
 import { ConfirmDialog } from "./components/ConfirmDialog";
 import { RecordsView } from "./components/RecordsView";
 import { InfoView } from "./components/InfoView";
+import { IntegrationView } from "./components/IntegrationView";
 import { LoginDialog, LoginPage } from "./components/LoginForm";
 import { ModelsPage } from "./components/ModelsPage";
 import { RunView } from "./components/RunView";
@@ -50,20 +51,26 @@ const SUBSCRIBE_DELAY_MS = 150;
 type LeaveAction =
     { view: View } | { logout: true } | { switchLogin: LoginResult } | { cancelRelogin: true };
 
-function leaveDialogText(leave: LeaveAction): { title: string; message: string } {
+// page：有没保存的改动的那一页。
+function leaveDialogText(leave: LeaveAction, page: View): { title: string; message: string } {
+    const what = page === "integration" ? "对接设置" : "流程";
     if ("logout" in leave) {
-        return { title: "退出登录", message: "流程有改动还没保存，退出登录会丢掉这些改动。" };
+        return { title: "退出登录", message: `${what}有改动还没保存，退出登录会丢掉这些改动。` };
     }
     if ("view" in leave) {
-        return { title: "离开流程页", message: "流程有改动还没保存，离开流程页会丢掉这些改动。" };
+        const name = page === "integration" ? "对接页" : "流程页";
+        return {
+            title: `离开${name}`,
+            message: `${what}有改动还没保存，离开${name}会丢掉这些改动。`,
+        };
     }
     if ("switchLogin" in leave) {
         return {
             title: "换账号登录",
-            message: `流程有改动还没保存，换用 ${leave.switchLogin.user} 登录会丢掉这些改动。`,
+            message: `${what}有改动还没保存，换用 ${leave.switchLogin.user} 登录会丢掉这些改动。`,
         };
     }
-    return { title: "取消重新登录", message: "流程有改动还没保存，不重新登录会丢掉这些改动。" };
+    return { title: "取消重新登录", message: `${what}有改动还没保存，不重新登录会丢掉这些改动。` };
 }
 
 function subscribeVisibility(listener: () => void): () => void {
@@ -124,22 +131,22 @@ export function App() {
     const [configChanges, setConfigChanges] = useState(0);
     // 收到工位文件变更（what === "station_file"）就加一，编辑中保留草稿并重读流程路径和共用名单。
     const [stationFileChanges, setStationFileChanges] = useState(0);
+    // 对接的状态和设置要重新读：连上服务、有人改了对接设置就加一。
+    const [integrationKey, setIntegrationKey] = useState(0);
     // 每次收到 welcome（含断线重连）就加一，试跑面板据此重读并核对留帧。
     const [welcomes, setWelcomes] = useState(0);
     // 服务上现在的锁：welcome 给全部，之后按 lock 消息改。
     const [locks, setLocks] = useState<readonly LockInfo[]>([]);
-    // 流程页有没保存的改动时，换页面、退出登录、换账号或取消重登先确认：等确认的操作。
-    const [flowDirty, setFlowDirty] = useState(false);
+    // 流程页、对接页有没保存的改动时，换页面、退出登录、换账号或取消重登先确认：等确认的操作。
+    const [dirty, setDirty] = useState(false);
     const [leave, setLeave] = useState<LeaveAction | null>(null);
-    // 流程页实例代次：需要重建流程页（登录、退出、无改动失效、丢掉草稿）时加一；同账号重登保留草稿时不加。
-    const [flowEpoch, setFlowEpoch] = useState(0);
-    // 流程页有未保存改动时登录失效：记下原用户名，不重建流程页、不切登录页，等重新登录或确认丢掉。
+    // 流程页、对接页的实例代次：需要重建（登录、退出、无改动失效、丢掉草稿）时加一；同账号重登保留草稿时不加。
+    const [editEpoch, setEditEpoch] = useState(0);
+    // 有未保存改动时登录失效：记下原用户名，不重建页面、不切登录页，等重新登录或确认丢掉。
     const [authHold, setAuthHold] = useState<{ user: string } | null>(null);
     const authHoldRef = useRef<{ user: string } | null>(null);
     const loggingOutRef = useRef(false);
-    const flowDirtyRef = useRef(false);
-    const viewRef = useRef(view);
-    viewRef.current = view;
+    const dirtyRef = useRef(false);
     const meRef = useRef(me);
     meRef.current = me;
     // 每件的结果和预览图来得快，不放进 React 的状态，由这两个对象攒着、每一帧画一次。
@@ -154,13 +161,13 @@ export function App() {
     const discardHeldAuth = useCallback(
         (nextView?: View) => {
             authHoldRef.current = null;
-            flowDirtyRef.current = false;
+            dirtyRef.current = false;
             setAuthHold(null);
-            setFlowDirty(false);
+            setDirty(false);
             setLoginOpen(false);
             setLeave(null);
             setNotice(null);
-            setFlowEpoch((n) => n + 1);
+            setEditEpoch((n) => n + 1);
             if (nextView !== undefined) setView(nextView);
             setPhase("loading");
             reload();
@@ -168,20 +175,20 @@ export function App() {
         [reload],
     );
 
-    const handleFlowDirtyChange = useCallback(
+    const handleDirtyChange = useCallback(
         (dirty: boolean) => {
-            flowDirtyRef.current = dirty;
-            setFlowDirty(dirty);
+            dirtyRef.current = dirty;
+            setDirty(dirty);
             if (!dirty && authHoldRef.current !== null) discardHeldAuth();
         },
         [discardHeldAuth],
     );
 
-    // 令牌被拒绝（HTTP 401 或 WebSocket 4401）：流程页有未保存改动时留着草稿并弹登录框，否则按原样重置。
+    // 令牌被拒绝（HTTP 401 或 WebSocket 4401）：有未保存改动时留着草稿并弹登录框，否则按原样重置。
     const handleSessionExpired = useCallback((fallbackNotice: string) => {
         if (authHoldRef.current !== null || loggingOutRef.current) return;
         const user = meRef.current?.user ?? null;
-        if (viewRef.current === "flow" && flowDirtyRef.current && user !== null) {
+        if (dirtyRef.current && user !== null) {
             const hold = { user };
             authHoldRef.current = hold;
             setAuthHold(hold);
@@ -192,7 +199,7 @@ export function App() {
             return;
         }
         setNotice(fallbackNotice);
-        setFlowEpoch((n) => n + 1);
+        setEditEpoch((n) => n + 1);
     }, []);
 
     // HTTP 请求的令牌被拒绝：client.ts 先通知这里（决定是否保留草稿），再清掉令牌。
@@ -246,6 +253,7 @@ export function App() {
                 ++runVersion.current;
                 setRunConfirmed(true);
                 setWelcomes((n) => n + 1);
+                setIntegrationKey((n) => n + 1);
             }
             setRun((r) => applyMessage(r, m));
             setLocks((l) => applyLockMessage(l, m));
@@ -261,6 +269,10 @@ export function App() {
                 m.type === "welcome"
             ) {
                 modelsChanged();
+            }
+            if (m.type === "config_changed" && m.what === "integration") {
+                setIntegrationKey((n) => n + 1);
+                return;
             }
             if (m.type === "run_state" || m.type === "config_changed") {
                 // 工位可能变了（换了工位文件、开始了新的一次运行），以服务为准再读一次。
@@ -329,15 +341,15 @@ export function App() {
 
     async function logout() {
         loggingOutRef.current = true;
-        flowDirtyRef.current = false;
-        setFlowDirty(false);
+        dirtyRef.current = false;
+        setDirty(false);
         try {
             await api.logout();
         } catch {
             // 连不上服务时令牌也已经在本地清掉了。
         } finally {
             loggingOutRef.current = false;
-            setFlowEpoch((n) => n + 1);
+            setEditEpoch((n) => n + 1);
         }
     }
 
@@ -361,7 +373,7 @@ export function App() {
     const authPaused = authHold !== null;
     // 和服务断开了：画面留着不清空，整页盖一层提示。
     const disconnected = ready && !authPaused && connection?.state === "retrying";
-    const leaveDialog = leave === null ? null : leaveDialogText(leave);
+    const leaveDialog = leave === null ? null : leaveDialogText(leave, view);
     return (
         <div className="app">
             <TopBar
@@ -372,10 +384,10 @@ export function App() {
                 view={ready ? view : null}
                 pending={pending}
                 authExpired={authPaused}
-                onView={(v) => (flowDirty && v !== view ? setLeave({ view: v }) : setView(v))}
+                onView={(v) => (dirty && v !== view ? setLeave({ view: v }) : setView(v))}
                 onRun={(action) => void control(action)}
                 onLogin={() => setLoginOpen(true)}
-                onLogout={() => (flowDirty ? setLeave({ logout: true }) : void logout())}
+                onLogout={() => (dirty ? setLeave({ logout: true }) : void logout())}
             />
             {notice !== null && (
                 <div className="notice" role="status" data-testid="notice">
@@ -395,7 +407,7 @@ export function App() {
                         <LoginPage
                             onDone={() => {
                                 setNotice(null);
-                                setFlowEpoch((n) => n + 1);
+                                setEditEpoch((n) => n + 1);
                             }}
                         />
                     )}
@@ -404,14 +416,14 @@ export function App() {
                             run={run}
                             live={liveStore}
                             previews={previewStore}
-                            welcomeCount={welcomes}
+                            integrationKey={integrationKey}
                         />
                     )}
                     {/* 仅在需要重置（登录、退出、无改动失效、放弃草稿）时换 key；同账号重登保留草稿。 */}
                     {ready && view === "flow" && (
                         <Suspense fallback={<p className="placeholder">正在加载流程页…</p>}>
                             <FlowView
-                                key={flowEpoch}
+                                key={editEpoch}
                                 station={flowStation}
                                 recordId={me.role !== "viewer" ? flowRecord : undefined}
                                 onStation={(id) => {
@@ -427,7 +439,7 @@ export function App() {
                                 isAdmin={me.role === "admin"}
                                 authPaused={authPaused}
                                 onRelogin={() => setLoginOpen(true)}
-                                onDirtyChange={handleFlowDirtyChange}
+                                onDirtyChange={handleDirtyChange}
                             />
                         </Suspense>
                     )}
@@ -453,6 +465,15 @@ export function App() {
                             runState={runConfirmed ? (run?.state ?? null) : null}
                         />
                     )}
+                    {ready && view === "integration" && (
+                        <IntegrationView
+                            key={editEpoch}
+                            isAdmin={me.role === "admin"}
+                            authPaused={authPaused}
+                            reloadKey={integrationKey}
+                            onDirtyChange={handleDirtyChange}
+                        />
+                    )}
                     {ready && view === "info" && <InfoView key={token ?? ""} info={info} />}
                 </main>
                 {disconnected && (
@@ -470,7 +491,7 @@ export function App() {
                             : () => {
                                   setLoginOpen(false);
                                   setNotice(null);
-                                  setFlowEpoch((n) => n + 1);
+                                  setEditEpoch((n) => n + 1);
                               }
                     }
                     onAuthenticate={
@@ -519,10 +540,10 @@ export function App() {
                         } else if ("switchLogin" in leave) {
                             const next = leave.switchLogin;
                             authHoldRef.current = null;
-                            flowDirtyRef.current = false;
+                            dirtyRef.current = false;
                             setAuthHold(null);
-                            setFlowDirty(false);
-                            setFlowEpoch((n) => n + 1);
+                            setDirty(false);
+                            setEditEpoch((n) => n + 1);
                             setNotice(null);
                             setMe((prev) =>
                                 prev === null
