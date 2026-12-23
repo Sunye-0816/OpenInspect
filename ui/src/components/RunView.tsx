@@ -1,22 +1,24 @@
 // Copyright 2026 The OpenInspect Authors
 // SPDX-License-Identifier: Apache-2.0
 //
-// 运行画面：每个工位一格，按工位数自动排，整屏放下不滚动。开始运行失败时在上面显示原因。
+// 运行画面：每个工位一格，按工位数自动排，整屏放下不滚动。上面显示对接状态和开始运行失败的原因。
 
 import { useEffect, useSyncExternalStore } from "react";
 import type { RunState } from "../api/types";
 import { gridSize, outputLimit } from "../layout";
 import type { PreviewStore } from "../live/previewStore";
 import { type LiveStore, NO_LIVE } from "../live/stationLive";
+import { IntegrationBar } from "./IntegrationBar";
 import { StationTile } from "./StationTile";
 
 interface Props {
     run: RunState | null;
     live: LiveStore;
     previews: PreviewStore;
+    welcomeCount: number; // 每次连上服务加一
 }
 
-export function RunView({ run, live, previews }: Props) {
+export function RunView({ run, live, previews, welcomeCount }: Props) {
     const snapshot = useSyncExternalStore(live.subscribe, live.getSnapshot);
     // 工位列表（换行隔开）；还没读到运行状态时为 null。
     const stationKey = run === null ? null : run.stations.map((s) => s.id).join("\n");
@@ -35,6 +37,7 @@ export function RunView({ run, live, previews }: Props) {
     const running = run.state === "running";
     return (
         <section className="run-view">
+            <IntegrationBar reloadKey={welcomeCount} />
             {run.state === "stopped" && run.last_error !== null && (
                 <p className="run-error" role="alert" data-testid="run-error">
                     开始运行失败：{run.last_error.message}

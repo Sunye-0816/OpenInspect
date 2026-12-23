@@ -275,6 +275,45 @@ main {
     color: var(--ng);
 }
 
+.integration {
+    display: flex;
+    gap: 8px 24px;
+    margin: 0;
+    padding: 0 4px;
+    overflow: hidden;
+    font-size: 14px;
+    list-style: none;
+}
+
+.integration li {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.integration li::before {
+    display: inline-block;
+    width: 9px;
+    height: 9px;
+    margin-right: 6px;
+    border-radius: 50%;
+    background: currentColor;
+    content: "";
+}
+
+.integration-ok::before {
+    color: var(--ok);
+}
+
+.integration-warn {
+    color: var(--warn);
+}
+
+.integration-error {
+    color: var(--ng);
+}
+
 .tiles {
     display: grid;
     flex: 1;
@@ -305,8 +344,18 @@ main {
     padding: 6px 10px;
 }
 
+/* 工件编号：外面给了才有。和工位名放不下时先缩它，缩到 4em 再缩工位名，用省略号截断。 */
+.tile-head .part-id {
+    flex: 0 1000 auto;
+    min-width: 4em;
+    overflow: hidden;
+    font-size: clamp(14px, 2.4cqh, 22px);
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
 .tile-head .station-id {
-    flex: 1;
+    flex: 1 1 auto;
     min-width: 0;
     overflow: hidden;
     font-size: clamp(18px, 3.2cqh, 32px);
@@ -379,6 +428,8 @@ main {
     min-height: 0;
     overflow: hidden;
     font-size: clamp(13px, 2cqh, 18px);
+    /* 写死行高：各种中文字体默认的行高差很多（思源黑体 1.45），靠默认值矮格子会放不下。 */
+    line-height: 1.3;
 }
 
 .outputs {

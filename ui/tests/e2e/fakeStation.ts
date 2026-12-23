@@ -16,6 +16,7 @@ import path from "node:path";
 import type {
     FlowFileInfo,
     FrameInfo,
+    IntegrationState,
     LockInfo,
     Registry,
     Role,
@@ -72,6 +73,7 @@ export function cycle(
     outcome: CycleMessage["outcome"],
     outputs: Record<string, OutputValue> = {},
     errorMessage = "",
+    partId: string | null = null,
 ): CycleMessage {
     return {
         type: "cycle",
@@ -79,6 +81,7 @@ export function cycle(
         station,
         seq,
         frame_id: seq,
+        part_id: partId,
         outcome,
         error: outcome === "error" ? { code: "Internal", message: errorMessage } : null,
         flow_ms: 35.2,
@@ -405,6 +408,10 @@ export class FakeStation {
         "locate.pose": { type: "Pose2D", value: { x_px: 200, y_px: 100 } },
     };
     recordMissing = false;
+    recordPartId: string | null = null;
+    // 3.16 对接状态，默认都没打开。
+    integration: IntegrationState = { config_error: null, opcua: null, mes: null };
+    integrationReads = 0;
     readonly imageReads: string[] = [];
     // 认得的令牌（页面放在 sessionStorage 里的），别的令牌按服务重启过处理（401）。
     readonly tokens = new Map<string, { user: string; role: Role }>();
@@ -673,11 +680,15 @@ export class FakeStation {
             const row = {
                 ...summary,
                 id: 42,
+                part_id: this.recordPartId,
                 time: new Date().toISOString(),
                 image: { width: 800, height: 600, depth: "u8", channels: 1 },
             };
-            if (url.pathname === "/api/v1/records") json(200, { records: [row], more: false });
-            else if (this.recordMissing)
+            if (url.pathname === "/api/v1/records") {
+                const part = url.searchParams.get("part_id");
+                const records = part === null || part === this.recordPartId ? [row] : [];
+                json(200, { records, more: false });
+            } else if (this.recordMissing)
                 json(404, errorBody("NotFound", "record_not_found", "gone"));
             else if (url.pathname.endsWith("/42")) json(200, { record: { ...row, outputs } });
             else if (!this.recordImage) json(404, errorBody("NotFound", "image_gone", "gone"));
@@ -1092,6 +1103,10 @@ export class FakeStation {
                 case "/api/v1/run":
                     this.runReads++;
                     json(200, this.run);
+                    return;
+                case "/api/v1/integration":
+                    this.integrationReads++;
+                    json(200, this.integration);
                     return;
                 case "/api/v1/registry":
                     json(200, this.registry);

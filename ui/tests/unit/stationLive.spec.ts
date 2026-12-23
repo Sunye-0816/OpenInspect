@@ -15,6 +15,7 @@ function cycle(station: string, seq: number, outcome: CycleMessage["outcome"]): 
         station,
         seq,
         frame_id: seq,
+        part_id: null,
         outcome,
         error: null,
         flow_ms: 1,

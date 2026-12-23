@@ -11,7 +11,7 @@ test("按本地日历取左闭右开范围，保留重复的工位和判定参�
         ["昨天", 2, 3],
         ["最近 7 天", -3, 4],
     ] as const) {
-        const p = recordQuery(when, [], [], "", "", now);
+        const p = recordQuery(when, [], [], "", "", "", now);
         expect(Date.parse(p.get("from")!)).toBe(+new Date(2026, 0, begin));
         expect(Date.parse(p.get("to")!)).toBe(+new Date(2026, 0, end));
     }
@@ -22,7 +22,9 @@ test("按本地日历取左闭右开范围，保留重复的工位和判定参�
         ["error", "fail"],
         "2026-01-01T04:30",
         "2026-01-02T00:00",
+        "SN 中文&1",
     );
+    expect(new URLSearchParams(p.toString()).get("part_id")).toBe("SN 中文&1");
     expect(p.getAll("station")).toEqual(["a", "b"]);
     expect(p.getAll("outcome")).toEqual(["error", "fail"]);
     expect(p.get("from")).toMatch(/T04:30:00[+-]\d\d:\d\d$/);

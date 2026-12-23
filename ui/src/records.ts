@@ -16,9 +16,11 @@ export function recordQuery(
     outcomes: string[],
     from: string,
     to: string,
+    part = "",
     now = new Date(),
 ) {
     const p = new URLSearchParams();
+    if (part !== "") p.set("part_id", part);
     for (const id of stations) p.append("station", id);
     for (const o of outcomes) p.append("outcome", o);
     if (when === "自定义") {

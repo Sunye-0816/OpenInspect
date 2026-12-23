@@ -299,6 +299,27 @@ for (const viewport of VIEWPORTS) {
                     camera_message: s.cameraMessage ?? "",
                     total: stats(s.total),
                 }));
+                // 工位多的那几张同时打开对接、带工件编号，看多出来的一行和字放不放得下。
+                const linked = count >= 4;
+                if (linked) {
+                    fake.integration = {
+                        config_error: null,
+                        opcua: { endpoint: "opc.tcp://0.0.0.0:4840", sessions: 2, error: null },
+                        mes: {
+                            url: "http://192.168.1.50:8080/api/inspection",
+                            state: "retrying",
+                            pending: 37,
+                            sent: 35975,
+                            rejected: 0,
+                            last_sent_at: null,
+                            last_error: {
+                                time: "2026-12-11T09:21:30.000+08:00",
+                                record: 1024,
+                                message: "no reply: Could not establish connection",
+                            },
+                        },
+                    };
+                }
                 await page.setViewportSize(viewport);
                 await page.addInitScript(() =>
                     sessionStorage.setItem("openinspect.token", "tok-eng"),
@@ -321,7 +342,16 @@ for (const viewport of VIEWPORTS) {
                     const seq = (s.total.cycles ?? 0) + 1;
                     const size = previewSize(s.part.source_width, s.part.source_height, maxSide);
                     const image = renderPart(s.part, size.width, size.height, i + 1);
-                    socket.sendJson(cycle(s.id, seq, s.outcome, s.outputs, s.error));
+                    socket.sendJson(
+                        cycle(
+                            s.id,
+                            seq,
+                            s.outcome,
+                            s.outputs,
+                            s.error,
+                            linked ? `SN20261211-${seq}` : null,
+                        ),
+                    );
                     const { pixels, ...header } = image;
                     socket.sendBinary(encodeImage({ station: s.id, seq, ...header }, pixels));
                 });
@@ -331,6 +361,7 @@ for (const viewport of VIEWPORTS) {
                     await expect(canvas).toHaveAttribute("data-seq", String(seq));
                 }
                 await expect(page.getByTestId("connection")).toHaveText("已连接");
+                await expect(page.getByTestId("integration-mes")).toHaveCount(linked ? 1 : 0);
                 await page.evaluate(async () => {
                     await document.fonts.ready;
                 });

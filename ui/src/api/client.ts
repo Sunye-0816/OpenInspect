@@ -12,6 +12,7 @@ import type {
     FlowFileInfo,
     FlowSaved,
     FrameInfo,
+    IntegrationState,
     RecordDetail,
     RecordSummary,
     Replay,
@@ -160,6 +161,7 @@ export const api = {
     me: () => request<Me>("GET", "/auth/me"),
     registry: () => request<Registry>("GET", "/registry"),
     run: () => request<RunState>("GET", "/run"),
+    integration: () => request<IntegrationState>("GET", "/integration"),
     stationFile: () => request<StationFileInfo>("GET", "/station-file"),
     // 流程文件不在时是 404 file_not_found，ApiError 的 body 里有 path 和 shared_with。
     flow: (station: string) =>
