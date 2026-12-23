@@ -194,10 +194,11 @@ void testServer() {
           j["weights"]["algorithm"] == "sha256" && j["upload"].is_string());
     CHECK(fs::is_empty(f.data_dir / "uploads"));
     j = parseBody(cli.Get(kTraining + "/weights", f.eng))["weights"];
-    CHECK(j.size() == 11 && j[0]["id"] == "dinov2-small" && j[0]["state"] == "ready" &&
-          j[0]["variant"].is_null() && j[1]["state"] == "missing" && j[1]["size_bytes"].is_null() &&
-          j[1]["evaluation_only"] == true &&
-          j[1]["download_url"].get<std::string>().rfind("https://", 0) == 0);
+    CHECK(j.size() == 14 && j[0]["id"] == "dinov2-small" && j[0]["state"] == "ready" &&
+          j[0]["variant"].is_null() && j[1]["id"] == "dinov2-reg-small" &&
+          j[1]["tasks"] == Json({"anomaly"}) && j[4]["state"] == "missing" &&
+          j[4]["size_bytes"].is_null() && j[4]["evaluation_only"] == true &&
+          j[4]["download_url"].get<std::string>().rfind("https://", 0) == 0);
 
     // 训练：任务不合适的数据集、别的模型的起点。
     Json changed = train;
@@ -256,6 +257,32 @@ void testServer() {
     j = f.waitForEnd(id);
     CHECK(j["result"] == Json({{"model", "b-2"}}) && j["request"]["license"] == "MIT");
     CHECK(fileText(fs::u8path(f.workerFile(id)["init"]["checkpoint"].get<std::string>())) == "pth");
+
+    // 缺陷检测：数据集要是良品图的，用哪个编码器看尺寸；不能提前结束。
+    Json anomaly = {{"kind", "train"},    {"model", "缺陷"}, {"task", "anomaly"},
+                    {"variant", "small"}, {"dataset", "a"},  {"options", {{"max_steps", 10}}}};
+    f.refused(anomaly, 400, "InvalidArgument", "dataset_mismatch");
+    CHECK(cli.Post(datasets, f.eng, R"({"name": "g", "kind": "good_defect"})", "application/json")
+              ->status == 200);
+    CHECK(cli.Put(datasets + "/g/files?path=good/1.png", f.eng, "x", kOctet)->status == 204);
+    CHECK(f.waitForEnd(f.start({{"kind", "check_dataset"}, {"dataset", "g"}}, kCheckOk))["state"] ==
+          "done");
+    anomaly["dataset"] = "g";
+    f.refused(anomaly, 409, "FailedPrecondition", "weights_missing");
+    writeFile(f.training / "weights" / "dinov2-reg-small.safetensors", "encoder");
+    script = modelFiles("nano");
+    script.insert(script.begin(), kWait);
+    script.insert(script.begin(), say({{"type", "history"}, {"step", 1}, {"loss", 1.5}}));
+    script.insert(script.begin(), say({{"type", "progress"}, {"stage", "train"}}));
+    id = f.start(anomaly, script);
+    CHECK(waitUntil([&] { return f.job(id)["history"].size() == 1; }));
+    checkError(cli.Post(f.path(id) + "/stop", f.eng), 409, "FailedPrecondition", "cannot_stop",
+               "stop an anomaly training");
+    j = f.workerFile(id);
+    CHECK(j["task"] == "anomaly" && j["options"]["max_steps"] == 10 &&
+          j["dataset"]["name"] == "g" &&
+          fileText(fs::u8path(j["init"]["weights"].get<std::string>())) == "encoder");
+    CHECK(cli.Delete(f.path(id), f.eng)->status == 204);
 
     // 训练失败：原因和日志。
     changed["model"] = "c";

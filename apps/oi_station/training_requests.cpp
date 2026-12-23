@@ -170,10 +170,9 @@ Json parseTrain(const Json& body, Reader* reader) {
     const std::string task = reader->choice("task", {"detect", "segment", "anomaly"});
     const bool anomaly = task == "anomaly";
     out["task"] = task;
-    out["variant"] =
-        reader->choice("variant", anomaly ? std::vector<std::string>{"small", "base", "large"}
-                                  : task == "segment" ? segmentVariants()
-                                                      : detectVariants());
+    out["variant"] = reader->choice("variant", anomaly             ? anomalyVariants()
+                                               : task == "segment" ? segmentVariants()
+                                                                   : detectVariants());
     out["dataset"] = reader->text("dataset", true);
     if (anomaly) {
         if (reader->has("init")) reader->fail("init is not supported for this task");
