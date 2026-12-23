@@ -454,6 +454,13 @@ if(TARGET oi_cli AND TARGET oi_plugin_example_threshold)
     "-DEXPECT_STDERR=cannot open image file")
   oi_add_cli_test(oi_cli_run_chinese_path "${oi_cli_cn_dir}/亮点计数.json" "${oi_cli_cn_dir}/图片.pgm" 0
     "-DEXPECT_STDOUT=verdict: PASS")
+  # 标准输出写不进去时要报错，不能还返回 0。/dev/full 只有 Linux 有，写它总是报磁盘已满。
+  if(EXISTS /dev/full)
+    add_test(NAME oi_cli_run_stdout_full COMMAND sh -c
+      "err=$(\"$0\" run \"$1\" \"$2\" --plugins \"$3\" 2>&1 >/dev/full); rc=$?; echo \"rc=$rc $err\"; [ $rc -eq 1 ] && [ \"$err\" = 'error: cannot write to standard output' ]"
+      $<TARGET_FILE:oi_cli> ${oi_cli_data}/count_bright.json ${oi_cli_data}/bright6.pgm
+      $<TARGET_FILE_DIR:oi_plugin_example_threshold>)
+  endif()
 
   # 卡尺找边 → calib.to_world 换算成毫米：边在 x = 30.5，标定为 0.5 mm/像素、原点在 (31.5, 15.5)，
   # 所以是 (-0.5, 0) mm。标定文件按流程文件所在目录的相对路径找到。
