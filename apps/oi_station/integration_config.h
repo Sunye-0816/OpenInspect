@@ -1,0 +1,48 @@
+// Copyright 2026 The OpenInspect Authors
+// SPDX-License-Identifier: Apache-2.0
+//
+// 对接的配置文件 integration.json（docs/io-mes-http.md）：放在数据目录里，服务启动时读。
+// 里面有 MES 的口令，所以错误信息只写键名和位置，不带文件里的值。
+#pragma once
+
+#include <chrono>
+#include <optional>
+#include <string>
+#include <utility>
+#include <vector>
+
+#include "api_json.h"
+#include "oi/status.h"
+
+namespace oi {
+namespace station {
+
+// 把每件结果推给 MES。
+struct MesConfig {
+    std::string host;  // 主机名或 IP，IPv6 不带方括号
+    int port = 80;
+    std::string target;       // 请求行里的路径和查询参数，至少是 "/"
+    std::string display_url;  // 给人看的地址，不带查询参数（里面可能有口令）
+    std::vector<std::pair<std::string, std::string>> headers;
+    std::chrono::milliseconds timeout{5000};
+    // 2xx 的正文里 pointer（JSON Pointer）指的值等于 equals 才算收下。没配时只看状态码。
+    struct Success {
+        std::string pointer;
+        Json equals;
+    };
+    std::optional<Success> success;
+};
+
+struct IntegrationConfig {
+    std::string device;  // 这台设备的名字，写进每条消息
+    std::optional<MesConfig> mes;
+};
+
+// 出错时返回 kInvalidArgument，*out 不变。未知的键算写错。
+Status parseIntegrationConfig(const std::string& json_text, IntegrationConfig* out);
+
+// 读 <data_dir>/integration.json。没有这个文件返回 Ok，*out 是空的配置（什么都不开）。
+Status loadIntegrationConfig(const std::string& data_dir, IntegrationConfig* out);
+
+}  // namespace station
+}  // namespace oi

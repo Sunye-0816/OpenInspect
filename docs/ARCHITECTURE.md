@@ -856,6 +856,11 @@ while (running) {
 不会把后一件的编号配给前一件，丢了一帧也不会让后面的全错一位。开始运行时清空。编号跟着这一件进 `cycle` 消息和运行记录；
 任务 029 以前的记录库打开时自动加上这一列，旧记录的编号是 `null`。
 
+**推给 MES**（`apps/oi_station/mes_sender.h`，写法和消息格式见 [io-mes-http.md](io-mes-http.md)）：数据目录的
+`integration.json` 里写了 `mes` 才开。`MesSender` 自己的线程从运行记录库里按编号一条条读，POST 出去，收下一条才发下一条，
+位置记在同一个库的 `cursors` 表里。记录线程写完一批只通知它一声，工位线程和它没有关系，所以 MES 慢、停机都不影响检测，
+重启以后从断的地方接着发。放在库里而不是另存一个文件：库坏了换成新的，位置跟着一起重来，不会错位。
+
 ```sh
 ./build/dev/bin/oi_station station.json --plugins build/dev/bin/plugins
 # 浏览器打开 http://127.0.0.1:8640/api/v1/info 能看到服务信息和版本
