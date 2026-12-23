@@ -747,6 +747,18 @@ void testInitAndRunErrors(const oi::Registry& reg, const fs::path& root) {
     }
 }
 
+void testSegmentModelHint(const oi::Registry& reg, const fs::path& root) {
+    setFakeShape(1, 3, 4, 4, 2, 1);
+    oi::Status st;
+    const std::string seg_onnx =
+        writeModelDir(root / fs::u8path("错误测试_分割模型提示"),
+                      makeMetaJson(4, 4, 3, "rgb", "[0,0,0]", "[1,1,1]", R"(["a"])", 10, "segment",
+                                   "rf-detr-seg-nano"));
+    createAndInit(reg, {{"model_path", seg_onnx}}, &st);
+    CHECK(st.code() == oi::StatusCode::kInvalidArgument);
+    CHECK(contains(st.message(), "segment.rf_detr"));
+}
+
 }  // namespace
 
 int main() {
@@ -775,6 +787,7 @@ int main() {
     testPreprocessResize(reg, root);
     testDecodeAndRepeatability(reg, root);
     testInitAndRunErrors(reg, root);
+    testSegmentModelHint(reg, root);
 
     fs::remove_all(root, ec);
     std::cout << (g_failures == 0 ? "all tests passed" : "FAILED") << " (" << g_failures

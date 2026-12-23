@@ -358,6 +358,13 @@ if(TARGET oi_plugin_detect_rf_detr)
   target_compile_definitions(oi_detect_rf_detr_tests PRIVATE
     OI_DETECT_RF_DETR_PLUGIN_PATH="$<TARGET_FILE:oi_plugin_detect_rf_detr>")
   add_test(NAME oi_detect_rf_detr_tests COMMAND oi_detect_rf_detr_tests)
+
+  add_executable(oi_segment_rf_detr_tests opencv/test_segment_rf_detr.cpp)
+  target_link_libraries(oi_segment_rf_detr_tests PRIVATE oi::core oi::cv_bridge opencv_imgproc)
+  add_dependencies(oi_segment_rf_detr_tests oi_plugin_detect_rf_detr)
+  target_compile_definitions(oi_segment_rf_detr_tests PRIVATE
+    OI_DETECT_RF_DETR_PLUGIN_PATH="$<TARGET_FILE:oi_plugin_detect_rf_detr>")
+  add_test(NAME oi_segment_rf_detr_tests COMMAND oi_segment_rf_detr_tests)
 endif()
 
 if(TARGET oi_plugin_anomaly_dinomaly)
