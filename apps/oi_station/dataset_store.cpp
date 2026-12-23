@@ -3,6 +3,7 @@
 #include "dataset_store.h"
 
 #include <algorithm>
+#include <cstdint>
 #include <filesystem>
 #include <system_error>
 #include <utility>
@@ -58,9 +59,12 @@ void scanFiles(const fs::path& files, DatasetInfo* info) {
         info->size_bytes += size;
         newest = std::max(newest, time);
     }
-    info->fingerprint =
-        std::to_string(info->file_count) + "-" + std::to_string(info->size_bytes) + "-" +
-        std::to_string(info->file_count == 0 ? 0 : newest.time_since_epoch().count());
+    // libc++（macOS）的 file_time_type 用 __int128 计数，std::to_string 没有对应的重载，
+    // 先转成 64 位。
+    const std::int64_t newest_ticks =
+        info->file_count == 0 ? 0 : static_cast<std::int64_t>(newest.time_since_epoch().count());
+    info->fingerprint = std::to_string(info->file_count) + "-" + std::to_string(info->size_bytes) +
+                        "-" + std::to_string(newest_ticks);
     if (info->file_count > 0) info->time = toSystemTime(newest);
 }
 
