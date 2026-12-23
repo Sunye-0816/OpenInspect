@@ -64,11 +64,11 @@ Status FileWriter::write(const char* data, std::size_t size) {
     return Status(StatusCode::kInternal, "cannot write " + path_);
 }
 
-Status FileWriter::finish() {
+Status FileWriter::finish(bool sync) {
     if (file_ == nullptr) return Status(StatusCode::kInternal, "no file is open");
     std::FILE* f = file_;
     file_ = nullptr;
-    bool ok = std::fflush(f) == 0 && syncToDisk(f);
+    bool ok = std::fflush(f) == 0 && (!sync || syncToDisk(f));
     ok = std::fclose(f) == 0 && ok;
     if (!ok) return Status(StatusCode::kInternal, "cannot write " + path_);
     return Status::Ok();

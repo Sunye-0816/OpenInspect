@@ -28,7 +28,8 @@ public:
     // 按 UTF-8 路径新建或清空。打不开、写不进、落不了盘时返回 kInternal。
     Status open(const std::string& utf8_path);
     Status write(const char* data, std::size_t size);
-    Status finish();
+    // sync 为 false 时只关上，由系统自己找时候落盘：一次写很多小文件（数据集的图）时快得多。
+    Status finish(bool sync = true);
     // 不要了：只关上。
     void close();
 
