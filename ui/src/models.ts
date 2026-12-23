@@ -1,9 +1,10 @@
 // Copyright 2026 The OpenInspect Authors
 // SPDX-License-Identifier: Apache-2.0
 //
-// 模型库用的纯函数：选来导入的文件哪个是哪个、名字能不能用、训练报告里界面要显示的几项。
+// 模型库用的纯函数：选来导入的文件哪个是哪个、名字能不能用、流程里的路径指着哪个模型、训练报告里
+// 界面要显示的几项。
 
-import type { ModelInfo } from "./api/types";
+import type { ModelInfo, OperatorInfo, ParamInfo } from "./api/types";
 
 type Json = Record<string, unknown>;
 
@@ -107,6 +108,85 @@ export function sortPickedFiles<F extends PickedFile>(picked: readonly F[]): Pic
     const missing = (["model.onnx", "model.json"] as const).filter((f) => !files.has(f));
     if (missing.length > 0) return fail(`还缺 ${missing.join("、")}`);
     return { files, name, problem: null };
+}
+
+// ---------------------------------------------------------------------------
+// 流程里选模型
+// ---------------------------------------------------------------------------
+
+// 算子的这个参数选哪种任务的模型；不是选模型的参数时为 null。算子名的第一段就是任务
+// （detect.rf_detr、segment.rf_detr、anomaly.dinomaly）。
+export function modelTaskOf(op: string, param: ParamInfo): string | null {
+    const layer = op.split(".")[0] ?? "";
+    return param.name === "model_path" && layer in TASK_TEXT ? layer : null;
+}
+
+// 建议阈值填到哪个参数。
+export function thresholdParam(info: OperatorInfo): ParamInfo | null {
+    return info.params.find((p) => p.name === "score_threshold" || p.name === "threshold") ?? null;
+}
+
+interface ParsedPath {
+    root: string; // "/"、"D:/"、"//server/share/"；相对路径为空
+    parts: string[];
+}
+
+function parsePath(path: string): ParsedPath {
+    const p = path.replaceAll("\\", "/");
+    const root = /^(?:[A-Za-z]:\/|\/\/[^/]+\/[^/]+(?:\/|$)|\/)/.exec(p)?.[0] ?? "";
+    const parts: string[] = [];
+    for (const part of p.slice(root.length).split("/")) {
+        if (part === "" || part === ".") continue;
+        if (part === ".." && parts.length > 0 && parts.at(-1) !== "..") parts.pop();
+        else if (part !== ".." || root === "") parts.push(part);
+    }
+    return { root: root === "" || root.endsWith("/") ? root : root + "/", parts };
+}
+
+// 有盘符的是 Windows，路径不分大小写。
+function samePart(a: string, b: string, windows: boolean): boolean {
+    return windows ? a.toLowerCase() === b.toLowerCase() : a === b;
+}
+
+// 从目录 dir 到文件 to 的相对路径；不在一个盘上时照原样给绝对路径。都是绝对路径。
+export function relativePath(dir: string, to: string): string {
+    const from = parsePath(dir);
+    const target = parsePath(to);
+    const windows = target.root !== "/";
+    if (!samePart(from.root, target.root, windows)) return to;
+    let same = 0;
+    while (
+        same < from.parts.length &&
+        same < target.parts.length - 1 &&
+        samePart(from.parts[same] ?? "", target.parts[same] ?? "", windows)
+    ) {
+        same++;
+    }
+    return [...from.parts.slice(same).map(() => ".."), ...target.parts.slice(same)].join("/");
+}
+
+export function parentDir(path: string): string {
+    return path.replaceAll("\\", "/").replace(/\/[^/]*$/, "");
+}
+
+// 流程里写的路径（相对路径按流程文件所在的目录 dir 算）指着哪个模型，没有时为 undefined。
+export function modelAt(
+    models: readonly ModelInfo[],
+    dir: string,
+    value: unknown,
+): ModelInfo | undefined {
+    if (typeof value !== "string" || value === "") return undefined;
+    const own = parsePath(value);
+    const full = own.root === "" ? parsePath(`${dir}/${value}`) : own;
+    return models.find((m) => {
+        const path = parsePath(m.path);
+        const windows = path.root !== "/";
+        return (
+            samePart(path.root, full.root, windows) &&
+            path.parts.length === full.parts.length &&
+            path.parts.every((part, i) => samePart(part, full.parts[i] ?? "", windows))
+        );
+    });
 }
 
 // ---------------------------------------------------------------------------

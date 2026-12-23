@@ -1,7 +1,7 @@
 // Copyright 2026 The OpenInspect Authors
 // SPDX-License-Identifier: Apache-2.0
 //
-// 模型库的列表。模型库变了、重新连上时重新读。
+// 模型库的列表：“模型”页和流程的参数面板都用。模型库变了、重新连上时重新读。
 
 import { useCallback, useEffect, useState } from "react";
 import { api } from "./api/client";
