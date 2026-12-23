@@ -95,6 +95,10 @@ void initialize(sqlite3* db) {
         CREATE TRIGGER IF NOT EXISTS discard AFTER DELETE ON records WHEN old.bytes>0
             BEGIN UPDATE usage SET bytes=bytes-old.bytes; END;
         PRAGMA user_version=1; COMMIT;)");
+    // 任务 029 加的列。旧版本的程序不认识也照样能读写这个库，所以不提高 user_version。
+    if (!scalar(db, "SELECT count(*) FROM pragma_table_info('records') WHERE name='part_id'"))
+        exec(db, "ALTER TABLE records ADD COLUMN part_id TEXT");
+    exec(db, "CREATE INDEX IF NOT EXISTS by_part ON records(part_id,id) WHERE part_id IS NOT NULL");
     scalar(db, "SELECT max(id) FROM records");
 }
 
@@ -189,6 +193,7 @@ Json summary(Query& q) {
     // 先确认是对象，避免 operator[] 把损坏的 null 摘要变成只有 id 和 image 的记录。
     auto& fields = row.get_ref<Json::object_t&>();
     fields["id"] = q.num();
+    fields.emplace("part_id", nullptr);  // 加工件编号以前的记录
     fields["image"] = q.text(3).empty() ? Json(nullptr) : Json::parse(q.text(2));
     return row;
 }
@@ -222,7 +227,7 @@ Json readPage(sqlite3* db, const RecordFilter& f, bool by_time) {
         sql += "SELECT id,summary,image,path FROM records " + index +
                " WHERE id<=?1 AND time_ms>=?2 AND time_ms<?3" + filter;
     };
-    if (by_time || f.stations.size() > 64) {
+    if (by_time || !f.part_id.empty() || f.stations.size() > 64) {
         std::string where;
         auto include = [&](const char* col, const auto& values) {
             if (values.empty()) return;
@@ -232,7 +237,9 @@ Json readPage(sqlite3* db, const RecordFilter& f, bool by_time) {
         };
         include("station", f.stations);
         include("outcome", f.outcomes);
-        if (by_time) {
+        if (!f.part_id.empty()) {
+            term("INDEXED BY by_part", " AND part_id=" + bind(f.part_id) + where);
+        } else if (by_time) {
             const auto begin = f.from / 3600000;
             const auto end = (f.to - 1) / 3600000;
             // 长区间只在两端按小时找，避免为了跳过结束时刻之后的数据扫半天。
@@ -296,6 +303,8 @@ Json readPage(sqlite3* db, const RecordFilter& f, bool by_time) {
 
 Json filteredPage(sqlite3* db, const RecordFilter& f) {
     if (f.from >= f.to) return Json{{"records", Json::array()}, {"more", false}};
+    // 一个工件编号只有几条记录，直接按编号的索引找。
+    if (!f.part_id.empty()) return readPage(db, f, false);
     // 限制 UNION 分支总数在 SQLite 默认的 500 以内，含首尾不完整的天。
     const bool bounded = (f.to - 1) / 86400000 - f.from / 86400000 <= 366;
     if (!bounded) return readPage(db, f, false);
@@ -443,11 +452,13 @@ void Recorder::loop() {
                 auto& r = job.cycle;
                 if (job.path.empty()) {
                     Query(db,
-                          "INSERT INTO records(time_ms,station,seq,outcome,summary,outputs,image)"
-                          " VALUES(?,?,?,?,?,?,?)",
+                          "INSERT INTO records"
+                          "(time_ms,station,seq,outcome,summary,outputs,image,part_id)"
+                          " VALUES(?,?,?,?,?,?,?,nullif(?,''))",
                           {to_string(millis(job.time)), r.station_id, to_string(r.seq),
                            cycleOutcomeName(r.outcome), dumpJson(cycleFields(r, job.time)),
-                           dumpJson(outputsToJson(r.outputs)), dumpJson(imageSizeJson(r.image))})
+                           dumpJson(outputsToJson(r.outputs)), dumpJson(imageSizeJson(r.image)),
+                           r.part_id})
                         .next();
                 } else if (r.seq) {
                     Query(db,

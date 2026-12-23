@@ -50,6 +50,8 @@ struct CycleResult {
     std::string station_id;
     std::uint64_t seq = 0;       // 该工位从 1 开始的检测序号
     std::uint64_t frame_id = 0;  // 相机帧号（0 表示相机不提供）
+    // 工件编号（LiveRunOptions::take_part_id 给的），没有时为空。
+    std::string part_id;
     CycleOutcome outcome = CycleOutcome::kNone;
     // outcome == kError 时流程返回的错误码。
     StatusCode error_code = StatusCode::kOk;
@@ -111,6 +113,10 @@ struct LiveRunOptions {
     // 把流程输出放进 CycleResult::outputs（检测服务 oi_station 要推给界面）。oi_cli live 不用，
     // 省掉每件一次的拷贝。
     bool collect_outputs = false;
+    // 取到一帧以后、跑流程之前在工位线程里调用，返回这一件的工件编号（没有时为空字符串）。
+    // frame_time_ns 是 Image::timestamp_ns（相机不给时间时不大于 0）。不得抛异常。可以为空。
+    std::function<std::string(const std::string& station_id, std::int64_t frame_time_ns)>
+        take_part_id = nullptr;
 };
 
 // 连续运行引擎：负责工位启动准备、每工位独立线程取图与跑流程、自动重连、软件触发和统计汇总。

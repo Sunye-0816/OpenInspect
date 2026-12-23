@@ -23,6 +23,7 @@
 #include "oi/registry.h"
 #include "oi/status.h"
 #include "oi/types.h"
+#include "part_ids.h"
 #include "recorder.h"
 
 namespace oi {
@@ -39,7 +40,7 @@ struct KeptFrame {
     std::uint64_t seq = 0;                       // 这个工位从 1 开始的检测序号
     std::uint64_t frame_id = 0;                  // 相机帧号，0 表示相机不提供
     std::chrono::system_clock::time_point time;  // 流程跑完的时间
-    Image image;                                 // 和相机给的帧共享缓冲区，不拷贝像素
+    Image image;  // 和相机给的帧共享缓冲区，不拷贝像素
 };
 
 enum class FrameLookup {
@@ -116,6 +117,9 @@ public:
     // - 正在开始时返回 kFailedPrecondition（HTTP 的 409 starting）。
     Status stop(const std::string& by, bool* stopped_here);
 
+    // 工位下一件的工件编号（3.15）。开始运行时清空。
+    PartIds& partIds() { return part_ids_; }
+
     RunState state() const;
     bool recordsAvailable() const { return store_.available(); }
 
@@ -154,6 +158,7 @@ private:
     const Registry& registry_;
     const RunManagerOptions options_;
     RecordStore store_;
+    PartIds part_ids_;
 
     mutable std::mutex mutex_;
     std::condition_variable state_changed_;

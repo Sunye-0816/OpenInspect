@@ -604,6 +604,7 @@ struct StationServer::Impl {
     void putStationFile(const Request& req, Response& res, const Identity& who);
     void putFlow(const Request& req, Response& res, const Identity& who);
     void postFlowTry(const Request& req, Response& res, const Identity& who);
+    void putPart(const Request& req, Response& res, const Identity& who);
     bool queryRecords(Response&, const RecordFilter*, std::int64_t, Json*,
                       std::string* file = nullptr);
     bool recordImage(Response&, std::int64_t, Json*, Image*);
@@ -680,6 +681,7 @@ void StationServer::Impl::setup() {
     addRoute("DELETE", "/api/v1/stations/:id/flow/replay/:n", Access::kEngineer,
              &Impl::getOrCancelReplay);
     addRoute("POST", "/api/v1/stations/:id/flow/try", Access::kEngineer, &Impl::postFlowTry);
+    addRoute("PUT", "/api/v1/stations/:id/part", Access::kEngineer, &Impl::putPart);
     addRoute("POST", "/api/v1/stations/:id/flow/lock", Access::kEngineer, &Impl::postFlowLock);
     addRoute("DELETE", "/api/v1/stations/:id/flow/lock", Access::kEngineer, &Impl::deleteFlowLock);
     addRoute("GET", "/api/v1/locks", Access::kViewer, &Impl::getLocks);
@@ -2039,6 +2041,33 @@ void StationServer::Impl::postFlowTry(const Request& req, Response& res, const I
     sendJson(res, 200, body);
 }
 
+// 3.15：给下一件的工件编号。
+void StationServer::Impl::putPart(const Request& req, Response& res, const Identity&) {
+    std::string station;
+    FlowRef flow;
+    if (!lookupFlow(req, res, &station, &flow)) return;
+    const Json body = Json::parse(req.body, nullptr, false);
+    std::string part_id;
+    bool ok = body.is_object() && body.contains("part_id");
+    if (ok && !body["part_id"].is_null()) {
+        ok = body["part_id"].is_string();
+        if (ok) part_id = body["part_id"].get<std::string>();
+        ok = ok && (part_id.empty() || PartIds::isValid(part_id));
+    }
+    if (!ok) {
+        sendError(res,
+                  {400, "InvalidArgument", "",
+                   "the body must be {\"part_id\": <1 to " + std::to_string(PartIds::kMaxBytes) +
+                       " bytes of UTF-8 without control characters, or null>}"});
+        return;
+    }
+    run.partIds().set(station, part_id);
+    Json j;
+    j["station"] = station;
+    j["part_id"] = part_id.empty() ? Json(nullptr) : Json(part_id);
+    sendJson(res, 200, j);
+}
+
 // 3.13 的查询只用独立只读连接；记录线程失败后即使文件还在，也不能返回过时的结果。
 bool StationServer::Impl::queryRecords(Response& res, const RecordFilter* filter, std::int64_t id,
                                        Json* row, std::string* file) {
@@ -2063,7 +2092,7 @@ void StationServer::Impl::getRecords(const Request& req, Response& res, const Id
     auto bad = [&](const std::string& name) {
         sendError(res, {400, "InvalidArgument", "", "invalid " + name});
     };
-    for (auto name : {"before", "limit", "from", "to"})
+    for (auto name : {"before", "limit", "from", "to", "part_id"})
         if (req.get_param_value_count(name) > 1) return bad(name);
     for (std::size_t i = 0; i < req.get_param_value_count("station"); ++i) {
         auto s = req.get_param_value("station", i);
@@ -2077,6 +2106,10 @@ void StationServer::Impl::getRecords(const Request& req, Response& res, const Id
     }
     if (req.has_param("before") && !parseRecordId(req.get_param_value("before"), &f.before))
         return bad("before");
+    if (req.has_param("part_id")) {
+        f.part_id = req.get_param_value("part_id");
+        if (!PartIds::isValid(f.part_id)) return bad("part_id");
+    }
     if (req.has_param("limit") &&
         (!parseRecordId(req.get_param_value("limit"), &f.limit) || f.limit > 1000))
         return bad("limit");
