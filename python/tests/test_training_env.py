@@ -6,6 +6,7 @@ from __future__ import annotations
 import hashlib
 import http.server
 import json
+import re
 import sys
 import threading
 from collections.abc import Iterator
@@ -74,6 +75,22 @@ def test_packages_for_this_computer() -> None:
     assert te.file_name(cuda) == "torch-2+cu132-py3-none-any.whl"
     with pytest.raises(ValueError, match="no PyTorch for cuda"):
         te.packages_for({"packages": [cpu]}, "cuda")
+
+
+def test_shipped_package_list() -> None:
+    manifest = te.read_manifest()
+    digest = hashlib.sha256(json.dumps([manifest["python"], manifest["packages"]]).encode())
+    assert manifest["version"] == digest.hexdigest()[:12]  # 没有手改过
+    for device, build in (("cpu", ""), ("cuda", "cu132")):
+        packages = te.packages_for(manifest, device)
+        versions = {p["name"]: p["version"] for p in packages}
+        assert len(versions) == len(packages)
+        assert versions["torch"].partition("+")[2] == build
+        assert {"rfdetr", "anomalib", "onnx"} <= versions.keys() and "av" not in versions
+        for p in packages:
+            assert te.file_url("official", p["file"]).startswith("https://") and p["size"] > 0
+            assert re.fullmatch("[0-9a-f]{64}", p["sha256"])
+            assert re.search(r"(win_amd64|-any)\.whl$|\.tar\.gz$", te.file_name(p))
 
 
 def test_download_goes_on_where_it_stopped(tmp_path: Path, site: dict[str, bytes]) -> None:
