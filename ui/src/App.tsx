@@ -21,7 +21,7 @@ import { ConfirmDialog } from "./components/ConfirmDialog";
 import { RecordsView } from "./components/RecordsView";
 import { InfoView } from "./components/InfoView";
 import { LoginDialog, LoginPage } from "./components/LoginForm";
-import { ModelsView } from "./components/ModelsView";
+import { ModelsPage } from "./components/ModelsPage";
 import { RunView } from "./components/RunView";
 import { type RunAction, TopBar, type View } from "./components/TopBar";
 import { type ConnectionStatus, LiveClient } from "./live/liveClient";
@@ -33,6 +33,7 @@ import { applyMessage } from "./live/runState";
 import { LiveStore } from "./live/stationLive";
 import { isLocalClient, liveSubscription } from "./live/subscription";
 import { modelsChanged } from "./modelList";
+import { trainingReconnected, updateJob } from "./trainingJob";
 
 // 流程页带着 React Flow，单独打包，打开流程页时才下载：只看运行画面的电脑不用加载它。
 const FlowView = lazy(() => import("./components/FlowView").then((m) => ({ default: m.FlowView })));
@@ -251,6 +252,8 @@ export function App() {
             liveStore.apply(m);
             if (m.type === "cycle") previewStore.addCycle(m);
             if (m.type === "replay") publishReplay(m.replay);
+            if (m.type === "training_job") updateJob(m.job);
+            if (m.type === "welcome") trainingReconnected();
             // 流程、工位文件改了，“用在工位”也跟着变。
             if (
                 m.type === "models_changed" ||
@@ -443,7 +446,7 @@ export function App() {
                         />
                     )}
                     {ready && view === "models" && (
-                        <ModelsView key={token ?? ""} canEdit={me.role !== "viewer"} />
+                        <ModelsPage key={token ?? ""} canEdit={me.role !== "viewer"} />
                     )}
                     {ready && view === "info" && <InfoView key={token ?? ""} info={info} />}
                 </main>

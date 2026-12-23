@@ -16,6 +16,7 @@ import {
     sizeText,
     sortPickedFiles,
 } from "../models";
+import { ModalDialog } from "./ModalDialog";
 
 interface Picked extends PickedFile {
     file: File;
@@ -51,7 +52,6 @@ interface Props {
 }
 
 export function ImportModelDialog({ onDone, onCancel }: Props) {
-    const dialog = useRef<HTMLDialogElement>(null);
     const [picked, setPicked] = useState<PickedModel<Picked> | null>(null);
     const [name, setName] = useState("");
     // 正在传时是传了的比例（0~1），传完等服务检查时是 1；没在导入时为 null。
@@ -62,8 +62,6 @@ export function ImportModelDialog({ onDone, onCancel }: Props) {
     const abort = useRef<AbortController | null>(null);
 
     useEffect(() => {
-        const d = dialog.current;
-        if (d !== null && !d.open) d.showModal();
         const ids = uploads.current;
         return () => {
             abort.current?.abort();
@@ -125,16 +123,7 @@ export function ImportModelDialog({ onDone, onCancel }: Props) {
     const meta = picked?.files.get("model.json")?.json as { evaluation_only?: unknown } | undefined;
     const busy = progress !== null;
     return (
-        <dialog
-            ref={dialog}
-            className="confirm-dialog import-model"
-            aria-label="导入模型"
-            onCancel={(e) => {
-                e.preventDefault();
-                onCancel();
-            }}
-        >
-            <h2>导入模型</h2>
+        <ModalDialog title="导入模型" onCancel={onCancel}>
             <form onSubmit={(e) => void submit(e)}>
                 <label>
                     模型文件
@@ -211,7 +200,7 @@ export function ImportModelDialog({ onDone, onCancel }: Props) {
                     </button>
                 </div>
             </form>
-        </dialog>
+        </ModalDialog>
     );
 }
 

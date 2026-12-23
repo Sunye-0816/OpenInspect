@@ -26,6 +26,8 @@ import type {
     SampleInfo,
     ServiceInfo,
     StationFileInfo,
+    TrainingEnvironment,
+    TrainingJob,
     TryRequest,
     TryResult,
     UploadInfo,
@@ -308,6 +310,18 @@ export const api = {
             throw new ApiError(0, "Unavailable", "", "the connection broke while downloading");
         }
     },
+
+    // 3.19、3.22：训练电脑上的训练环境和任务。
+    training: () => request<TrainingEnvironment>("GET", "/training"),
+    trainingJobs: (limit: number) =>
+        request<{ jobs: TrainingJob[]; more: boolean }>("GET", `/training/jobs?limit=${limit}`),
+    // 取消：等进程都退出了才返回。
+    cancelTrainingJob: (id: number) => request<null>("DELETE", `/training/jobs/${id}`),
+    trainingJobLog: (id: number, tail: number) =>
+        request<{ lines: string[]; truncated: boolean }>(
+            "GET",
+            `/training/jobs/${id}/log?tail=${tail}`,
+        ),
 
     records: (params: URLSearchParams) =>
         request<{ records: RecordSummary[]; more: boolean }>("GET", "/records?" + params),

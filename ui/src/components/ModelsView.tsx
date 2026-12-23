@@ -1,7 +1,7 @@
 // Copyright 2026 The OpenInspect Authors
 // SPDX-License-Identifier: Apache-2.0
 //
-// “模型”页：左边是模型库的列表，右边是选中的模型：元数据、训练结果，下载、删除。工程师能导入、下载、删除，
+// 模型库：左边是列表，右边是选中的模型：元数据、训练结果，下载、删除。工程师能导入、下载、删除，
 // 操作工只能看。官方权重转出来的模型标“仅测试”。
 
 import { useEffect, useState } from "react";
@@ -197,16 +197,21 @@ function ModelPanel({ model, canEdit, onDeleted }: DetailProps) {
     );
 }
 
-export function ModelsView({ canEdit }: { canEdit: boolean }) {
+interface Props {
+    canEdit: boolean;
+    selected: string | null; // 选中的模型的名字
+    onSelect(name: string | null): void;
+}
+
+export function ModelsView({ canEdit, selected, onSelect }: Props) {
     const { models, error, reload } = useModels();
-    const [selected, setSelected] = useState<string | null>(null);
     const [importing, setImporting] = useState(false);
     const current = models?.find((m) => m.name === selected);
 
     return (
         <section className="models-view">
             <header>
-                <h2>模型</h2>
+                <h2>模型库</h2>
                 {canEdit && (
                     <button type="button" className="primary" onClick={() => setImporting(true)}>
                         导入模型
@@ -250,7 +255,7 @@ export function ModelsView({ canEdit }: { canEdit: boolean }) {
                                     <tr
                                         key={m.name}
                                         className={m.name === selected ? "selected" : undefined}
-                                        onClick={() => setSelected(m.name)}
+                                        onClick={() => onSelect(m.name)}
                                     >
                                         <td>
                                             <button
@@ -294,7 +299,7 @@ export function ModelsView({ canEdit }: { canEdit: boolean }) {
                             model={current}
                             canEdit={canEdit}
                             onDeleted={() => {
-                                setSelected(null);
+                                onSelect(null);
                                 reload();
                             }}
                         />
@@ -308,7 +313,7 @@ export function ModelsView({ canEdit }: { canEdit: boolean }) {
                     onCancel={() => setImporting(false)}
                     onDone={(model) => {
                         setImporting(false);
-                        setSelected(model.name);
+                        onSelect(model.name);
                         reload();
                     }}
                 />

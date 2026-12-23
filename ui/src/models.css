@@ -1,10 +1,48 @@
 /* Copyright 2026 The OpenInspect Authors
  * SPDX-License-Identifier: Apache-2.0 */
-.models-view {
+.models-page {
     display: flex;
     flex-direction: column;
     gap: 12px;
     height: 100%;
+}
+.training-note {
+    margin: 0;
+    color: var(--muted);
+}
+.training-bar {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px 12px;
+    padding: 8px 16px;
+    border: 1px solid var(--line);
+    border-left: 4px solid var(--accent);
+    border-radius: 8px;
+    background: var(--panel);
+}
+.training-bar.failed {
+    border-left-color: var(--ng);
+}
+.training-text {
+    display: flex;
+    flex: 1;
+    flex-wrap: wrap;
+    gap: 4px 12px;
+    min-width: 260px;
+}
+.training-bar.failed .training-text span {
+    color: var(--ng);
+}
+.training-bar progress {
+    flex: 0 1 260px;
+}
+.models-view {
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+    flex: 1;
+    min-height: 0;
 }
 .models-view > header {
     display: flex;
@@ -65,13 +103,13 @@
     display: flex;
     gap: 8px;
 }
-.models-view table {
+.models-page table {
     width: 100%;
     border-collapse: collapse;
     font-size: 14px;
 }
-.models-view th,
-.models-view td {
+.models-page th,
+.models-page td {
     padding: 6px 8px;
     border-bottom: 1px solid #e5e7eb;
     text-align: left;
@@ -120,27 +158,41 @@
     background: var(--warn);
 }
 
-.confirm-dialog.import-model {
+.confirm-dialog.form-dialog {
     width: 560px;
     max-width: 92vw;
 }
-.models-view .import-model h2 {
+.models-page .form-dialog h2 {
     margin-bottom: 16px;
 }
-.import-model form {
+.confirm-dialog.job-log {
+    width: 900px;
+}
+.job-log pre {
+    height: 50vh;
+    margin: 0 0 16px;
+    padding: 12px;
+    overflow: auto;
+    border-radius: 6px;
+    background: var(--bg);
+    font-size: 13px;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+}
+.form-dialog form {
     display: flex;
     flex-direction: column;
     gap: 12px;
 }
-.import-model p {
+.form-dialog p {
     margin: 0;
 }
-.import-model label {
+.form-dialog label {
     display: flex;
     flex-direction: column;
     gap: 4px;
 }
-.import-model input[type="text"] {
+.form-dialog input[type="text"] {
     min-height: 44px;
     padding: 0 10px;
     border: 1px solid var(--line);

@@ -108,11 +108,13 @@ const REASON_TEXT: Record<string, string> = {
     bad_name: "名字不能用",
     too_many_uploads: "同时上传的文件太多，请等别的传完",
     disk_full: "服务那台电脑的磁盘空间不够",
-    upload_not_found: "传上去的文件已经不在了，请再点一次导入",
+    upload_not_found: "传上去的文件已经不在了，请再点一次",
     bad_model: "模型文件不对",
     model_exists: "已经有同名的模型，请换个名字",
     model_not_found: "这个模型已经删了",
     model_in_use: "还在用这个模型，现在不能删",
+    job_running: "有训练任务在跑，等它做完再来",
+    job_not_found: "这个任务的记录已经删了",
 };
 
 const CODE_TEXT: Record<string, string> = {
