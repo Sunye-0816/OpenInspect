@@ -994,10 +994,12 @@ if(TARGET oi_station_server)
     add_test(NAME oi_station_training_tests COMMAND oi_station_training_tests)
     set_tests_properties(oi_station_training_tests PROPERTIES TIMEOUT 300)
 
-    # 装训练环境（接口文档 3.19）：显卡、代理、目录的检查。
+    # 装训练环境（接口文档 3.19）：显卡、代理、目录的检查，再从接口装一遍，uv 和训练程序用假的。
     add_executable(oi_station_training_setup_tests oi_station/test_training_setup.cpp)
     target_link_libraries(oi_station_training_setup_tests PRIVATE oi_station_server)
+    add_dependencies(oi_station_training_setup_tests oi_fake_child oi_plugin_example_threshold)
     target_compile_definitions(oi_station_training_setup_tests PRIVATE
+      OI_FAKE_CHILD_PATH="$<TARGET_FILE:oi_fake_child>"
       OI_TEST_PLUGIN_PATH="$<TARGET_FILE:oi_plugin_example_threshold>"
       OI_CLI_TEST_DATA_DIR="${CMAKE_CURRENT_SOURCE_DIR}/data/cli")
     add_test(NAME oi_station_training_setup_tests COMMAND oi_station_training_setup_tests)

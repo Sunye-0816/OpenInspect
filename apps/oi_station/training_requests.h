@@ -1,7 +1,7 @@
 // Copyright 2026 The OpenInspect Authors
 // SPDX-License-Identifier: Apache-2.0
 //
-// 开始训练任务的请求（docs/api/service-api.md 3.22）：检查字段的类型、范围，没写的填上默认值。只看请求
+// 开始训练任务、装训练环境的请求（docs/api/service-api.md 3.22、3.19）：检查字段的类型、范围，没写的填上默认值。只看请求
 // 本身，数据集、权重、模型在不在由 TrainingService 查。
 #pragma once
 
@@ -17,6 +17,11 @@ namespace station {
 // 是整理好的 请求，也是任务对象里的 request。出错都是 kInvalidArgument，*reason 为 "bad_name"、
 // "evaluation_only" 或空。
 Status parseJobRequest(const Json& body, Json* out, std::string* reason);
+
+// 装训练环境的请求（3.19）：*out 里有 check_only、dir、source、proxy。没写 dir 时用 default_dir。
+// 目录能不能用由 TrainingService 查。
+Status parseSetupRequest(const Json& body, const std::string& default_dir, Json* out,
+                         std::string* reason);
 
 }  // namespace station
 }  // namespace oi

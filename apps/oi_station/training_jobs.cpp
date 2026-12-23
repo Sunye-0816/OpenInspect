@@ -91,6 +91,7 @@ struct JobRunner::Running {
     Json history = Json::array();
     std::unique_ptr<ChildProcess> child;
     bool cancelled = false;    // 取消，或者服务退出
+    bool heard = false;        // 训练程序说过话
     bool interrupted = false;  // 服务退出
     // 训练程序最后说的
     Json result;
@@ -205,10 +206,10 @@ void JobRunner::run(const std::shared_ptr<Running>& running, JobStart start) {
     const fs::path job_dir = jobDir(running->dir, running->id);
     const std::string out_dir = (job_dir / kOutDir).u8string();
     ChildOptions child_options;
-    child_options.program = start.python;
-    // -I：不看环境变量和当前目录，只用装好的包；-X utf8：Windows 上读写文件也按 UTF-8。
-    child_options.args = {
-        "-I", "-X", "utf8", "-u", "-m", "oi_tools.worker", (job_dir / kWorkerFile).u8string()};
+    child_options.program = start.program;
+    child_options.args = std::move(start.args);
+    child_options.args.push_back((job_dir / kWorkerFile).u8string());
+    child_options.env = std::move(start.env);
     child_options.work_dir = out_dir;
     child_options.log_path = (job_dir / kLogFile).u8string();
     child_options.low_priority = start.low_priority;
@@ -239,6 +240,9 @@ void JobRunner::run(const std::shared_ptr<Running>& running, JobStart start) {
             error = nullptr;
         } else if (!running->error.is_null()) {
             error = running->error;
+        } else if (!running->heard && !start.silent_exit_reason.empty()) {
+            error = jobError(Status(StatusCode::kUnavailable, start.silent_exit_message),
+                             start.silent_exit_reason);
         } else if (running->result.is_null() || exit.exit_code != 0) {
             error = jobError(
                 Status(StatusCode::kInternal, "the training program exited with code " +
@@ -269,6 +273,7 @@ void JobRunner::onLine(Running& running, const std::string& line) {
     const std::string type = textOr(message, "type", "");
     std::lock_guard<std::mutex> lock(mutex_);
     if (running.cancelled) return;
+    running.heard = true;
     if (type == "progress") {
         running.job["stage"] = textOr(message, "stage", textOr(running.job, "stage", ""));
         Json progress = Json::object();

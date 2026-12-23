@@ -29,6 +29,7 @@
 #include <mutex>
 #include <string>
 #include <thread>
+#include <utility>
 #include <vector>
 
 #include "api_json.h"
@@ -40,11 +41,15 @@ namespace station {
 class ChildProcess;
 
 struct JobStart {
-    std::string python;  // Python 的绝对路径
-    Json request;        // 任务对象里的 request，要有 kind
-    Json worker;         // 写进任务文件的，另外会加上 format、version、kind 和 out
+    std::string program;            // 训练程序的绝对路径，一般是 Python
+    std::vector<std::string> args;  // 后面再加上任务文件的路径
+    std::vector<std::pair<std::string, std::string>> env;  // 要改的环境变量
+    Json request;  // 任务对象里的 request，要有 kind
+    Json worker;   // 写进任务文件的，另外会加上 format、version、kind 和 out
     std::string started_by;
     bool low_priority = false;  // 检测还在运行时能跑的（检查数据集、下载）
+    // 一句话没说就退出时的错误，空的按 crashed 算。uv 下载 Python 时训练程序还没起来，说不了原因。
+    std::string silent_exit_reason, silent_exit_message;
     // 训练程序做完以后，在任务的线程里调用：把 out_dir 里的东西收走，*result 改成给界面看的结果。
     // 出错时任务算失败，*reason 可以写原因。
     std::function<Status(const std::string& out_dir, Json* result, std::string* reason)> publish;

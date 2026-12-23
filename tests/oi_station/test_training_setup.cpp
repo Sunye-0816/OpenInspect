@@ -1,14 +1,20 @@
 // Copyright 2026 The OpenInspect Authors
 // SPDX-License-Identifier: Apache-2.0
 //
-// 装训练环境（docs/api/service-api.md 3.19）：显卡、代理、训练目录的检查。
+// 装训练环境（docs/api/service-api.md 3.19）：显卡、代理、训练目录的检查，再起服务从接口装一遍，
+// uv 和训练程序用假的。
+#include <httplib.h>
+
 #include <cstdint>
 #include <filesystem>
 #include <iostream>
+#include <memory>
 #include <string>
+#include <vector>
 
 #include "config_files.h"
 #include "run_test_support.h"
+#include "station_server.h"
 #include "training_setup.h"
 
 namespace {
@@ -17,6 +23,8 @@ using namespace station_test;
 using oi::StatusCode;
 using oi::station::GpuInfo;
 using oi::station::TrainingTools;
+
+const std::string kTraining = "/api/v1/training";
 
 void testGpuLine() {
     GpuInfo gpu;
@@ -112,6 +120,197 @@ void testTrainingDir() {
     CHECK(!oi::station::createTrainingDir(good.u8string()).ok());
 }
 
+struct Fixture {
+    TempDir dir;
+    fs::path data_dir = dir.path / "data";
+    fs::path training = data_dir / "training";
+    std::vector<GpuInfo> gpus;
+    oi::Status sites;
+    std::unique_ptr<oi::station::StationServer> server;
+    std::unique_ptr<httplib::Client> cli;
+    httplib::Headers admin, engineer;
+
+    Fixture() {
+        writeStationFile(dir.path / "station.json", {station("top", "cam_a")});
+        writeUsersFile(dir.path / "users.json");
+        fs::create_directories(data_dir);
+    }
+    void start(const std::string& packages, bool with_uv = true) {
+        cli.reset();
+        server.reset();
+        oi::station::StationServerOptions options;
+        options.station_file = (dir.path / "station.json").u8string();
+        options.users_file = (dir.path / "users.json").u8string();
+        options.data_dir = data_dir.u8string();
+        CHECK(oi::station::loadTrainingTools(writeTools(dir.path, packages).u8string(),
+                                             &options.training_tools)
+                  .ok());
+        if (with_uv) options.training_tools.uv = OI_FAKE_CHILD_PATH;
+        options.find_gpus = [this](const std::string&) { return gpus; };
+        options.check_sites = [this](const std::string&, const std::string&) { return sites; };
+        server = std::make_unique<oi::station::StationServer>(testRegistry(), options);
+        CHECK(server->start("127.0.0.1", 0).ok());
+        cli = std::make_unique<httplib::Client>("127.0.0.1", server->port());
+        admin = bearer(loginToken(*cli, "li"));
+        engineer = bearer(loginToken(*cli, "zhang"));
+    }
+    Json state() { return parseBody(cli->Get(kTraining)); }
+    httplib::Result post(const Json& body) {
+        return cli->Post(kTraining + "/env", admin, body.dump(), "application/json");
+    }
+    // 照 script 装一次，返回做完的任务。
+    Json install(const Json& body, const Json& script) {
+        writeFile(training / "jobs" / "script.json", script.dump());
+        const auto res = post(body);
+        CHECK(res && res->status == 202);
+        if (!res || res->status != 202) return Json::object();
+        const std::string path =
+            kTraining + "/jobs/" + std::to_string(parseBody(res)["job"]["id"].get<int>());
+        const auto job = [&] { return parseBody(cli->Get(path))["job"]; };
+        CHECK(waitUntil([&] { return job()["state"] != "running"; }));
+        return job();
+    }
+};
+
+Json installed(const std::string& python) {
+    const Json result = {{"python", python},
+                         {"packages", "p1"},
+                         {"versions", {{"torch", "2.16.0"}}},
+                         {"devices", Json::array()},
+                         {"gpu_error", "no driver"}};
+    Json step;
+    step["say"] = {{"type", "result"}, {"result", result}};
+    return Json::array({step});
+}
+
+void testInstall() {
+    Fixture f;
+    fs::create_directories(f.training / "jobs");
+    f.start("p1", false);
+    CHECK(f.state()["state"] == "unavailable");
+    checkError(f.post(Json::object()), 409, "FailedPrecondition", "training_unavailable", "no uv");
+
+    f.start("p1");
+    CHECK(f.state()["state"] == "not_installed" &&
+          f.state()["dir"] == oi::station::displayPath(f.training.u8string()));
+    const std::string datasets = kTraining + "/datasets";
+    checkError(f.cli->Get(datasets, f.engineer), 409, "FailedPrecondition", "training_unavailable",
+               "not installed yet");
+    // 只检查：没有显卡、连不上网也照样有结果，什么都不改。
+    f.sites = oi::Status(StatusCode::kUnavailable, "cannot reach files.pythonhosted.org");
+    f.gpus = {{"NVIDIA GeForce GTX 1080", "580.88", "not_supported"}};
+    const Json only_check = {{"check_only", true}, {"source", "china"}};
+    auto res = f.post(only_check);
+    CHECK(res && res->status == 200);
+    Json check = parseBody(res)["check"];
+    CHECK(check["network"] == "failed" && check["network_error"].is_string() &&
+          check["device"] == "cpu" && check["needed_bytes"] == 440 &&
+          check["free_bytes"].get<std::uint64_t>() > 0 && check["gpus"][0]["usable"] == false &&
+          check["gpus"][0]["problem"] == "not_supported");
+    f.sites = oi::Status::Ok();
+    f.gpus.push_back({"NVIDIA GeForce RTX 4070", "591.44", ""});
+    check = parseBody(f.post(only_check))["check"];
+    CHECK(check["network"] == "ok" && check["network_error"].is_null() &&
+          check["device"] == "cuda" && check["needed_bytes"] == 4040 &&
+          check["gpus"][1]["usable"] == true && check["gpus"][1]["problem"].is_null());
+    CHECK(!fs::exists(f.data_dir / "training.json"));
+
+    checkError(f.cli->Post(kTraining + "/env", f.engineer, "{}", "application/json"), 403,
+               "PermissionDenied", "", "engineer");
+    for (const Json& body :
+         {Json::array(), Json{{"x", 1}}, Json{{"source", "x"}}, Json{{"proxy", "10.0.0.1:80"}},
+          Json{{"dir", 1}}, Json{{"check_only", 1}}}) {
+        checkError(f.post(body), 400, "InvalidArgument", "", body.dump());
+    }
+    checkError(f.post({{"dir", "training"}}), 400, "InvalidArgument", "bad_dir", "relative");
+    checkError(f.post({{"dir", f.dir.path.u8string()}, {"check_only", true}}), 400,
+               "InvalidArgument", "bad_dir", "not empty");
+
+    // 装不成：记住训练目录，还是没装的样子，可以再装。
+    const Json request = {{"source", "china"}, {"proxy", "http://10.0.0.1:8080"}};
+    Json step;
+    step["say"] = {{"type", "error"},
+                   {"code", "Unavailable"},
+                   {"reason", "download_failed"},
+                   {"message", "cannot download torch"}};
+    Json job = f.install(request, Json::array({step, {{"exit", 1}}}));
+    CHECK(job["state"] == "failed" && job["error"]["reason"] == "download_failed" &&
+          job["kind"] == "install");
+    CHECK(f.state()["state"] == "not_installed" && f.state()["source"] == "china");
+    CHECK(f.cli->Get(datasets, f.engineer)->status == 200);
+
+    // uv 下载不了 Python：训练程序没起来，一句话都没有。
+    job =
+        f.install(request, Json::array({{{"log", "error: failed to download\n"}}, {{"exit", 2}}}));
+    CHECK(job["state"] == "failed" && job["error"]["reason"] == "download_failed" &&
+          job["error"]["message"] == "cannot download Python 3.12.16, see the log");
+
+    job = f.install(request, installed(OI_FAKE_CHILD_PATH));
+    CHECK(job["state"] == "done" && job["result"]["gpu_error"] == "no driver" &&
+          job["result"]["versions"]["torch"] == "2.16.0" && !job["result"].contains("python"));
+    CHECK(!job["request"].contains("check_only") && job["request"]["source"] == "china");
+    const Json worker = Json::parse(
+        fileText(f.training / "jobs" / std::to_string(job["id"].get<int>()) / "worker.json"));
+    CHECK(worker["kind"] == "install" && worker["device"] == "cuda" &&
+          worker["source"] == "china" && worker["proxy"] == "http://10.0.0.1:8080" &&
+          worker["dir"] == oi::station::displayPath(f.training.u8string()) &&
+          worker["uv"] == OI_FAKE_CHILD_PATH &&
+          fs::u8path(worker["weights"]["target"].get<std::string>()).parent_path().filename() ==
+              "weights" &&
+          worker["weights"]["digest"].is_string());
+    Json state = f.state();
+    CHECK(state["state"] == "ready" && state["gpu_error"] == "no driver" &&
+          state["devices"].empty() && state["versions"]["torch"] == "2.16.0");
+    // 装好以后换不了地方。
+    checkError(f.post({{"dir", (f.dir.path / "new").u8string()}}), 400, "InvalidArgument",
+               "bad_dir", "installed");
+
+    // 软件升级，包清单变了。
+    f.start("p2");
+    CHECK(f.state()["state"] == "outdated");
+    f.start("p1");
+
+    // 任务在跑时不能装、不能删，工程师不能取消。
+    Json wait;
+    wait["wait"] = "stop";
+    writeFile(f.training / "jobs" / "script.json", Json::array({wait}).dump());
+    res = f.post(request);
+    CHECK(res && res->status == 202);
+    const std::string path =
+        kTraining + "/jobs/" + std::to_string(parseBody(res)["job"]["id"].get<int>());
+    checkError(f.post(request), 409, "FailedPrecondition", "job_running", "installing");
+    CHECK(f.post(only_check)->status == 200);
+    checkError(f.cli->Delete(kTraining + "/env", f.admin), 409, "FailedPrecondition", "job_running",
+               "installing");
+    checkError(f.cli->Post("/api/v1/run/start", f.engineer, "", "application/json"), 409,
+               "FailedPrecondition", "job_running", "installing");
+    checkError(f.cli->Delete(path, f.engineer), 403, "PermissionDenied", "", "engineer");
+    CHECK(f.cli->Delete(path, f.admin)->status == 204);
+
+    // 删掉环境，数据集留着。
+    f.install(request, installed(OI_FAKE_CHILD_PATH));
+    CHECK(f.cli
+              ->Post(datasets, f.engineer, "{\"name\": \"a\", \"kind\": \"labeled\"}",
+                     "application/json")
+              ->status == 200);
+    fs::create_directories(f.training / "env" / "Lib");
+    fs::create_directories(f.training / "python");
+    CHECK(f.cli->Delete(kTraining + "/env", f.engineer)->status == 403);
+    CHECK(f.cli->Delete(kTraining + "/env", f.admin)->status == 204);
+    CHECK(!fs::exists(f.training / "env") && !fs::exists(f.training / "python"));
+    CHECK(f.state()["state"] == "not_installed" && f.state()["versions"].empty());
+    CHECK(parseBody(f.cli->Get(datasets, f.engineer))["datasets"].size() == 1);
+
+    std::vector<std::string> audit;
+    for (const auto& e : readAuditFile(f.data_dir / "audit.jsonl")) {
+        const std::string action = e["action"].get<std::string>();
+        if (action.compare(0, 13, "training.env_") == 0) {
+            audit.push_back(action.substr(13) + " " + e["result"].get<std::string>());
+        }
+    }
+    CHECK(!audit.empty() && audit.back() == "delete ok");
+}
+
 }  // namespace
 
 int main() {
@@ -119,6 +318,7 @@ int main() {
     testProxy();
     testTools();
     testTrainingDir();
+    testInstall();
     if (g_failures.load() == 0) std::cout << "all training setup tests passed\n";
     return g_failures.load();
 }

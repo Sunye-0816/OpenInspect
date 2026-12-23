@@ -41,7 +41,7 @@ fs::path installTraining(const fs::path& data_dir, const Json& changes = Json::o
               {"version", 1},
               {"dir", dir.u8string()},
               {"python", "env/python"},
-              {"software_version", OI_STATION_VERSION},
+              {"packages", "p1"},
               {"source", "official"},
               {"versions", {{"torch", "2.16.0"}}},
               {"devices", Json::array({{{"id", "cuda"}, {"name", "GPU"}}})}};
@@ -200,9 +200,11 @@ void testEnvironment() {
     TempDir dir;
     const std::string data_dir = dir.path.u8string();
     const auto read = [&] {
-        return oi::station::readTrainingEnvironment(data_dir, OI_STATION_VERSION);
+        oi::station::TrainingTools tools;
+        tools.packages = "p1";
+        return oi::station::readTrainingEnvironment(data_dir, tools);
     };
-    CHECK(oi::station::readTrainingEnvironment("", "1").state == "unavailable");
+    CHECK(oi::station::readTrainingEnvironment("", {}).state == "unavailable");
     auto env = read();
     CHECK(env.state == "unavailable" && env.error.ok() &&
           env.dir == oi::station::displayPath((dir.path / "training").u8string()));
@@ -213,13 +215,16 @@ void testEnvironment() {
           env.versions["torch"] == "2.16.0" && env.devices.size() == 1 &&
           env.dir == oi::station::displayPath(training.u8string()) &&
           fs::equivalent(fs::u8path(env.python), training / "env" / "python"));
-    installTraining(dir.path, {{"software_version", "0.0.1"}});
+    installTraining(dir.path, {{"packages", "p0"}});
     CHECK(read().state == "outdated");
+    installTraining(dir.path, {{"python", ""}});  // 删掉了环境，或者没装完
+    env = read();
+    CHECK(env.state == "unavailable" && env.error.ok() && env.has_dir && env.python.empty());
     installTraining(dir.path, {{"python", "env/没有"}});
     env = read();
     CHECK(env.state == "broken" && env.error.code() == StatusCode::kNotFound);
     for (const Json& change : {Json{{"format", "x"}}, Json{{"version", 2}}, Json{{"version", "1"}},
-                               Json{{"dir", "训练"}}, Json{{"dir", 1}}, Json{{"python", ""}}}) {
+                               Json{{"dir", "训练"}}, Json{{"dir", 1}}}) {
         installTraining(dir.path, change);
         env = read();
         CHECK(env.state == "broken" && env.error.code() == StatusCode::kInvalidArgument);
@@ -233,7 +238,7 @@ void testEnvironment() {
     installTraining(dir.path);
     oi::station::TrainingServiceOptions options;
     options.data_dir = data_dir;
-    options.software_version = OI_STATION_VERSION;
+    options.tools.packages = "p1";
     options.keep_free_bytes = 100;
     options.free_bytes = [](const std::string&) { return std::uint64_t{104}; };
     oi::station::TrainingService service(options);

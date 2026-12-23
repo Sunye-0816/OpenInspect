@@ -18,32 +18,35 @@
 #include "model_library.h"
 #include "oi/status.h"
 #include "training_jobs.h"
+#include "training_setup.h"
 #include "training_weights.h"
 #include "upload_store.h"
 
 namespace oi {
 namespace station {
 
-// 训练环境现在的样子。装的时候写进数据目录的 training.json：
+// 训练环境现在的样子。记在数据目录的 training.json 里：
 //   {"format": "openinspect.training", "version": 1, "dir": "D:/OpenInspect-training",
-//    "python": "env/Scripts/python.exe", "software_version": "0.1.0", "source": "official",
-//    "proxy": null, "versions": {...}, "devices": [...]}
-// python 是相对 dir 的路径。
+//    "source": "official", "proxy": null,
+//    "python": "env/Scripts/python.exe", "packages": "8c1f4be27a90",
+//    "versions": {...}, "devices": [...], "gpu_error": null}
+// 前一行在开始装的时候写，后面的装好了才有：python 是相对 dir 的路径，packages 是包清单的版本。
 struct TrainingEnvironment {
-    std::string state;   // 3.19 的 "unavailable"、"ready"、"outdated"、"broken"
-    Status error;        // state 为 "broken" 时的原因
-    std::string dir;     // 训练目录，没装时是默认的位置；没有数据目录时为空
+    std::string state;  // 3.19 的 state
+    Status error;       // state 为 "broken" 时的原因
+    std::string dir;  // 训练目录，没装过时是默认的位置；没有数据目录时为空
+    bool has_dir = false;  // training.json 里写了训练目录，数据集、权重和任务记录都在那里
     std::string python;  // Python 的绝对路径
-    Json source, proxy, versions, devices;
+    Json source, proxy, versions, devices, gpu_error;
 };
 
-// 每次都现看磁盘。software_version 是现在这个软件的版本。
+// 每次都现看磁盘。
 TrainingEnvironment readTrainingEnvironment(const std::string& data_dir,
-                                            const std::string& software_version);
+                                            const TrainingTools& tools);
 
 struct TrainingServiceOptions {
     std::string data_dir;  // UTF-8 路径；空表示没有，训练用不了
-    std::string software_version;
+    TrainingTools tools;  // 安装程序带的训练工具，没有时只能用已经装好的环境
     std::uint64_t keep_free_bytes = std::uint64_t{512} << 20;  // 放完文件盘上至少还要剩这么多
     // 目录所在的盘还剩多少字节，只有测试会改。空时问系统。
     std::function<std::uint64_t(const std::string& utf8_dir)> free_bytes;
@@ -52,6 +55,10 @@ struct TrainingServiceOptions {
     // 下面几项要开始训练任务才用得到，都要比 TrainingService 活得久。
     ModelLibrary* models = nullptr;  // 训练、转换出的模型放进这里
     UploadStore* uploads = nullptr;  // 传上来的权重、检查点
+    // 这台电脑的显卡、下载的网站连不连得上，只有测试会改。
+    std::function<std::vector<GpuInfo>(const std::string& work_dir)> find_gpus = findNvidiaGpus;
+    std::function<Status(const std::string& source, const std::string& proxy)> check_sites =
+        checkDownloadSites;
     // 任务开始、结束、有新进度（见 JobRunnerOptions::on_change，只能放进队列）。
     std::function<void(const Json& job, const Json& epoch_result)> on_job;
     // 模型库里多了一个训练、转换出来的模型。
@@ -67,6 +74,13 @@ public:
 
     // GET /api/v1/training 的正文。
     Json environmentJson() const;
+
+    // POST /training/env：装、更新训练环境，*job 是 install 任务；只检查时 *check 是结果，*job
+    // 不变。station_running 同 startJob。
+    Status installEnvironment(const Json& body, const std::string& user, bool station_running,
+                              Json* job, Json* check, std::string* reason);
+    // DELETE /training/env：删掉装好的环境，数据集、权重和任务记录都留着。
+    Status removeEnvironment(bool* removed, std::string* reason);
 
     // 3.20 的五个操作，*out 是返回的正文。出错时 *reason 是接口文档里的 reason，或者为空。
     Status listDatasets(Json* out, std::string* reason);
@@ -103,6 +117,13 @@ private:
     std::uint64_t freeBytes(const std::string& dir) const;
     // 正在跑的任务用着这个数据集（检查、训练、验证）时返回 kFailedPrecondition。
     Status checkUnused(const std::string& dataset, std::string* reason) const;
+
+    // 装环境以前能查的都查一遍。
+    Status checkSetup(const Json& body, const TrainingEnvironment& env, Json* check,
+                      std::string* reason) const;
+    Status saveEnvironment(const Json& fields) const;
+    // 训练程序怎么起：用 python 运行 oi_tools.worker。
+    void setWorker(const std::string& python, JobStart* start) const;
 
     // 查一种任务的数据集、权重、模型，填好 *start；*need_bytes 是大约要用多少磁盘。
     Status prepareCheck(DatasetStore& store, JobStart* start, std::string* reason);
