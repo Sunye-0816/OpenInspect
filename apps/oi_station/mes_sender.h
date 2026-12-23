@@ -10,18 +10,13 @@
 #include <condition_variable>
 #include <cstdint>
 #include <functional>
-#include <memory>
 #include <mutex>
 #include <string>
 #include <thread>
-#include <vector>
 
 #include "api_json.h"
 #include "integration_config.h"
-
-namespace httplib {
-class Client;
-}
+#include "mes_client.h"
 
 namespace oi {
 namespace station {
@@ -58,14 +53,10 @@ public:
 
 private:
     enum class State { kIdle, kSending, kRetrying, kUnavailable };
-    enum class Reply { kAccepted, kRejected, kRetry };
 
     void loop();
     // 一直发到没有新记录、没发成或者要停了。*progress：MES 至少回应了一条（收下或拒收）。
     State drain(bool* progress);
-    Reply post(const Json& message, std::string* problem);
-    Reply judge(int status, const std::string& body, std::string* problem) const;
-    std::string excerpt(const std::string& body) const;
     // 记下最近的错误。和上次一样的不再写日志，免得 MES 停机一晚写满日志。
     void setError(std::int64_t record, const std::string& message, bool always_log);
     std::chrono::system_clock::time_point now() const;
@@ -73,9 +64,7 @@ private:
 
     const MesSenderOptions options_;
     const std::chrono::system_clock::time_point created_;
-    std::unique_ptr<httplib::Client> client_;
-    std::string content_type_ = "application/json; charset=utf-8";
-    std::vector<std::string> secrets_;  // MES 的应答原样带回来时要遮住的
+    MesClient client_;
     std::int64_t unsaved_ = 0;  // MES 回应过、还没能记进库里的编号，只在发送线程里用
 
     mutable std::mutex mutex_;

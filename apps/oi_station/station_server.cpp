@@ -742,6 +742,7 @@ struct StationServer::Impl {
     void getIntegration(const Request& req, Response& res, const Identity& who);
     void getIntegrationConfig(const Request& req, Response& res, const Identity& who);
     void putIntegrationConfig(const Request& req, Response& res, const Identity& who);
+    void postIntegrationMesTest(const Request& req, Response& res, const Identity& who);
     bool queryRecords(Response&, const RecordFilter*, std::int64_t, Json*,
                       std::string* file = nullptr);
     bool recordImage(Response&, std::int64_t, Json*, Image*);
@@ -858,6 +859,7 @@ void StationServer::Impl::setup() {
     addRoute("GET", "/api/v1/integration", Access::kViewer, &Impl::getIntegration);
     addRoute("GET", "/api/v1/integration/config", Access::kAdmin, &Impl::getIntegrationConfig);
     addRoute("PUT", "/api/v1/integration/config", Access::kAdmin, &Impl::putIntegrationConfig);
+    addRoute("POST", "/api/v1/integration/mes/test", Access::kAdmin, &Impl::postIntegrationMesTest);
     addRoute("GET", "/api/v1/locks", Access::kViewer, &Impl::getLocks);
     addRoute("GET", "/api/v1/stations/:id/frames", Access::kViewer, &Impl::getFrames);
     addRoute("GET", "/api/v1/stations/:id/frames/:seq/image", Access::kViewer,
@@ -3060,6 +3062,46 @@ void StationServer::Impl::putIntegrationConfig(const Request& req, Response& res
     sendJson(res, 200, j);
 }
 
+void StationServer::Impl::postIntegrationMesTest(const Request& req, Response& res,
+                                                 const Identity& who) {
+    if (options.data_dir.empty()) {
+        sendError(res, kNoDataDir);
+        return;
+    }
+    Json body = Json::parse(req.body, nullptr, false);
+    if (!body.is_object() || !body.contains("content") || !body["content"].is_object() ||
+        !body["content"].contains("mes")) {
+        sendError(res, {400, "InvalidArgument", "",
+                        "the body must be {\"content\": {...}} with the 'mes' settings"});
+        return;
+    }
+    Json content = std::move(body["content"]);
+    ConfigText saved;
+    (void)readConfigText(integrationConfigPath(options.data_dir), &saved);  // 没有就是还没存过
+    Status st = fillHeaderValues(Json::parse(saved.bytes, nullptr, false), &content);
+    if (!st.ok()) {
+        sendStatus(res, st, "header_value_missing");
+        return;
+    }
+    if (content["mes"].is_object()) content["mes"].erase("enabled");  // 关着也能先试
+    IntegrationConfig config;
+    st = parseIntegrationConfig(configFileText(content), &config);
+    if (!st.ok()) {
+        sendStatus(res, st);
+        return;
+    }
+    Json result;
+    if (!integration.testMes(*config.mes, config.device, &result)) {
+        sendError(res, {409, "FailedPrecondition", "test_running",
+                        "another test message is waiting for its reply"});
+        return;
+    }
+    AuditRecord record = auditRecord(who, "integration.test", config.mes->display_url);
+    record.detail["outcome"] = result["outcome"];
+    writeAudit(record);
+    sendJson(res, 200, result);
+}
+
 // OPC UA 的登录：用同一份账号，只要角色，不留令牌。库不给客户端的地址，失败次数都算在 "opcua" 上。
 bool StationServer::Impl::loginOpcUa(const std::string& user, const std::string& password,
                                      Role* role) {
@@ -3166,6 +3208,7 @@ Status StationServer::startRun() {
 }
 
 void StationServer::stop() {
+    impl_->integration.stopTests();
     // HTTP 库停下时，WebSocket 连接都用 1001 断开；等处理请求的线程都退出了才返回。
     impl_->http.stop();
     if (impl_->thread.joinable()) impl_->thread.join();

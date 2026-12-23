@@ -3,10 +3,12 @@
 #include "integration.h"
 
 #include <filesystem>
+#include <thread>
 #include <utility>
 #include <vector>
 
 #include "station_log.h"
+#include "time_text.h"
 
 namespace oi {
 namespace station {
@@ -106,6 +108,48 @@ void Integration::restartMes(const IntegrationConfig& config) {
     }
     sender->start();
     logInfo("[mes] sending results to " + config.mes->display_url);
+}
+
+bool Integration::testMes(const MesConfig& mes, const std::string& device, Json* result) {
+    const auto client = std::make_shared<MesClient>(mes);
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (testing_ || tests_stopped_) return false;
+        testing_ = client;
+    }
+    const auto now = options_.clock ? options_.clock() : std::chrono::system_clock::now();
+    const auto begin = std::chrono::steady_clock::now();
+    std::string problem;
+    const MesClient::Reply reply =
+        client->post(mesTestMessage(device, formatLocalTime(now)), &problem);
+    const auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(
+        std::chrono::steady_clock::now() - begin);
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        testing_.reset();
+    }
+    Json j;
+    j["outcome"] = reply == MesClient::Reply::kAccepted   ? "accepted"
+                   : reply == MesClient::Reply::kRejected ? "rejected"
+                                                          : "failed";
+    j["elapsed_ms"] = elapsed.count();
+    j["message"] = reply == MesClient::Reply::kAccepted ? Json(nullptr) : Json(problem);
+    *result = std::move(j);
+    return true;
+}
+
+void Integration::stopTests() {
+    while (true) {
+        std::shared_ptr<MesClient> client;
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            tests_stopped_ = true;
+            client = testing_;
+        }
+        if (!client) return;
+        client->stop();
+        std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    }
 }
 
 std::shared_ptr<OpcUaServer> Integration::opcua() const {
