@@ -269,6 +269,15 @@ export interface ModelDetail extends ModelInfo {
     report: Record<string, unknown> | null;
 }
 
+// 3.17 传上来的大文件，按编号用一次。
+export interface UploadInfo {
+    id: string;
+    name: string;
+    size_bytes: number;
+    uploaded_by: string;
+    time: string;
+}
+
 // 3.12 样图：只在服务的内存里，最多 16 张，服务重启就没了。
 export interface SampleInfo {
     id: number;

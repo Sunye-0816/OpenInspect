@@ -105,6 +105,12 @@ const REASON_TEXT: Record<string, string> = {
     records_unavailable: "记录库打不开，检测照常运行，请看服务日志",
     file_not_found: "文件不存在",
     locked: "别人正在改",
+    bad_name: "名字不能用",
+    too_many_uploads: "同时上传的文件太多，请等别的传完",
+    disk_full: "服务那台电脑的磁盘空间不够",
+    upload_not_found: "传上去的文件已经不在了，请再点一次导入",
+    bad_model: "模型文件不对",
+    model_exists: "已经有同名的模型，请换个名字",
     model_not_found: "这个模型已经删了",
     model_in_use: "还在用这个模型，现在不能删",
 };

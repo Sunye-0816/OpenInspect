@@ -28,6 +28,7 @@ import type {
     StationFileInfo,
     TryRequest,
     TryResult,
+    UploadInfo,
 } from "./types";
 
 const API_ROOT = "/api/v1";
@@ -115,19 +116,53 @@ async function send(
     if (!res.ok) {
         const json = parseJson(await res.text().catch(() => ""));
         const error = toApiError(res.status, json, res.headers.get("Retry-After"));
-        // 只处理这次请求带的当前令牌：先通知监听者（让界面决定是否暂存未保存草稿），再清掉令牌。
-        if (
-            sent !== null &&
-            headers.Authorization === `Bearer ${sent}` &&
-            sent === token &&
-            isTokenRejected(error)
-        ) {
-            for (const listener of rejectListeners) listener(error);
-            setToken(null);
-        }
+        if (headers.Authorization === `Bearer ${sent}`) checkRejected(error, sent);
         throw error;
     }
     return res;
+}
+
+// 只处理这次请求带的当前令牌：先通知监听者（让界面决定是否暂存未保存草稿），再清掉令牌。
+function checkRejected(error: ApiError, sent: string | null): void {
+    if (sent === null || sent !== token || !isTokenRejected(error)) return;
+    for (const listener of rejectListeners) listener(error);
+    setToken(null);
+}
+
+// 3.17：传一个大文件。fetch 看不到传了多少，所以用 XMLHttpRequest；progress 是传完的字节数。
+function upload(
+    file: Blob,
+    name: string,
+    progress: (sent: number) => void,
+    signal: AbortSignal,
+): Promise<UploadInfo> {
+    return new Promise((resolve, reject) => {
+        signal.throwIfAborted();
+        const xhr = new XMLHttpRequest();
+        const sent = token;
+        xhr.open("POST", `${API_ROOT}/uploads?name=${encodeURIComponent(name)}`);
+        xhr.setRequestHeader("Accept", "application/json");
+        xhr.setRequestHeader("Content-Type", "application/octet-stream");
+        if (sent !== null) xhr.setRequestHeader("Authorization", `Bearer ${sent}`);
+        xhr.upload.onprogress = (e) => progress(e.loaded);
+        xhr.onload = () => {
+            const json = parseJson(xhr.responseText);
+            if (xhr.status === 200) {
+                resolve((json as { upload: UploadInfo }).upload);
+                return;
+            }
+            const error = toApiError(xhr.status, json, null);
+            checkRejected(error, sent);
+            reject(error);
+        };
+        xhr.onerror = () =>
+            reject(new ApiError(0, "Unavailable", "", "the connection broke while uploading"));
+        xhr.onabort = () => reject(signal.reason as Error);
+        const abort = () => xhr.abort();
+        signal.addEventListener("abort", abort);
+        xhr.onloadend = () => signal.removeEventListener("abort", abort);
+        xhr.send(file);
+    });
 }
 
 async function request<T>(
@@ -253,10 +288,15 @@ export const api = {
     sampleImage: (id: number, maxSide: number) =>
         requestImage(`/samples/${id}/image?max_side=${maxSide}`),
 
-    // 3.18 模型库。下载、删除要 engineer；流程在用的模型不能删（409 model_in_use，ApiError 的 body 里有 used_by）。
+    // 3.17、3.18：模型库。导入前先把文件传上去；检查不通过时传上去的文件还在，改了名字不用重传。
+    // 导入、下载、删除要 engineer；流程在用的模型不能删（409 model_in_use，ApiError 的 body 里有 used_by）。
+    upload,
+    deleteUpload: (id: string) => request<null>("DELETE", `/uploads/${encodeURIComponent(id)}`),
     models: () => request<{ models: ModelInfo[] }>("GET", "/models"),
     model: (name: string) =>
         request<{ model: ModelDetail }>("GET", `/models/${encodeURIComponent(name)}`),
+    importModel: (name: string, files: Record<string, string>) =>
+        request<{ model: ModelInfo }>("POST", "/models", { name, files }),
     deleteModel: (name: string) => request<null>("DELETE", `/models/${encodeURIComponent(name)}`),
     // 下载模型的一个文件；连接中途断了时抛 ApiError。
     async modelFile(name: string, file: string): Promise<Blob> {

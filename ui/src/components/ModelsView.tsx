@@ -1,8 +1,8 @@
 // Copyright 2026 The OpenInspect Authors
 // SPDX-License-Identifier: Apache-2.0
 //
-// “模型”页：左边是模型库的列表，右边是选中的模型：元数据、训练结果，下载、删除。工程师能下载、删除，操作工
-// 只能看。官方权重转出来的模型标“仅测试”。
+// “模型”页：左边是模型库的列表，右边是选中的模型：元数据、训练结果，下载、删除。工程师能导入、下载、删除，
+// 操作工只能看。官方权重转出来的模型标“仅测试”。
 
 import { useEffect, useState } from "react";
 import { api } from "../api/client";
@@ -13,6 +13,7 @@ import { classNames, classResults, problemText, sizeText, taskText } from "../mo
 import "../models.css";
 import { formatNumber, timeText } from "../text";
 import { ConfirmDialog } from "./ConfirmDialog";
+import { ImportModelDialog } from "./ImportModelDialog";
 
 const errorText = (e: unknown) => (e instanceof ApiError ? describeError(e) : "操作没成功");
 
@@ -199,12 +200,18 @@ function ModelPanel({ model, canEdit, onDeleted }: DetailProps) {
 export function ModelsView({ canEdit }: { canEdit: boolean }) {
     const { models, error, reload } = useModels();
     const [selected, setSelected] = useState<string | null>(null);
+    const [importing, setImporting] = useState(false);
     const current = models?.find((m) => m.name === selected);
 
     return (
         <section className="models-view">
             <header>
                 <h2>模型</h2>
+                {canEdit && (
+                    <button type="button" className="primary" onClick={() => setImporting(true)}>
+                        导入模型
+                    </button>
+                )}
             </header>
             {error !== null && (
                 <p className="error" role="alert">
@@ -218,6 +225,8 @@ export function ModelsView({ canEdit }: { canEdit: boolean }) {
             {models !== null && models.length === 0 && (
                 <p className="placeholder" data-testid="no-models">
                     还没有模型。
+                    {canEdit &&
+                        "点“导入模型”，选训练电脑上下载的 model.onnx 和 model.json，放进这台电脑。"}
                 </p>
             )}
             {models !== null && models.length > 0 && (
@@ -293,6 +302,16 @@ export function ModelsView({ canEdit }: { canEdit: boolean }) {
                         <p className="placeholder model-detail">点一个模型，在这里看详情。</p>
                     )}
                 </div>
+            )}
+            {importing && (
+                <ImportModelDialog
+                    onCancel={() => setImporting(false)}
+                    onDone={(model) => {
+                        setImporting(false);
+                        setSelected(model.name);
+                        reload();
+                    }}
+                />
             )}
         </section>
     );
