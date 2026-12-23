@@ -1,7 +1,8 @@
 // Copyright 2026 The OpenInspect Authors
 // SPDX-License-Identifier: Apache-2.0
 //
-// 训练曲线：横轴是第几轮，一条线一张图，自己用 SVG 画。最好的一轮标出来；鼠标移上去看每一轮的数。
+// 训练曲线：横轴是第几轮（缺陷检测是第几步），一条线一张图，自己用 SVG 画。最好的一轮标出来；鼠标移上去看
+// 每一轮的数。
 
 import { type PointerEvent, useState } from "react";
 import { formatNumber } from "../text";
@@ -17,6 +18,7 @@ const BOTTOM = 20;
 interface Props {
     title: string;
     points: readonly CurvePoint[];
+    unit: "轮" | "步";
     // 横轴画到第几轮（总轮数）。
     lastX: number;
     // 纵轴的最大值；不给时按数据取整。
@@ -34,7 +36,7 @@ function niceMax(v: number): number {
 
 const short = (v: number) => formatNumber(Number(v.toPrecision(3)));
 
-export function TrainingCurve({ title, points, lastX, max, markBest = false }: Props) {
+export function TrainingCurve({ title, points, unit, lastX, max, markBest = false }: Props) {
     const [hover, setHover] = useState<number | null>(null);
     const last = points.at(-1);
     if (last === undefined) return null;
@@ -58,20 +60,20 @@ export function TrainingCurve({ title, points, lastX, max, markBest = false }: P
     }
 
     const shown = pointed ?? last;
-    const bestText = best === null ? "" : `，最好 ${short(best.y)}（第 ${best.x} 轮）`;
+    const bestText = best === null ? "" : `，最好 ${short(best.y)}（第 ${best.x} ${unit}）`;
     return (
         <figure className="training-curve">
             <figcaption>
                 {title}
                 <span>
-                    第 {shown.x} 轮 {short(shown.y)}
+                    第 {shown.x} {unit} {short(shown.y)}
                     {bestText}
                 </span>
             </figcaption>
             <svg
                 viewBox={`0 0 ${WIDTH} ${HEIGHT}`}
                 role="img"
-                aria-label={`${title}：第 ${last.x} 轮 ${short(last.y)}${bestText}`}
+                aria-label={`${title}：第 ${last.x} ${unit} ${short(last.y)}${bestText}`}
                 onPointerMove={move}
                 onPointerLeave={() => setHover(null)}
             >
@@ -87,7 +89,7 @@ export function TrainingCurve({ title, points, lastX, max, markBest = false }: P
                     {firstX}
                 </text>
                 <text x={WIDTH - RIGHT} y={HEIGHT - 4} textAnchor="end">
-                    {firstX + span} 轮
+                    {firstX + span} {unit}
                 </text>
                 {pointed !== undefined && (
                     <line

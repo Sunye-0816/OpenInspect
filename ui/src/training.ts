@@ -10,6 +10,7 @@ import type {
     TrainingSetupCheck,
     TrainOptions,
     TrainRequest,
+    WeightsInfo,
 } from "./api/types";
 import { modelNameError, sizeText } from "./models";
 
@@ -31,16 +32,51 @@ export const MODEL_SIZES = [
     { task: "segment", variant: "seg-2xlarge", input: 768, ms: 1500 },
 ] as const;
 
+// 缺陷检测（Dinomaly）的尺寸是编码器的大小，输入边长另外选；毫秒数是输入 392 时测的，也在苹果 M2 的处理器上。
+export const ANOMALY_SIZES = [
+    { variant: "small", ms: 242 },
+    { variant: "base", ms: 768 },
+    { variant: "large", ms: null },
+] as const;
+
 export const DEFAULT_OPTIONS: TrainOptions = {
-    epochs: 100,
     batch_size: 8,
-    lr: 0.0001,
-    flip: true,
     val_ratio: 0.2,
-    val_dataset: null,
     seed: 0,
     device: "auto",
+    epochs: 100,
+    lr: 0.0001,
+    flip: true,
+    val_dataset: null,
+    max_steps: 5000,
+    size: 392,
 };
+
+// 只留这种任务有的选项。
+export function optionsFor(
+    task: TrainRequest["task"],
+    { epochs, lr, flip, val_dataset, max_steps, size, ...common }: TrainOptions,
+): Partial<TrainOptions> {
+    return task === "anomaly"
+        ? { ...common, max_steps, size }
+        : { ...common, epochs, lr, flip, val_dataset };
+}
+
+// 从头训练这个尺寸要先下好的权重。
+export function initialWeights(
+    weights: readonly WeightsInfo[],
+    task: string,
+    variant: string,
+): WeightsInfo | null {
+    return (
+        weights.find(
+            (w) =>
+                w.use === "init" &&
+                w.tasks.includes(task) &&
+                (w.variant === null || w.variant === variant),
+        ) ?? null
+    );
+}
 
 // 新模型默认的名字：“零件A-第3版”，比已有的大一版。
 export function nextModelName(dataset: string, models: readonly ModelInfo[]): string {
@@ -69,11 +105,16 @@ export function continuable(
 
 // 训练的参数哪里不对，都对时为 null。范围同服务（接口文档 3.22）。
 export function trainProblem(request: TrainRequest): string | null {
-    const { epochs, batch_size, lr, val_ratio, val_dataset, seed } = request.options;
+    const { epochs, batch_size, lr, val_ratio, val_dataset, seed, max_steps, size } = {
+        ...DEFAULT_OPTIONS,
+        ...request.options,
+    };
     const whole = (n: number, min: number, max: number) =>
         Number.isInteger(n) && n >= min && n <= max;
     if (request.dataset === "") return "还没选数据集";
     if (!whole(epochs, 1, 10000)) return "轮数要是 1 到 10000 的整数";
+    if (!whole(max_steps, 1, 1000000)) return "步数要是 1 到 1000000 的整数";
+    if (!whole(size / 14, 8, 72)) return "输入边长要是 112 到 1008 之间 14 的倍数";
     if (!whole(batch_size, 1, 256)) return "批大小要是 1 到 256 的整数";
     if (!(lr > 0 && lr < 1)) return "学习率要大于 0、小于 1";
     if (!(val_ratio > 0 && val_ratio < 1)) return "验证用的图要多于 0%、少于 100%";
@@ -172,7 +213,7 @@ export function jobFailure(job: TrainingJob): string | null {
     return REASON_TEXT[reason] ?? `没做成：${job.error?.message ?? "原因不明"}`;
 }
 
-// 训练曲线上的点：第几轮和这一轮的值。没有值的轮跳过。
+// 训练曲线上的点：第几轮（缺陷检测是第几步）和那时的值。没有值的跳过。
 export interface CurvePoint {
     x: number;
     y: number;

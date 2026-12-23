@@ -10,10 +10,12 @@ import {
     durationText,
     elapsedText,
     environmentNote,
+    initialWeights,
     jobFailure,
     jobModel,
     jobTitle,
     nextModelName,
+    optionsFor,
     progressText,
     trainProblem,
 } from "../../src/training";
@@ -138,6 +140,8 @@ test("训练的参数：范围和服务一样", () => {
         val_ratio: [0, 1, NaN],
         seed: [-1, 0.5, NaN],
         val_dataset: ["零件A"],
+        max_steps: [0, 1000001, NaN],
+        size: [98, 400, 1022, NaN],
     };
     for (const [key, values] of Object.entries(bad)) {
         for (const value of values) {
@@ -145,6 +149,44 @@ test("训练的参数：范围和服务一样", () => {
             expect(trainProblem({ ...request, options }), `${key}=${value}`).not.toBeNull();
         }
     }
+});
+
+test("每种任务只带自己的选项；权重按任务和尺寸找", () => {
+    const common = ["batch_size", "val_ratio", "seed", "device"];
+    expect(Object.keys(optionsFor("anomaly", DEFAULT_OPTIONS))).toEqual([
+        ...common,
+        "max_steps",
+        "size",
+    ]);
+    expect(optionsFor("detect", DEFAULT_OPTIONS)).not.toHaveProperty("size");
+    expect(optionsFor("segment", DEFAULT_OPTIONS).epochs).toBe(100);
+
+    const weights = (
+        id: string,
+        use: "init" | "convert",
+        task: string,
+        variant: string | null,
+    ) => ({
+        id,
+        use,
+        tasks: [task],
+        variant,
+        license: "Apache-2.0",
+        evaluation_only: use === "convert",
+        url: "https://example.com",
+        download_url: "https://example.com/a",
+        size_bytes: null,
+        state: "ready" as const,
+    });
+    const all = [
+        weights("官方", "convert", "detect", "nano"),
+        weights("骨干", "init", "detect", null),
+        weights("小", "init", "anomaly", "small"),
+        weights("大", "init", "anomaly", "large"),
+    ];
+    expect(initialWeights(all, "detect", "nano")?.id).toBe("骨干");
+    expect(initialWeights(all, "anomaly", "large")?.id).toBe("大");
+    expect(initialWeights(all, "anomaly", "base")).toBeNull();
 });
 
 test("曲线上的点：没有值的轮跳过", () => {
@@ -160,6 +202,7 @@ test("曲线上的点：没有值的轮跳过", () => {
     expect(curve(job({ history }), "val_ap50").map((p) => p.x)).toEqual([2, 3]);
     expect(curve(job({}), "loss")).toEqual([]);
     expect(curve(null, "loss")).toEqual([]);
+    expect(curve(job({ history: [{ step: 25, loss: 0.9 }] }), "loss")).toEqual([{ x: 25, y: 0.9 }]);
 });
 
 test("跑了多久", () => {

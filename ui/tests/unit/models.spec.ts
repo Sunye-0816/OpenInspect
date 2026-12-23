@@ -3,6 +3,7 @@
 
 import { expect, test } from "@playwright/test";
 import {
+    anomalyResult,
     classResults,
     countText,
     problemImages,
@@ -95,4 +96,20 @@ test("报告里漏检、误报的图；没有、格式不对时为空", () => {
     expect(countText(rows[0]?.missed ?? [])).toBe("2 个孔、1 个异物");
     expect(problemImages(null)).toEqual([]);
     expect(problemImages({ classes: [] })).toEqual([]);
+});
+
+test("缺陷检测的结果：有没有缺陷图、漏了几张；不是这种报告时为空", () => {
+    const sample = (filename: string, label: string, score: number) => ({ filename, label, score });
+    const good = [sample("1.png", "good", 0.2), sample("2.png", "good", 0.61)];
+    const defect = [sample("9.png", "defect", 0.5), sample("8.png", "defect", 0.9)];
+    const result = anomalyResult({ validation_samples: [...good, ...defect, { filename: 3 }] });
+    expect(result).toMatchObject({
+        good: 2,
+        goodMax: 0.61,
+        defects: { count: 2, min: 0.5, missed: 1, falseAlarms: 1 },
+    });
+    expect(result?.samples.map((s) => s.image)).toEqual(["8.png", "2.png", "9.png", "1.png"]);
+    expect(anomalyResult({ validation_samples: good })?.defects).toBeNull();
+    expect(anomalyResult({ classes: [] })).toBeNull();
+    expect(anomalyResult({ validation_samples: [] })).toBeNull();
 });

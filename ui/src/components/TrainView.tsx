@@ -12,6 +12,7 @@ import { taskText } from "../models";
 import { timeText } from "../text";
 import {
     curve,
+    DEFAULT_OPTIONS,
     elapsedText,
     jobFailure,
     jobModel,
@@ -47,10 +48,13 @@ function TrainPanel({ job, blocked, onOpenModel, onAgain }: PanelProps) {
     const failure = jobFailure(job);
     const model = jobModel(job);
     const request = requestOf(job);
-    const { epochs } = request.options;
+    const { epochs, max_steps, batch_size } = { ...DEFAULT_OPTIONS, ...request.options };
+    const anomaly = request.task === "anomaly";
+    const [unit, total] = anomaly ? (["步", max_steps] as const) : (["轮", epochs] as const);
 
-    // 每跑完一轮、换了一步时重新读，拿每轮的结果。
-    const step = `${job.state} ${job.stage} ${job.progress?.epoch ?? 0}`;
+    // 每跑完一轮（缺陷检测是 1%）、换了一步时重新读，拿曲线上的点。
+    const done = job.progress?.epoch ?? Math.floor((job.progress?.fraction ?? 0) * 100);
+    const step = `${job.state} ${job.stage} ${done}`;
     useEffect(() => {
         let cancelled = false;
         api.trainingJob(job.id).then(
@@ -94,10 +98,14 @@ function TrainPanel({ job, blocked, onOpenModel, onAgain }: PanelProps) {
                     {taskText(request.task)}，{request.variant}
                 </dd>
                 <dt>从哪开始</dt>
-                <dd>{"model" in request.init ? request.init.model : "DINOv2"}</dd>
+                <dd>
+                    {request.init !== undefined && "model" in request.init
+                        ? request.init.model
+                        : "DINOv2"}
+                </dd>
                 <dt>参数</dt>
                 <dd>
-                    {epochs} 轮，批大小 {request.options.batch_size}
+                    {total} {unit}，批大小 {batch_size}
                 </dd>
                 <dt>{running ? "已经跑了" : "用时"}</dt>
                 <dd>{elapsedText(job, Date.now())}</dd>
@@ -108,7 +116,7 @@ function TrainPanel({ job, blocked, onOpenModel, onAgain }: PanelProps) {
                 </p>
             )}
             <div className="actions">
-                {running && !job.stopping && job.stage === "train" && (
+                {running && !anomaly && !job.stopping && job.stage === "train" && (
                     <button type="button" onClick={() => setStopping(true)}>
                         提前结束
                     </button>
@@ -132,11 +140,17 @@ function TrainPanel({ job, blocked, onOpenModel, onAgain }: PanelProps) {
             <TrainingCurve
                 title="准确度（AP50，越高越好）"
                 points={curve(full, "val_ap50")}
-                lastX={epochs}
+                unit={unit}
+                lastX={total}
                 max={1}
                 markBest
             />
-            <TrainingCurve title="损失（越低越好）" points={curve(full, "loss")} lastX={epochs} />
+            <TrainingCurve
+                title="损失（越低越好）"
+                points={curve(full, "loss")}
+                unit={unit}
+                lastX={total}
+            />
             <h4>日志</h4>
             <JobLog job={job} lines={LOG_LINES} />
             {stopping && (
@@ -212,7 +226,7 @@ export function TrainView({ env, latest, runState, phase, blocked, onOpenModel }
             {list === null && error === null && <p className="placeholder">正在读训练记录…</p>}
             {list !== null && jobs.length === 0 && (
                 <p className="placeholder" data-testid="no-training">
-                    还没训练过。先在“数据集”里添加标好的图片，再点“开始训练”。
+                    还没训练过。先在“数据集”里添加图片，再点“开始训练”。
                 </p>
             )}
             {current !== undefined && (

@@ -10,6 +10,8 @@ import { ApiError, describeError } from "../api/errors";
 import type { ModelDetail, ModelInfo } from "../api/types";
 import { useModels } from "../modelList";
 import {
+    anomalyResult,
+    type AnomalyResult,
     classNames,
     classResults,
     countText,
@@ -25,6 +27,7 @@ import { ImportModelDialog } from "./ImportModelDialog";
 
 const MAX_PROBLEM_IMAGES = 200;
 
+const scoreText = (v: number) => v.toFixed(3);
 const errorText = (e: unknown) => (e instanceof ApiError ? describeError(e) : "操作没成功");
 
 export function EvaluationBadge() {
@@ -52,6 +55,53 @@ function saveBlob(blob: Blob, name: string): void {
     a.click();
     // 马上收回的话，有的浏览器还没开始存。
     setTimeout(() => URL.revokeObjectURL(url), 60_000);
+}
+
+interface AnomalyProps {
+    result: AnomalyResult;
+    suggested: number | null;
+}
+
+// 缺陷检测训练完，在验证图上能不能把良品和缺陷分开。
+function AnomalyResults({ result, suggested }: AnomalyProps) {
+    const { good, goodMax, defects, samples } = result;
+    return (
+        <>
+            <h4>训练后在验证图上的结果</h4>
+            {defects === null ? (
+                <p data-testid="anomaly-result">
+                    数据集里没有缺陷图，不知道能不能把缺陷挑出来。阈值 0.5 是按 {good}{" "}
+                    张验证用的良品图里分数最高的一张定的。放几张缺陷图再训练，才有建议阈值。
+                </p>
+            ) : (
+                <p
+                    className={suggested === null ? "error" : undefined}
+                    data-testid="anomaly-result"
+                >
+                    {suggested === null ? "良品和缺陷分不开" : "良品和缺陷能分开"}：{good}{" "}
+                    张良品最高 {scoreText(goodMax)}，{defects.count} 张缺陷最低{" "}
+                    {scoreText(defects.min)}。
+                    {suggested === null
+                        ? `阈值用 0.5 时漏检 ${defects.missed} 张、误报 ${defects.falseAlarms} 张。` +
+                          "可以多放些良品图、多练几步，或者换大一点的尺寸再试。"
+                        : `阈值用建议的 ${scoreText(suggested)}，验证图上不漏检也不误报。`}
+                </p>
+            )}
+            <details className="problem-images">
+                <summary>验证图的分数（{samples.length} 张，越高越像缺陷）</summary>
+                <ul>
+                    {samples.slice(0, MAX_PROBLEM_IMAGES).map((s, i) => (
+                        <li key={i}>
+                            {s.image}
+                            <span>
+                                {s.defect ? "缺陷" : "良品"} {scoreText(s.score)}
+                            </span>
+                        </li>
+                    ))}
+                </ul>
+            </details>
+        </>
+    );
 }
 
 interface DetailProps {
@@ -113,6 +163,7 @@ function ModelPanel({ model, canEdit, onDeleted }: DetailProps) {
     const problem = problemText(model);
     const results = classResults(detail?.report);
     const problems = problemImages(detail?.report);
+    const anomaly = anomalyResult(detail?.report);
     return (
         <aside className="model-detail" aria-label="模型详情" data-testid="model-detail">
             <h3>
@@ -166,6 +217,9 @@ function ModelPanel({ model, canEdit, onDeleted }: DetailProps) {
                         </tbody>
                     </table>
                 </>
+            )}
+            {anomaly !== null && (
+                <AnomalyResults result={anomaly} suggested={model.suggested_threshold} />
             )}
             {problems.length > 0 && (
                 <details className="problem-images">
