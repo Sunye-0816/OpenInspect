@@ -1,7 +1,7 @@
 # 检测服务接口（版本 1）
 
 检测服务 `oi_station`（任务 022）和界面之间的接口：HTTP 加 WebSocket。界面（任务 023 起）、别的电脑上的浏览器、
-以后的 MES 都按本文件连服务。本文件是契约文件（AGENTS.md 第 3 节），改动要单独提 PR，由 Max 批准。
+要主动来取数据的 MES 都按本文件连服务。本文件是契约文件（AGENTS.md 第 3 节），改动要单独提 PR，由 Max 批准。
 
 为什么这样分工见 ARCHITECTURE.md 的“检测服务和界面”。
 
@@ -54,7 +54,7 @@
 | 角色 | 谁 | 能做什么 |
 |---|---|---|
 | `viewer` | 操作工 | 只看：服务信息、注册表、相机、工位文件、流程、运行状态、结果、预览图、原图局部、锁 |
-| `engineer` | 工程师 | `viewer` 能做的，加上开始和停止运行、锁定和替换工位文件和流程、看审计日志 |
+| `engineer` | 工程师 | `viewer` 能做的，加上开始和停止运行、锁定和替换工位文件和流程、给下一件的工件编号、看审计日志 |
 | `admin` | 管理员 | `engineer` 能做的，加上解开别人的锁。版本 1 的账号用命令行管（任务 022），管账号的接口以后加 |
 
 角色不够返回 403 `PermissionDenied`。
@@ -181,6 +181,8 @@
 | `GET /api/v1/records/{id}/image`、`GET /api/v1/records/{id}/region` | `viewer` | 记录的原图缩小后的 8 位图、原图的一块 |
 | `POST /api/v1/stations/{id}/flow/replay` | `engineer` | 用一批记录的原图重跑流程（3.14） |
 | `GET`、`DELETE /api/v1/stations/{id}/flow/replay/{n}` | `viewer`、`engineer` | 重跑的进度和结果、取消 |
+| `PUT /api/v1/stations/{id}/part` | `engineer` | 给下一件的工件编号（3.15） |
+| `GET /api/v1/integration` | `viewer` | OPC UA 和 MES 对接的状态（3.16） |
 | `GET /api/v1/audit` | `engineer` | 审计日志（第 2 节） |
 | `GET /api/v1/events` | `viewer` | WebSocket（第 4 节） |
 
@@ -383,6 +385,7 @@
       "id": "top",
       "state": "running",
       "camera_message": "",
+      "next_part_id": null,
       "total": {
         "elapsed_sec": 3600.0,
         "cycles": 36012, "pass_count": 35890, "fail_count": 110, "none_count": 0, "error_count": 12,
@@ -403,6 +406,7 @@
 - 工位的 `state` 由相机事件得出：`waiting_camera`（启动时相机打不开，在等它上线，`kWaiting`）、`running`
   （`kConnected`）、`reconnecting`（运行中断开或重连设参失败，`kDisconnected`、`kReconnectError`）；
   没在运行时为 `stopped`。`camera_message` 是最近一次相机事件的原因，没有时为空字符串。
+- `next_part_id`：最后写进来、还没用掉的工件编号（3.15），没有时为 `null`。
 - `total` 是 `StationStatsSnapshot` 的全程统计，字段名和 `apps/oi_cli/live_runner.h` 里的一样；`saved_images`、
   `save_dropped` 是存图线程存下和丢掉的张数（存图按工位文件的 `save_images`，同 `oi_cli live`）；`recorded`、
   `record_dropped` 是记录线程记下和丢掉的条数（3.13），记录库打不开时每件都算丢掉。
@@ -599,11 +603,12 @@
 记录对象：
 
 ```json
-{"id": 1024, "time": "2026-12-10T09:00:05.320+08:00", "station": "top", "seq": 36012, "frame_id": 88213, "outcome": "fail", "error": null, "flow_ms": 35.2, "latency_ms": 48.1, "image": {"width": 2448, "height": 2048, "channels": 1, "depth": "u16"}}
+{"id": 1024, "time": "2026-12-10T09:00:05.320+08:00", "station": "top", "seq": 36012, "frame_id": 88213, "part_id": "SN20261210-0815", "outcome": "fail", "error": null, "flow_ms": 35.2, "latency_ms": 48.1, "image": {"width": 2448, "height": 2048, "channels": 1, "depth": "u16"}}
 ```
 
 - `id`：记录编号，从 1 开始递增，服务重启以后接着编，删掉的编号不再用。数据库坏了另建新库时从 1 重新开始。
-- `time`、`station`、`seq`、`frame_id`、`outcome`、`error`、`flow_ms`、`latency_ms`：同 WebSocket 的 `cycle` 消息（4.3）。
+- `time`、`station`、`seq`、`frame_id`、`part_id`、`outcome`、`error`、`flow_ms`、`latency_ms`：同 WebSocket 的 `cycle`
+  消息（4.3）。加这个功能以前的记录，`part_id` 为 `null`。
 - `image`：存下的原图的尺寸、通道数和位深；没存图，或者服务已经删掉了这张图（按 `records` 的保留设置，或者按
   `save_images` 的 `max_files`），为 `null`。图片文件在服务外面被删了时这里照样有，取图返回 404 `image_gone`。
 
@@ -612,6 +617,7 @@
 - 从新到旧给出符合条件的记录，最多 `limit` 条（1~1000，默认 100），不带流程输出。`more` 为 `true` 表示后面还有，
   拿最后一条的 `id` 当 `before` 接着取。
 - `station`、`outcome` 可以写几次，满足其中一个就算；不写就不限。`outcome` 取值同 `cycle` 消息。
+- `part_id`：只给工件编号和它完全相同的（区分大小写），只能写一次。
 - `from`、`to`：带时区的 RFC 3339 时间，包括 `from`、不包括 `to`。`before`：只给编号比它小的。
 - 参数不对返回 400。
 
@@ -672,6 +678,60 @@
 
 `DELETE /api/v1/stations/top/flow/replay/7`（`engineer`）：取消。正在跑的那一件跑完就停，`state` 变成 `cancelled`，
 返回 204；已经跑完、取消过的也返回 204。
+
+### 3.15 工件编号 `PUT /api/v1/stations/{id}/part`
+
+软件不读码，工件编号由外面给：PLC、上位机或者扫码的程序在拍照前写进来，写成功了再触发拍照。OPC UA 也能写
+（`docs/io-opcua.md`），两边写的是同一个。
+
+请求（`engineer`）和返回：
+
+```json
+{"part_id": "SN20261210-0815"}
+```
+
+```json
+{"station": "top", "part_id": "SN20261210-0815"}
+```
+
+- `part_id`：1~128 字节的 UTF-8，不能有控制字符，不合要求返回 400。写 `null` 或空字符串表示清掉，返回里为 `null`。
+- 每个编号只用一次，跟着这一件进 `cycle` 消息、运行记录、MES 和 OPC UA。没有新编号的件，`part_id` 为 `null`，不会沿用
+  上一件的。
+- 按时间对应：一帧用的是它到达之前最后写进来的编号，更早写的、没用上的作废。所以检测比拍照慢、几帧排着队时不会配错，
+  丢了一帧也不会影响后面的。
+- 开始运行时（状态变成 `starting`）清空所有工位的编号，变成 `starting` 以后写的留着。编号只在内存里，服务重启就没了。
+- 不用锁定，不写审计日志。
+
+### 3.16 对接状态 `GET /api/v1/integration`
+
+OPC UA 服务器和 MES 推送由数据目录的 `integration.json` 打开，服务启动时读，改了要重启服务。写法见
+`docs/io-opcua.md` 和 `docs/io-mes-http.md`。
+
+```json
+{
+  "config_error": null,
+  "opcua": {"endpoint": "opc.tcp://0.0.0.0:4840", "sessions": 2, "error": null},
+  "mes": {
+    "url": "http://192.168.1.50:8080/api/inspection",
+    "state": "retrying",
+    "pending": 37,
+    "sent": 35975,
+    "rejected": 2,
+    "last_sent_at": "2026-12-10T09:00:04.900+08:00",
+    "last_error": {"time": "2026-12-10T09:00:06.120+08:00", "record": 1024, "message": "HTTP 503"}
+  }
+}
+```
+
+- `config_error`：`integration.json` 读不了或格式不对时的原因，这时两样都不开；没有这个文件不算错，为 `null`。
+- `opcua`、`mes`：没打开时为 `null`。
+- `opcua.sessions`：现在连着的客户端数。`opcua.error`：没启动起来的原因（例如端口被占用），正常时为 `null`。
+- `mes.url`：只有协议、主机、端口和路径，不带用户名、密码和查询参数。请求头不给出来。
+- `mes.state`：`idle`（全发完了）、`sending`（正在发）、`retrying`（上一次没发成，过一会儿重发）、
+  `unavailable`（运行记录库打不开，发不了）。
+- `mes.pending`：还没处理的记录条数，按编号差算，是估计值。`sent`、`rejected`：服务启动以来 MES 收下的、不收的条数。
+- `mes.last_error`：最近一次没发成或被拒收的原因，服务启动以来没有过时为 `null`；之后发成功了也留着，看 `state` 判断现在
+  好不好。
 
 ## 4. WebSocket `GET /api/v1/events`
 
@@ -750,6 +810,7 @@
   "station": "top",
   "seq": 36012,
   "frame_id": 88213,
+  "part_id": "SN20261210-0815",
   "outcome": "fail",
   "error": null,
   "flow_ms": 35.2,
@@ -763,6 +824,7 @@
 
 - `time` 是流程跑完的时间。`seq` 是这个工位从 1 开始连续的检测序号，客户端看到跳号说明中间的结果被丢了（4.4）。
   `frame_id` 是相机帧号，0 表示相机不提供。
+- `part_id`：这一件的工件编号（3.15），没给时为 `null`。
 - `outcome`：`pass`、`fail`、`none`（没有 PASS、FAIL 的测量）、`error`（流程出错，原因在 `error`，这时
   `outputs` 可能不全或者为空）。总判定的规则同 `oi_cli live`。
 - `flow_ms`、`latency_ms` 同 `CycleResult`。
@@ -942,6 +1004,7 @@ WebSocket 的预览图和 HTTP 的 `.../image`、`.../region` 用同一种格式
 - 版本 1 在局域网上是明文 HTTP，同一网段的人能截获令牌和图像。工控机连产线设备的网口最好和办公网分开。
   要不要加 TLS 以后单独定。
 - 账号文件只存加盐的慢哈希，令牌只在内存里，审计日志不写密码、令牌和文件内容。
+- MES 的口令写在数据目录的 `integration.json` 里，接口和日志都不给出来。OPC UA 版本 1 也不加密。
 - 暴力猜密码靠登录的失败次数限制挡；DNS 重绑定和跨站请求靠 3.10 的检查挡。
 - 样图（3.12）由服务用 OpenCV 解码，只有登录的工程师能传，大小和张数都有上限。
 
