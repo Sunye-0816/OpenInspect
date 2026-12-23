@@ -55,7 +55,7 @@
 |---|---|---|
 | `viewer` | 操作工 | 只看：服务信息、注册表、相机、工位文件、流程、运行状态、结果、预览图、原图局部、锁、模型库、训练任务 |
 | `engineer` | 工程师 | `viewer` 能做的，加上开始和停止运行、锁定和替换工位文件和流程、给下一件的工件编号、导入和删除模型、管数据集、转换和训练、看审计日志 |
-| `admin` | 管理员 | `engineer` 能做的，加上解开别人的锁、装和删训练环境。版本 1 的账号用命令行管（任务 022），管账号的接口以后加 |
+| `admin` | 管理员 | `engineer` 能做的，加上解开别人的锁、看和改对接设置、装和删训练环境。版本 1 的账号用命令行管（任务 022），管账号的接口以后加 |
 
 角色不够返回 403 `PermissionDenied`。
 
@@ -141,6 +141,8 @@
 | `flow.replace` | 替换流程 | 工位 ID |
 | `flow.create` | 新建流程文件（3.5） | 工位 ID |
 | `lock.break` | 管理员解开别人的锁 | 锁住的文件路径 |
+| `integration.replace` | 改对接设置（3.16） | `integration.json` 的路径 |
+| `integration.test` | 给 MES 发测试消息（3.16） | MES 的地址，不带查询参数；`detail` 里有 `outcome` |
 | `model.import`、`model.delete` | 导入、删除模型（3.18） | 模型名 |
 | `training.env_install`、`training.env_remove` | 装或更新、删除训练环境（3.19） | 训练目录 |
 | `training.dataset_create`、`training.dataset_delete` | 新建、删除数据集（3.20） | 数据集名 |
@@ -187,6 +189,8 @@
 | `GET`、`DELETE /api/v1/stations/{id}/flow/replay/{n}` | `viewer`、`engineer` | 重跑的进度和结果、取消 |
 | `PUT /api/v1/stations/{id}/part` | `engineer` | 给下一件的工件编号（3.15） |
 | `GET /api/v1/integration` | `viewer` | OPC UA 和 MES 对接的状态（3.16） |
+| `GET`、`PUT /api/v1/integration/config` | `admin` | 读、替换对接设置 |
+| `POST /api/v1/integration/mes/test` | `admin` | 给 MES 发一条测试消息 |
 | `POST /api/v1/uploads`、`DELETE /api/v1/uploads/{编号}` | `engineer` | 上传大文件、丢掉（3.17） |
 | `GET`、`POST /api/v1/models` | `viewer`、`engineer` | 列出、导入模型（3.18） |
 | `GET`、`DELETE /api/v1/models/{名}` | `viewer`、`engineer` | 一个模型的详情、删除 |
@@ -720,10 +724,12 @@
 - 开始运行时（状态变成 `starting`）清空所有工位的编号，变成 `starting` 以后写的留着。编号只在内存里，服务重启就没了。
 - 不用锁定，不写审计日志。
 
-### 3.16 对接状态 `GET /api/v1/integration`
+### 3.16 对接 `/api/v1/integration`
 
-OPC UA 服务器和 MES 推送由数据目录的 `integration.json` 打开，服务启动时读，改了要重启服务。写法见
-`docs/io-opcua.md` 和 `docs/io-mes-http.md`。
+OPC UA 服务器和 MES 推送由数据目录的 `integration.json` 打开，写法见 `docs/io-opcua.md` 和 `docs/io-mes-http.md`。服务启动时读
+一次；用下面的 `PUT` 改马上生效，直接改文件要重启服务。
+
+`GET /api/v1/integration`（`viewer`），现在的状态：
 
 ```json
 {
@@ -742,7 +748,7 @@ OPC UA 服务器和 MES 推送由数据目录的 `integration.json` 打开，服
 ```
 
 - `config_error`：`integration.json` 读不了或格式不对时的原因，这时两样都不开；没有这个文件不算错，为 `null`。
-- `opcua`、`mes`：没打开时为 `null`。
+- `opcua`、`mes`：没写，或者 `enabled` 为 `false` 时为 `null`。
 - `opcua.sessions`：现在连着的客户端数。`opcua.error`：没启动起来的原因（例如端口被占用），正常时为 `null`。
 - `mes.url`：只有协议、主机、端口和路径，不带用户名、密码和查询参数。请求头不给出来。
 - `mes.state`：`idle`（全发完了）、`sending`（正在发）、`retrying`（上一次没发成，过一会儿重发）、
@@ -750,6 +756,67 @@ OPC UA 服务器和 MES 推送由数据目录的 `integration.json` 打开，服
 - `mes.pending`：还没处理的记录条数，按编号差算，是估计值。`sent`、`rejected`：服务启动以来 MES 收下的、不收的条数。
 - `mes.last_error`：最近一次没发成或被拒收的原因，服务启动以来没有过时为 `null`；之后发成功了也留着，看 `state` 判断现在
   好不好。
+- 改设置会重启改到的那一样，`sessions`、`sent`、`rejected`、`last_sent_at`、`last_error` 从头算起。
+
+`GET /api/v1/integration/config`（`admin`），返回头带 `ETag`：
+
+```json
+{
+  "path": "C:/ProgramData/OpenInspect/data/integration.json",
+  "revision": "4e0b7c19d2a65f38",
+  "content": {
+    "format": "openinspect.integration",
+    "version": 1,
+    "device": "AOI-01",
+    "opcua": {"enabled": true, "listen": "0.0.0.0", "port": 4840, "anonymous": "read"},
+    "mes": {"enabled": false, "url": "http://192.168.1.50:8080/api/inspection", "headers": {"Authorization": null}}
+  },
+  "problem": null
+}
+```
+
+- `content`：文件的内容，**请求头的值都换成 `null`**，不给出来。`mes.url` 原样给出来，所以口令要放在请求头里，不要放在地址里。
+- 还没有这个文件时 `revision`、`content` 为 `null`，不带 `ETag`。
+- `problem`：文件读不了或者格式不对时为 `{"code": ..., "message": ...}`，这时 `content` 为 `null`：不知道口令写在哪，所以不给原文。
+
+`PUT /api/v1/integration/config`（`admin`），请求头带 `If-Match`；还没有这个文件时带 `If-None-Match: *`。正文是整份设置：
+
+```json
+{"content": {"format": "openinspect.integration", "version": 1, "device": "AOI-01", "mes": {"url": "http://192.168.1.50:8080/api/inspection", "headers": {"Authorization": null, "X-Line": "3"}}}}
+```
+
+返回 200，返回头带新的 `ETag`；`backup` 是相对数据目录的路径，没有旧文件时为 `null`：
+
+```json
+{"revision": "b81d5f02c6e7943a", "backup": "backups/20261210_140000_123_integration.json"}
+```
+
+服务按顺序检查和执行，哪一步不通过，原来的文件和正在用的设置都不变：
+
+1. `If-Match`、`If-None-Match` 的检查和返回的错误同流程文件（3.5）。不用锁定，正在运行时也能改。
+2. 请求头的值为 `null` 表示沿用文件里同名（大小写也一样）请求头的值；文件里没有时返回 400，`reason` 为
+   `header_value_missing`。
+3. 检查格式，不通过返回 400 `InvalidArgument`，`message` 写明是哪个键，不带填的值。
+4. 备份旧文件（同 3.4），写新文件。这两个文件只有系统、管理员和运行服务的账号能读写。
+5. 写审计日志，WebSocket 推 `config_changed`，再按新设置重启改到的那一样（`device` 改了两样都重启），重启完才返回：
+   - MES 正在发的那一条中断以后重发，从停下的地方接着发，不丢件。以前关掉过的，再打开时把中间的件补发出去；第一次打开从
+     这时候以后的第一件开始。
+   - OPC UA 的客户端要重新连，`Result/Sequence` 从 0 重新数。
+   - 端口被占用、MES 连不上不算保存失败，看 `GET /api/v1/integration`。
+
+`POST /api/v1/integration/mes/test`（`admin`）：按 `content` 里的 `mes` **真的发一条**测试消息，不保存，`enabled` 是什么都发，不影响
+正在发的结果。正文同 `PUT`，不用带 `If-Match`。检查同上面第 2、3 步；没写 `mes` 也返回 400。消息的格式同真的结果（见
+`docs/io-mes-http.md`），`record` 固定为 0，`station` 为 `"test"`，`part_id` 为 `"TEST"`，`outcome` 为 `"none"`。等到有结果才返回 200，
+最多等 `timeout_ms`：
+
+```json
+{"outcome": "rejected", "elapsed_ms": 38, "message": "HTTP 422: unknown device"}
+```
+
+- `outcome`：`accepted`（MES 收下了）、`rejected`（MES 不收这一件，真的结果会跳过）、`failed`（连不上、超时、别的状态码、应答看不懂，
+  真的结果会一直重发）。
+- `message`：没收下的原因，请求头的值已经遮住；收下时为 `null`。
+- 同一时间只发一条，上一条还没结果时返回 409，`reason` 为 `test_running`。
 
 ### 3.17 名字和上传
 
@@ -1166,7 +1233,8 @@ model.json”），可以另有训练时写的 `train_report.json` 和 `checkpoi
 {"type": "stats", "time": "2026-12-10T09:00:06.000+08:00", "stations": [{"id": "top", "state": "running", "interval": {"elapsed_sec": 1.0, "cycles": 10, "...": "同 total"}, "total": {"elapsed_sec": 3601.0, "...": "..."}}]}
 ```
 
-`config_changed`：工位文件或者流程被替换了，或者新建了流程文件。`what` 为 `station_file` 时 `stations` 为空数组。
+`config_changed`：工位文件、流程或者对接设置（3.16）被替换了，或者新建了流程文件。`what` 为 `station_file`、`integration`
+时 `stations` 为空数组。
 
 ```json
 {"type": "config_changed", "time": "2026-12-10T13:10:00.456+08:00", "what": "flow", "stations": ["top", "side"], "revision": "1c9a7f3e5b2d4068", "by": "zhang"}
@@ -1346,7 +1414,8 @@ WebSocket 的预览图和 HTTP 的 `.../image`、`.../region` 用同一种格式
 - 版本 1 在局域网上是明文 HTTP，同一网段的人能截获令牌和图像。工控机连产线设备的网口最好和办公网分开。
   要不要加 TLS 以后单独定。
 - 账号文件只存加盐的慢哈希，令牌只在内存里，审计日志不写密码、令牌和文件内容。
-- MES 的口令写在数据目录的 `integration.json` 里，接口和日志都不给出来。OPC UA 版本 1 也不加密。
+- MES 的口令写在数据目录的 `integration.json` 里，请求头的值接口和日志都不给出来。改设置要 `admin`：它决定结果发到哪、OPC UA
+  给谁连。测试消息能让服务往任意 `http://` 地址发一条固定内容的请求，所以也要 `admin`，并写审计日志。OPC UA 版本 1 也不加密。
 - 暴力猜密码靠登录的失败次数限制挡；DNS 重绑定和跨站请求靠 3.10 的检查挡。
 - 样图（3.12）由服务用 OpenCV 解码，只有登录的工程师能传，大小和张数都有上限。
 - 训练（3.19~3.22）在单独的进程里跑，和服务用同一个系统账号，所以：训练环境的目录只有系统和管理员能写；接口只收名字、编号和
