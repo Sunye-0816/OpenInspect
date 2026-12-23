@@ -49,7 +49,8 @@ Detection box(std::string name, double w, double h) {
 Detection masked(int width, int height) {
     auto d = box("划痕", 100, 100);
     d.mask = oi::Image::allocate(width, height, 1, oi::PixelDepth::kU8);
-    for (int y = 0; y < height; ++y) std::fill_n(d.mask.data.get() + y * d.mask.stride, width, 255);
+    for (int y = 0; y < height; ++y)
+        std::fill_n(d.mask.data.get() + y * d.mask.stride, width, std::uint8_t{255});
     return d;
 }
 
