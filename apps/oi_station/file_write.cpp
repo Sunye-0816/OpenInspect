@@ -40,17 +40,46 @@ bool syncToDisk(std::FILE* f) {
 
 }  // namespace
 
-Status writeFileDurably(const std::string& utf8_path, const std::string& bytes) {
-    std::FILE* f = openForWrite(fs::u8path(utf8_path));
-    if (f == nullptr) {
+FileWriter::~FileWriter() { close(); }
+
+void FileWriter::close() {
+    if (file_ != nullptr) std::fclose(file_);
+    file_ = nullptr;
+}
+
+Status FileWriter::open(const std::string& utf8_path) {
+    if (file_ != nullptr) return Status(StatusCode::kInternal, "a file is already open");
+    path_ = utf8_path;
+    file_ = openForWrite(fs::u8path(utf8_path));
+    if (file_ == nullptr) {
         return Status(StatusCode::kInternal, "cannot open " + utf8_path + " for writing");
     }
-    bool ok = bytes.empty() || std::fwrite(bytes.data(), 1, bytes.size(), f) == bytes.size();
-    ok = std::fflush(f) == 0 && ok;
-    ok = ok && syncToDisk(f);
-    ok = std::fclose(f) == 0 && ok;
-    if (!ok) return Status(StatusCode::kInternal, "cannot write " + utf8_path);
     return Status::Ok();
+}
+
+Status FileWriter::write(const char* data, std::size_t size) {
+    if (file_ != nullptr && (size == 0 || std::fwrite(data, 1, size, file_) == size)) {
+        return Status::Ok();
+    }
+    return Status(StatusCode::kInternal, "cannot write " + path_);
+}
+
+Status FileWriter::finish() {
+    if (file_ == nullptr) return Status(StatusCode::kInternal, "no file is open");
+    std::FILE* f = file_;
+    file_ = nullptr;
+    bool ok = std::fflush(f) == 0 && syncToDisk(f);
+    ok = std::fclose(f) == 0 && ok;
+    if (!ok) return Status(StatusCode::kInternal, "cannot write " + path_);
+    return Status::Ok();
+}
+
+Status writeFileDurably(const std::string& utf8_path, const std::string& bytes) {
+    FileWriter file;
+    Status st = file.open(utf8_path);
+    if (st.ok()) st = file.write(bytes.data(), bytes.size());
+    if (st.ok()) st = file.finish();
+    return st;
 }
 
 Status replaceFileDurably(const std::string& utf8_path, const std::string& bytes) {

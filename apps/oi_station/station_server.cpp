@@ -50,6 +50,7 @@
 #include "sample_store.h"
 #include "station_log.h"
 #include "time_text.h"
+#include "upload_store.h"
 #include "utf8_text.h"
 
 #ifndef OI_STATION_VERSION
@@ -71,6 +72,8 @@ constexpr std::size_t kMaxBodyBytes = std::size_t{8} * 1024 * 1024;  // 第 1 �
 constexpr std::size_t kMaxSampleBodyBytes = std::size_t{64} * 1024 * 1024;
 constexpr std::size_t kMaxSampleImageBytes = std::size_t{256} * 1024 * 1024;
 constexpr std::size_t kMaxSampleNameBytes = 255;
+// 3.17：上传的大文件最大 2 GiB。
+constexpr std::size_t kMaxUploadBytes = std::size_t{2} * 1024 * 1024 * 1024;
 // 审计日志里登录用的名字最多记这么多字节：合规的名字（最多 32 个字符）都放得下，乱填的长名字截断。
 constexpr std::size_t kMaxAuditNameBytes = 128;
 // 审计日志 GET /api/v1/audit 的 limit（第 2 节）。
@@ -298,6 +301,17 @@ Json imageHeader(const char* type, const std::string& station, const KeptFrame& 
     return imageMessageHeader(type, station, frame.seq, frame.frame_id, x, y, pixels, frame.image);
 }
 
+// 3.12、3.17 的 name 参数：给人看的名字，可以不带。不合要求时写好错误返回，返回 false。
+bool parseNameQuery(const Request& req, Response& res, std::string* name) {
+    if (!req.has_param("name")) return true;
+    *name = req.get_param_value("name");
+    if (name->size() <= kMaxSampleNameBytes && isValidUtf8(*name)) return true;
+    sendError(res, {400, "InvalidArgument", "",
+                    "name must be UTF-8 text of at most " + std::to_string(kMaxSampleNameBytes) +
+                        " bytes"});
+    return false;
+}
+
 // 3.12 的 sample 对象。
 Json sampleJson(const Sample& sample) {
     Json j;
@@ -436,13 +450,18 @@ private:
 struct StationServer::Impl {
     using Handler = void (Impl::*)(const Request&, Response&, const Identity&);
 
+    // 请求的正文是什么、最多多大：
+    // kJson    JSON，8 MiB。
+    // kImage   图片文件（application/octet-stream），64 MiB（3.12）。
+    // kUpload  大文件（application/octet-stream），2 GiB，边收边写盘（3.17）。
+    enum class Body { kJson, kImage, kUpload };
+
     struct Route {
         std::string method;   // GET、POST、PUT、DELETE；HEAD 按 GET 处理
         std::string pattern;  // 例如 "/api/v1/info"，":名字" 段匹配一段路径
         Access access;
         Handler handler;
-        // 正文是图片文件（application/octet-stream，最大 64 MiB，3.12），不是 JSON（最大 8 MiB）。
-        bool image_body = false;
+        Body body = Body::kJson;
     };
 
     Impl(const Registry& r, StationServerOptions o)
@@ -451,7 +470,8 @@ struct StationServer::Impl {
           auth(authOptionsFor(options)),
           hub(hubOptions()),
           locks(lockOptionsFor(options, &hub)),
-          run(registry, runOptions()) {
+          run(registry, runOptions()),
+          uploads(uploadOptionsFor(options)) {
         if (!options.data_dir.empty()) {
             audit = std::make_unique<AuditLog>(options.data_dir, AuditLog::kDefaultMaxBytes,
                                                options.clock);
@@ -473,6 +493,14 @@ struct StationServer::Impl {
         l.listener = listener;
         l.clock = o.clock;
         return l;
+    }
+
+    static UploadStoreOptions uploadOptionsFor(const StationServerOptions& o) {
+        UploadStoreOptions u;
+        // 没有数据目录时不能上传，见 postUpload。
+        if (!o.data_dir.empty()) u.dir = (fs::u8path(o.data_dir) / "uploads").u8string();
+        u.clock = o.clock;
+        return u;
     }
 
     RunManagerOptions runOptions() {
@@ -539,7 +567,7 @@ struct StationServer::Impl {
     httplib::Server http;
     std::vector<Route> routes;
     std::thread thread;
-    // 每隔 lock_sweep_interval 去掉过期的锁、令牌失效的锁（3.7）。
+    // 每隔 lock_sweep_interval 去掉过期的锁、令牌失效的锁（3.7）和放了太久的上传（3.17）。
     std::thread lock_sweeper;
     std::mutex sweeper_mutex;
     std::condition_variable sweeper_wake;
@@ -587,6 +615,7 @@ struct StationServer::Impl {
     // 样图（3.12）。上传的同一时间只解码一张：解码时内存里会多出一张最大 256 MiB 的图。
     SampleStore samples;
     std::mutex sample_decode_mutex;
+    UploadStore uploads;  // 上传的大文件（3.17）
     std::string started_at;
     int port = 0;
     bool started = false;
@@ -598,9 +627,11 @@ struct StationServer::Impl {
 
     void setup();
     void addRoute(const std::string& method, const std::string& pattern, Access access,
-                  Handler handler, bool image_body = false);
+                  Handler handler, Body body = Body::kJson);
     const Route* findRoute(const Request& req) const;
     std::vector<std::string> methodsForPath(const std::string& path) const;
+    // 没有这个资源（404），或者有但不能用这个方法（405）。
+    void sendNoSuchResource(const Request& req, Response& res) const;
     Identity identify(const Request& req);
     bool authorize(const Route& route, const Request& req, Response& res, Identity* who);
     void dispatch(std::size_t index, const Request& req, Response& res);
@@ -647,6 +678,9 @@ struct StationServer::Impl {
     void getSampleImage(const Request& req, Response& res, const Identity& who);
     void getSampleRegion(const Request& req, Response& res, const Identity& who);
     void deleteSample(const Request& req, Response& res, const Identity& who);
+    void postUpload(const Request& req, Response& res, const Identity& who,
+                    const httplib::ContentReader& reader);
+    void deleteUpload(const Request& req, Response& res, const Identity& who);
     // 放掉试跑留着的流程（算子在插件的锁里放掉）。拿着 edit_mutex 调用。
     void releaseTriedFlow();
     // 3.9：界面目录里的文件（GET、HEAD，不用登录）。
@@ -731,10 +765,18 @@ void StationServer::Impl::setup() {
     addRoute("GET", "/api/v1/records/:record/image", Access::kViewer, &Impl::getRecord);
     addRoute("GET", "/api/v1/records/:record/region", Access::kViewer, &Impl::getRecord);
     addRoute("GET", "/api/v1/samples", Access::kViewer, &Impl::getSamples);
-    addRoute("POST", "/api/v1/samples", Access::kEngineer, &Impl::postSample, true);
+    addRoute("POST", "/api/v1/samples", Access::kEngineer, &Impl::postSample, Body::kImage);
     addRoute("GET", "/api/v1/samples/:sample/image", Access::kViewer, &Impl::getSampleImage);
     addRoute("GET", "/api/v1/samples/:sample/region", Access::kViewer, &Impl::getSampleRegion);
     addRoute("DELETE", "/api/v1/samples/:sample", Access::kEngineer, &Impl::deleteSample);
+    // 边收边写盘，要用 HTTP 库的另一种处理函数，所以不走 addRoute。
+    routes.push_back({"POST", "/api/v1/uploads", Access::kEngineer, nullptr, Body::kUpload});
+    http.Post("/api/v1/uploads",
+              [this](const Request& req, Response& res, const httplib::ContentReader& reader) {
+                  // pre_request_handler 通过了才会走到这里，身份一定在。
+                  postUpload(req, res, *res.user_data.get<Identity>(kIdentityKey), reader);
+              });
+    addRoute("DELETE", "/api/v1/uploads/:upload", Access::kEngineer, &Impl::deleteUpload);
     // WebSocket 在 hello 里查令牌（浏览器的 WebSocket 不能带 Authorization 头），握手本身不用登录。
     // 不升级的 GET 返回 400。
     addRoute("GET", kEventsPath, Access::kPublic, &Impl::getEvents);
@@ -745,8 +787,8 @@ void StationServer::Impl::setup() {
     http.set_websocket_max_missed_pongs(kMaxMissedPongs);
     http.set_websocket_max_message_length(kMaxClientMessageBytes);
 
-    // 正文的上限按资源在 authorize 里先查 Content-Length（样图 64 MiB，别的 8 MiB），这里只是兜底。
-    http.set_payload_max_length(kMaxSampleBodyBytes);
+    // 正文的上限按资源在 authorize 里先查 Content-Length（见 Body），这里只是兜底。
+    http.set_payload_max_length(kMaxUploadBytes);
 
     // 同一个端口不能被第二个进程绑上：macOS、Linux 上 cpp-httplib 默认用的 SO_REUSEPORT
     // 允许两个进程 同时监听（Linux 还会把连接分给两边），Windows 上的 SO_REUSEADDR
@@ -773,6 +815,14 @@ void StationServer::Impl::setup() {
             serveUiFile(req, res);
             return HandlerResponse::Handled;
         }
+        // 没有这个资源时不收正文：不然 HTTP 库会先把它收进内存，没登录的也能发。
+        if (hasBody(req)) {
+            const std::vector<std::string> methods = methodsForPath(req.path);
+            if (std::find(methods.begin(), methods.end(), req.method) == methods.end()) {
+                sendNoSuchResource(req, res);
+                return HandlerResponse::Handled;
+            }
+        }
         return HandlerResponse::Unhandled;
     });
 
@@ -794,14 +844,7 @@ void StationServer::Impl::setup() {
     http.set_error_handler([this](const Request& req, Response& res) {
         if (!res.body.empty()) return HandlerResponse::Unhandled;
         if (res.status == 404) {
-            const std::vector<std::string> methods = methodsForPath(req.path);
-            if (!methods.empty()) {
-                res.set_header("Allow", joinComma(methods));
-                sendError(res, {405, "InvalidArgument", "method_not_allowed",
-                                req.method + " is not allowed on " + req.path});
-            } else {
-                sendError(res, {404, "NotFound", "", "no such resource: " + req.path});
-            }
+            sendNoSuchResource(req, res);
             return HandlerResponse::Handled;
         }
         sendError(res, {res.status, codeForHttpStatus(res.status), "",
@@ -827,8 +870,8 @@ void StationServer::Impl::setup() {
 }
 
 void StationServer::Impl::addRoute(const std::string& method, const std::string& pattern,
-                                   Access access, Handler handler, bool image_body) {
-    routes.push_back({method, pattern, access, handler, image_body});
+                                   Access access, Handler handler, Body body) {
+    routes.push_back({method, pattern, access, handler, body});
     const std::size_t index = routes.size() - 1;
     auto fn = [this, index](const Request& req, Response& res) { dispatch(index, req, res); };
     if (method == "GET") {
@@ -860,6 +903,17 @@ std::vector<std::string> StationServer::Impl::methodsForPath(const std::string& 
         if (route.method == "GET") methods.push_back("HEAD");
     }
     return methods;
+}
+
+void StationServer::Impl::sendNoSuchResource(const Request& req, Response& res) const {
+    const std::vector<std::string> methods = methodsForPath(req.path);
+    if (methods.empty()) {
+        sendError(res, {404, "NotFound", "", "no such resource: " + req.path});
+        return;
+    }
+    res.set_header("Allow", joinComma(methods));
+    sendError(res, {405, "InvalidArgument", "method_not_allowed",
+                    req.method + " is not allowed on " + req.path});
 }
 
 Identity StationServer::Impl::identify(const Request& req) {
@@ -922,7 +976,7 @@ bool StationServer::Impl::authorize(const Route& route, const Request& req, Resp
     }
     if (hasBody(req)) {
         const std::string media =
-            route.image_body ? "application/octet-stream" : "application/json";
+            route.body == Body::kJson ? "application/json" : "application/octet-stream";
         if (!isMediaType(req.get_header_value("Content-Type"), media)) {
             sendError(res, {415, "InvalidArgument", "", "the request body must be " + media});
             return false;
@@ -934,7 +988,9 @@ bool StationServer::Impl::authorize(const Route& route, const Request& req, Resp
                             "the request body must be sent with a Content-Length header"});
             return false;
         }
-        const std::size_t limit = route.image_body ? kMaxSampleBodyBytes : kMaxBodyBytes;
+        const std::size_t limit = route.body == Body::kUpload  ? kMaxUploadBytes
+                                  : route.body == Body::kImage ? kMaxSampleBodyBytes
+                                                               : kMaxBodyBytes;
         if (req.get_header_value_u64("Content-Length") > limit) {
             sendError(res,
                       {413, "InvalidArgument", "",
@@ -2263,15 +2319,7 @@ void StationServer::Impl::getSamples(const Request&, Response& res, const Identi
 
 void StationServer::Impl::postSample(const Request& req, Response& res, const Identity& who) {
     std::string name;
-    if (req.has_param("name")) {
-        name = req.get_param_value("name");
-        if (name.size() > kMaxSampleNameBytes || !isValidUtf8(name)) {
-            sendError(res, {400, "InvalidArgument", "",
-                            "name must be UTF-8 text of at most " +
-                                std::to_string(kMaxSampleNameBytes) + " bytes"});
-            return;
-        }
-    }
+    if (!parseNameQuery(req, res, &name)) return;
     Sample sample;
     {
         std::lock_guard<std::mutex> decoding(sample_decode_mutex);
@@ -2332,6 +2380,52 @@ void StationServer::Impl::deleteSample(const Request& req, Response& res, const 
     res.status = 204;
 }
 
+void StationServer::Impl::postUpload(const Request& req, Response& res, const Identity& who,
+                                     const httplib::ContentReader& reader) {
+    std::string name;
+    if (!parseNameQuery(req, res, &name)) return;
+    const std::uint64_t size = req.get_header_value_u64("Content-Length");
+    if (size == 0) {
+        sendError(res, {400, "InvalidArgument", "", "the file is empty"});
+        return;
+    }
+    if (options.data_dir.empty()) {
+        sendError(res, {500, "Internal", "", "the service has no data directory for uploads"});
+        return;
+    }
+    std::unique_ptr<UploadStore::Receiver> receiver;
+    std::string reason;
+    Status st = uploads.begin(name, who.user, size, &receiver, &reason);
+    if (!st.ok()) {
+        sendStatus(res, st, reason);
+        return;
+    }
+    Status written;
+    reader([&](const char* data, std::size_t n) {
+        written = receiver->write(data, n);
+        return written.ok();
+    });
+    // 没收全时（连接断了）finish 按长度不对报错，收了一半的文件跟着 receiver 删掉。
+    Upload upload;
+    st = written.ok() ? receiver->finish(&upload) : written;
+    if (!st.ok()) {
+        sendStatus(res, st);
+        return;
+    }
+    Json j;
+    j["id"] = upload.id;
+    j["name"] = upload.name;
+    j["size_bytes"] = upload.size_bytes;
+    j["uploaded_by"] = upload.uploaded_by;
+    j["time"] = formatLocalTime(upload.time);
+    sendJson(res, 200, Json{{"upload", std::move(j)}});
+}
+
+void StationServer::Impl::deleteUpload(const Request& req, Response& res, const Identity&) {
+    uploads.remove(req.path_params.at("upload"));  // 本来就不在也返回 204
+    res.status = 204;
+}
+
 void StationServer::Impl::sweepLocks() {
     std::unique_lock<std::mutex> lock(sweeper_mutex);
     while (!sweeper_stop) {
@@ -2342,6 +2436,7 @@ void StationServer::Impl::sweepLocks() {
             TokenIdentity identity;
             return auth.check(token, &identity) == TokenCheck::kValid;
         });
+        uploads.sweep();
         lock.lock();
     }
 }
@@ -2533,6 +2628,7 @@ Status StationServer::start(const std::string& address, int port) {
             return st;
         }
     }
+    impl_->uploads.clear();
     impl_->started = true;
     impl_->startIntegration();
     impl_->hub.start();

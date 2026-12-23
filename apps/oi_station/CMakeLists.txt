@@ -55,6 +55,7 @@ add_library(oi_station_server STATIC
   base64.cpp
   config_files.cpp
   console_input.cpp
+  entry_name.cpp
   event_hub.cpp
   file_write.cpp
   flow_try.cpp
@@ -77,6 +78,7 @@ add_library(oi_station_server STATIC
   station_log.cpp
   station_server.cpp
   time_text.cpp
+  upload_store.cpp
   users_file.cpp
   utf8_text.cpp
   windows_service.cpp)

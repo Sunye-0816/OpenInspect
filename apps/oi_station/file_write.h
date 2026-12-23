@@ -6,12 +6,36 @@
 // 和 secure_random.cpp 一样直接调系统接口（核心的 oi/platform.h 没有这个功能）。
 #pragma once
 
+#include <cstddef>
+#include <cstdio>
 #include <string>
 
 #include "oi/status.h"
 
 namespace oi {
 namespace station {
+
+// 一段一段地写一个新文件（收大文件用）：open，几次 write，最后 finish 写到磁盘上再关上。没有 finish
+// 就析构时只关上，文件留着，由调用方删。
+class FileWriter {
+public:
+    FileWriter() = default;
+    ~FileWriter();
+
+    FileWriter(const FileWriter&) = delete;
+    FileWriter& operator=(const FileWriter&) = delete;
+
+    // 按 UTF-8 路径新建或清空。打不开、写不进、落不了盘时返回 kInternal。
+    Status open(const std::string& utf8_path);
+    Status write(const char* data, std::size_t size);
+    Status finish();
+    // 不要了：只关上。
+    void close();
+
+private:
+    std::FILE* file_ = nullptr;
+    std::string path_;
+};
 
 // 按 UTF-8 路径新建或清空后写入 bytes，写到磁盘上再返回。出错时返回 kInternal，文件可能只写了一半。
 Status writeFileDurably(const std::string& utf8_path, const std::string& bytes);
