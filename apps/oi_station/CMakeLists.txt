@@ -30,6 +30,22 @@ oi_add_third_party_library(oi_sqlite
   LIBS Threads::Threads
   DEFINITIONS SQLITE_OMIT_LOAD_EXTENSION SQLITE_DQS=0)
 
+# OPC UA 服务器，按 C 编译（third_party/open62541/NOTICE.md）。静态链接，不从 DLL 导入。
+set(oi_open62541_libs Threads::Threads)
+if(WIN32)
+  list(APPEND oi_open62541_libs ws2_32 iphlpapi bcrypt)
+endif()
+set(oi_open62541_definitions "")
+if(APPLE)
+  # open62541.h 定义了 _XOPEN_SOURCE，macOS 的头文件因此藏起 ip_mreq 这类扩展；上游自己编译时也加这个宏。
+  list(APPEND oi_open62541_definitions _DARWIN_C_SOURCE=1)
+endif()
+oi_add_third_party_library(oi_open62541
+  SOURCES ${PROJECT_SOURCE_DIR}/third_party/open62541/open62541.c
+  INCLUDE_DIRS ${PROJECT_SOURCE_DIR}/third_party/open62541
+  LIBS ${oi_open62541_libs}
+  DEFINITIONS ${oi_open62541_definitions})
+
 # 除 main.cpp 以外都编成静态库，测试（tests/oi_station）直接调用，或在进程内起服务。
 add_library(oi_station_server STATIC
   account_cli.cpp
