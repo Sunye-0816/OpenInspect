@@ -24,7 +24,7 @@ export const SKIPPED_TITLE =
 // 几何类型写个数：[量词, 名称]。
 const COUNTED: Record<string, [string, string]> = {
     Pose2D: ["个", "位姿"],
-    Detection: ["个", "检测框"],
+    Detection: ["个", "检测结果"],
     Region: ["个", "区域"],
     Line2D: ["条", "直线"],
     Circle2D: ["个", "圆"],

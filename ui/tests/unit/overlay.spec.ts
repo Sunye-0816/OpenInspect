@@ -193,3 +193,86 @@ test("类别和置信度的底色不出画布：贴着上边时写在角的下�
         [80.5, 33.5, 66, 17], // 都放得下：写在角的上方
     ]);
 });
+
+test("一件目标保留多个有效环，忽略坏环；旧记录、空轮廓或全部损坏时画框", () => {
+    const outer = [0, 0, 40, 0, 40, 20, 0, 20];
+    const hole = [10, 5, 20, 5, 20, 10];
+    const bad = [
+        null,
+        {},
+        [1, 2, 3, 4],
+        [...outer, 1],
+        [0, 0, 1, 1, null, 3],
+        [0, 1, 2, 3, "4", 5],
+        [1, 1, 2, 2, 3, NaN],
+    ];
+    const box = { kind: "rect", cx: 20, cy: 10, width: 40, height: 20 };
+    const item = { box, class_id: 7, confidence: 0.875 };
+    const shape = (v: unknown) =>
+        overlayShapes({ result: { type: "std::vector<Detection>", value: [v] } });
+    expect(shape({ ...item, contours: [...bad, hole, outer] })).toEqual([
+        { kind: "contours", rings: [hole, outer], label: "7 0.88" },
+    ]);
+    for (const contours of [undefined, null, [], bad]) {
+        expect(shape({ ...item, contours })).toEqual([
+            {
+                kind: "polygon",
+                style: "detection",
+                points: rectCorners(20, 10, 40, 20, 0),
+                label: "7 0.88",
+            },
+        ]);
+    }
+});
+
+test("多环合并奇偶填充，坐标先补半像素，标签只画在全局最高点旁", () => {
+    const moves: number[][] = [],
+        labels: number[][] = [],
+        fills: string[] = [];
+    const noop = () => undefined;
+    const ctx = {
+        canvas: { width: 500, height: 400 },
+        save: noop,
+        restore: noop,
+        beginPath: noop,
+        lineTo: noop,
+        closePath: noop,
+        stroke: noop,
+        fillText: noop,
+        moveTo: (x: number, y: number) => moves.push([x, y]),
+        fill: (rule: string) => fills.push(rule),
+        measureText: () => ({ width: 60 }),
+        fillRect: (x: number, y: number) => labels.push([x, y]),
+    };
+    const shapes = overlayShapes({
+        result: {
+            type: "Detection",
+            value: {
+                class_name: "孔",
+                contours: [
+                    [2, 5, 3, 5, 3, 6],
+                    [0, 4, 4.5, 1, 9, 9],
+                ],
+            },
+        },
+    });
+    drawShapes(
+        ctx as unknown as CanvasRenderingContext2D,
+        shapes,
+        { x: 10, y: 20, scaleX: 4, scaleY: 8 },
+        1,
+    );
+    expect(moves).toEqual([
+        [20, 64],
+        [12, 56],
+    ]);
+    expect(fills).toEqual(["evenodd"]);
+    expect(labels).toEqual([[30, 15]]);
+    drawShapes(
+        ctx as unknown as CanvasRenderingContext2D,
+        shapes,
+        { x: -200, y: 20, scaleX: 4, scaleY: 8 },
+        1,
+    );
+    expect(labels).toHaveLength(1);
+});

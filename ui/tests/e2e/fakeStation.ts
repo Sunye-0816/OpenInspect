@@ -401,6 +401,9 @@ export class FakeStation {
     private tryInFlight = 0;
     // 取过的图：例如 "frame top 3 160"、"sample 2 1024"（最后是 max_side）。
     recordImage: FakeImage | null = null;
+    recordOutputs: Record<string, OutputValue> = {
+        "locate.pose": { type: "Pose2D", value: { x_px: 200, y_px: 100 } },
+    };
     recordMissing = false;
     readonly imageReads: string[] = [];
     // 认得的令牌（页面放在 sessionStorage 里的），别的令牌按服务重启过处理（401）。
@@ -666,13 +669,7 @@ export class FakeStation {
             );
         };
         if (url.pathname.startsWith("/api/v1/records")) {
-            const {
-                type: _,
-                outputs,
-                ...summary
-            } = cycle("top", 7, "fail", {
-                "locate.pose": { type: "Pose2D", value: { x_px: 200, y_px: 100 } },
-            });
+            const { type: _, outputs, ...summary } = cycle("top", 7, "fail", this.recordOutputs);
             const row = {
                 ...summary,
                 id: 42,
