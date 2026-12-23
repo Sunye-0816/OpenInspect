@@ -1,6 +1,6 @@
 # Copyright 2026 The OpenInspect Authors
 # SPDX-License-Identifier: Apache-2.0
-"""下载公开权重，或者收下在别的电脑上下好的文件；都核对校验值。只用标准库。"""
+"""下载文件，断了接着下，核对校验值；公开权重也能收下在别的电脑上下好的。只用标准库。"""
 from __future__ import annotations
 
 import http.client
@@ -89,10 +89,10 @@ def _fetch(
 def _download(
     urls: list[str], part: Path, size_bytes: int | None, proxy: str | None, on_bytes: OnBytes
 ) -> None:
+    """挨个地址试。各个地址上是同一个文件，所以换了地址也接着下，最后反正要核对校验值。"""
     opener = _opener(proxy)
     error: Exception | None = None
     for url in urls:
-        part.unlink(missing_ok=True)
         for attempt in range(ATTEMPTS):
             if attempt > 0:
                 time.sleep(2**attempt)
@@ -108,6 +108,30 @@ def _download(
             except _NETWORK_ERRORS as exc:
                 error = exc
     raise DownloadError(f"cannot download {urls[-1]}: {error}") from error
+
+
+def fetch_file(
+    *,
+    urls: list[str],
+    target: Path,
+    size_bytes: int | None,
+    algorithm: str,
+    digest: str,
+    proxy: str | None,
+    on_bytes: OnBytes,
+    on_verify: Callable[[], None] = lambda: None,
+) -> None:
+    """下载到 target。没下完的留在旁边的 .part 里，下次接着下；校验值不对时什么也不留。"""
+    part = target.with_name(target.name + ".part")
+    if size_bytes is None or not part.exists() or part.stat().st_size != size_bytes:
+        _download(urls, part, size_bytes, proxy, on_bytes)
+    on_verify()
+    try:
+        _check_digest(part, algorithm, digest)
+    except ChecksumError:
+        part.unlink()
+        raise
+    part.replace(target)
 
 
 def fetch_weights(
@@ -129,15 +153,16 @@ def fetch_weights(
         _check_digest(upload, algorithm, digest)
         shutil.copyfile(upload, target)
         return
-    part = target.with_name(target.name + ".part")
-    _download(download_urls(url, source), part, size_bytes, proxy, on_bytes)
-    on_verify()
-    try:
-        _check_digest(part, algorithm, digest)
-    except ChecksumError:
-        part.unlink()
-        raise
-    part.replace(target)
+    fetch_file(
+        urls=download_urls(url, source),
+        target=target,
+        size_bytes=size_bytes,
+        algorithm=algorithm,
+        digest=digest,
+        proxy=proxy,
+        on_bytes=on_bytes,
+        on_verify=on_verify,
+    )
 
 
 def _check_digest(path: Path, algorithm: str, digest: str) -> None:
