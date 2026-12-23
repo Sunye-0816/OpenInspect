@@ -75,6 +75,8 @@
 Restart-Service OpenInspect
 ```
 
+要和 PLC 或 MES 对接时，在 `C:\ProgramData\OpenInspect\data\` 里写一个 `integration.json` 再重启服务，写法见 [OPC UA 对接说明](io-opcua.md) 和 [MES 对接说明](io-mes-http.md)。
+
 ## 5. 升级与卸载
 
 - **升级**：直接运行新版本的安装程序即可。安装程序会先停止旧服务、等待 `bin\` 下文件释放、只替换程序目录下的程序与界面文件，再更新并启动服务。**数据目录中的工位文件、流程、模型、账号和记录都不会被覆盖或删除。**（若要更换安装目录，需先卸载旧版本。）
