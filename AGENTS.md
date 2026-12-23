@@ -14,8 +14,9 @@ OpenInspect 是一套开源的机器视觉标准检测软件：C++17 核心框�
 1. **只允许能闭源商用的许可**：Apache-2.0、MIT、BSD-2/3-Clause、ISC、Zlib、BSL-1.0、MPL-2.0 等，
    完整清单在 `third_party/license_policy.json`。
 2. **禁止**：AGPL、GPL、SSPL、任何"仅限非商用"（含 CC-BY-NC）、需要付费授权、或条款不明的代码、模型权重和数据集。
-   已明确排除：Ultralytics（YOLOv5/v8/11/YOLO26，AGPL）、RF-DETR XL/2XL（PML 付费）、DEIMv2（非商用）、
-   D-FINE 的 Objects365 预训练权重（数据集条款不明）。不要 `import`、不要复制其代码、不要拿它们的权重做初始化。
+   已明确排除：Ultralytics（YOLOv5/v8/11/YOLO26，AGPL）、RF-DETR 检测的 XL/2XL（PML 付费；分割的
+   XL/2XL 是 Apache-2.0，不在此列）、DEIMv2（非商用）、D-FINE 的 Objects365 预训练权重（数据集条款不明）。
+   不要 `import`、不要复制其代码、不要拿它们的权重做初始化。
 3. **LGPL**（如 Aravis）只能动态链接，并随发行版附 LGPL 文本。
 4. **只能用于工具链**：SAM 3（Meta SAM License）只能用于标注工具，不能进产线推理。
 5. **公开数据集**（MVTec AD、VisA 等多为非商用）只能用于评估和基准测试，不能用来训练随产品发布的模型，也不提交进仓库。
@@ -52,7 +53,7 @@ OpenInspect 是一套开源的机器视觉标准检测软件：C++17 核心框�
 | 预处理与标定 | OpenCV | | Apache-2.0 |
 | 亚像素精定位 | shape_based_matching subpixel 分支 | OpenCV cornerSubPix 等 | BSD-2-Clause |
 | 检测 | RF-DETR-L（小设备用 S/N；官方预训练权重只用于开发测试，不随产品发布） | D-FINE（COCO 权重） | Apache-2.0 |
-| 分割 | RF-DETR-Seg | | Apache-2.0 |
+| 分割 | RF-DETR-Seg（官方预训练权重只用于开发测试，不随产品发布） | | Apache-2.0 |
 | 缺陷 | Dinomaly2（预览版期间先用 anomalib 的 Dinomaly） | PatchCore | Apache-2.0 |
 | 测量与判定 | 自研规则引擎 | | 本仓库 |
 | 推理后端 | 有 NVIDIA 显卡用 TensorRT（插件还没做，暂不排期），否则 OpenVINO，兜底 ONNX Runtime | | 见 dependencies.json |
@@ -102,11 +103,11 @@ OpenInspect 是一套开源的机器视觉标准检测软件：C++17 核心框�
 | `tools/` | 脚本：`check_licenses.py` 等 |
 | `cmake/` | 构建和安装规则：插件和第三方库的 CMake 函数、ONNX Runtime、OpenVINO、Aravis 的接入，vcpkg 三元组 |
 | `packaging/` | 安装包。`windows/`：NSIS 安装程序、加账号脚本和示例工位 |
-| `docs/` | `ARCHITECTURE.md`、Windows 安装指南 `install-windows.md`、PLC 说明 `io-modbus-tcp.md`、决策记录 `adr/`、任务单 `tasks/`、检测服务接口 `api/` |
+| `docs/` | `ARCHITECTURE.md`、Windows 安装指南 `install-windows.md`、模型准备指南 `prepare-models.md`、PLC 说明 `io-modbus-tcp.md`、决策记录 `adr/`、任务单 `tasks/`、检测服务接口 `api/` |
 | `models/` | 只放说明。模型文件不提交 |
 
-插件命名：`<层>.<算法>`，如 `acquire.aravis`、`locate.shape_match`、`detect.rf_detr`、`anomaly.dinomaly`、
-`infer.openvino`、`io.modbus_tcp`。目录名用下划线：`plugins/locate_shape_match/`。
+插件命名：`<层>.<算法>`，如 `acquire.aravis`、`locate.shape_match`、`detect.rf_detr`、`segment.rf_detr`、
+`anomaly.dinomaly`、`judge.detections`、`infer.openvino`、`io.modbus_tcp`。目录名用下划线：`plugins/locate_shape_match/`。
 
 ## 5. 任务怎么分
 
