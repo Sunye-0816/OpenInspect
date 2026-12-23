@@ -86,6 +86,7 @@ add_library(oi_station_server STATIC
   training_jobs.cpp
   training_requests.cpp
   training_service.cpp
+  training_setup.cpp
   training_weights.cpp
   upload_store.cpp
   users_file.cpp
