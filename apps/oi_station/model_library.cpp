@@ -7,13 +7,12 @@
 #include <cstddef>
 #include <filesystem>
 #include <system_error>
-#include <thread>
 #include <utility>
 
 #include "config_files.h"
 #include "entry_name.h"
+#include "named_dirs.h"
 #include "oi/model_meta.h"
-#include "station_log.h"
 
 namespace oi {
 namespace station {
@@ -27,20 +26,6 @@ constexpr char kReportFile[] = "train_report.json";
 constexpr char kCheckpointFile[] = "checkpoint.pth";
 // 加 evaluation_only 以前转出来的官方权重，source 里有这句（oi_tools/export_rfdetr.py）。
 constexpr char kDoNotShip[] = "do not ship";
-constexpr char kImportPrefix[] = ".import-";
-constexpr char kDeletePrefix[] = ".delete-";
-
-// C++17
-// 没有文件时钟和系统时钟的换算：两个时钟只差一个常数，量一次以后一直用它，同一个文件每次换算出
-// 来的时间才一样。
-std::chrono::system_clock::time_point toSystemTime(fs::file_time_type t) {
-    static const auto offset = std::chrono::system_clock::now().time_since_epoch() -
-                               std::chrono::duration_cast<std::chrono::system_clock::duration>(
-                                   fs::file_time_type::clock::now().time_since_epoch());
-    return std::chrono::system_clock::time_point(
-        std::chrono::duration_cast<std::chrono::system_clock::duration>(t.time_since_epoch()) +
-        offset);
-}
 
 bool isFile(const fs::path& path) {
     std::error_code ec;
@@ -124,25 +109,6 @@ bool startsWith(const std::string& s, const std::string& prefix) {
     return s.compare(0, prefix.size(), prefix) == 0;
 }
 
-// models/ 下的一个临时目录名，不和已有的重。
-fs::path temporaryDir(const fs::path& root, const char* prefix) {
-    std::error_code ec;
-    for (int n = 1;; ++n) {
-        const fs::path path = root / fs::u8path(prefix + std::to_string(n));
-        if (!fs::exists(fs::symlink_status(path, ec))) return path;
-    }
-}
-
-// 改名。Windows
-// 上杀毒软件会打开刚写好的文件看一眼，这时改名报没有权限，过一会儿就好，所以多试几次。
-void renameWithRetry(const fs::path& from, const fs::path& to, std::error_code& ec) {
-    for (int i = 0; i < 20; ++i) {
-        fs::rename(from, to, ec);
-        if (ec != std::errc::permission_denied) return;
-        std::this_thread::sleep_for(std::chrono::milliseconds(100));
-    }
-}
-
 // 挪文件；不在一个盘上时改成复制再删。
 Status moveFile(const fs::path& from, const fs::path& to) {
     std::error_code ec;
@@ -206,18 +172,7 @@ ModelLibrary::ModelLibrary(std::string dir) : dir_(std::move(dir)) {}
 
 void ModelLibrary::cleanUp() {
     std::lock_guard<std::mutex> lock(mutex_);
-    std::vector<fs::path> leftovers;
-    std::error_code ec;
-    for (fs::directory_iterator it(fs::u8path(dir_), ec), end; !ec && it != end; it.increment(ec)) {
-        const std::string name = it->path().filename().u8string();
-        if (startsWith(name, kImportPrefix) || startsWith(name, kDeletePrefix)) {
-            leftovers.push_back(it->path());
-        }
-    }
-    for (const auto& path : leftovers) {
-        fs::remove_all(path, ec);
-        if (ec) logError("[oi_station] cannot delete " + path.u8string() + ": " + ec.message());
-    }
+    removeTemporaryDirs(fs::u8path(dir_));
 }
 
 std::vector<ModelInfo> ModelLibrary::list() const {
@@ -237,14 +192,8 @@ std::vector<ModelInfo> ModelLibrary::list() const {
 }
 
 bool ModelLibrary::find(const std::string& name, ModelInfo* out) const {
-    // 和目录里实际有的名字比，不拿 name 拼路径：".."、带分隔符的都找不到。
-    std::error_code ec;
-    for (fs::directory_iterator it(fs::u8path(dir_), ec), end; !ec && it != end; it.increment(ec)) {
-        std::error_code entry_error;
-        if (it->path().filename().u8string() != name || startsWith(name, ".")) continue;
-        return it->is_directory(entry_error) && readModel(it->path(), out);
-    }
-    return false;
+    fs::path dir;
+    return findNamedDir(fs::u8path(dir_), name, &dir) && readModel(dir, out);
 }
 
 bool ModelLibrary::downloadPath(const ModelInfo& model, const std::string& file,
@@ -287,16 +236,11 @@ Status ModelLibrary::import(const std::string& name,
                       "cannot create the directory " + dir_ + ": " + ec.message());
     }
     const fs::path target = root / fs::u8path(name);
-    // exists() 按文件系统自己的规则比大小写；循环补上区分大小写的文件系统。
-    bool exists = fs::exists(fs::symlink_status(target, ec));
-    for (fs::directory_iterator it(root, ec), end; !exists && !ec && it != end; it.increment(ec)) {
-        exists = foldEntryName(it->path().filename().u8string()) == foldEntryName(name);
-    }
-    if (exists) {
+    if (nameTaken(root, name)) {
         *reason = "model_exists";
         return Status(StatusCode::kAlreadyExists, "a model named '" + name + "' already exists");
     }
-    const fs::path staging = temporaryDir(root, kImportPrefix);
+    const fs::path staging = temporaryDir(root);
     fs::create_directory(staging, ec);
     if (ec) {
         return Status(StatusCode::kInternal,
@@ -333,20 +277,7 @@ Status ModelLibrary::remove(const std::string& name, bool* removed) {
     std::lock_guard<std::mutex> lock(mutex_);
     ModelInfo info;
     if (!find(name, &info)) return Status::Ok();
-    const fs::path root = fs::u8path(dir_);
-    // 先改名再删：文件正开着时 Windows 不让改名，这时一个文件都没动；改名以后就不再是模型了。
-    const fs::path trash = temporaryDir(root, kDeletePrefix);
-    std::error_code ec;
-    renameWithRetry(root / fs::u8path(name), trash, ec);
-    if (ec) {
-        return Status(StatusCode::kFailedPrecondition,
-                      "cannot delete the model '" + name + "', is it open? " + ec.message());
-    }
-    *removed = true;
-    fs::remove_all(trash, ec);
-    // 名字已经空出来了，剩下的下次启动时再删。
-    if (ec) logError("[oi_station] cannot delete " + trash.u8string() + ": " + ec.message());
-    return Status::Ok();
+    return removeNamedDir(fs::u8path(dir_), name, removed);
 }
 
 }  // namespace station

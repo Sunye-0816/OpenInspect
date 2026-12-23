@@ -52,6 +52,7 @@
 #include "sample_store.h"
 #include "station_log.h"
 #include "time_text.h"
+#include "training_service.h"
 #include "upload_store.h"
 #include "utf8_text.h"
 
@@ -474,7 +475,7 @@ struct StationServer::Impl {
 
     // 请求的正文是什么、最多多大：
     // kJson    JSON，8 MiB。
-    // kImage   图片文件（application/octet-stream），64 MiB（3.12）。
+    // kImage   图片文件（application/octet-stream），64 MiB（3.12、3.20）。
     // kUpload  大文件（application/octet-stream），2 GiB，边收边写盘（3.17）。
     enum class Body { kJson, kImage, kUpload };
 
@@ -494,7 +495,8 @@ struct StationServer::Impl {
           locks(lockOptionsFor(options, &hub)),
           run(registry, runOptions()),
           uploads(uploadOptionsFor(options)),
-          models((fs::u8path(options.station_file).parent_path() / "models").u8string()) {
+          models((fs::u8path(options.station_file).parent_path() / "models").u8string()),
+          training(trainingOptionsFor(options)) {
         if (!options.data_dir.empty()) {
             audit = std::make_unique<AuditLog>(options.data_dir, AuditLog::kDefaultMaxBytes,
                                                options.clock);
@@ -524,6 +526,13 @@ struct StationServer::Impl {
         if (!o.data_dir.empty()) u.dir = (fs::u8path(o.data_dir) / "uploads").u8string();
         u.clock = o.clock;
         return u;
+    }
+
+    static TrainingServiceOptions trainingOptionsFor(const StationServerOptions& o) {
+        TrainingServiceOptions t;
+        t.data_dir = o.data_dir;
+        t.software_version = OI_STATION_VERSION;
+        return t;
     }
 
     RunManagerOptions runOptions() {
@@ -641,6 +650,8 @@ struct StationServer::Impl {
     // 上传的大文件（3.17）和模型库（3.18）。
     UploadStore uploads;
     ModelLibrary models;
+    // 训练环境和数据集（3.19、3.20）。
+    TrainingService training;
     std::string started_at;
     int port = 0;
     bool started = false;
@@ -711,6 +722,12 @@ struct StationServer::Impl {
     void getModelFile(const Request& req, Response& res, const Identity& who);
     void postModel(const Request& req, Response& res, const Identity& who);
     void deleteModel(const Request& req, Response& res, const Identity& who);
+    void getTraining(const Request& req, Response& res, const Identity& who);
+    void getDatasets(const Request& req, Response& res, const Identity& who);
+    void getDataset(const Request& req, Response& res, const Identity& who);
+    void postDataset(const Request& req, Response& res, const Identity& who);
+    void putDatasetFile(const Request& req, Response& res, const Identity& who);
+    void deleteDataset(const Request& req, Response& res, const Identity& who);
     // 找路径里的模型；找不到时写好错误返回，返回 false。
     bool lookupModel(const Request& req, Response& res, ModelInfo* model);
     // 各个工位的流程用到的文件；工位文件读不了时为空。
@@ -816,6 +833,14 @@ void StationServer::Impl::setup() {
     addRoute("GET", "/api/v1/models/:model", Access::kViewer, &Impl::getModel);
     addRoute("DELETE", "/api/v1/models/:model", Access::kEngineer, &Impl::deleteModel);
     addRoute("GET", "/api/v1/models/:model/files/:file", Access::kEngineer, &Impl::getModelFile);
+    addRoute("GET", "/api/v1/training", Access::kViewer, &Impl::getTraining);
+    addRoute("GET", "/api/v1/training/datasets", Access::kEngineer, &Impl::getDatasets);
+    addRoute("POST", "/api/v1/training/datasets", Access::kEngineer, &Impl::postDataset);
+    addRoute("GET", "/api/v1/training/datasets/:dataset", Access::kEngineer, &Impl::getDataset);
+    addRoute("DELETE", "/api/v1/training/datasets/:dataset", Access::kEngineer,
+             &Impl::deleteDataset);
+    addRoute("PUT", "/api/v1/training/datasets/:dataset/files", Access::kEngineer,
+             &Impl::putDatasetFile, Body::kImage);
     // WebSocket 在 hello 里查令牌（浏览器的 WebSocket 不能带 Authorization 头），握手本身不用登录。
     // 不升级的 GET 返回 400。
     addRoute("GET", kEventsPath, Access::kPublic, &Impl::getEvents);
@@ -2613,6 +2638,65 @@ void StationServer::Impl::deleteModel(const Request& req, Response& res, const I
     res.status = 204;
 }
 
+void StationServer::Impl::getTraining(const Request&, Response& res, const Identity&) {
+    sendJson(res, 200, training.environmentJson());
+}
+
+void StationServer::Impl::getDatasets(const Request&, Response& res, const Identity&) {
+    Json body;
+    std::string reason;
+    const Status st = training.listDatasets(&body, &reason);
+    if (!st.ok()) return sendStatus(res, st, reason);
+    sendJson(res, 200, body);
+}
+
+void StationServer::Impl::getDataset(const Request& req, Response& res, const Identity&) {
+    Json body;
+    std::string reason;
+    const Status st = training.getDataset(req.path_params.at("dataset"), &body, &reason);
+    if (!st.ok()) return sendStatus(res, st, reason);
+    sendJson(res, 200, body);
+}
+
+void StationServer::Impl::postDataset(const Request& req, Response& res, const Identity& who) {
+    const Json body = Json::parse(req.body, nullptr, false);
+    if (!body.is_object() || !body.contains("name") || !body["name"].is_string() ||
+        !body.contains("kind") || !body["kind"].is_string()) {
+        sendError(res, {400, "InvalidArgument", "",
+                        "the request body must be {\"name\": \"...\", \"kind\": \"...\"}"});
+        return;
+    }
+    const std::string name = body["name"].get<std::string>();
+    const std::string kind = body["kind"].get<std::string>();
+    AuditRecord record = auditRecord(who, "training.dataset_create", name);
+    record.detail["kind"] = kind;
+    Json created;
+    std::string reason;
+    const Status st = training.createDataset(name, kind, &created, &reason);
+    if (!st.ok()) return failReplace(res, errorFor(st, reason), &record);
+    writeAudit(record);
+    sendJson(res, 200, created);
+}
+
+void StationServer::Impl::putDatasetFile(const Request& req, Response& res, const Identity&) {
+    std::string reason;
+    const Status st = training.putDatasetFile(req.path_params.at("dataset"),
+                                              req.get_param_value("path"), req.body, &reason);
+    if (!st.ok()) return sendStatus(res, st, reason);
+    res.status = 204;
+}
+
+void StationServer::Impl::deleteDataset(const Request& req, Response& res, const Identity& who) {
+    const std::string name = req.path_params.at("dataset");
+    AuditRecord record = auditRecord(who, "training.dataset_delete", name);
+    bool removed = false;
+    std::string reason;
+    const Status st = training.deleteDataset(name, &removed, &reason);
+    if (!st.ok()) return failReplace(res, errorFor(st, reason), &record);
+    if (removed) writeAudit(record);
+    res.status = 204;
+}
+
 void StationServer::Impl::sweepLocks() {
     std::unique_lock<std::mutex> lock(sweeper_mutex);
     while (!sweeper_stop) {
@@ -2817,6 +2901,7 @@ Status StationServer::start(const std::string& address, int port) {
     }
     impl_->uploads.clear();
     impl_->models.cleanUp();
+    impl_->training.cleanUp();
     impl_->started = true;
     impl_->startIntegration();
     impl_->hub.start();

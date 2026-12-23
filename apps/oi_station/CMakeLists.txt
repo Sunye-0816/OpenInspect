@@ -56,6 +56,7 @@ add_library(oi_station_server STATIC
   child_process.cpp
   config_files.cpp
   console_input.cpp
+  dataset_store.cpp
   entry_name.cpp
   event_hub.cpp
   file_write.cpp
@@ -68,6 +69,7 @@ add_library(oi_station_server STATIC
   lock_manager.cpp
   mes_sender.cpp
   model_library.cpp
+  named_dirs.cpp
   opcua_server.cpp
   output_json.cpp
   part_ids.cpp
@@ -80,6 +82,7 @@ add_library(oi_station_server STATIC
   station_log.cpp
   station_server.cpp
   time_text.cpp
+  training_service.cpp
   upload_store.cpp
   users_file.cpp
   utf8_text.cpp

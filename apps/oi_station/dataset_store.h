@@ -1,0 +1,91 @@
+// Copyright 2026 The OpenInspect Authors
+// SPDX-License-Identifier: Apache-2.0
+//
+// 训练用的数据集（docs/api/service-api.md 3.20）：训练目录的 datasets/ 里，一个数据集一个子目录：
+//   dataset.json  种类，新建时写
+//   files/        传上来的图片和标注，原样放着
+//   check.json    检查的结果（检查由训练程序做），和检查时文件的样子（几个、多大、最新的时间）
+//   coco/         检查通过后训练程序写的统一格式，训练时读这个
+// 每次都现看磁盘：检查以后文件又变了（界面传的、直接拷进去的都算），就回到“还没检查”。
+#pragma once
+
+#include <chrono>
+#include <cstddef>
+#include <cstdint>
+#include <map>
+#include <mutex>
+#include <string>
+#include <vector>
+
+#include "api_json.h"
+#include "oi/status.h"
+
+namespace oi {
+namespace station {
+
+struct DatasetInfo {
+    std::string name;
+    std::string kind;   // "labeled" 或 "good_defect"
+    std::string state;  // "unchecked"、"ready"、"invalid"；正在检查由调用者管
+    std::string dir;    // 目录的绝对路径，写法同 displayPath()
+    std::uint64_t file_count = 0;
+    std::uint64_t size_bytes = 0;
+    std::chrono::system_clock::time_point time;  // 最新的文件的时间，没有文件时是新建的时间
+    std::string fingerprint;                     // files/ 现在的样子，内容变了它就变
+    // 上次检查的结果：{"summary", "problem_count", "problems"}。没检查过、检查以后文件又变了时为
+    // null。
+    Json check;
+};
+
+class DatasetStore {
+public:
+    static constexpr std::size_t kMaxFiles = 20000;
+
+    // dir 是 datasets/ 目录（UTF-8 路径），不用先建好。max_files 只有测试会改。
+    explicit DatasetStore(std::string dir, std::size_t max_files = kMaxFiles);
+
+    const std::string& dir() const { return dir_; }
+
+    // 清掉上次服务退出时删到一半的目录、收了一半的文件。
+    void cleanUp();
+
+    // 按时间从新到旧。
+    std::vector<DatasetInfo> list() const;
+    bool find(const std::string& name, DatasetInfo* out) const;
+
+    // 新建一个空的。出错时 *reason 是 "bad_name"（kInvalidArgument）、"dataset_exists"
+    // （kAlreadyExists）或空。
+    Status create(const std::string& name, const std::string& kind, DatasetInfo* out,
+                  std::string* reason);
+
+    // 放一个文件，同一个路径的换掉。出错时 *reason 是 "dataset_not_found"（kNotFound）、"bad_path"
+    // （kInvalidArgument）、"too_many_files"（kFailedPrecondition）或空。
+    Status putFile(const std::string& name, const std::string& path, const std::string& bytes,
+                   std::string* reason);
+
+    // 记下一次检查的结果。fingerprint 是检查开始前的：检查时文件变了的话，结果不算数。
+    // ok 为 false 时数据集是 "invalid"。
+    Status saveCheck(const std::string& name, const std::string& fingerprint, bool ok,
+                     const Json& result);
+
+    // 删掉整个目录；本来就不在时返回成功，*removed 为 false。文件正开着时返回 kFailedPrecondition。
+    Status remove(const std::string& name, bool* removed);
+
+private:
+    const std::string dir_;
+    const std::size_t max_files_;
+    mutable std::mutex mutex_;  // 新建、删除、放文件的改名一次只做一个
+    // 每个数据集有几个文件：放一个文件数一遍目录太慢（最多两万个）。第一次放的时候数。
+    std::map<std::string, std::size_t> file_counts_;
+    std::uint64_t next_partial_ = 0;  // 正在收的文件叫什么
+};
+
+// 数据集里的路径合不合规则（3.20）：用 / 分隔，1~4 段，每一段都合名字的规则，扩展名是图片或标注；
+// good_defect 的第一段是 good 或 defect。
+bool isValidDatasetPath(const std::string& kind, const std::string& path);
+
+// 界面看的 JSON（3.20）。full 为 false 时不带 problems。
+Json datasetJson(const DatasetInfo& info, bool full);
+
+}  // namespace station
+}  // namespace oi

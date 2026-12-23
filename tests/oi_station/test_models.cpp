@@ -77,7 +77,7 @@ void testLibrary() {
     writeFile(root / "half" / "model.json", modelJsonText("half"));
     fs::create_directories(root / "notes");  // 不是模型
     writeFile(root / "readme.txt", "x");
-    writeModel(root / ".import-7", "x");
+    writeModel(root / ".tmp-7", "x");
     CHECK(namesOf(library.list()) ==
           (std::vector<std::string>{"broken", "flagged", "half", "official", "零件A"}));
 
@@ -95,7 +95,7 @@ void testLibrary() {
     CHECK(library.find("flagged", &m) && m.evaluation_only);
     CHECK(library.find("broken", &m) && m.problem_code == "bad_model" && m.meta.is_null());
     CHECK(library.find("half", &m) && m.problem_code == "missing_file" && m.meta.is_null());
-    for (const char* name : {"notes", "readme.txt", ".import-7", "..", ".", "", "../models"}) {
+    for (const char* name : {"notes", "readme.txt", ".tmp-7", "..", ".", "", "../models"}) {
         CHECK(!library.find(name, &m));
     }
 
@@ -146,9 +146,9 @@ void testLibrary() {
     CHECK(library.remove("新模型", &removed).ok() && removed && !library.find("新模型", &m));
     CHECK(library.remove("新模型", &removed).ok() && !removed);
     CHECK(library.remove("notes", &removed).ok() && !removed && fs::exists(root / "notes"));
-    CHECK(fs::exists(root / ".import-7"));
+    CHECK(fs::exists(root / ".tmp-7"));
     library.cleanUp();
-    CHECK(!fs::exists(root / ".import-7") && namesOf(library.list()).size() == 5);
+    CHECK(!fs::exists(root / ".tmp-7") && namesOf(library.list()).size() == 5);
 }
 
 // 上传一个文件，返回编号；失败时返回空。
