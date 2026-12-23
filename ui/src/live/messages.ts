@@ -90,6 +90,15 @@ export interface ConfigChangedMessage {
     by: string | null;
 }
 
+// 模型库里多了、少了一个模型。
+export interface ModelsChangedMessage {
+    type: "models_changed";
+    time: string;
+    model: string;
+    change: "added" | "deleted";
+    by: string | null;
+}
+
 export interface DroppedMessage {
     type: "dropped";
     time: string;
@@ -122,6 +131,7 @@ export type ServerMessage =
     | CycleMessage
     | StatsMessage
     | ConfigChangedMessage
+    | ModelsChangedMessage
     | LockMessage
     | DroppedMessage
     | ServerErrorMessage;

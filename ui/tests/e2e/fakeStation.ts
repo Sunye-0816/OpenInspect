@@ -18,6 +18,7 @@ import type {
     FrameInfo,
     IntegrationState,
     LockInfo,
+    ModelInfo,
     Registry,
     Role,
     RunError,
@@ -384,6 +385,9 @@ export class FakeStation {
     runReads = 0;
     // 3.8 每个工位留着的帧，从新到旧。
     readonly frames = new Map<string, { info: FrameInfo; image: FakeImage }[]>();
+    // 3.18 模型库（只有读的接口）；reports 是训练报告，按模型的名字。
+    models: ModelInfo[] = [];
+    readonly reports = new Map<string, Record<string, unknown>>();
     // 3.12 样图，从新到旧。上传的文件不解码：图用 uploadImage 画。
     readonly samples: { info: SampleInfo; image: FakeImage }[] = [];
     uploadImage: FakeImage = gradient(640, 480);
@@ -1111,6 +1115,9 @@ export class FakeStation {
                 case "/api/v1/registry":
                     json(200, this.registry);
                     return;
+                case "/api/v1/models":
+                    json(200, { models: this.models });
+                    return;
                 case "/api/v1/station-file":
                     json(200, {
                         path: "D:/OpenInspect/一号线/station.json",
@@ -1153,6 +1160,16 @@ export class FakeStation {
                         return;
                     }
                     if (await this.onTryRoutes(req, url, who, json, res)) return;
+                    const name = /^\/api\/v1\/models\/([^/]+)$/.exec(url.pathname)?.[1];
+                    const model = this.models.find(
+                        (m) => m.name === decodeURIComponent(name ?? ""),
+                    );
+                    if (model !== undefined && req.method === "GET") {
+                        json(200, {
+                            model: { ...model, report: this.reports.get(model.name) ?? null },
+                        });
+                        return;
+                    }
                     const flow = /^\/api\/v1\/stations\/([^/]+)\/flow$/.exec(url.pathname);
                     if (flow !== null) {
                         const station = decodeURIComponent(flow[1] ?? "");

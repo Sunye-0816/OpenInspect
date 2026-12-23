@@ -1,0 +1,121 @@
+/* Copyright 2026 The OpenInspect Authors
+ * SPDX-License-Identifier: Apache-2.0 */
+.models-view {
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+    height: 100%;
+}
+.models-view > header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+}
+.models-view h2,
+.models-view h3,
+.models-view h4 {
+    margin: 0;
+}
+.models-body {
+    display: grid;
+    grid-template-columns: minmax(0, 2fr) minmax(300px, 1fr);
+    grid-template-rows: minmax(0, 1fr);
+    gap: 12px;
+    flex: 1;
+    min-height: 0;
+}
+.model-list,
+.model-detail {
+    overflow: auto;
+    background: var(--panel);
+    border: 1px solid var(--line);
+    border-radius: 8px;
+}
+.model-detail {
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+    margin: 0;
+    padding: 16px;
+    overflow-wrap: anywhere;
+}
+.model-detail p {
+    margin: 0;
+}
+.model-detail .facts {
+    display: grid;
+    grid-template-columns: max-content 1fr;
+    gap: 6px 16px;
+    margin: 0;
+}
+.model-detail dt {
+    color: var(--muted);
+}
+.model-detail dd {
+    margin: 0;
+}
+.model-classes {
+    max-height: 8em;
+    overflow-y: auto;
+}
+.model-path {
+    font-size: 13px;
+}
+.model-detail .actions {
+    display: flex;
+    gap: 8px;
+}
+.models-view table {
+    width: 100%;
+    border-collapse: collapse;
+    font-size: 14px;
+}
+.models-view th,
+.models-view td {
+    padding: 6px 8px;
+    border-bottom: 1px solid #e5e7eb;
+    text-align: left;
+}
+.model-list th {
+    position: sticky;
+    top: 0;
+    background: #e9edf3;
+    white-space: nowrap;
+}
+.model-list td {
+    white-space: nowrap;
+}
+.model-list tbody tr {
+    cursor: pointer;
+}
+.model-list tr.selected {
+    background: #dbeafe;
+}
+.model-list button.model-name {
+    min-height: 32px;
+    padding: 0;
+    border: 0;
+    background: none;
+    font-weight: 600;
+    text-align: left;
+}
+.model-list td.model-cut {
+    max-width: 125px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+.evaluation-only,
+.model-broken {
+    display: inline-block;
+    margin: 0 6px;
+    padding: 1px 6px;
+    border-radius: 4px;
+    background: var(--ng);
+    color: #fff;
+    font-size: 12px;
+    font-weight: normal;
+    white-space: nowrap;
+}
+.model-broken {
+    background: var(--warn);
+}

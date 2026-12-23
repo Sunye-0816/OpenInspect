@@ -19,6 +19,8 @@ import type {
     LockInfo,
     LoginResult,
     Me,
+    ModelDetail,
+    ModelInfo,
     Registry,
     RunState,
     SampleInfo,
@@ -250,6 +252,22 @@ export const api = {
     deleteSample: (id: number) => request<null>("DELETE", `/samples/${id}`),
     sampleImage: (id: number, maxSide: number) =>
         requestImage(`/samples/${id}/image?max_side=${maxSide}`),
+
+    // 3.18 模型库。下载、删除要 engineer；流程在用的模型不能删（409 model_in_use，ApiError 的 body 里有 used_by）。
+    models: () => request<{ models: ModelInfo[] }>("GET", "/models"),
+    model: (name: string) =>
+        request<{ model: ModelDetail }>("GET", `/models/${encodeURIComponent(name)}`),
+    deleteModel: (name: string) => request<null>("DELETE", `/models/${encodeURIComponent(name)}`),
+    // 下载模型的一个文件；连接中途断了时抛 ApiError。
+    async modelFile(name: string, file: string): Promise<Blob> {
+        const path = `/models/${encodeURIComponent(name)}/files/${encodeURIComponent(file)}`;
+        const res = await send("GET", path, null, {}, "application/octet-stream");
+        try {
+            return await res.blob();
+        } catch {
+            throw new ApiError(0, "Unavailable", "", "the connection broke while downloading");
+        }
+    },
 
     records: (params: URLSearchParams) =>
         request<{ records: RecordSummary[]; more: boolean }>("GET", "/records?" + params),
