@@ -10,10 +10,10 @@ import json
 import math
 import random
 from collections import Counter
-from collections.abc import Iterable, Sequence
+from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any
+from typing import Any, NoReturn
 
 IMAGE_EXTENSIONS: frozenset[str] = frozenset({".png", ".jpg", ".jpeg", ".bmp", ".pgm", ".ppm"})
 
@@ -31,6 +31,28 @@ _COCO_IMAGE_DIRS: tuple[str, ...] = ("", "images", "images/default")
 _EDGE_TOLERANCE = 0.02
 
 Polygon = tuple[tuple[float, float], ...]
+
+
+class LabelError(ValueError):
+    """标注哪里不对。
+
+    code 是给界面用的代码（docs/api/service-api.md 3.20）；file 是出问题的文件或图片，line 是行号，
+    说不出时为 None。
+    """
+
+    def __init__(
+        self, code: str, message: str, file: Path | str | None = None, line: int | None = None
+    ) -> None:
+        super().__init__(message)
+        self.code, self.file, self.line = code, file, line
+
+
+def _raise(error: LabelError) -> NoReturn:
+    raise error
+
+
+# 读标注时遇到一处不对就调用它。默认直接报错；检查数据集时换成记下来，跳过这一处接着读。
+OnError = Callable[[LabelError], None]
 
 
 @dataclass(frozen=True)
@@ -68,31 +90,35 @@ def _clean_box(
 ) -> tuple[float, float, float, float]:
     """检查比例坐标的框，略微超出图边的裁到图内。"""
     if not all(math.isfinite(v) for v in (left, top, right, bottom)):
-        raise ValueError(f"{where}: box coordinates must be finite numbers")
+        raise LabelError("bad_box", f"{where}: box coordinates must be finite numbers")
     if right <= left or bottom <= top:
-        raise ValueError(f"{where}: box width and height must be positive")
+        raise LabelError("bad_box", f"{where}: box width and height must be positive")
     if min(left, top) < -_EDGE_TOLERANCE or max(right, bottom) > 1.0 + _EDGE_TOLERANCE:
-        raise ValueError(
+        raise LabelError(
+            "box_outside_image",
             f"{where}: box lies outside the image "
-            f"(relative corners {left:.3f}, {top:.3f}, {right:.3f}, {bottom:.3f})"
+            f"(relative corners {left:.3f}, {top:.3f}, {right:.3f}, {bottom:.3f})",
         )
     box = (max(left, 0.0), max(top, 0.0), min(right, 1.0), min(bottom, 1.0))
     if box[2] <= box[0] or box[3] <= box[1]:
-        raise ValueError(f"{where}: box lies outside the image")
+        raise LabelError("box_outside_image", f"{where}: box lies outside the image")
     return box
 
 
-def _clean_classes(names: Sequence[Any], where: str) -> list[str]:
+def _clean_classes(names: Sequence[Any], file: Path) -> list[str]:
+    where = file.name
     classes: list[str] = []
     for index, name in enumerate(names):
         if not isinstance(name, str) or not name.strip():
-            raise ValueError(f"{where}: class {index} has an empty name")
+            raise LabelError("bad_class", f"{where}: class {index} has an empty name", file)
         classes.append(name.strip())
     duplicates = sorted(name for name, count in Counter(classes).items() if count > 1)
     if duplicates:
-        raise ValueError(f"{where}: duplicate class name(s): {', '.join(duplicates)}")
+        raise LabelError(
+            "bad_class", f"{where}: duplicate class name(s): {', '.join(duplicates)}", file
+        )
     if not classes:
-        raise ValueError(f"{where}: no classes defined")
+        raise LabelError("bad_class", f"{where}: no classes defined", file)
     return classes
 
 
@@ -105,10 +131,12 @@ def _coco_polygons(
     polygons: list[Polygon] = []
     for flat in segmentation:
         if not isinstance(flat, list) or len(flat) < 6 or len(flat) % 2 != 0:
-            raise ValueError(f"{where}: a polygon needs at least 3 points given as x, y pairs")
+            raise LabelError(
+                "bad_box", f"{where}: a polygon needs at least 3 points given as x, y pairs"
+            )
         values = [float(v) for v in flat]
         if not all(math.isfinite(v) for v in values):
-            raise ValueError(f"{where}: polygon coordinates must be finite numbers")
+            raise LabelError("bad_box", f"{where}: polygon coordinates must be finite numbers")
         polygons.append(
             tuple(
                 (min(max(x / width, 0.0), 1.0), min(max(y / height, 0.0), 1.0))
@@ -129,61 +157,17 @@ def _find_coco_image(file_name: str, roots: Iterable[Path]) -> Path | None:
     return None
 
 
-def load_coco(json_path: Path, image_root: Path | None = None) -> DetectionDataset:
-    """读 COCO JSON。图片在 image_root（默认是 JSON 所在目录）或它的 images/ 下找。"""
-    where = json_path.name
-    data = json.loads(json_path.read_text(encoding="utf-8-sig"))
-    if not isinstance(data, dict) or not isinstance(data.get("images"), list):
-        raise ValueError(f"{where}: not a COCO annotation file (no 'images' list)")
-    annotations = data.get("annotations") or []
-    used_ids = {ann.get("category_id") for ann in annotations}
-    parents = {cat.get("supercategory") for cat in data.get("categories", [])}
-    # Roboflow 导出时会多一个没有标注的“父类别”，它不是真正的类别。
-    categories = [
-        cat
-        for cat in data.get("categories", [])
-        if cat.get("id") in used_ids or cat.get("name") not in parents
-    ]
-    classes = _clean_classes([cat.get("name") for cat in categories], where)
-    class_of_id = {cat["id"]: index for index, cat in enumerate(categories)}
-
-    roots = [image_root if image_root is not None else json_path.parent]
-    sizes: dict[Any, tuple[int, int]] = {}
-    paths: dict[Any, Path] = {}
-    for entry in data["images"]:
-        image_id, name = entry.get("id"), entry.get("file_name")
-        width, height = entry.get("width"), entry.get("height")
-        if image_id in paths:
-            raise ValueError(f"{where}: duplicate image id {image_id!r}")
-        if not isinstance(name, str) or not name:
-            raise ValueError(f"{where}: image {image_id!r} has no file_name")
-        if not isinstance(width, int) or not isinstance(height, int) or min(width, height) <= 0:
-            raise ValueError(f"{where}: image {name!r} needs a positive integer width and height")
-        path = _find_coco_image(name, roots)
-        if path is None:
-            raise FileNotFoundError(f"{where}: image file not found: {name} (under {roots[0]})")
-        paths[image_id], sizes[image_id] = path, (width, height)
-
-    objects: dict[Any, list[LabeledObject]] = {image_id: [] for image_id in paths}
-    crowds = rle_masks = 0
-    for ann in annotations:
-        ann_where = f"{where}: annotation {ann.get('id')!r}"
-        image_id = ann.get("image_id")
-        if image_id not in paths:
-            raise ValueError(f"{ann_where}: unknown image_id {image_id!r}")
-        if ann.get("category_id") not in class_of_id:
-            raise ValueError(f"{ann_where}: unknown category_id {ann.get('category_id')!r}")
-        if ann.get("iscrowd"):
-            crowds += 1
-            continue
-        width, height = sizes[image_id]
-        ann_where += f" on {paths[image_id].name}"
-        rle_masks += isinstance(ann.get("segmentation"), dict)
-        polygons = _coco_polygons(ann.get("segmentation"), width, height, ann_where)
+def _coco_annotation(
+    ann: dict[str, Any], path: Path, size: tuple[int, int], where: str
+) -> tuple[tuple[float, float, float, float], tuple[Polygon, ...]]:
+    """一条 COCO 标注的框和多边形；没有写框时用多边形的外接框。"""
+    width, height = size
+    try:
+        polygons = _coco_polygons(ann.get("segmentation"), width, height, where)
         bbox = ann.get("bbox")
         if bbox:
             if not isinstance(bbox, list) or len(bbox) != 4:
-                raise ValueError(f"{ann_where}: bbox must be [x, y, width, height]")
+                raise LabelError("bad_box", f"{where}: bbox must be [x, y, width, height]")
             x, y, w, h = (float(v) for v in bbox)
             corners = (x / width, y / height, (x + w) / width, (y + h) / height)
         elif polygons:
@@ -191,9 +175,101 @@ def load_coco(json_path: Path, image_root: Path | None = None) -> DetectionDatas
             ys = [y for polygon in polygons for _, y in polygon]
             corners = (min(xs), min(ys), max(xs), max(ys))
         else:
-            raise ValueError(f"{ann_where}: neither bbox nor polygon is given")
-        box = _clean_box(*corners, ann_where)
-        objects[image_id].append(LabeledObject(class_of_id[ann["category_id"]], box, polygons))
+            raise LabelError("bad_box", f"{where}: neither bbox nor polygon is given")
+        return _clean_box(*corners, where), polygons
+    except LabelError as exc:
+        exc.file = path
+        raise
+    except (TypeError, ValueError):
+        raise LabelError("bad_box", f"{where}: coordinates must be numbers", path) from None
+
+
+def load_coco(
+    json_path: Path, image_root: Path | None = None, on_error: OnError = _raise
+) -> DetectionDataset:
+    """读 COCO JSON。图片在 image_root（默认是 JSON 所在目录）或它的 images/ 下找。"""
+    where = json_path.name
+
+    def bad_file(message: str, line: int | None = None) -> LabelError:
+        return LabelError("bad_label_file", f"{where}: {message}", json_path, line)
+
+    try:
+        data = json.loads(json_path.read_text(encoding="utf-8-sig"))
+    except json.JSONDecodeError as exc:
+        raise bad_file(f"not valid JSON ({exc.msg})", exc.lineno) from None
+    except (UnicodeDecodeError, RecursionError):
+        raise bad_file("not a UTF-8 JSON file") from None
+    if not isinstance(data, dict) or not isinstance(data.get("images"), list):
+        raise bad_file("not a COCO annotation file (no 'images' list)")
+    annotations, all_categories = data.get("annotations") or [], data.get("categories") or []
+    lists = {"images": data["images"], "annotations": annotations, "categories": all_categories}
+    for name, rows in lists.items():
+        if not isinstance(rows, list) or not all(isinstance(row, dict) for row in rows):
+            raise bad_file(f"'{name}' must be a list of objects")
+    used_ids = {ann.get("category_id") for ann in annotations}
+    parents = {cat.get("supercategory") for cat in all_categories}
+    # Roboflow 导出时会多一个没有标注的“父类别”，它不是真正的类别。
+    categories = [
+        cat
+        for cat in all_categories
+        if cat.get("id") in used_ids or cat.get("name") not in parents
+    ]
+    classes = _clean_classes([cat.get("name") for cat in categories], json_path)
+    class_of_id = {cat.get("id"): index for index, cat in enumerate(categories)}
+
+    roots = [image_root if image_root is not None else json_path.parent]
+    sizes: dict[Any, tuple[int, int]] = {}
+    paths: dict[Any, Path] = {}
+    skipped: set[Any] = set()  # 已经说过不对的图，它的标注不用再说一遍
+    for entry in data["images"]:
+        image_id, name = entry.get("id"), entry.get("file_name")
+        width, height = entry.get("width"), entry.get("height")
+        try:
+            if image_id in paths:
+                raise bad_file(f"duplicate image id {image_id!r}")
+            if not isinstance(name, str) or not name:
+                raise bad_file(f"image {image_id!r} has no file_name")
+            if not isinstance(width, int) or not isinstance(height, int) or min(width, height) <= 0:
+                raise bad_file(f"image {name!r} needs a positive integer width and height")
+            path = _find_coco_image(name, roots)
+            if path is None:
+                raise LabelError(
+                    "missing_image",
+                    f"{where}: image file not found: {name} (under {roots[0]})",
+                    name,
+                )
+        except LabelError as exc:
+            on_error(exc)
+            skipped.add(image_id)
+            continue
+        paths[image_id], sizes[image_id] = path, (width, height)
+
+    objects: dict[Any, list[LabeledObject]] = {image_id: [] for image_id in paths}
+    crowds = rle_masks = 0
+    for ann in annotations:
+        ann_where = f"{where}: annotation {ann.get('id')!r}"
+        image_id, category_id = ann.get("image_id"), ann.get("category_id")
+        if image_id in skipped:
+            continue
+        try:
+            if image_id not in paths:
+                raise bad_file(f"annotation {ann.get('id')!r}: unknown image_id {image_id!r}")
+            if category_id not in class_of_id:
+                raise LabelError(
+                    "bad_class", f"{ann_where}: unknown category_id {category_id!r}", json_path
+                )
+            if ann.get("iscrowd"):
+                crowds += 1
+                continue
+            rle_masks += isinstance(ann.get("segmentation"), dict)
+            path = paths[image_id]
+            box, polygons = _coco_annotation(
+                ann, path, sizes[image_id], f"{ann_where} on {path.name}"
+            )
+        except LabelError as exc:
+            on_error(exc)
+            continue
+        objects[image_id].append(LabeledObject(class_of_id[category_id], box, polygons))
 
     dataset = DetectionDataset(
         classes,
@@ -208,33 +284,56 @@ def load_coco(json_path: Path, image_root: Path | None = None) -> DetectionDatas
     return dataset
 
 
-def _parse_yolo_file(label_path: Path, num_classes: int) -> tuple[LabeledObject, ...]:
+def _read_text(path: Path) -> str:
+    try:
+        return path.read_text(encoding="utf-8-sig")
+    except UnicodeDecodeError:
+        raise LabelError("bad_label_file", f"{path.name}: not a UTF-8 text file", path) from None
+
+
+def _parse_yolo_file(
+    label_path: Path, num_classes: int, on_error: OnError
+) -> tuple[LabeledObject, ...]:
     objects: list[LabeledObject] = []
-    text = label_path.read_text(encoding="utf-8-sig")
+    try:
+        text = _read_text(label_path)
+    except LabelError as exc:
+        on_error(exc)
+        return ()
     for number, line in enumerate(text.splitlines(), start=1):
-        parts = line.split()
-        if not parts:
+        if not line.strip():
             continue
-        where = f"{label_path.name}:{number}"
-        if len(parts) != 5:
-            raise ValueError(
-                f"{where}: expected 'class x_center y_center width height', got {len(parts)} values"
-            )
         try:
-            class_index = int(parts[0])
-            cx, cy, w, h = (float(v) for v in parts[1:])
-        except ValueError:
-            raise ValueError(f"{where}: not a number: {line.strip()!r}") from None
-        if not 0 <= class_index < num_classes:
-            raise ValueError(
-                f"{where}: class {class_index} is not in classes.txt (0 to {num_classes - 1})"
-            )
-        box = _clean_box(cx - w / 2, cy - h / 2, cx + w / 2, cy + h / 2, where)
-        objects.append(LabeledObject(class_index, box))
+            objects.append(_parse_yolo_line(line, num_classes, f"{label_path.name}:{number}"))
+        except LabelError as exc:
+            exc.file, exc.line = label_path, number
+            on_error(exc)
     return tuple(objects)
 
 
-def load_yolo(data_dir: Path) -> DetectionDataset:
+def _parse_yolo_line(line: str, num_classes: int, where: str) -> LabeledObject:
+    parts = line.split()
+    if len(parts) != 5:
+        raise LabelError(
+            "bad_label_file",
+            f"{where}: expected 'class x_center y_center width height', got {len(parts)} values",
+        )
+    try:
+        class_index = int(parts[0])
+        cx, cy, w, h = (float(v) for v in parts[1:])
+    except ValueError:
+        raise LabelError("bad_label_file", f"{where}: not a number: {line.strip()!r}") from None
+    if not 0 <= class_index < num_classes:
+        raise LabelError(
+            "bad_class",
+            f"{where}: class {class_index} is not in classes.txt (0 to {num_classes - 1})",
+        )
+    return LabeledObject(
+        class_index, _clean_box(cx - w / 2, cy - h / 2, cx + w / 2, cy + h / 2, where)
+    )
+
+
+def load_yolo(data_dir: Path, on_error: OnError = _raise) -> DetectionDataset:
     """读 YOLO txt：images/ 加 labels/，或者图片和 .txt 放在同一个目录（LabelImg）。
 
     .txt 为空的是良品图；没有 .txt 的当成还没标，跳过，不能当良品去训练。
@@ -244,9 +343,9 @@ def load_yolo(data_dir: Path) -> DetectionDataset:
     label_dir = data_dir / "labels" if has_split_dirs else data_dir
     class_files = [p for p in (data_dir / "classes.txt", label_dir / "classes.txt") if p.is_file()]
     if not class_files:
-        raise FileNotFoundError(f"no COCO JSON and no classes.txt found in {data_dir}")
-    names = class_files[0].read_text(encoding="utf-8-sig").splitlines()
-    classes = _clean_classes([name for name in names if name.strip()], class_files[0].name)
+        raise LabelError("no_labels", f"no COCO JSON and no classes.txt found in {data_dir}")
+    names = _read_text(class_files[0]).splitlines()
+    classes = _clean_classes([name for name in names if name.strip()], class_files[0])
 
     images: list[LabeledImage] = []
     unlabeled = 0
@@ -255,7 +354,7 @@ def load_yolo(data_dir: Path) -> DetectionDataset:
         if not label_path.is_file():
             unlabeled += 1
             continue
-        images.append(LabeledImage(path, _parse_yolo_file(label_path, len(classes))))
+        images.append(LabeledImage(path, _parse_yolo_file(label_path, len(classes), on_error)))
     dataset = DetectionDataset(classes, images)
     if unlabeled:
         dataset.notes.append(
@@ -265,19 +364,27 @@ def load_yolo(data_dir: Path) -> DetectionDataset:
     return dataset
 
 
-def load_dataset(data_dir: Path) -> DetectionDataset:
-    """自动识别标注格式并读入：先找 COCO JSON，再按 YOLO txt 读。"""
+def load_dataset(data_dir: Path, on_error: OnError = _raise) -> DetectionDataset:
+    """自动识别标注格式并读入：先找 COCO JSON，再按 YOLO txt 读。
+
+    标注有不对的地方时交给 on_error；读不下去的（找不到标注、整个文件坏了）总是抛 LabelError。
+    """
     if not data_dir.is_dir():
         raise FileNotFoundError(f"dataset directory not found: {data_dir}")
     found = [data_dir / name for name in COCO_CANDIDATES if (data_dir / name).is_file()]
     if len(found) > 1:
-        raise ValueError(
+        raise LabelError(
+            "bad_label_file",
             f"more than one COCO annotation file in {data_dir}: "
-            + ", ".join(str(p.relative_to(data_dir)) for p in found)
+            + ", ".join(str(p.relative_to(data_dir)) for p in found),
+            found[1],
         )
-    dataset = load_coco(found[0], data_dir) if found else load_yolo(data_dir)
+    if found:
+        dataset = load_coco(found[0], data_dir, on_error)
+    else:
+        dataset = load_yolo(data_dir, on_error)
     if not any(image.objects for image in dataset.images):
-        raise ValueError(f"no labeled objects found in {data_dir}")
+        raise LabelError("no_objects", f"no labeled objects found in {data_dir}")
     return dataset
 
 
