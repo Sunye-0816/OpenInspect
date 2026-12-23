@@ -6,6 +6,9 @@
 import type { TrainingJob } from "./api/types";
 import { sizeText } from "./models";
 
+// 下载、转换只能测试的权重之前，用户要勾上的那句话。
+export const EVALUATION_ONLY_TEXT = "我知道它不能交付给客户，也不能用来训练要交付的模型";
+
 const STAGE_TEXT: Record<string, string> = {
     prepare: "正在准备",
     download: "正在下载",

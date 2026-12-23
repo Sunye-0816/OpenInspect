@@ -1,16 +1,25 @@
 // Copyright 2026 The OpenInspect Authors
 // SPDX-License-Identifier: Apache-2.0
 //
-// “模型”页的外壳：模型库每台电脑都有，最上面是正在跑的训练任务；没装训练环境的电脑上只有一句说明。
+// “模型”页的外壳：模型库每台电脑都有；装了训练环境的电脑上，工程师另有权重这一块，最上面是正在跑的
+// 任务。工控机上只看得到模型库。
 
-import { useEffect, useState } from "react";
+import { type ReactNode, useEffect, useState } from "react";
 import { api } from "../api/client";
 import type { TrainingEnvironment } from "../api/types";
 import { jobPhase, useLatestJob } from "../trainingJob";
 import { ModelsView } from "./ModelsView";
 import { TrainingBar } from "./TrainingBar";
+import { WeightsView } from "./WeightsView";
 
-// 训练环境现在为什么不能用，能用时为 null。
+type Tab = "library" | "weights";
+
+const TABS: { id: Tab; text: string }[] = [
+    { id: "library", text: "模型库" },
+    { id: "weights", text: "权重" },
+];
+
+// 训练环境现在能不能用，能用时为 null。
 function environmentNote(env: TrainingEnvironment | null): string | null {
     switch (env?.state) {
         case "unavailable":
@@ -30,6 +39,7 @@ export function ModelsPage({ canEdit }: { canEdit: boolean }) {
     const latest = useLatestJob();
     const phase = jobPhase(latest);
     const [env, setEnv] = useState<TrainingEnvironment | null>(null);
+    const [tab, setTab] = useState<Tab>("library");
     const [selected, setSelected] = useState<string | null>(null);
 
     useEffect(() => {
@@ -47,15 +57,45 @@ export function ModelsPage({ canEdit }: { canEdit: boolean }) {
     }, [phase]);
 
     const note = environmentNote(env);
+    const training =
+        canEdit && env !== null && env.state !== "unavailable" && env.state !== "not_installed";
+    const shown: Tab = training ? tab : "library";
+    const blocked = note ?? (latest.job?.state === "running" ? "有任务在跑，做完再开始" : null);
+    const views: Record<Tab, ReactNode> = {
+        library: <ModelsView canEdit={canEdit} selected={selected} onSelect={setSelected} />,
+        weights: <WeightsView phase={phase} blocked={blocked} />,
+    };
     return (
         <div className="models-page">
-            <TrainingBar latest={latest} canEdit={canEdit} onOpenModel={setSelected} />
+            <TrainingBar
+                latest={latest}
+                canEdit={canEdit}
+                onOpenModel={(name) => {
+                    setTab("library");
+                    setSelected(name);
+                }}
+            />
             {canEdit && note !== null && (
                 <p className="training-note" data-testid="training-note">
                     {note}
                 </p>
             )}
-            <ModelsView canEdit={canEdit} selected={selected} onSelect={setSelected} />
+            {training && (
+                <div className="model-tabs" role="tablist" aria-label="模型页的内容">
+                    {TABS.map((t) => (
+                        <button
+                            key={t.id}
+                            type="button"
+                            role="tab"
+                            aria-selected={t.id === shown}
+                            onClick={() => setTab(t.id)}
+                        >
+                            {t.text}
+                        </button>
+                    ))}
+                </div>
+            )}
+            {views[shown]}
         </div>
     );
 }

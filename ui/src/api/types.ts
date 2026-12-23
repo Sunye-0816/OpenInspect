@@ -289,6 +289,20 @@ export interface TrainingEnvironment {
     source: string | null;
 }
 
+// 3.21 训练和转换能用的公开权重。
+export interface WeightsInfo {
+    id: string;
+    // init 是训练的初始权重，convert 能直接转成模型。
+    use: "init" | "convert";
+    tasks: string[];
+    variant: string | null;
+    license: string;
+    evaluation_only: boolean;
+    url: string;
+    size_bytes: number | null;
+    state: "missing" | "ready";
+}
+
 // 3.22 训练任务：检查数据集、下载权重、转换、训练都是在后台跑的任务，同一时间只跑一个。
 export type TrainingJobKind = "check_dataset" | "fetch_weights" | "convert" | "train" | "install";
 export interface TrainingJob {
@@ -313,6 +327,13 @@ export interface TrainingJob {
     error: { code: string; reason?: string; message: string } | null;
     result: Record<string, unknown> | null;
 }
+
+export type TrainingJobRequest = {
+    kind: "fetch_weights";
+    weights: string;
+    upload?: string;
+    accept_evaluation_only: boolean;
+};
 
 // 3.12 样图：只在服务的内存里，最多 16 张，服务重启就没了。
 export interface SampleInfo {
