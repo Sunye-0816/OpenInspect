@@ -19,7 +19,9 @@ OpenInspect 检测服务（`oi_station`）和命令行工具（`oi_cli`）**不�
 - **目标检测**（算子 `detect.rf_detr`）：支持 `nano`、`small`、`medium`、`large`；检测的 `atto`、`femto`、`pico`、`xlarge`、`2xlarge` 为付费 PML 许可，导出工具会拒绝。
 - **实例分割**（算子 `segment.rf_detr`）：支持 `seg-nano`、`seg-small`、`seg-medium`、`seg-large`、`seg-xlarge`、`seg-2xlarge`（6 个尺寸在 `rfdetr` 主包里均为 Apache-2.0）。
 
-> 下面表格里的参考耗时基于 Mac M2 CPU（仅算推理，不含采图和后处理），仅作尺寸大小和速度量级参考；工控机 x86 CPU 或 Intel 核显的实际耗时请以第 6 节的 `oi_cli bench` 实测为准。
+> 下面表格里的参考耗时基于 Mac M2 CPU（仅算推理，不含采图和后处理），仅作尺寸大小和速度量级参考；工控机 x86 CPU 或 Intel 显卡的实际耗时请以第 6 节的 `oi_cli bench` 实测为准。
+>
+> **显卡加速说明**：当前版本的显卡加速仅支持 **Intel 显卡**（通过 OpenVINO 后端，将设备参数 `device` 设为 `gpu`）；ONNX Runtime 后端仅使用 CPU。**目前还不支持 NVIDIA 显卡加速**（待后续 TensorRT 后端实现）。
 
 ### 目标检测尺寸
 
@@ -27,19 +29,19 @@ OpenInspect 检测服务（`oi_station`）和命令行工具（`oi_cli`）**不�
 |---|---:|---:|---|
 | `nano` | `384 × 384` | 约 111 ms | 纯 CPU 工控机、节拍紧张时首选 |
 | `small` | `512 × 512` | 介于 `nano` 与 `medium` 之间 | 纯 CPU 性能较好、需要更细小目标时 |
-| `medium` | `576 × 576` | 约 274 ms | 高性能 CPU / 核显测试精度与速度平衡 |
-| `large` | `704 × 704` | 更慢 | 仅建议高算力 CPU 或独立显卡测试 |
+| `medium` | `576 × 576` | 约 274 ms | 高性能 CPU 或 Intel 显卡测试精度与速度平衡 |
+| `large` | `704 × 704` | 更慢 | 仅建议高算力 CPU 或 Intel 显卡测试 |
 
 ### 实例分割尺寸
 
 | `--variant` | 输入尺寸 | 掩膜格子（`R / 4`） | 查询数 `Q` | 估计耗时（M2 CPU） | 选用建议 |
 |---|---:|---:|---:|---:|---|
 | `seg-nano` | `312 × 312` | `78 × 78` | 100 | 约 140 ms | **纯 CPU 工控机首选**（200 ms 节拍内基本只能选它） |
-| `seg-small` | `384 × 384` | `96 × 96` | 100 | 约 205 ms | 节拍允许或 CPU / 核显较快时选用 |
-| `seg-medium` | `432 × 432` | `108 × 108` | 200 | 约 280 ms | 需要更细轮廓、且机器算力够用时 |
-| `seg-large` | `504 × 504` | `126 × 126` | 200 | 约 395 ms | 高性能 CPU 或显卡 |
-| `seg-xlarge` | `624 × 624` | `156 × 156` | 300 | 约 700 ms | 建议配合显卡使用 |
-| `seg-2xlarge` | `768 × 768` | `192 × 192` | 300 | 约 1250 ms | 建议配合显卡使用 |
+| `seg-small` | `384 × 384` | `96 × 96` | 100 | 约 205 ms | 节拍允许，或 CPU / Intel 显卡较快时选用 |
+| `seg-medium` | `432 × 432` | `108 × 108` | 200 | 约 280 ms | 需要更细轮廓、且 CPU 或 Intel 显卡算力够用时 |
+| `seg-large` | `504 × 504` | `126 × 126` | 200 | 约 395 ms | 高性能 CPU 或 Intel 显卡 |
+| `seg-xlarge` | `624 × 624` | `156 × 156` | 300 | 约 700 ms | 建议配合 Intel 显卡使用 |
+| `seg-2xlarge` | `768 × 768` | `192 × 192` | 300 | 约 1250 ms | 建议配合 Intel 显卡使用 |
 
 > 说明：分割输出的掩膜分辨率为 `R / 4`。例如 500 万像素图像（`2448 × 2048`）用 `seg-medium` 时，1 个掩膜格子约合 `23 × 19` 个原图像素；轮廓适合定位、看形状和估算面积，不能代替卡尺/找线找圆做精密尺寸测量。
 
@@ -85,8 +87,9 @@ C:\temp\oi-export-venv\Scripts\python.exe -m pip install --upgrade pip
 C:\temp\oi-export-venv\Scripts\python.exe -m pip install -e ".\python[detect]"
 ```
 
-> 提示：如果转换机没有 NVIDIA 显卡、希望下载更小，可以在最后一条命令之前先装 CPU 版 PyTorch：
-> `C:\temp\oi-export-venv\Scripts\python.exe -m pip install torch torchvision --index-url https://download.pytorch.org/whl/cpu`
+> 说明：
+> - Windows 上默认装的就是 CPU 版 PyTorch，模型转换不需要显卡。
+> - 如果转换用的普通电脑从未装过 Microsoft Visual C++ 运行库，运行 PyTorch 时可能会报错提示 `Microsoft Visual C++ Redistributable is not installed`；下载安装 [vc_redist.x64.exe](https://aka.ms/vs/17/release/vc_redist.x64.exe) 即可（已安装 OpenInspect 的工控机自带该运行库，无需另装）。
 
 验证工具已安装（应正常显示中文帮助信息）：
 
@@ -96,7 +99,9 @@ C:\temp\oi-export-venv\Scripts\python.exe -m oi_tools.export_rfdetr --help
 
 ## 4. 导出官方权重为 `model.onnx` + `model.json`
 
-第一次不带 `--checkpoint` 运行时，`rfdetr` 会自动从网上下载对应尺寸的官方 COCO 权重，默认缓存在 `%USERPROFILE%\.cache\roboflow\models`（若想改缓存位置，运行前先设 `$env:RF_HOME = "D:\rf-cache"`）。
+**不需要自己去找或手动下载 `.pth` 权重文件**：第一次不带 `--checkpoint` 运行下面的命令时，`rfdetr` 会自动从网上下载对应尺寸的官方 COCO 权重，默认缓存在 `%USERPROFILE%\.cache\roboflow\models`（若想改缓存位置，运行前先设 `$env:RF_HOME = "D:\rf-cache"`）。
+
+> 提示：导出过程中控制台会打印一大串 `Warning`（例如 `TracerWarning`），属于正常现象，不必理会；最后出现 `exported ...` 几行摘要就表示导出成功。
 
 ### 4.1 导出分割模型（例如 `seg-nano`、`seg-medium`）
 
@@ -153,15 +158,19 @@ exported rf-detr-seg-nano -> D:\oi-models\rf-detr-seg-nano-coco
 
 ### 5.1 复制整个模型目录
 
-把导出得到的**整个目录**（`model.onnx` 和 `model.json` 必须放在同一个目录下）复制到 `C:\ProgramData\OpenInspect\models\`：
+把导出得到的**整个目录**（`model.onnx` 和 `model.json` 必须放在同一个目录下）复制到 `C:\ProgramData\OpenInspect\models\`。**导出了哪个模型就拷哪个目录**（不要执行未导出目录的复制命令，否则会提示找不到路径）：
 
 ```powershell
 New-Item -ItemType Directory -Force "C:\ProgramData\OpenInspect\models" | Out-Null
+
+# 示例：拷贝导出的分割模型（按实际导出的目录名调整）
 Copy-Item -Recurse "D:\oi-models\rf-detr-seg-nano-coco" "C:\ProgramData\OpenInspect\models\"
+
+# 示例：如果也导出了检测模型，再拷贝对应目录
 Copy-Item -Recurse "D:\oi-models\rf-detr-nano-coco" "C:\ProgramData\OpenInspect\models\"
 ```
 
-检查文件都在位：
+检查文件都在位（以 `rf-detr-seg-nano-coco` 为例）：
 
 ```powershell
 Get-ChildItem "C:\ProgramData\OpenInspect\models\rf-detr-seg-nano-coco"
@@ -169,7 +178,28 @@ Get-ChildItem "C:\ProgramData\OpenInspect\models\rf-detr-seg-nano-coco"
 
 应看到 `model.onnx` 和 `model.json`。
 
-### 5.2 流程文件里怎么写 `model_path`
+### 5.2 在流程里选用模型（网页流程编辑器 / 手写 JSON）
+
+#### 方式一：在网页流程编辑器里配置（推荐）
+
+日常改流程直接在浏览器界面（默认 `http://127.0.0.1:8640/`，需用工程师或管理员账号登录）里操作：
+
+1. 点击顶栏的 **“流程”**，在左上角 **“工位”** 下拉框选中要配置的工位。
+2. 点击工具栏的 **“编辑”**（如果该工位还没有流程文件，点 **“新建流程”**）。
+3. 在左侧算子列表里（可在 **“搜索算子”** 框中输入 `RF-DETR` 筛选）：
+   - 目标检测：在 **“检测”** 分组下找到 **“目标检测（RF-DETR）”**，拖进画布（或点一下加到画布中间）。
+   - 实例分割（需使用包含 `segment.rf_detr` 的安装包版本）：在 **“分割”** 分组下找到 **“实例分割（RF-DETR-Seg）”**，拖进画布或点一下添加；其余步骤与检测相同。
+4. 从输入节点的 **“图像”** 输出端口拖线连到该节点的 **“图像”** 输入端口；若希望在运行画面看到结果，点该节点输出端口上的 **“输出”** 按钮把检测结果和个数设为流程输出。
+5. 点击画布上刚加入的节点，在右侧参数面板里设置参数：
+   - **“模型文件”**：填入 `../models/<模型目录名>/model.onnx`（例如 `../models/rf-detr-nano-coco/model.onnx` 或 `../models/rf-detr-seg-nano-coco/model.onnx`；相对路径按流程文件所在的目录算），按回车或点一下输入框外生效。
+   - **“最低置信度”**：默认 `0.5`，可按测试效果调整。
+   - **“推理后端”**、**“设备”**、**“精度”**、**“最多个数”** 收在面板底部的 **“更多参数”** 里，默认折叠，一般不用改。
+6. 试跑并保存：
+   - 如果工位正在运行，先点顶栏的 **“停止运行”**（运行中不允许试跑和保存，避免与产线抢 CPU 和显卡）。
+   - 点编辑工具栏的 **“试跑面板”**，点 **“上传样图…”**（或直接把图片拖到面板上），选中上传的样图后点 **“试跑”**（也可勾选 **“改了就试跑”**）。
+   - 在试跑面板里看到检测结果与节点耗时符合预期后，点工具栏的 **“保存”**（或按 `Ctrl+S`），再点 **“完成”** 退出编辑并释放锁。
+
+#### 方式二：手工编写流程 JSON（供 `oi_cli` 命令行测速）
 
 - `model_path` 必须指向 **`model.onnx` 文件本身**（不是目录，也不是 `model.json`）；算子会自动在同一目录读取 `model.json`。
 - 流程文件保存在 `C:\ProgramData\OpenInspect\flows\` 时，所有以 `_path` 结尾的参数都会**按流程文件所在目录解析相对路径**，推荐写成相对路径（JSON 中用正斜杠 `/` 即可，不必写双反斜杠）：
@@ -178,7 +208,7 @@ Get-ChildItem "C:\ProgramData\OpenInspect\models\rf-detr-seg-nano-coco"
   ../models/rf-detr-seg-nano-coco/model.onnx
   ```
 
-- 也可以写绝对路径：
+- 也可以写绝对路径（JSON 中用正斜杠 `/` 即可，反斜杠需写成 `\\`）：
 
   ```text
   C:/ProgramData/OpenInspect/models/rf-detr-seg-nano-coco/model.onnx
@@ -246,7 +276,7 @@ Get-ChildItem "C:\ProgramData\OpenInspect\models\rf-detr-seg-nano-coco"
 }
 ```
 
-> 说明：`backend` 设为 `"auto"` 时按优先级自动选本机可用的推理后端（OpenVINO 200 高于 ONNX Runtime 100）。若想分别测试两个后端，可把 `"backend"` 改成 `"infer.openvino"` 或 `"infer.onnxruntime"`；Intel 核显机器测试 OpenVINO GPU 时可把 `"device"` 设为 `"gpu"`（更换设备或精度前请先对比输出偏差）。
+> 说明：`backend` 设为 `"auto"` 时按优先级自动选本机可用的推理后端（OpenVINO 200 高于 ONNX Runtime 100）。若想分别测试两个后端，可把 `"backend"` 改成 `"infer.openvino"` 或 `"infer.onnxruntime"`；配 Intel 显卡的机器测试 OpenVINO GPU 时可把 `"device"` 设为 `"gpu"`（更换设备或精度前请先对比输出偏差；目前不支持 NVIDIA 显卡加速）。
 
 ## 6. 用 `oi_cli` 验证与测耗时
 

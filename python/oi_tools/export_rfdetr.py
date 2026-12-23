@@ -384,19 +384,19 @@ def _rfdetr_version() -> str:
 
 
 def _configure_console_streams(streams: Sequence[object] | None = None) -> None:
-    """尽量把命令行输出流设为 UTF-8（无法编码时替换），避免 Windows 控制台乱码或报编码错。"""
+    """将输出流的错误处理设为 replace，保留原有编码（避免 Windows 重定向中文乱码或报编码错）。"""
     targets = (sys.stdout, sys.stderr) if streams is None else streams
     for stream in targets:
         reconfigure = getattr(stream, "reconfigure", None)
         if not callable(reconfigure):
             continue
         try:
-            reconfigure(encoding="utf-8", errors="replace")
-        except (OSError, ValueError, LookupError):
-            try:
-                reconfigure(errors="replace")
-            except (OSError, ValueError):
-                pass
+            # Windows 交互控制台（Python 3.6+）本身用 UTF-8，重定向或管道时使用系统代码页
+            # （中文 Windows 为 cp936），PowerShell 5.1 也按该代码页解码，因此不能改 encoding；
+            # 只把 errors 设为 replace，英文系统代码页（如 cp1252）下也不抛 UnicodeEncodeError。
+            reconfigure(errors="replace")
+        except (OSError, ValueError):
+            pass
 
 
 def _safe_print(text: str, *, file: Any | None = None) -> None:

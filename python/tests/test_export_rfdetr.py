@@ -789,32 +789,58 @@ def test_inspect_exported_onnx_reads_bytes_for_chinese_path(
 
 
 def test_console_encoding_handles_chinese_on_narrow_streams() -> None:
-    """验证非 UTF-8 控制台编码下打印中文帮助与路径不乱码、不抛 UnicodeEncodeError。"""
-    raw_buf = io.BytesIO()
-    narrow_stream = io.TextIOWrapper(raw_buf, encoding="cp1252", errors="strict")
-    exp._configure_console_streams([narrow_stream])
-    exp._safe_print("导出成功 -> D:\\中文目录\\模型", file=narrow_stream)
-    narrow_stream.flush()
-    assert raw_buf.getvalue().decode("utf-8").strip() == "导出成功 -> D:\\中文目录\\模型"
+    """验证只改 errors='replace'、保留原有编码：cp936 正确写出中文，cp1252/ascii 不抛编码错。"""
+    # 中文 Windows 重定向/管道常用 cp936：编码保持不变，中文原样按 cp936 写出不乱码。
+    gbk_buf = io.BytesIO()
+    gbk_stream = io.TextIOWrapper(gbk_buf, encoding="cp936", errors="strict")
+    exp._configure_console_streams([gbk_stream])
+    assert gbk_stream.encoding.lower() == "cp936"
+    exp._safe_print("导出成功 -> D:\\中文目录\\模型", file=gbk_stream)
+    gbk_stream.flush()
+    assert gbk_buf.getvalue().decode("cp936").strip() == "导出成功 -> D:\\中文目录\\模型"
 
-    # 若流无法 reconfigure 且仍为 ascii，_safe_print 也不抛 UnicodeEncodeError。
+    # 英文 Windows 代码页 cp1252：编码保持不变，无法编码的中文替换为 '?' 且不抛 UnicodeEncodeError。
+    cp1252_buf = io.BytesIO()
+    cp1252_stream = io.TextIOWrapper(cp1252_buf, encoding="cp1252", errors="strict")
+    exp._configure_console_streams([cp1252_stream])
+    assert cp1252_stream.encoding.lower() == "cp1252"
+    exp._safe_print("exported -> D:\\中文目录\\model", file=cp1252_stream)
+    cp1252_stream.flush()
+    decoded_cp1252 = cp1252_buf.getvalue().decode("cp1252").strip()
+    assert decoded_cp1252.startswith("exported -> D:\\") and decoded_cp1252.endswith("\\model")
+
+    # 若流未调用 _configure_console_streams 且仍为 ascii/strict，_safe_print 也不抛错。
     ascii_buf = io.BytesIO()
     ascii_stream = io.TextIOWrapper(ascii_buf, encoding="ascii", errors="strict")
     exp._safe_print("exported -> D:\\中文目录\\model", file=ascii_stream)
     ascii_stream.flush()
     assert "exported -> D:\\" in ascii_buf.getvalue().decode("ascii")
 
-    # 子进程在 PYTHONIOENCODING=cp1252 下打印中文 --help 不报错，输出为有效 UTF-8 中文。
-    env = os.environ.copy()
-    env.pop("PYTHONUTF8", None)
-    env["PYTHONIOENCODING"] = "cp1252"
-    proc = subprocess.run(
+    # 子进程在 PYTHONIOENCODING=cp936 下打印中文 --help：不报错且输出按 cp936 原样解码为中文。
+    env_gbk = os.environ.copy()
+    env_gbk.pop("PYTHONUTF8", None)
+    env_gbk["PYTHONIOENCODING"] = "cp936"
+    proc_gbk = subprocess.run(
         [sys.executable, "-m", "oi_tools.export_rfdetr", "--help"],
         capture_output=True,
-        env=env,
+        env=env_gbk,
         check=False,
     )
-    assert proc.returncode == 0, proc.stderr.decode("utf-8", errors="replace")
-    help_text = proc.stdout.decode("utf-8")
-    assert "导出 Apache-2.0 许可的 RF-DETR 检测与分割模型" in help_text
-    assert "seg-2xlarge" in help_text
+    assert proc_gbk.returncode == 0, proc_gbk.stderr.decode("cp936", errors="replace")
+    help_gbk = proc_gbk.stdout.decode("cp936")
+    assert "导出 Apache-2.0 许可的 RF-DETR 检测与分割模型" in help_gbk
+    assert "seg-2xlarge" in help_gbk
+
+    # 子进程在 PYTHONIOENCODING=cp1252 下打印中文 --help：不抛 UnicodeEncodeError，正常退出。
+    env_1252 = os.environ.copy()
+    env_1252.pop("PYTHONUTF8", None)
+    env_1252["PYTHONIOENCODING"] = "cp1252"
+    proc_1252 = subprocess.run(
+        [sys.executable, "-m", "oi_tools.export_rfdetr", "--help"],
+        capture_output=True,
+        env=env_1252,
+        check=False,
+    )
+    assert proc_1252.returncode == 0, proc_1252.stderr.decode("cp1252", errors="replace")
+    help_1252 = proc_1252.stdout.decode("cp1252")
+    assert "--variant" in help_1252 and "seg-2xlarge" in help_1252
