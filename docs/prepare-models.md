@@ -2,7 +2,7 @@
 
 本指南说明如何在 Windows 上把 RF-DETR 检测和分割的官方权重转换为 OpenInspect 可直接加载的 `model.onnx` 与 `model.json`，并复制到工控机目录、写进流程文件、用 `oi_cli bench` 实测耗时。
 
-> **重要（许可证限制）**：RF-DETR 官方预训练 COCO 权重（检测与分割均含 Objects365 预训练）**仅用于开发、效果测试和速度评估，严禁随产品交付给客户，也不得用于初始化随产品发布的模型**。面向客户交付的产线模型必须使用自有数据训练并确认权重许可合规。
+> **重要（许可证限制）**：RF-DETR 官方预训练 COCO 权重（检测与分割均含 Objects365 预训练）**仅用于开发、效果测试和速度评估，严禁随产品交付给客户，也不得用于初始化随产品发布的模型**。面向客户交付的产线模型必须使用自有数据训练并确认权重许可合规，做法见 [train-models.md](train-models.md)。
 
 ## 1. 为什么需要转换，以及在哪台电脑上做
 
@@ -87,9 +87,11 @@ cd OpenInspect
 py -3.12 -m venv C:\temp\oi-export-venv
 C:\temp\oi-export-venv\Scripts\python.exe -m pip install --upgrade pip
 C:\temp\oi-export-venv\Scripts\python.exe -m pip install -e ".\python[detect]"
+C:\temp\oi-export-venv\Scripts\python.exe -m pip uninstall -y av
 ```
 
 > 说明：
+> - 最后一行卸掉的 `av`（读写视频的库）是别的包顺带装进来的，安装包里含 GPL 的 x264、x265，转换模型用不到它。
 > - Windows 上默认装的就是 CPU 版 PyTorch，模型转换不需要显卡。
 > - 如果转换用的普通电脑从未装过 Microsoft Visual C++ 运行库，运行 PyTorch 时可能会报错提示 `Microsoft Visual C++ Redistributable is not installed`；下载安装 [vc_redist.x64.exe](https://aka.ms/vs/17/release/vc_redist.x64.exe) 即可（已安装 OpenInspect 的工控机自带该运行库，无需另装）。
 
@@ -129,7 +131,9 @@ C:\temp\oi-export-venv\Scripts\python.exe -m oi_tools.export_rfdetr `
   --out D:\oi-models\rf-detr-nano-coco
 ```
 
-### 4.3 导出自训练检查点（以后有了自有权重时用）
+### 4.3 导出自训练检查点
+
+用 [train-models.md](train-models.md) 里的训练工具训练时，`model.onnx` 和 `model.json` 已经一起导出，不用做这一步。只有用别的方法训练出 `.pth`，或者训练中断后想把留下的检查点导出来时才需要。
 
 自训练权重必须通过 `--checkpoint` 指定 `.pth` 文件，并用 `--license` 填写真实的 SPDX 许可证表达式（官方权重禁止传 `--license`）：
 

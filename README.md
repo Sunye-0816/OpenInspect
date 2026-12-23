@@ -25,6 +25,7 @@ Windows：`cmake --preset windows-msvc`，其余见 [AGENTS.md](AGENTS.md) 第 8
 
 - [AGENTS.md](AGENTS.md)：开发约定（架构、目录、分支/PR、代码风格、许可证红线）
 - [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)：核心框架说明
+- [docs/train-models.md](docs/train-models.md)：用自己的图片训练检测和分割模型
 - [third_party/dependencies.json](third_party/dependencies.json)：第三方组件和许可证登记表
 
 ## 许可证

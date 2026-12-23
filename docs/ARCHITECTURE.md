@@ -393,6 +393,7 @@ rfdetr 的 COCO 预训练模型有 91 个槽位，槽位号就是 COCO 的类别
 - **输入与输出**：输入 `image`（`Image`，支持 U8 / U16 / F32，1 / 3 / 4 通道）；输出 `detections`（`std::vector<Detection>`，按得分降序、同分按展平下标 `q * C + c` 升序排列，已丢弃空类别槽位）和 `count`（`std::int64_t`）。输入张量、输出张量与缩放中间图像均在 `init()` 中预分配并在 `run()` 中复用。
 - **框的坐标约定**：模型输出归一化的 `(cx, cy, w, h)` 先换算为原图像素坐标 `(x1, y1, x2, y2)` 并裁剪到 `[0, width] × [0, height]`（与 `rfdetr` 输出一致），再按 OpenInspect 左上角像素中心为原点的坐标系转为 `Region::Kind::kRect`：`cx = (x1 + x2) / 2 - 0.5`、`cy = (y1 + y2) / 2 - 0.5`、`width = x2 - x1`、`height = y2 - y1`。
 - **导出模型**：在开发机上安装 `python[detect]` 后，使用 `python3 -m oi_tools.export_rfdetr --variant <nano|small|medium|large> --out <输出目录>`（自训练检查点另传 `--checkpoint <路径> --license <SPDX>`）生成 `model.onnx` 和 `model.json`。
+- **用自己的图片训练**：`python3 -m oi_tools.train_rfdetr --data <标注目录> --variant <尺寸> --out <输出目录>`（安装 `python[detect-train]`，检测和分割通用）。读 COCO JSON 或 YOLO txt，从 DINOv2 ViT-S/14 骨干（Apache-2.0）加随机的检测头开始训练，直接写出 `model.onnx`、`model.json` 和 `train_report.json`（按上面的预处理和后处理规则算的漏检、误报、AP50 和建议阈值）。训练时图片的缩放也按“预处理约定”，不带抗锯齿。步骤见 `docs/train-models.md`。
 - **权重许可证状态**：仅支持 Apache-2.0 许可的 `nano`、`small`、`medium`、`large` 四个尺寸（`atto`/`femto`/`pico`/`xlarge`/`2xlarge` 为 PML 付费许可，已排除）。官方预训练 COCO 权重在 `third_party/dependencies.json` 中状态为 `pending`（因论文含 Objects365 预训练），仅用于本地开发、测试与对比，不随产品发布，也不用于初始化随产品发布的模型。
 
 ## 实例分割（segment.rf_detr）
