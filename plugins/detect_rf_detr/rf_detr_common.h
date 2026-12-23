@@ -112,5 +112,6 @@ oi::Region decodeBox(const float* dets_data, std::size_t query_index, int image_
 
 // 算子工厂（供 plugin.cpp 注册）。
 std::unique_ptr<oi::IOperator> createDetectRfDetr();
+std::unique_ptr<oi::IOperator> createSegmentRfDetr();
 
 }  // namespace oi_rf_detr

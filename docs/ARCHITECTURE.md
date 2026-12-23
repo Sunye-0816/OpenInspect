@@ -370,6 +370,75 @@ rfdetr 的 COCO 预训练模型有 91 个槽位，槽位号就是 COCO 的类别
 - **导出模型**：在开发机上安装 `python[detect]` 后，使用 `python3 -m oi_tools.export_rfdetr --variant <nano|small|medium|large> --out <输出目录>`（自训练检查点另传 `--checkpoint <路径> --license <SPDX>`）生成 `model.onnx` 和 `model.json`。
 - **权重许可证状态**：仅支持 Apache-2.0 许可的 `nano`、`small`、`medium`、`large` 四个尺寸（`atto`/`femto`/`pico`/`xlarge`/`2xlarge` 为 PML 付费许可，已排除）。官方预训练 COCO 权重在 `third_party/dependencies.json` 中状态为 `pending`（因论文含 Objects365 预训练），仅用于本地开发、测试与对比，不随产品发布，也不用于初始化随产品发布的模型。
 
+## 实例分割（segment.rf_detr）
+
+`segment.rf_detr` 与 `detect.rf_detr` 同在 `plugins/detect_rf_detr/` 插件内注册（依赖 `oi::model_input` 与 `opencv_imgproc`，许可证 `Apache-2.0 AND Zlib`），共用 `rf_detr_common.h/.cpp` 完成参数解析、元数据与许可证检查、推理后端加载、张量核对、选查询与框换算。
+
+- **模型目录**：包含导出的 `model.onnx` 与同目录的 `model.json`（格式版本 2）。`init()` 校验 `task == "segment"`、`architecture` 以 `"rf-detr-seg-"` 开头、`resize == "stretch"`，经 `oi::evaluateLicense` 检查权重许可证，并核对后端输出恰好为 `dets` `[1, Q, 4]`、`labels` `[1, Q, C]`、`masks` `[1, Q, Mh, Mw]`（`Mh`、`Mw` 为正数，`Q` 与 `dets` 一致）。把检测模型误传给 `segment.rf_detr` 时提示改用 `detect.rf_detr`，反之亦然。
+- **参数**：与 `detect.rf_detr` 共用 `model_path`、`backend`、`device`、`precision`、`score_threshold`、`max_detections` 6 个参数，另增一个高级参数：
+  - `contour_tolerance_px`（浮点，默认 `2.0`，范围 `[0, 50]`，单位 `px`，`advanced`）：`cv::approxPolyDP` 轮廓简化容差；`0` 表示不简化（除非单条轮廓超过 512 个点）；只影响轮廓点数，不影响掩膜像素。
+- **输入与输出**：输入 `image`（`Image`，支持 U8 / U16 / F32，1 / 3 / 4 通道）；输出 `detections`（`std::vector<Detection>`）和 `count`（`std::int64_t`）。同一查询留下多个类别时，掩膜与轮廓只计算一次。每次 `run()` 均新分配裁剪掩膜缓冲区，不修改下游持有的上一帧输出；中间工作区跨帧复用。
+- **坐标约定与掩膜/轮廓生成**：
+  - **框**：与 `detect.rf_detr` 相同（`Region::Kind::kRect`，OpenInspect 左上角像素中心为原点）。
+  - **掩膜**：不在整张原图上放大，而是先找出大于 0 的掩膜格子的外接范围、四周各扩 1 格并换算到原图裁剪；在该局部区域内按 `INTER_LINEAR`（`align_corners=False`，原图像素 `x` 对应格子坐标 `(x + 0.5) × Mw / W - 0.5`，越界取边缘格子）自行执行先横后竖两遍一维插值，大于 0 为 255、否则为 0，不按框裁剪，再收紧到目标像素的外接矩形写入 `mask`（U8 单通道 0/255）及 `mask_x`、`mask_y`（`mask(u, v)` 对应原图像素 `(mask_x + u, mask_y + v)`）。若无任何目标像素，`mask` 与 `contours` 留空，结果照常输出。
+  - **轮廓**：在 `mask` 上用 `cv::findContours(RETR_CCOMP, CHAIN_APPROX_NONE)` 提取外轮廓和孔，加上 `(mask_x, mask_y)` 得到原图像素中心坐标（与 `Pose2D` 相同，填充采用奇偶规则），再按 `contour_tolerance_px` 简化。简化后不足 3 个点时改用未简化轮廓，原始也不足 3 个点则丢弃（掩膜中仍保留）；超过 512 个点时从 `max(2 × tol, 1)` 起加倍容差重简，保证每条轮廓点数在 `[3, 512]` 内。
+- **掩膜粗细**：RF-DETR-Seg 输出掩膜分辨率为 `M = R / 4`（例如 `seg-nano` 为 `78 × 78`、`seg-medium` 为 `108 × 108`）。在 500 万像素图像（`2448 × 2048`）上使用 `seg-medium` 时，单个掩膜格子约合 `23 × 19` 个原图像素；轮廓适合看目标位置、大致形状和估算面积，不能替代卡尺或找线找圆做精密尺寸测量，小于一个格子的微小缺陷也难以分出。
+- **导出模型与权重状态**：支持全部 6 个 Apache-2.0 分割尺寸（`seg-nano`、`seg-small`、`seg-medium`、`seg-large`、`seg-xlarge`、`seg-2xlarge`；注意 `seg-xlarge`/`seg-2xlarge` 在 `rfdetr` 主包里为 Apache-2.0，与检测的 PML `xlarge`/`2xlarge` 不同）。导出命令：`python3 -m oi_tools.export_rfdetr --variant <seg-nano|...|seg-2xlarge> --out <输出目录>`（Windows 详细步骤见 `docs/prepare-models.md`）。官方 COCO 预训练分割权重（论文含 Objects365 + SAM 2 预训练）在 `third_party/dependencies.json` 中状态为 `pending`，仅用于开发、测试和速度评估，不得随产品发布。
+- **实测耗时（Mac Apple M2 CPU，Release 构建）**：
+  - 推理全流程（`oi_cli bench --warmup 5 --repeat 50`，`device="auto"`、`precision="fp32"`，随机初始化权重，仅代表 Mac M2 CPU；x86 工控机与 Intel 显卡以现场 `oi_cli bench` 为准）：
+
+    | 模型（输入 / 掩膜） | `infer.onnxruntime` 均值 / p95 | `infer.openvino` 均值 / p95 |
+    |---|---:|---:|
+    | `rf-detr-seg-nano`（`312 × 312` / `78 × 78`） | `225.5 ms` / `275.8 ms` | `240.2 ms` / `326.9 ms` |
+    | `rf-detr-seg-small`（`384 × 384` / `96 × 96`） | `300.2 ms` / `391.3 ms` | `364.1 ms` / `577.6 ms` |
+    | `rf-detr-seg-medium`（`432 × 432` / `108 × 108`） | `506.1 ms` / `835.7 ms` | `521.5 ms` / `659.6 ms` |
+
+  - 后处理实测（`2448 × 2048` 图像、10 个约 `414 × 413` 像素的目标、`contour_tolerance_px = 2.0`，零耗时假后端对比 `detect.rf_detr` 与 `segment.rf_detr`，50 次均值）：纯掩膜局部上采样与轮廓提取约 **`1.52 ms`**（含 500 万像素预处理合计 `6.20 ms` / p95 `6.70 ms`）。
+- **“分割 + 判定”示例流程**（搭配 `judge.detections` 将分割结果转为可进总判定和 PLC 的 `Measurement`）：
+
+  ```json
+  {
+    "format": "openinspect.flow",
+    "version": 1,
+    "name": "缺陷分割与判定示例",
+    "inputs": [
+      {"name": "image", "type": "Image"}
+    ],
+    "nodes": [
+      {
+        "id": "seg",
+        "op": "segment.rf_detr",
+        "params": {
+          "model_path": "../models/rf-detr-seg-nano-coco/model.onnx",
+          "backend": "auto",
+          "device": "auto",
+          "precision": "fp32",
+          "score_threshold": 0.5,
+          "contour_tolerance_px": 2.0
+        },
+        "inputs": {"image": "input.image"}
+      },
+      {
+        "id": "judge",
+        "op": "judge.detections",
+        "params": {
+          "classes": "",
+          "min_area": 50.0,
+          "min_count": 0,
+          "max_count": 0,
+          "max_area": 5000.0,
+          "max_total_area": 10000.0
+        },
+        "inputs": {
+          "image": "input.image",
+          "detections": "seg.detections"
+        }
+      }
+    ],
+    "outputs": ["seg.detections", "seg.count", "judge.measurements"]
+  }
+  ```
+
 ## 缺陷检测（anomaly.dinomaly）
 
 `anomaly.dinomaly`（`plugins/anomaly_dinomaly/`，依赖 `oi::model_input`、`oi::cv_bridge` 与 `opencv_imgproc`，许可证 `Apache-2.0 AND Zlib`）是阶段二的无监督/单类缺陷检测算子：只用良品图即可训练，适合缺陷样本稀缺的产线。编译时不依赖 ONNX Runtime，运行前由宿主（`oi::Flow`）通过 `setHost()` 传入注册表，在 `init()` 中调用 `Registry::createBackend` 创建推理后端并加载模型。

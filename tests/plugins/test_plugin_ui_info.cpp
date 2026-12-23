@@ -30,7 +30,8 @@ int g_failures = 0;
 // 会影响外部的算子。新加这样的算子时加在这里。
 const std::set<std::string> kSideEffectOps = {"io.modbus_tcp"};
 // 有可选值、但要模型才能 init() 的算子：跳过可选值的检查。别的算子 init() 不过算失败。
-const std::set<std::string> kNeedsModelOps = {"detect.rf_detr", "anomaly.dinomaly"};
+const std::set<std::string> kNeedsModelOps = {"detect.rf_detr", "segment.rf_detr",
+                                              "anomaly.dinomaly"};
 
 void checkLabel(const std::string& label, const std::string& what) {
     if (label.empty()) std::cerr << "  missing label: " << what << "\n";

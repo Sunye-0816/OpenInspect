@@ -179,14 +179,30 @@ oi::Status loadAndCheckModelMeta(const std::string& model_path, const std::strin
     if (!st.ok()) return st;
 
     if (meta.task != expected_task) {
+        std::string hint;
+        if (expected_task == "detect" && meta.task == "segment") {
+            hint = " (use segment.rf_detr for segmentation models)";
+        } else if (expected_task == "segment" && meta.task == "detect") {
+            hint = " (use detect.rf_detr for detection models)";
+        }
+        return {oi::StatusCode::kInvalidArgument, "model.json task must be \"" + expected_task +
+                                                      "\", got \"" + meta.task + "\"" + hint};
+    }
+    if (expected_task == "detect" && meta.architecture.rfind("rf-detr-seg-", 0) == 0) {
         return {oi::StatusCode::kInvalidArgument,
-                "model.json task must be \"" + expected_task + "\", got \"" + meta.task + "\""};
+                "model.json architecture \"" + meta.architecture +
+                    "\" is a segmentation model (use segment.rf_detr)"};
     }
     if (meta.architecture.size() <= required_arch_prefix.size() ||
         meta.architecture.rfind(required_arch_prefix, 0) != 0) {
+        std::string hint;
+        if (expected_task == "segment" && meta.architecture.size() > 8 &&
+            meta.architecture.rfind("rf-detr-", 0) == 0) {
+            hint = " (use detect.rf_detr for detection models)";
+        }
         return {oi::StatusCode::kInvalidArgument, "model.json architecture must start with \"" +
                                                       required_arch_prefix + "\", got \"" +
-                                                      meta.architecture + "\""};
+                                                      meta.architecture + "\"" + hint};
     }
     if (meta.resize != "stretch") {
         return {oi::StatusCode::kInvalidArgument,
