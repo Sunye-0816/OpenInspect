@@ -990,6 +990,7 @@ model.json”），可以另有训练时写的 `train_report.json` 和 `checkpoi
 {
   "name": "零件A",
   "kind": "labeled",
+  "labeled_here": false,
   "state": "ready",
   "size_bytes": 734003200,
   "time": "2026-12-24T10:20:00.000+08:00",
@@ -1004,6 +1005,7 @@ model.json”），可以另有训练时写的 `train_report.json` 和 `checkpoi
 
 - `kind`：`labeled` 是图片加标注（COCO JSON 或 YOLO txt，目录怎么放见 `docs/train-models.md`），训练检测和分割用，也可以先只传
   图片，在界面里标（3.23）；`good_defect` 是良品图和可选的缺陷图，训练缺陷检测用。
+- `labeled_here`：为 `true` 时在界面里标过，标注以服务存的为准。
 - `state`：`unchecked` 还没检查，或者检查以后文件又变了；`checking` 正在检查；`ready` 能拿来训练；`invalid` 有问题，不能训练。
 - `summary`：检查的结果，没检查过为 `null`。`good_images` 是确认没有目标的图，`skipped_images` 是还没标、不会用的图；
   `has_polygons` 为 `true` 才能训练分割。`good_defect` 只有 `images`、`good_images`、`defect_images` 三项。
@@ -1030,6 +1032,7 @@ model.json”），可以另有训练时写的 `train_report.json` 和 `checkpoi
   - `path`：用 `/` 分隔的相对路径，每一段都合 3.17 的名字规则，最多 4 段；扩展名只能是 `png`、`jpg`、`jpeg`、`bmp`、`pgm`、`ppm`、
     `txt`、`json`，不合要求返回 400，`reason` 为 `bad_path`。`good_defect` 的第一段只能是 `good` 或 `defect`。
   - 一个数据集最多 20000 个文件，超过返回 409，`reason` 为 `too_many_files`。
+  - `labeled_here` 的数据集只能再放图片，放 `txt`、`json` 返回 409，`reason` 为 `labeled_here`，免得旧的标注盖掉新标的。
 - `GET /api/v1/training/datasets/{名}/files?path=images/0001.jpg`：读一张图，返回文件原样的字节，`Content-Type` 按扩展名
   （`image/png`、`image/jpeg`、`image/bmp`，PGM、PPM 是 `application/octet-stream`，由界面自己解码）。只给图片，
   别的扩展名返回 400 `bad_path`；不在返回 404，`reason` 为 `file_not_found`。
@@ -1192,7 +1195,7 @@ model.json”），可以另有训练时写的 `train_report.json` 和 `checkpoi
 ```
 
 - `state`：`labeled` 标好了，`objects` 为 0 的是良品图；`unlabeled` 还没标，不会拿去训练；`suggested` 自动标过、等人确认，
-  也不会拿去训练。
+  也不会拿去训练；`missing` 标过，但是图不在了，检查会报错，要放回图片，或者用 `DELETE` 去掉它的标注。
 - `revision`：类别的版本，改类别时用。`id` 从 1 开始，删掉的不再用。
 - 传上来的标注是别的格式（YOLO，或者别的软件导出的 COCO）时，要先检查通过：没检查过、有问题的返回 409 `dataset_not_ready`。
   第一次存标注、改类别时，服务照检查的结果写 `annotations.json`，把原来的标注文件挪到数据集目录的 `original-labels/` 里留着。
@@ -1230,7 +1233,7 @@ model.json”），可以另有训练时写的 `train_report.json` 和 `checkpoi
   目标（从 0 开始）。超出图边不到 1 个像素的裁到图内。一张图最多 5000 个目标，一个目标最多 10000 个点。
 - `width`、`height` 是界面打开图以后看到的大小，检查时会和图片核对。
 
-`DELETE /api/v1/training/datasets/{名}/labels?path=images/0001.jpg`：改回没标，自动标的也一起丢掉，返回 204。
+`DELETE /api/v1/training/datasets/{名}/labels?path=images/0001.jpg`：改回没标，自动标的也一起丢掉，返回 204；本来就没标也返回 204。
 
 `PUT /api/v1/training/datasets/{名}/classes`，请求头带 `If-Match`（`images` 里的 `revision`）：
 
