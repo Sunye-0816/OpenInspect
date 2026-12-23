@@ -24,7 +24,7 @@ from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
-from oi_tools import dataset_check, training_env, weight_download
+from oi_tools import dataset_check, train_dinomaly, training_env, weight_download
 from oi_tools.detection_data import DetectionDataset, load_coco
 from oi_tools.export_rfdetr import (
     UnsafeCheckpointError,
@@ -80,9 +80,9 @@ class Channel:
         if time.monotonic() - self._sent >= _PROGRESS_INTERVAL_SEC:
             self.progress(stage, **values)
 
-    def history(self, epoch: int, **values: float | None) -> None:
-        """跑完了一轮。"""
-        self.send({"type": "history", "epoch": epoch, **_known(values)})
+    def history(self, **values: float | int | None) -> None:
+        """曲线上的一个点：第几轮（epoch）或第几步（step），和到那时的结果。"""
+        self.send({"type": "history", **_known(values)})
 
 
 def _known(values: Mapping[str, float | int | None]) -> dict[str, float | int]:
@@ -304,43 +304,67 @@ def convert(job: Mapping[str, Any], out: Path, channel: Channel) -> dict[str, An
     return {}
 
 
-class _TrainingProgress(TrainingHooks):
+class _StageProgress:
     """把训练的进展报给服务。整个任务的进度按时间估：几乎都花在训练上，其余几步算很小的一块。"""
 
-    _BEFORE_TRAINING, _TRAINED = 0.02, 0.95
-
-    def __init__(self, channel: Channel) -> None:
+    def __init__(self, channel: Channel, fractions: Mapping[str, float], trained: float) -> None:
         self._channel = channel
+        self._fractions = fractions  # 每一步开始时算做完了多少
+        self._trained = trained  # 训练完时算做完了多少
         self._start = 0.0
 
     def stage(self, name: str) -> None:
         self._start = time.monotonic()
-        fractions = {
-            "prepare": 0.0,
-            "train": self._BEFORE_TRAINING,
-            "export": self._TRAINED,
-            "evaluate": 0.98,
-        }
-        self._channel.progress(name, fraction=fractions[name])
+        self._channel.progress(name, fraction=self._fractions[name])
 
-    def training(self, epoch: int, epochs: int, fraction: float) -> None:
-        done = (epoch - 1 + fraction) / epochs
+    def trained(self, done: float, **values: int) -> None:
+        """训练这一步做完了多少（0~1）。"""
         elapsed = time.monotonic() - self._start
+        begin = self._fractions["train"]
         self._channel.frequent_progress(
             "train",
-            epoch=epoch,
-            epochs=epochs,
-            fraction=self._BEFORE_TRAINING + done * (self._TRAINED - self._BEFORE_TRAINING),
+            **values,
+            fraction=begin + done * (self._trained - begin),
             # 第一批图要等读图的进程起来，刚开始算不准。
             remaining_sec=elapsed * (1 - done) / done if elapsed > 30 else None,
         )
 
+
+class _DetectionProgress(TrainingHooks):
+    def __init__(self, channel: Channel) -> None:
+        self._channel = channel
+        fractions = {"prepare": 0.0, "train": 0.02, "export": 0.95, "evaluate": 0.98}
+        self._progress = _StageProgress(channel, fractions, trained=0.95)
+
+    def stage(self, name: str) -> None:
+        self._progress.stage(name)
+
+    def training(self, epoch: int, epochs: int, fraction: float) -> None:
+        self._progress.trained((epoch - 1 + fraction) / epochs, epoch=epoch, epochs=epochs)
+
     def epoch_finished(self, epoch: int, loss: float | None, val_ap50: float | None) -> None:
-        self._channel.history(epoch, loss=loss, val_ap50=val_ap50)
+        self._channel.history(epoch=epoch, loss=loss, val_ap50=val_ap50)
         print(f"epoch {epoch}: loss {loss}, validation AP50 {val_ap50}")
 
     def should_stop(self) -> bool:
         return self._channel.stop.is_set()
+
+
+class _AnomalyProgress(train_dinomaly.StepHooks):
+    def __init__(self, channel: Channel) -> None:
+        self._channel = channel
+        fractions = {"train": 0.02, "evaluate": 0.9, "export": 0.95}
+        self._progress = _StageProgress(channel, fractions, trained=0.9)
+
+    def stage(self, name: str) -> None:
+        self._progress.stage(name)
+
+    def step_finished(self, step: int, max_steps: int) -> None:
+        self._progress.trained(step / max_steps)
+
+    def loss(self, step: int, value: float) -> None:
+        self._channel.history(step=step, loss=value)
+        print(f"step {step}: loss {value}")
 
 
 def _load_checked(dataset: Mapping[str, Any]) -> DetectionDataset:
@@ -350,6 +374,38 @@ def _load_checked(dataset: Mapping[str, Any]) -> DetectionDataset:
 
 def train(job: Mapping[str, Any], out: Path, channel: Channel) -> dict[str, Any]:
     channel.progress("prepare")
+    if job["task"] == "anomaly":
+        _train_anomaly(job, out, channel)
+    else:
+        _train_detection(job, out, channel)
+    return {}
+
+
+def _train_anomaly(job: Mapping[str, Any], out: Path, channel: Channel) -> None:
+    """只用良品图训练；有缺陷图时只用来定阈值和算结果。"""
+    options, dataset = job["options"], job["dataset"]
+    files = Path(dataset["files"])
+    train_dinomaly.train_on_images(
+        dataset_check.image_files(files / "good"),
+        dataset_check.image_files(files / "defect"),
+        out,
+        data_label=dataset["name"],
+        encoder=job["variant"],
+        size=options["size"],
+        max_steps=options["max_steps"],
+        batch_size=options["batch_size"],
+        val_ratio=options["val_ratio"],
+        seed=options["seed"],
+        name=job["name"],
+        license_expr=job["license"],
+        source=job["source"] or "",
+        device=options["device"],
+        encoder_weights=Path(job["init"]["weights"]),
+        hooks=_AnomalyProgress(channel),
+    )
+
+
+def _train_detection(job: Mapping[str, Any], out: Path, channel: Channel) -> None:
     options, init, val_dataset = job["options"], job["init"], job["val_dataset"]
     from_dinov2 = "weights" in init
     args = argparse.Namespace(
@@ -381,8 +437,7 @@ def train(job: Mapping[str, Any], out: Path, channel: Channel) -> dict[str, Any]
         )
     except ValueError as exc:
         raise JobError("dataset_invalid", str(exc)) from exc
-    train_on(split, args, _TrainingProgress(channel))
-    return {}
+    train_on(split, args, _DetectionProgress(channel))
 
 
 Task = Callable[[Mapping[str, Any], Path, Channel], dict[str, Any]]

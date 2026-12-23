@@ -600,6 +600,7 @@ def test_failed_onnx_validation_leaves_no_output_files(
 
     fake_pl = types.ModuleType("lightning.pytorch")
     fake_pl.seed_everything = lambda *_a, **_kw: None  # type: ignore[attr-defined]
+    fake_pl.Callback = object  # type: ignore[attr-defined]
     fake_lightning = types.ModuleType("lightning")
     fake_lightning.pytorch = fake_pl  # type: ignore[attr-defined]
 

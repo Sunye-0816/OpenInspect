@@ -88,7 +88,7 @@ def _read_sizes(
                 yield result
 
 
-def _image_files(folder: Path) -> list[Path]:
+def image_files(folder: Path) -> list[Path]:
     if not folder.is_dir():
         return []
     return sorted(p for p in folder.rglob("*") if p.suffix.lower() in IMAGE_EXTENSIONS)
@@ -169,7 +169,7 @@ def check_labeled(files: Path, coco_dir: Path, on_image: OnImage) -> dict[str, A
         summary = {
             "images": len(dataset.images),
             "good_images": sum(1 for image in dataset.images if not image.objects),
-            "skipped_images": len(set(_image_files(files)) - {i.path for i in dataset.images}),
+            "skipped_images": len(set(image_files(files)) - {i.path for i in dataset.images}),
             "has_polygons": all(obj.polygons for i in dataset.images for obj in i.objects),
             "classes": [
                 {"name": name, "objects": objects, "images": images}
@@ -193,7 +193,7 @@ def check_labeled(files: Path, coco_dir: Path, on_image: OnImage) -> dict[str, A
 def check_good_defect(files: Path, on_image: OnImage) -> dict[str, Any]:
     """检查缺陷检测用的良品图（good/）和可选的缺陷图（defect/）。"""
     problems = _Problems(files)
-    good, defect = _image_files(files / "good"), _image_files(files / "defect")
+    good, defect = image_files(files / "good"), image_files(files / "defect")
     for _ in _read_sizes(good + defect, problems, on_image):
         pass
     if len(good) < MIN_GOOD_IMAGES:

@@ -30,7 +30,7 @@ def task(job, out, channel):
     os.write(1, b"C code\\n")
     assert sys.stdin.read() == ""
     channel.progress("train", epoch=1, epochs=None)
-    channel.history(1, loss=float("nan"), val_ap50=0.5)
+    channel.history(epoch=1, loss=float("nan"), val_ap50=0.5)
     if not channel.stop.wait(20):
         raise RuntimeError("no stop")
     return {"名字": "\\udc80"}
@@ -255,7 +255,7 @@ def test_training_progress(monkeypatch: pytest.MonkeyPatch) -> None:
     now = [100.0]
     monkeypatch.setattr(worker.time, "monotonic", lambda: now[0])
     channel, sent = make_channel()
-    hooks = worker._TrainingProgress(channel)
+    hooks = worker._DetectionProgress(channel)
     hooks.stage("train")
     for seconds, epoch, fraction in ((5, 1, 0.5), (0.1, 1, 0.6), (45, 2, 0.5)):
         now[0] += seconds
@@ -271,6 +271,55 @@ def test_training_progress(monkeypatch: pytest.MonkeyPatch) -> None:
     assert not hooks.should_stop()
     channel.stop.set()
     assert hooks.should_stop()
+
+
+def test_train_anomaly(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    calls: list[tuple[tuple[Any, ...], dict[str, Any]]] = []
+    monkeypatch.setattr(
+        worker.train_dinomaly, "train_on_images", lambda *a, **k: calls.append((a, k))
+    )
+    files = tmp_path / "零件B"
+    for name in ("good/一批/1.png", "good/0.JPG", "good/说明.txt", "defect/9.png"):
+        path = files / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.touch()
+    options = {
+        "max_steps": 40,
+        "size": 280,
+        "batch_size": 4,
+        "val_ratio": 0.3,
+        "seed": 1,
+        "device": "cpu",
+    }
+    job = {
+        "kind": "train",
+        "task": "anomaly",
+        "name": "零件B-第1版",
+        "variant": "base",
+        "dataset": {"name": "零件B", "files": str(files), "coco": "unused"},
+        "val_dataset": None,
+        "init": {"weights": "w/base.safetensors"},
+        "options": options,
+        "license": "Apache-2.0",
+        "source": None,
+    }
+    channel, sent = make_channel()
+    assert worker.train(job, tmp_path / "out", channel) == {}
+    (good, defect, out), named = calls[0]
+    assert [p.name for p in good] == ["0.JPG", "1.png"] and [p.name for p in defect] == ["9.png"]
+    assert out == tmp_path / "out" and options.items() <= named.items()
+    assert (named["encoder"], named["encoder_weights"]) == ("base", Path("w/base.safetensors"))
+    assert (named["data_label"], named["name"], named["source"]) == ("零件B", "零件B-第1版", "")
+
+    hooks = named["hooks"]
+    hooks.stage("train")
+    hooks._progress._start -= 60
+    channel._sent -= 1
+    hooks.step_finished(10, 40)
+    hooks.loss(10, 0.75)
+    assert sent[2]["fraction"] == pytest.approx(0.02 + 0.25 * 0.88)
+    assert sent[2]["remaining_sec"] == pytest.approx(180, rel=0.05)
+    assert sent[3] == {"type": "history", "step": 10, "loss": 0.75}
 
 
 class _Server(ThreadingHTTPServer):
@@ -401,7 +450,8 @@ def test_china_mirror() -> None:
 def test_import_without_optional_dependencies() -> None:
     code = (
         "import sys\n"
-        "for mod in ('rfdetr', 'torch', 'numpy', 'cv2', 'PIL', 'onnx', 'onnxruntime'):\n"
+        "for mod in ('rfdetr', 'anomalib', 'torch', 'numpy', 'cv2', 'PIL', 'onnx', 'onnxruntime'"
+        "):\n"
         "    sys.modules[mod] = None\n"
         "import oi_tools.worker\n"
     )
