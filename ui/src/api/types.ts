@@ -357,7 +357,30 @@ export interface TrainingJob {
     result: Record<string, unknown> | null;
 }
 
+// 检测、分割训练的选项，没写的用默认值。
+export interface TrainOptions {
+    epochs: number;
+    batch_size: number;
+    lr: number;
+    flip: boolean;
+    val_ratio: number;
+    val_dataset: string | null;
+    seed: number;
+    device: string;
+}
+
+export interface TrainRequest {
+    kind: "train";
+    model: string;
+    task: "detect" | "segment";
+    variant: string;
+    dataset: string;
+    init: { weights: string } | { model: string };
+    options: TrainOptions;
+}
+
 export type TrainingJobRequest =
+    | TrainRequest
     | { kind: "check_dataset"; dataset: string }
     | {
           kind: "fetch_weights";

@@ -1,0 +1,200 @@
+// Copyright 2026 The OpenInspect Authors
+// SPDX-License-Identifier: Apache-2.0
+//
+// “模型”页的训练：填参数、下载 DINOv2、停止运行再训练、看日志、提前结束、看结果、接着训练、没做成
+// 时改了参数再来。用真服务，训练程序是假的（oi_fake_child）。
+
+import { expect, type Page, test } from "@playwright/test";
+import { watchPolicyViolations } from "./pages";
+import { TestStation } from "./station";
+
+const META = {
+    task: "detect",
+    architecture: "rf-detr-nano",
+    license: "Apache-2.0",
+    source: "界面测试写的，不是真模型",
+    input_width: 384,
+    input_height: 384,
+    input_channels: 3,
+    color: "rgb",
+    resize: "stretch",
+    mean: [0.485, 0.456, 0.406],
+    std: [0.229, 0.224, 0.225],
+    classes: ["划痕", "压伤"],
+    schema_version: 2,
+};
+const REPORT = {
+    suggested_threshold: 0.43,
+    classes: [
+        { class: "划痕", objects: 36, found: 34, missed: 2, false_alarms: 1, ap50: 0.93 },
+        { class: "压伤", objects: 8, found: 8, missed: 0, false_alarms: 0, ap50: 0.99 },
+    ],
+};
+const BOXES = {
+    images: 212,
+    good_images: 20,
+    skipped_images: 0,
+    has_polygons: false,
+    classes: [{ name: "划痕", objects: 180, images: 96 }],
+};
+const OUTPUTS = [
+    { write: "model.onnx", text: "onnx" },
+    { write: "checkpoint.pth", text: "checkpoint" },
+    { write: "train_report.json", text: JSON.stringify(REPORT) },
+];
+const modelFile = (name: string) => ({
+    write: "model.json",
+    text: JSON.stringify({ ...META, name }),
+});
+const DONE = { say: { type: "result", result: {} } };
+
+let station: TestStation;
+let token: string;
+
+const bar = (page: Page) => page.getByTestId("training-bar");
+const detail = (page: Page) => page.getByTestId("train-detail");
+const dialog = (page: Page) => page.getByRole("dialog", { name: "开始训练" });
+const dataset = (page: Page) => dialog(page).getByRole("combobox", { name: /^数据集/ });
+
+async function openTraining(page: Page) {
+    await page.addInitScript((t) => sessionStorage.setItem("openinspect.token", t), token);
+    await page.goto(station.url());
+    await page.getByRole("button", { name: "模型", exact: true }).click();
+    await page.getByRole("tab", { name: "训练" }).click();
+}
+
+test.beforeEach(async () => {
+    station = await TestStation.start();
+    await station.installTraining();
+    token = await station.login();
+});
+
+test.afterEach(async () => {
+    await station.dispose();
+});
+
+test("从头训练：下载 DINOv2，停止运行再开始，看日志，提前结束，看结果，再接着训练", async ({
+    page,
+}) => {
+    const violations = watchPolicyViolations(page);
+    await station.addDataset("零件A", BOXES, token);
+    await station.control("start", token);
+    await openTraining(page);
+    await expect(page.getByTestId("no-training")).toBeVisible();
+
+    // DINOv2 还没下载：在对话框里点一下就下载。
+    await page.getByRole("button", { name: "开始训练" }).click();
+    await expect(dialog(page)).toContainText("还没下载 DINOv2（84.2 MB）");
+    await expect(dialog(page).getByRole("button", { name: "停止运行并开始训练" })).toBeDisabled();
+    station.setTrainingScript([{ write: "dinov2-small.safetensors", text: "weights" }, DONE]);
+    await dialog(page).getByRole("button", { name: "现在下载" }).click();
+    await expect(dialog(page)).toBeHidden();
+    await expect(bar(page)).toContainText("下载权重 dinov2-small");
+    await bar(page).getByRole("button", { name: "知道了" }).click();
+
+    station.setTrainingScript([
+        { log: "epoch 1 done\n" },
+        { say: { type: "history", epoch: 1, loss: 14.2, val_ap50: 0.31 } },
+        { say: { type: "history", epoch: 2, loss: 9.6, val_ap50: 0.58 } },
+        { say: { type: "history", epoch: 3, loss: 8.1, val_ap50: 0.55 } },
+        {
+            say: {
+                type: "progress",
+                stage: "train",
+                fraction: 0.06,
+                epoch: 4,
+                epochs: 50,
+                remaining_sec: 1860,
+            },
+        },
+        { wait: "stop" },
+        ...OUTPUTS,
+        modelFile("零件A-第1版"),
+        DONE,
+    ]);
+    await page.getByRole("button", { name: "开始训练" }).click();
+    await dataset(page).selectOption("零件A");
+    await expect(dialog(page).getByLabel("模型的名字")).toHaveValue("零件A-第1版");
+    await expect(dialog(page).getByLabel("分割（画轮廓）")).toBeDisabled(); // 只标了框
+    const submit = dialog(page).getByRole("button", { name: "停止运行并开始训练" });
+    await dialog(page).getByLabel("轮数").fill("");
+    await submit.click();
+    await expect(dialog(page).getByRole("alert")).toHaveText("轮数要是 1 到 10000 的整数");
+    await dialog(page).getByLabel("轮数").fill("50");
+    await dialog(page).getByText("更多参数").click();
+    await dialog(page).getByLabel("批大小").fill("4");
+    await dialog(page).getByLabel("留出多少").fill("25");
+    await submit.click();
+    await page
+        .getByTestId("confirm-dialog")
+        .getByRole("button", { name: "停止运行并开始训练" })
+        .click();
+    await expect(dialog(page)).toBeHidden();
+
+    await expect(page.getByTestId("train-progress")).toHaveText(
+        "正在训练，第 4 / 50 轮，还要约 31 分钟",
+    );
+    await expect(detail(page)).toContainText("50 轮，批大小 4");
+    await expect(page.getByTestId("job-log")).toContainText("epoch 1 done");
+    await expect(page.getByRole("button", { name: "开始训练" })).toBeDisabled();
+
+    await detail(page).getByRole("button", { name: "提前结束" }).click();
+    await page.getByTestId("confirm-dialog").getByRole("button", { name: "提前结束" }).click();
+    await expect(page.getByTestId("trainings")).toContainText("做完了");
+    await detail(page).getByRole("button", { name: "看模型" }).click();
+    const model = page.getByRole("complementary", { name: "模型详情" });
+    await expect(model).toContainText("零件A-第1版");
+
+    // 接着上一版训练；检测已经停了，按钮不再提停止运行。
+    await page.getByRole("tab", { name: "训练" }).click();
+    await page.getByRole("button", { name: "开始训练" }).click();
+    await dataset(page).selectOption("零件A");
+    await expect(dialog(page).getByLabel("模型的名字")).toHaveValue("零件A-第2版");
+    await dialog(page).getByLabel("从哪开始").selectOption("零件A-第1版");
+    station.setTrainingScript([{ wait: "never" }]);
+    await dialog(page).getByRole("button", { name: "开始训练" }).click();
+    await expect(detail(page).getByRole("heading", { name: "零件A-第2版" })).toBeVisible();
+    await expect(detail(page)).toContainText("从哪开始零件A-第1版");
+    expect(violations).toEqual([]);
+});
+
+test("没有数据集时说先加；没做成的说明怎么办，改了参数再训练", async ({ page }) => {
+    await openTraining(page);
+    await page.getByRole("button", { name: "开始训练" }).click();
+    await expect(dialog(page)).toContainText("还没有能用的数据集");
+    await dialog(page).getByRole("button", { name: "取消" }).click();
+
+    await station.addDataset("零件B", { ...BOXES, has_polygons: true }, token);
+    station.setTrainingScript([{ write: "dinov2-small.safetensors", text: "weights" }, DONE]);
+    await station.startJob({ kind: "fetch_weights", weights: "dinov2-small" }, token);
+    await expect(bar(page)).toContainText("下载权重 dinov2-small");
+    await bar(page).getByRole("button", { name: "知道了" }).click();
+    station.setTrainingScript([
+        {
+            say: {
+                type: "error",
+                code: "Internal",
+                reason: "out_of_memory",
+                message: "CUDA out of memory",
+            },
+        },
+        { exit: 1 },
+    ]);
+    await page.getByRole("button", { name: "开始训练" }).click();
+    await dataset(page).selectOption("零件B");
+    await dialog(page).getByLabel("分割（画轮廓）").check();
+    await dialog(page).getByLabel("尺寸").selectOption("seg-small");
+    await dialog(page).getByLabel("轮数").fill("30");
+    await dialog(page).getByRole("button", { name: "开始训练" }).click();
+    await expect(detail(page)).toContainText("批大小");
+    await expect(page.getByTestId("trainings")).toContainText("没做成");
+    await expect(detail(page)).toContainText("显存");
+
+    await detail(page).getByRole("button", { name: "改参数再训练" }).click();
+    await expect(dataset(page)).toHaveValue("零件B");
+    await expect(dialog(page).getByLabel("分割（画轮廓）")).toBeChecked();
+    await expect(dialog(page).getByLabel("尺寸")).toHaveValue("seg-small");
+    await expect(dialog(page).getByLabel("轮数")).toHaveValue("30");
+    // 没做成就没占名字。
+    await expect(dialog(page).getByLabel("模型的名字")).toHaveValue("零件B-第1版");
+});

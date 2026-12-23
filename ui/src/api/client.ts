@@ -344,6 +344,9 @@ export const api = {
         request<{ job: TrainingJob }>("POST", "/training/jobs", body),
     // 取消：等进程都退出了才返回。
     cancelTrainingJob: (id: number) => request<null>("DELETE", `/training/jobs/${id}`),
+    // 提前结束训练，用目前最好的一轮出模型；还没跑完一轮、已经在导出时 409 cannot_stop。
+    stopTrainingJob: (id: number) =>
+        request<{ job: TrainingJob }>("POST", `/training/jobs/${id}/stop`),
     trainingJobLog: (id: number, tail: number) =>
         request<{ lines: string[]; truncated: boolean }>(
             "GET",

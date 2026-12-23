@@ -446,7 +446,11 @@ export function App() {
                         />
                     )}
                     {ready && view === "models" && (
-                        <ModelsPage key={token ?? ""} canEdit={me.role !== "viewer"} />
+                        <ModelsPage
+                            key={token ?? ""}
+                            canEdit={me.role !== "viewer"}
+                            runState={runConfirmed ? (run?.state ?? null) : null}
+                        />
                     )}
                     {ready && view === "info" && <InfoView key={token ?? ""} info={info} />}
                 </main>

@@ -1,23 +1,25 @@
 // Copyright 2026 The OpenInspect Authors
 // SPDX-License-Identifier: Apache-2.0
 //
-// “模型”页的外壳：模型库每台电脑都有；装了训练环境的电脑上，工程师另有数据集、权重和转换，最上面是正在跑的
+// “模型”页的外壳：模型库每台电脑都有；装了训练环境的电脑上，工程师另有数据集、训练、权重和转换，最上面是正在跑的
 // 任务。工控机上只看得到模型库。
 
 import { type ReactNode, useEffect, useState } from "react";
 import { api } from "../api/client";
-import type { TrainingEnvironment } from "../api/types";
+import type { RunStateName, TrainingEnvironment } from "../api/types";
 import { jobPhase, useLatestJob } from "../trainingJob";
 import { DatasetsView } from "./DatasetsView";
 import { ModelsView } from "./ModelsView";
+import { TrainView } from "./TrainView";
 import { TrainingBar } from "./TrainingBar";
 import { WeightsView } from "./WeightsView";
 
-type Tab = "library" | "datasets" | "weights";
+type Tab = "library" | "datasets" | "train" | "weights";
 
 const TABS: { id: Tab; text: string }[] = [
     { id: "library", text: "模型库" },
     { id: "datasets", text: "数据集" },
+    { id: "train", text: "训练" },
     { id: "weights", text: "权重和转换" },
 ];
 
@@ -37,7 +39,12 @@ function environmentNote(env: TrainingEnvironment | null): string | null {
     }
 }
 
-export function ModelsPage({ canEdit }: { canEdit: boolean }) {
+interface Props {
+    canEdit: boolean;
+    runState: RunStateName | null; // 检测的运行状态；null：还不知道
+}
+
+export function ModelsPage({ canEdit, runState }: Props) {
     const latest = useLatestJob();
     const phase = jobPhase(latest);
     const [env, setEnv] = useState<TrainingEnvironment | null>(null);
@@ -63,21 +70,29 @@ export function ModelsPage({ canEdit }: { canEdit: boolean }) {
         canEdit && env !== null && env.state !== "unavailable" && env.state !== "not_installed";
     const shown: Tab = training ? tab : "library";
     const blocked = note ?? (latest.job?.state === "running" ? "有任务在跑，做完再开始" : null);
-    const views: Record<Tab, ReactNode> = {
-        library: <ModelsView canEdit={canEdit} selected={selected} onSelect={setSelected} />,
-        datasets: <DatasetsView phase={phase} blocked={blocked} />,
-        weights: <WeightsView phase={phase} blocked={blocked} />,
+    const openModel = (name: string) => {
+        setTab("library");
+        setSelected(name);
+    };
+    const views: Record<Tab, () => ReactNode> = {
+        library: () => <ModelsView canEdit={canEdit} selected={selected} onSelect={setSelected} />,
+        datasets: () => <DatasetsView phase={phase} blocked={blocked} />,
+        train: () =>
+            env !== null && (
+                <TrainView
+                    env={env}
+                    latest={latest}
+                    runState={runState}
+                    phase={phase}
+                    blocked={blocked}
+                    onOpenModel={openModel}
+                />
+            ),
+        weights: () => <WeightsView phase={phase} blocked={blocked} />,
     };
     return (
         <div className="models-page">
-            <TrainingBar
-                latest={latest}
-                canEdit={canEdit}
-                onOpenModel={(name) => {
-                    setTab("library");
-                    setSelected(name);
-                }}
-            />
+            <TrainingBar latest={latest} canEdit={canEdit} onOpenModel={openModel} />
             {canEdit && note !== null && (
                 <p className="training-note" data-testid="training-note">
                     {note}
@@ -98,7 +113,7 @@ export function ModelsPage({ canEdit }: { canEdit: boolean }) {
                     ))}
                 </div>
             )}
-            {views[shown]}
+            {views[shown]()}
         </div>
     );
 }

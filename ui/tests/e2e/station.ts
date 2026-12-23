@@ -210,6 +210,44 @@ export class TestStation {
         if (!res.ok) throw new Error(`job failed: HTTP ${res.status} ${await res.text()}`);
     }
 
+    // 不经过页面，加一个检查通过的数据集（标好的图片）。假的训练程序给什么 summary，服务就信什么。
+    async addDataset(name: string, summary: Record<string, unknown>, token: string): Promise<void> {
+        const base = `${this.url()}api/v1/training/datasets`;
+        const call = async (method: string, url: string, body: string) => {
+            const res = await fetch(url, {
+                method,
+                headers: {
+                    Authorization: `Bearer ${token}`,
+                    "Content-Type":
+                        method === "PUT" ? "application/octet-stream" : "application/json",
+                },
+                ...(method === "GET" ? {} : { body }),
+            });
+            if (!res.ok) throw new Error(`${method} ${url}: ${res.status} ${await res.text()}`);
+            return res;
+        };
+        const own = `${base}/${encodeURIComponent(name)}`;
+        await call("POST", base, JSON.stringify({ name, kind: "labeled" }));
+        await call("PUT", `${own}/files?path=result.json`, "{}");
+        this.setTrainingScript([
+            {
+                say: {
+                    type: "result",
+                    result: { ok: true, summary, problem_count: 0, problems: [] },
+                },
+            },
+        ]);
+        await this.startJob({ kind: "check_dataset", dataset: name }, token);
+        for (;;) {
+            const { dataset } = (await (await call("GET", own, "")).json()) as {
+                dataset: { state: string };
+            };
+            if (dataset.state === "ready") return;
+            if (dataset.state !== "checking") throw new Error(`the dataset is ${dataset.state}`);
+            await new Promise((resolve) => setTimeout(resolve, 50));
+        }
+    }
+
     async dispose(): Promise<void> {
         await this.stop();
         rmSync(this.dir, { recursive: true, force: true });

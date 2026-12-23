@@ -209,6 +209,8 @@
 .confirm-dialog.form-dialog {
     width: 560px;
     max-width: 92vw;
+    max-height: 94vh;
+    overflow-y: auto;
 }
 .models-page .form-dialog h2 {
     margin-bottom: 16px;
@@ -216,9 +218,15 @@
 .confirm-dialog.job-log {
     width: 900px;
 }
-.job-log pre {
+.job-log .job-log-text {
     height: 50vh;
-    margin: 0 0 16px;
+    max-height: none;
+    margin-bottom: 16px;
+}
+.job-log-text {
+    max-height: 260px;
+    min-height: 60px;
+    margin: 0;
     padding: 12px;
     overflow: auto;
     border-radius: 6px;
@@ -241,6 +249,7 @@
     gap: 4px;
 }
 .form-dialog select,
+.form-dialog input[type="number"],
 .form-dialog input[type="text"] {
     min-height: 44px;
     padding: 0 10px;
@@ -281,6 +290,17 @@
     flex-direction: row;
     align-items: center;
     gap: 8px;
+}
+.more-options {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 12px;
+    padding-top: 12px;
+}
+.form-dialog label.more-flip {
+    flex-direction: row;
+    grid-column: 1 / -1;
+    align-items: center;
 }
 .form-dialog label.accept-evaluation {
     flex-direction: row;
