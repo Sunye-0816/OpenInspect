@@ -135,10 +135,10 @@ def save(manifest: dict[str, Any]) -> None:
 
 def check_mirrors(packages: list[dict[str, Any]]) -> int:
     sys.path.insert(0, str(ROOT / "python"))
-    from oi_tools.training_env import SOURCES, file_url
+    from oi_tools.training_env import file_url
 
     def problem(package: dict[str, Any]) -> str | None:
-        url = file_url(SOURCES["china"], package["file"])
+        url = file_url("china", package["file"])
         try:
             size = file_size(url)
         except OSError as exc:
