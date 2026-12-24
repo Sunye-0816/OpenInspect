@@ -383,26 +383,32 @@ export interface TrainingJob {
     history?: { epoch?: number; step?: number; loss?: number | null; val_ap50?: number | null }[];
 }
 
-// 检测、分割训练的选项，没写的用默认值。
+// 训练的选项。
 export interface TrainOptions {
-    epochs: number;
     batch_size: number;
-    lr: number;
-    flip: boolean;
     val_ratio: number;
-    val_dataset: string | null;
     seed: number;
     device: string;
+    // 检测、分割才有的
+    epochs: number;
+    lr: number;
+    flip: boolean;
+    val_dataset: string | null;
+    // 缺陷检测才有的
+    max_steps: number;
+    size: number;
 }
 
 export interface TrainRequest {
     kind: "train";
     model: string;
-    task: "detect" | "segment";
+    task: "detect" | "segment" | "anomaly";
     variant: string;
     dataset: string;
-    init: { weights: string } | { model: string };
-    options: TrainOptions;
+    // 缺陷检测不写
+    init?: { weights: string } | { model: string };
+    // 没写的用默认值；写了这种任务没有的，服务不收。
+    options: Partial<TrainOptions>;
 }
 
 export type TrainingJobRequest =

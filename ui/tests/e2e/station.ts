@@ -231,7 +231,9 @@ export class TestStation {
     }
 
     // 不经过页面，加一个检查通过的数据集（标好的图片）。假的训练程序给什么 summary，服务就信什么。
+    // summary 里有 defect_images 的是良品图，否则是标好的图。
     async addDataset(name: string, summary: Record<string, unknown>, token: string): Promise<void> {
+        const labeled = !("defect_images" in summary);
         const base = `${this.url()}api/v1/training/datasets`;
         const call = async (method: string, url: string, body: string) => {
             const res = await fetch(url, {
@@ -247,8 +249,12 @@ export class TestStation {
             return res;
         };
         const own = `${base}/${encodeURIComponent(name)}`;
-        await call("POST", base, JSON.stringify({ name, kind: "labeled" }));
-        await call("PUT", `${own}/files?path=result.json`, "{}");
+        await call(
+            "POST",
+            base,
+            JSON.stringify({ name, kind: labeled ? "labeled" : "good_defect" }),
+        );
+        await call("PUT", `${own}/files?path=${labeled ? "result.json" : "good/1.png"}`, "{}");
         this.setTrainingScript([
             {
                 say: {

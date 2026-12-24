@@ -1,8 +1,8 @@
 // Copyright 2026 The OpenInspect Authors
 // SPDX-License-Identifier: Apache-2.0
 //
-// 开始训练：要选的只有数据集、检测还是分割、尺寸、从哪开始、几轮，其余收在“更多参数”里。检测正在运行时
-// 按钮变成“停止运行并开始训练”，确认以后先停再开始。
+// 开始训练：要选的只有数据集、做什么、尺寸、从哪开始、几轮，其余收在“更多参数”里。只用良品图的缺陷检测
+// 没有“从哪开始”，按步数算。检测正在运行时按钮变成“停止运行并开始训练”，确认以后先停再开始。
 
 import { type FormEvent, useEffect, useState } from "react";
 import { api } from "../api/client";
@@ -19,18 +19,43 @@ import { DATASET_STATE_TEXT } from "../datasets";
 import { useModels } from "../modelList";
 import { sizeText } from "../models";
 import {
+    ANOMALY_SIZES,
     continuable,
     DEFAULT_OPTIONS,
+    initialWeights,
     MODEL_SIZES,
     nextModelName,
+    optionsFor,
     trainProblem,
 } from "../training";
 import { updateJob } from "../trainingJob";
 import { ConfirmDialog } from "./ConfirmDialog";
 import { ModalDialog } from "./ModalDialog";
 
-const DINOV2 = "dinov2-small";
-const FROM_DINOV2 = { weights: DINOV2 };
+const FROM_DINOV2 = { weights: "dinov2-small" };
+
+type Task = TrainRequest["task"];
+const TASKS: { task: Task; text: string; kind: DatasetInfo["kind"] }[] = [
+    { task: "detect", text: "检测（画框）", kind: "labeled" },
+    { task: "segment", text: "分割（画轮廓）", kind: "labeled" },
+    { task: "anomaly", text: "缺陷检测（只用良品图）", kind: "good_defect" },
+];
+
+const speedText = (ms: number | null) => (ms === null ? "耗时没测过" : `约 ${ms} 毫秒一张`);
+
+// 尺寸下拉框里的几项。
+function sizeOptions(task: Task): { variant: string; text: string }[] {
+    if (task === "anomaly") {
+        return ANOMALY_SIZES.map(({ variant, ms }) => ({
+            variant,
+            text: `${variant}：${speedText(ms)}`,
+        }));
+    }
+    return MODEL_SIZES.filter((s) => s.task === task).map(({ variant, input, ms }) => ({
+        variant,
+        text: `${variant}：输入 ${input} × ${input}，${speedText(ms)}`,
+    }));
+}
 
 interface Props {
     env: TrainingEnvironment;
@@ -46,12 +71,15 @@ const errorText = (e: unknown) => (e instanceof ApiError ? describeError(e) : "�
 export function TrainDialog({ env, runState, from, onStarted, onCancel }: Props) {
     const { models } = useModels();
     const [datasets, setDatasets] = useState<DatasetInfo[] | null>(null);
-    const [dinov2, setDinov2] = useState<WeightsInfo | null>(null);
+    const [weights, setWeights] = useState<WeightsInfo[]>([]);
     const [pickedDataset, setDataset] = useState(from?.dataset ?? "");
-    const [task, setTask] = useState<TrainRequest["task"]>(from?.task ?? "detect");
+    const [task, setTask] = useState<Task>(from?.task ?? "detect");
     const [variant, setVariant] = useState(from?.variant ?? "nano");
-    const [pickedInit, setInit] = useState<TrainRequest["init"]>(from?.init ?? FROM_DINOV2);
-    const [pickedOptions, setOptions] = useState<TrainOptions>(from?.options ?? DEFAULT_OPTIONS);
+    const [pickedInit, setInit] = useState(from?.init ?? FROM_DINOV2);
+    const [pickedOptions, setOptions] = useState<TrainOptions>({
+        ...DEFAULT_OPTIONS,
+        ...from?.options,
+    });
     // 没自己改过名字时跟着数据集走。
     const [typedName, setTypedName] = useState<string | null>(null);
     const [confirming, setConfirming] = useState(false);
@@ -63,8 +91,8 @@ export function TrainDialog({ env, runState, from, onStarted, onCancel }: Props)
         Promise.all([api.datasets(), api.weights()]).then(
             ([d, w]) => {
                 if (cancelled) return;
-                setDatasets(d.datasets.filter((s) => s.kind === "labeled"));
-                setDinov2(w.weights.find((x) => x.id === DINOV2) ?? null);
+                setDatasets(d.datasets);
+                setWeights(w.weights);
             },
             (e: unknown) => {
                 if (!cancelled) setError(errorText(e));
@@ -79,7 +107,8 @@ export function TrainDialog({ env, runState, from, onStarted, onCancel }: Props)
     const usable = (datasets ?? []).filter((d) => d.state === "ready");
     const chosen = usable.find((d) => d.name === pickedDataset);
     const dataset = chosen?.name ?? "";
-    const boxesOnly = chosen !== undefined && chosen.summary?.has_polygons !== true;
+    const anomaly = task === "anomaly";
+    const boxesOnly = chosen?.kind === "labeled" && chosen.summary?.has_polygons !== true;
     const starts = continuable(models ?? [], task, variant);
     const init =
         "model" in pickedInit && !starts.some((m) => m.name === pickedInit.model)
@@ -90,15 +119,34 @@ export function TrainDialog({ env, runState, from, onStarted, onCancel }: Props)
         : { ...pickedOptions, val_dataset: null };
     const name = typedName ?? (dataset === "" ? "" : nextModelName(dataset, models ?? []));
     const running = runState !== null && runState !== "stopped";
-    const missingDinov2 = "weights" in init && dinov2?.state === "missing";
+    const dinov2 = initialWeights(weights, task, variant);
+    const missingDinov2 = (anomaly || "weights" in init) && dinov2?.state === "missing";
 
     const option = <K extends keyof TrainOptions>(key: K, value: TrainOptions[K]) =>
         setOptions((o) => ({ ...o, [key]: value }));
 
-    function chooseTask(next: TrainRequest["task"]) {
+    function chooseTask(next: Task) {
         setTask(next);
-        setVariant(MODEL_SIZES.find((s) => s.task === next)?.variant ?? "");
+        setVariant(sizeOptions(next)[0]?.variant ?? "");
         setInit(FROM_DINOV2);
+    }
+
+    // 良品图只能训练缺陷检测，标好的图只能训练检测和分割：跟着数据集换。
+    function chooseDataset(name: string) {
+        setDataset(name);
+        const kind = usable.find((d) => d.name === name)?.kind;
+        const fits = TASKS.filter((t) => t.kind === kind);
+        const first = fits[0];
+        if (first !== undefined && !fits.some((t) => t.task === task)) chooseTask(first.task);
+    }
+
+    // 这种任务为什么不能选，能选时为 undefined。
+    function unfit(t: (typeof TASKS)[number]): string | undefined {
+        if (chosen === undefined) return undefined;
+        if (chosen.kind !== t.kind) {
+            return t.kind === "labeled" ? "这个数据集没有标注" : "这个数据集不是良品图";
+        }
+        return t.task === "segment" && boxesOnly ? "这个数据集只标了框" : undefined;
     }
 
     const request: TrainRequest = {
@@ -107,8 +155,8 @@ export function TrainDialog({ env, runState, from, onStarted, onCancel }: Props)
         task,
         variant,
         dataset,
-        init,
-        options,
+        ...(anomaly ? {} : { init }),
+        options: optionsFor(task, options),
     };
 
     async function start(stopFirst: boolean) {
@@ -137,11 +185,12 @@ export function TrainDialog({ env, runState, from, onStarted, onCancel }: Props)
     }
 
     async function fetchDinov2() {
+        if (dinov2 === null) return;
         setError(null);
         try {
             const { job } = await api.startTrainingJob({
                 kind: "fetch_weights",
-                weights: DINOV2,
+                weights: dinov2.id,
                 accept_evaluation_only: false,
             });
             updateJob(job);
@@ -160,7 +209,7 @@ export function TrainDialog({ env, runState, from, onStarted, onCancel }: Props)
                     <select
                         value={dataset}
                         disabled={starting}
-                        onChange={(e) => setDataset(e.target.value)}
+                        onChange={(e) => chooseDataset(e.target.value)}
                     >
                         <option value="">请选择</option>
                         {(datasets ?? []).map((d) => (
@@ -179,26 +228,24 @@ export function TrainDialog({ env, runState, from, onStarted, onCancel }: Props)
                 )}
                 <fieldset className="dataset-kind" disabled={starting}>
                     <legend>做什么</legend>
-                    <label>
-                        <input
-                            type="radio"
-                            name="task"
-                            checked={task === "detect"}
-                            onChange={() => chooseTask("detect")}
-                        />
-                        检测（画框）
-                    </label>
-                    <label title={boxesOnly ? "这个数据集只标了框" : undefined}>
-                        <input
-                            type="radio"
-                            name="task"
-                            checked={task === "segment"}
-                            disabled={boxesOnly}
-                            onChange={() => chooseTask("segment")}
-                        />
-                        分割（画轮廓）
-                    </label>
+                    {TASKS.map((t) => (
+                        <label key={t.task} title={unfit(t)}>
+                            <input
+                                type="radio"
+                                name="task"
+                                checked={task === t.task}
+                                disabled={unfit(t) !== undefined}
+                                onChange={() => chooseTask(t.task)}
+                            />
+                            {t.text}
+                        </label>
+                    ))}
                 </fieldset>
+                {anomaly && chosen?.summary?.defect_images === 0 && (
+                    <p className="param-note">
+                        这个数据集没有缺陷图：能训练，但是不知道能不能把缺陷挑出来，阈值也只能按良品图定。最好放几张缺陷图。
+                    </p>
+                )}
                 <label>
                     尺寸
                     <select
@@ -209,34 +256,40 @@ export function TrainDialog({ env, runState, from, onStarted, onCancel }: Props)
                             setInit(FROM_DINOV2);
                         }}
                     >
-                        {MODEL_SIZES.filter((s) => s.task === task).map((s) => (
+                        {sizeOptions(task).map((s) => (
                             <option key={s.variant} value={s.variant}>
-                                {`${s.variant}：输入 ${s.input} × ${s.input}，`}
-                                {s.ms === null ? "耗时没测过" : `约 ${s.ms} 毫秒一张`}
+                                {s.text}
                             </option>
                         ))}
                     </select>
                 </label>
                 <p className="param-note">
-                    越大一般越准，也越慢。毫秒数是在苹果 M2 的处理器上测的，工控机上要实测。
+                    越大一般越准，也越慢。毫秒数是在苹果 M2 的处理器上
+                    {anomaly && `、输入 ${DEFAULT_OPTIONS.size} × ${DEFAULT_OPTIONS.size} 时`}
+                    测的，工控机上要实测。
+                    {anomaly && "嫌慢时可以把输入边长改小，不过小缺陷可能看不清。"}
                 </p>
-                <label>
-                    从哪开始
-                    <select
-                        value={"model" in init ? init.model : ""}
-                        disabled={starting}
-                        onChange={(e) =>
-                            setInit(e.target.value === "" ? FROM_DINOV2 : { model: e.target.value })
-                        }
-                    >
-                        <option value="">DINOv2（第一次训练选它）</option>
-                        {starts.map((m) => (
-                            <option key={m.name} value={m.name}>
-                                接着“{m.name}”训练
-                            </option>
-                        ))}
-                    </select>
-                </label>
+                {!anomaly && (
+                    <label>
+                        从哪开始
+                        <select
+                            value={"model" in init ? init.model : ""}
+                            disabled={starting}
+                            onChange={(e) =>
+                                setInit(
+                                    e.target.value === "" ? FROM_DINOV2 : { model: e.target.value },
+                                )
+                            }
+                        >
+                            <option value="">DINOv2（第一次训练选它）</option>
+                            {starts.map((m) => (
+                                <option key={m.name} value={m.name}>
+                                    接着“{m.name}”训练
+                                </option>
+                            ))}
+                        </select>
+                    </label>
+                )}
                 {missingDinov2 && (
                     <p className="error">
                         还没下载 DINOv2
@@ -246,17 +299,31 @@ export function TrainDialog({ env, runState, from, onStarted, onCancel }: Props)
                         </button>
                     </p>
                 )}
-                <label>
-                    轮数
-                    <input
-                        type="number"
-                        min={1}
-                        max={10000}
-                        value={Number.isNaN(options.epochs) ? "" : options.epochs}
-                        disabled={starting}
-                        onChange={(e) => option("epochs", e.target.valueAsNumber)}
-                    />
-                </label>
+                {anomaly ? (
+                    <label>
+                        步数（一步练一批图）
+                        <input
+                            type="number"
+                            min={1}
+                            max={1000000}
+                            value={shown(options.max_steps)}
+                            disabled={starting}
+                            onChange={(e) => option("max_steps", e.target.valueAsNumber)}
+                        />
+                    </label>
+                ) : (
+                    <label>
+                        轮数
+                        <input
+                            type="number"
+                            min={1}
+                            max={10000}
+                            value={shown(options.epochs)}
+                            disabled={starting}
+                            onChange={(e) => option("epochs", e.target.valueAsNumber)}
+                        />
+                    </label>
+                )}
                 <label>
                     模型的名字
                     <input
@@ -272,8 +339,9 @@ export function TrainDialog({ env, runState, from, onStarted, onCancel }: Props)
                     <summary>更多参数</summary>
                     <MoreOptions
                         env={env}
+                        anomaly={anomaly}
                         options={options}
-                        others={usable.filter((d) => d.name !== dataset)}
+                        others={usable.filter((d) => d.name !== dataset && d.kind === "labeled")}
                         option={option}
                     />
                 </details>
@@ -315,6 +383,7 @@ export function TrainDialog({ env, runState, from, onStarted, onCancel }: Props)
 
 interface MoreProps {
     env: TrainingEnvironment;
+    anomaly: boolean;
     options: TrainOptions;
     others: DatasetInfo[]; // 能拿来验证的别的数据集
     option<K extends keyof TrainOptions>(key: K, value: TrainOptions[K]): void;
@@ -322,7 +391,7 @@ interface MoreProps {
 
 const shown = (v: number) => (Number.isNaN(v) ? "" : v);
 
-function MoreOptions({ env, options, others, option }: MoreProps) {
+function MoreOptions({ env, anomaly, options, others, option }: MoreProps) {
     return (
         <div className="more-options">
             <label>
@@ -335,32 +404,48 @@ function MoreOptions({ env, options, others, option }: MoreProps) {
                     onChange={(e) => option("batch_size", e.target.valueAsNumber)}
                 />
             </label>
-            <label>
-                学习率
-                <input
-                    type="number"
-                    step="any"
-                    value={shown(options.lr)}
-                    onChange={(e) => option("lr", e.target.valueAsNumber)}
-                />
-            </label>
-            <label>
-                验证用的图
-                <select
-                    value={options.val_dataset ?? ""}
-                    onChange={(e) => option("val_dataset", e.target.value || null)}
-                >
-                    <option value="">从数据集里留出一部分</option>
-                    {others.map((d) => (
-                        <option key={d.name} value={d.name}>
-                            用数据集“{d.name}”
-                        </option>
-                    ))}
-                </select>
-            </label>
-            {options.val_dataset === null && (
+            {anomaly ? (
                 <label>
-                    留出多少（%）
+                    输入边长（14 的倍数）
+                    <input
+                        type="number"
+                        min={112}
+                        max={1008}
+                        step={14}
+                        value={shown(options.size)}
+                        onChange={(e) => option("size", e.target.valueAsNumber)}
+                    />
+                </label>
+            ) : (
+                <>
+                    <label>
+                        学习率
+                        <input
+                            type="number"
+                            step="any"
+                            value={shown(options.lr)}
+                            onChange={(e) => option("lr", e.target.valueAsNumber)}
+                        />
+                    </label>
+                    <label>
+                        验证用的图
+                        <select
+                            value={options.val_dataset ?? ""}
+                            onChange={(e) => option("val_dataset", e.target.value || null)}
+                        >
+                            <option value="">从数据集里留出一部分</option>
+                            {others.map((d) => (
+                                <option key={d.name} value={d.name}>
+                                    用数据集“{d.name}”
+                                </option>
+                            ))}
+                        </select>
+                    </label>
+                </>
+            )}
+            {(anomaly || options.val_dataset === null) && (
+                <label>
+                    {anomaly ? "留出多少良品图做验证（%）" : "留出多少（%）"}
                     <input
                         type="number"
                         min={1}
@@ -391,14 +476,16 @@ function MoreOptions({ env, options, others, option }: MoreProps) {
                     onChange={(e) => option("seed", e.target.valueAsNumber)}
                 />
             </label>
-            <label className="more-flip">
-                <input
-                    type="checkbox"
-                    checked={options.flip}
-                    onChange={(e) => option("flip", e.target.checked)}
-                />
-                左右翻转着练（零件分左右时去掉）
-            </label>
+            {!anomaly && (
+                <label className="more-flip">
+                    <input
+                        type="checkbox"
+                        checked={options.flip}
+                        onChange={(e) => option("flip", e.target.checked)}
+                    />
+                    左右翻转着练（零件分左右时去掉）
+                </label>
+            )}
         </div>
     );
 }

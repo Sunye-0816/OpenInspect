@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 //
 // “模型”页的训练：填参数、下载 DINOv2、停止运行再训练、看曲线和日志、提前结束、看结果、接着训练、没做成
-// 时改了参数再来。用真服务，训练程序是假的（oi_fake_child）。
+// 时改了参数再来，只用良品图训练缺陷检测。用真服务，训练程序是假的（oi_fake_child）。
 
 import { expect, type Page, test } from "@playwright/test";
 import { watchPolicyViolations } from "./pages";
@@ -213,4 +213,83 @@ test("没有数据集时说先加；没做成的说明怎么办，改了参数�
     await expect(dialog(page).getByLabel("轮数")).toHaveValue("30");
     // 没做成就没占名字。
     await expect(dialog(page).getByLabel("模型的名字")).toHaveValue("零件B-第1版");
+});
+
+test("缺陷检测：选良品图的数据集就换过去，按步数训练，看能不能分开", async ({ page }) => {
+    await station.addDataset("零件A", BOXES, token);
+    await station.addDataset("外观", { images: 34, good_images: 30, defect_images: 4 }, token);
+    await station.addDataset("只有良品", { images: 30, good_images: 30, defect_images: 0 }, token);
+    station.setTrainingScript([{ write: "dinov2-reg-small.safetensors", text: "weights" }, DONE]);
+    await openTraining(page);
+    await page.getByRole("button", { name: "开始训练" }).click();
+    const kind = (name: string) => dialog(page).getByLabel(name);
+    await dataset(page).selectOption("只有良品");
+    await expect(kind("缺陷检测")).toBeChecked();
+    await expect(kind("检测（画框）")).toBeDisabled();
+    await expect(dialog(page)).toContainText("这个数据集没有缺陷图");
+    await expect(dialog(page).getByLabel("从哪开始")).toHaveCount(0);
+    await dataset(page).selectOption("零件A");
+    await expect(kind("检测（画框）")).toBeChecked();
+    await expect(kind("缺陷检测")).toBeDisabled();
+    await dataset(page).selectOption("外观");
+    await expect(dialog(page)).not.toContainText("这个数据集没有缺陷图");
+    await expect(dialog(page)).toContainText("还没下载 DINOv2（84.2 MB）");
+    await dialog(page).getByRole("button", { name: "现在下载" }).click();
+    await expect(bar(page)).toContainText("下载权重 dinov2-reg-small");
+    await bar(page).getByRole("button", { name: "知道了" }).click();
+
+    station.setTrainingScript([
+        { say: { type: "history", step: 10, loss: 0.98 } },
+        { say: { type: "history", step: 20, loss: 0.4 } },
+        { say: { type: "progress", stage: "train", fraction: 0.1, remaining_sec: 600 } },
+        { wait: "never" },
+    ]);
+    await page.getByRole("button", { name: "开始训练" }).click();
+    await dataset(page).selectOption("外观");
+    await dialog(page).getByLabel("步数").fill("200");
+    await dialog(page).getByText("更多参数").click();
+    await dialog(page).getByLabel("输入边长").fill("300");
+    await dialog(page).getByRole("button", { name: "开始训练" }).click();
+    await expect(dialog(page).getByRole("alert")).toContainText("14 的倍数");
+    await dialog(page).getByLabel("输入边长").fill("280");
+    await dialog(page).getByRole("button", { name: "开始训练" }).click();
+    await expect(page.getByTestId("train-progress")).toHaveText("正在训练，还要约 10 分钟");
+    await expect(detail(page)).toContainText("200 步，批大小 8");
+    await expect(page.getByRole("img", { name: "损失（越低越好）：第 20 步 0.4" })).toBeVisible();
+    await expect(detail(page).getByRole("button", { name: "提前结束" })).toHaveCount(0);
+
+    // 不能提前结束，只能取消；再来一次，参数还在。
+    await bar(page).getByRole("button", { name: "取消" }).click();
+    await page.getByTestId("confirm-dialog").getByRole("button", { name: "取消任务" }).click();
+    await expect(page.getByTestId("trainings")).toContainText("取消了");
+    const sample = (filename: string, label: string, score: number) => ({ filename, label, score });
+    const report = {
+        suggested_threshold: 0.352,
+        validation_samples: [
+            sample("ok-1.png", "good", 0.11),
+            sample("ok-2.png", "good", 0.204),
+            sample("bad-1.png", "defect", 0.5),
+            sample("bad-2.png", "defect", 0.87),
+        ],
+    };
+    const meta = { ...META, task: "anomaly", architecture: "dinomaly-small", classes: [] };
+    station.setTrainingScript([
+        { write: "model.onnx", text: "onnx" },
+        { write: "train_report.json", text: JSON.stringify(report) },
+        { write: "model.json", text: JSON.stringify({ ...meta, name: "外观-第1版" }) },
+        DONE,
+    ]);
+    await detail(page).getByRole("button", { name: "改参数再训练" }).click();
+    await expect(dialog(page).getByLabel("步数")).toHaveValue("200");
+    await dialog(page).getByText("更多参数").click();
+    await expect(dialog(page).getByLabel("输入边长")).toHaveValue("280");
+    await dialog(page).getByRole("button", { name: "开始训练" }).click();
+    await detail(page).getByRole("button", { name: "看模型" }).click();
+    await expect(page.getByTestId("anomaly-result")).toHaveText(
+        "良品和缺陷能分开：2 张良品最高 0.204，2 张缺陷最低 0.500。" +
+            "阈值用建议的 0.352，验证图上不漏检也不误报。",
+    );
+    const model = page.getByRole("complementary", { name: "模型详情" });
+    await model.getByText("验证图的分数（4 张").click();
+    await expect(model).toContainText("bad-2.png缺陷 0.870");
 });

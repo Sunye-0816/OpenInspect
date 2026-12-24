@@ -217,6 +217,46 @@ export function classResults(report: unknown): ClassResult[] {
     });
 }
 
+export interface AnomalyResult {
+    good: number; // 验证用的良品图有几张
+    goodMax: number; // 良品图里最高的分数
+    // 没有缺陷图时为 null
+    defects: {
+        count: number;
+        min: number; // 缺陷图里最低的分数
+        missed: number; // 阈值取 0.5 时漏掉几张
+        falseAlarms: number;
+    } | null;
+    samples: { image: string; defect: boolean; score: number }[];
+}
+
+// 缺陷检测的训练报告（oi_tools.train_dinomaly 写的）里在验证图上的结果。不是这种报告时为 null。
+export function anomalyResult(report: unknown): AnomalyResult | null {
+    if (!isRecord(report) || !Array.isArray(report.validation_samples)) return null;
+    const samples = report.validation_samples.flatMap((row: unknown) =>
+        isRecord(row) && typeof row.filename === "string" && typeof row.score === "number"
+            ? [{ image: row.filename, defect: row.label === "defect", score: row.score }]
+            : [],
+    );
+    const good = samples.filter((s) => !s.defect).map((s) => s.score);
+    const defect = samples.filter((s) => s.defect).map((s) => s.score);
+    if (good.length === 0) return null;
+    return {
+        good: good.length,
+        goodMax: Math.max(...good),
+        defects:
+            defect.length === 0
+                ? null
+                : {
+                      count: defect.length,
+                      min: Math.min(...defect),
+                      missed: defect.filter((s) => s <= 0.5).length,
+                      falseAlarms: good.filter((s) => s > 0.5).length,
+                  },
+        samples: samples.sort((a, b) => b.score - a.score),
+    };
+}
+
 export interface ProblemImage {
     image: string;
     missed: string[]; // 漏掉的目标的类别，一个目标一个
