@@ -19,6 +19,8 @@ option(OI_WITH_ARAVIS
   "Build the Aravis GigE Vision camera driver and tests (Aravis from vcpkg, see AGENTS.md)" OFF)
 option(OI_WITH_OPENVINO
   "Build the OpenVINO inference backend (downloads the official PyPI wheel, see AGENTS.md)" OFF)
+option(OI_WITH_TRAINING_TOOLS
+  "Install the training tools and uv for oi_station --training-tools (downloads uv, see AGENTS.md)" OFF)
 
 set(CMAKE_RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/bin)
 set(CMAKE_LIBRARY_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/bin)
@@ -72,6 +74,11 @@ endif()
 # Aravis 和 GLib 来自 vcpkg.json 的 camera 特性，LGPL，只能动态链接（cmake/OiAravis.cmake）。
 if(OI_WITH_ARAVIS)
   include(OiAravis)
+endif()
+
+# 装训练环境要用的训练工具和 uv，只在打安装包时打开（cmake/OiTrainingTools.cmake）。
+if(OI_WITH_TRAINING_TOOLS)
+  include(OiTrainingTools)
 endif()
 
 if(OI_BUILD_PLUGINS)
