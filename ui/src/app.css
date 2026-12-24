@@ -136,7 +136,7 @@ button.primary {
     border-color: var(--bar-text);
 }
 
-/* 窄的屏幕上靠紧一些，六个页面加上按钮还是一行，不占下面的地方。 */
+/* 窄的屏幕上靠紧一些，七个页面加上按钮还是一行，不占下面的地方。 */
 @media (max-width: 1439px) {
     .top-bar {
         gap: 12px 16px;

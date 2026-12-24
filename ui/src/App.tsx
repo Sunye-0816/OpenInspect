@@ -17,6 +17,7 @@ import {
 import { api, getToken, onTokenRejected, setToken, subscribeToken } from "./api/client";
 import { ApiError, describeError } from "./api/errors";
 import type { LockInfo, LoginResult, Me, RunState, ServiceInfo } from "./api/types";
+import { AccountsView } from "./components/AccountsView";
 import { ConfirmDialog } from "./components/ConfirmDialog";
 import { RecordsView } from "./components/RecordsView";
 import { InfoView } from "./components/InfoView";
@@ -44,8 +45,8 @@ const FlowView = lazy(() => import("./components/FlowView").then((m) => ({ defau
 type Phase = "loading" | "login" | "ready" | "offline";
 
 const RETRY_LOAD_MS = 3000;
-const SESSION_LOST = "登录已失效（服务可能重启过），请重新登录";
-const SESSION_LOST_DRAFT = "登录已失效（服务可能重启过）。重新登录后接着改，改动还留着。";
+const SESSION_LOST = "登录已失效（服务重启过，或者账号改了），请重新登录";
+const SESSION_LOST_DRAFT = "登录已失效（服务重启过，或者账号改了）。重新登录后接着改，改动还留着。";
 // 订阅变了（格子大小变了、切换页面）以后等这么久再发，拖动窗口时不连着发。
 const SUBSCRIBE_DELAY_MS = 150;
 
@@ -321,7 +322,7 @@ export function App() {
                 setConnection(status);
                 if (status.state !== "open") setRunConfirmed(false);
                 if (status.state !== "rejected") return;
-                // 连接期间令牌作废（服务重启过、过期、退出登录）：有未保存改动时保留草稿，否则按没登录重来。
+                // 连接期间令牌作废（服务重启过、过期、账号改了、退出登录）：有未保存改动时保留草稿，否则按没登录重来。
                 if (getToken() !== null) {
                     handleSessionExpired(SESSION_LOST);
                     setToken(null);
@@ -477,6 +478,9 @@ export function App() {
                             reloadKey={integrationKey}
                             onDirtyChange={handleDirtyChange}
                         />
+                    )}
+                    {ready && view === "accounts" && (
+                        <AccountsView key={token ?? ""} me={me} reloadKey={welcomes} />
                     )}
                     {ready && view === "info" && <InfoView key={token ?? ""} info={info} />}
                 </main>

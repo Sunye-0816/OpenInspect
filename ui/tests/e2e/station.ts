@@ -139,7 +139,7 @@ export class TestStation {
         return station;
     }
 
-    // 用命令行加一个账号，服务下次启动时读。
+    // 用命令行加一个账号，服务在下次登录时读。
     addUser(user: typeof ENGINEER, role: string): void {
         const users = path.join(this.dir, "users.json");
         // 密码从标准输入读（不是终端时只读一行）。
@@ -149,6 +149,15 @@ export class TestStation {
             { input: `${user.password}\n`, encoding: "utf8" },
         );
         if (add.status !== 0) throw new Error(`cannot add the test user: ${add.stderr}`);
+    }
+
+    // 用命令行删一个账号。
+    removeUser(name: string): void {
+        const users = path.join(this.dir, "users.json");
+        const remove = spawnSync(STATION_BIN, ["--users", users, "--remove-user", name], {
+            encoding: "utf8",
+        });
+        if (remove.status !== 0) throw new Error(`cannot remove the user: ${remove.stderr}`);
     }
 
     url(host = "127.0.0.1"): string {

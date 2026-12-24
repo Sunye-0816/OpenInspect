@@ -80,7 +80,7 @@ export function toApiError(status: number, body: unknown, retryAfter: string | n
     return new ApiError(status, code, reason, message, retryAfterSec, body);
 }
 
-// 令牌过期或者服务不认识（退出过、服务重启过）：要清掉令牌，重新登录。
+// 令牌过期或者服务不认识（退出过、服务重启过、账号改了）：要清掉令牌，重新登录。
 export function isTokenRejected(e: ApiError): boolean {
     return (
         e.code === "Unauthenticated" &&
@@ -91,7 +91,13 @@ export function isTokenRejected(e: ApiError): boolean {
 const REASON_TEXT: Record<string, string> = {
     bad_credentials: "用户名或密码不对",
     token_expired: "登录已过期，请重新登录",
-    token_invalid: "登录已失效（服务可能重启过），请重新登录",
+    token_invalid: "登录已失效（服务重启过，或者账号改了），请重新登录",
+    no_users: "还没有账号，先在工控机的开始菜单打开“OpenInspect → 添加账号”，建一个管理员",
+    wrong_password: "现在的密码不对",
+    bad_password: "密码不能用：至少 8 个字符，不能太长",
+    user_exists: "已经有这个名字",
+    user_not_found: "这个账号已经被删了",
+    own_account: "自己的账号不能在这里改",
     login_required: "请先登录",
     host_not_allowed: "服务不接受这个地址，请用 IP 地址打开界面",
     origin_not_allowed: "服务不接受这个页面的连接",
