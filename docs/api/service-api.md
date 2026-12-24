@@ -8,6 +8,7 @@
 ## 1. 基本约定
 
 - 地址 `http://<主机>:<端口>/api/v1/`。默认只监听 `127.0.0.1`，默认端口 **8640**，用启动参数改（任务 022）。
+  打开加密（3.29）以后还有 `https://<主机>:<端口>/api/v1/`，默认端口 **8643**，资源、令牌和规则完全一样，WebSocket 用 `wss://`。
 - 不在 `/api/` 下的路径给界面的静态文件（3.9）。
 - 正文是 UTF-8 JSON（`Content-Type: application/json`），图像是二进制（第 5 节）。带正文的请求必须声明
   `Content-Type: application/json`，否则返回 415；请求正文最大 8 MiB，超过返回 413。正文要带 `Content-Length`，
@@ -55,7 +56,7 @@
 |---|---|---|
 | `viewer` | 操作工 | 只看：服务信息、注册表、相机、工位文件、流程、运行状态、结果、预览图、原图局部、锁、模型库、字模库、训练任务、显卡加速；登录以后能改自己的密码 |
 | `engineer` | 工程师 | `viewer` 能做的，加上开始和停止运行、锁定和替换工位文件和流程、给下一件的工件编号、给拍照信号、导入和删除模型、教和删除字模、管数据集、标注、转换和训练、做显卡检查、看审计日志 |
-| `admin` | 管理员 | `engineer` 能做的，加上解开别人的锁、看和改对接设置、装和删训练环境、开关显卡加速和装它的运行库、管账号（3.26） |
+| `admin` | 管理员 | `engineer` 能做的，加上解开别人的锁、看和改对接设置、改加密设置和证书、装和删训练环境、开关显卡加速和装它的运行库、管账号（3.26） |
 
 角色不够返回 403 `PermissionDenied`。
 
@@ -156,6 +157,10 @@
 | `lock.break` | 管理员解开别人的锁 | 锁住的文件路径 |
 | `integration.replace` | 改对接设置（3.16） | `integration.json` 的路径 |
 | `integration.test` | 给 MES 发测试消息（3.16） | MES 的地址，不带查询参数；`detail` 里有 `outcome` |
+| `integration.opcua_trust`、`integration.opcua_untrust` | 信任、不再信任一个 OPC UA 客户端（3.16） | 证书的 `sha256`；`detail` 里有 `application_uri` |
+| `integration.opcua_certificate` | 重新生成 OPC UA 服务器的证书（3.16） | 新证书的 `sha256` |
+| `https.replace` | 改网页加密的设置（3.29） | `https.json` 的路径；`detail` 里有 `enabled`、`port`、`http` |
+| `https.certificate` | 生成、导入网页的证书（3.29） | 新证书的 `sha256`；`detail` 里有 `source`、`names` |
 | `model.import`、`model.delete` | 导入、删除模型（3.18） | 模型名 |
 | `font.save`、`font.delete` | 新建或者替换、删除字模文件（3.28） | 字模文件的名字；`detail` 里有 `glyphs`（存了几个样子）、`old_revision`、`new_revision`、`backup` |
 | `training.env_install`、`training.env_remove` | 装或更新、删除训练环境（3.19） | 训练目录 |
@@ -213,6 +218,10 @@
 | `GET /api/v1/integration` | `viewer` | OPC UA、MES 和 PLC 对接的状态（3.16） |
 | `GET`、`PUT /api/v1/integration/config` | `admin` | 读、替换对接设置 |
 | `POST /api/v1/integration/mes/test` | `admin` | 给 MES 发一条测试消息 |
+| `POST /api/v1/integration/mes/certificate` | `admin` | 看 MES 用的是哪张证书 |
+| `GET`、`POST /api/v1/integration/opcua/certificate` | `admin` | OPC UA 服务器的证书，重新生成 |
+| `GET`、`POST /api/v1/integration/opcua/clients` | `admin` | 信任的和被拒绝的 OPC UA 客户端，信任一个 |
+| `DELETE /api/v1/integration/opcua/clients/{sha256}` | `admin` | 不再信任一个 OPC UA 客户端 |
 | `POST /api/v1/uploads`、`DELETE /api/v1/uploads/{编号}` | `engineer` | 上传大文件、丢掉（3.17） |
 | `GET`、`POST /api/v1/models` | `viewer`、`engineer` | 列出、导入模型（3.18） |
 | `GET`、`DELETE /api/v1/models/{名}` | `viewer`、`engineer` | 一个模型的详情、删除 |
@@ -236,6 +245,8 @@
 | `GET`、`PUT /api/v1/acceleration` | `viewer`、`admin` | 显卡加速的状态、打开和关掉（3.25） |
 | `POST`、`DELETE /api/v1/acceleration/runtime` | `admin` | 装、删显卡加速用的运行库 |
 | `GET`、`POST`、`DELETE /api/v1/acceleration/check` | `viewer`、`engineer`、`engineer` | 显卡检查的进度和结果、开始、取消 |
+| `GET`、`PUT /api/v1/https` | `viewer`、`admin` | 网页和接口的加密：状态和证书、改设置（3.29） |
+| `POST /api/v1/https/certificate` | `admin` | 生成或者导入证书 |
 | `GET /api/v1/audit` | `engineer` | 审计日志（第 2 节） |
 | `GET /api/v1/events` | `viewer` | WebSocket（第 4 节） |
 
@@ -566,9 +577,11 @@
 - `Host` 头只接受 IP 地址（IPv4，或者方括号里的 IPv6）、`localhost`，以及启动参数另外允许的主机名（比如工控机
   的计算机名），端口不管。别的名字返回 403，`reason` 为 `host_not_allowed`。这是为了挡住 DNS 重绑定：恶意网页
   把自己的域名解析到 127.0.0.1，借浏览器读本机的服务。
-- WebSocket 握手带了 `Origin` 头时，它的主机和端口要和 `Host` 头相同（同源），否则在握手前返回 403，
+- WebSocket 握手带了 `Origin` 头时，它的协议、主机和端口要和这个连接、`Host` 头相同（同源），否则在握手前返回 403，
   `reason` 为 `origin_not_allowed`。开发时界面跑在别的端口上，可以用启动参数另外允许（任务 022）。
 - 写操作都要 `Authorization` 头里的令牌，别的网站没法让浏览器带上它，跨站请求伪造就挡住了。
+- 设了别的电脑只能用加密连接时（3.29 的 `http` 为 `"redirect"`），别的电脑用 `http://` 打开网页转到 `https://`，接口和 WebSocket
+  返回 403，`reason` 为 `https_required`。
 
 ### 3.11 试跑 `POST /api/v1/stations/{id}/flow/try`
 
@@ -782,7 +795,7 @@ OPC UA 服务器、MES 推送和从 PLC 收拍照信号由数据目录的 `integ
 ```json
 {
   "config_error": null,
-  "opcua": {"endpoint": "opc.tcp://0.0.0.0:4840", "sessions": 2, "error": null},
+  "opcua": {"endpoint": "opc.tcp://0.0.0.0:4840", "sessions": 2, "error": null, "security": "optional", "rejected_clients": 1},
   "mes": {
     "url": "http://192.168.1.50:8080/api/inspection",
     "state": "retrying",
@@ -806,6 +819,7 @@ OPC UA 服务器、MES 推送和从 PLC 收拍照信号由数据目录的 `integ
 - `config_error`：`integration.json` 读不了或格式不对时的原因，这时几样都不开；没有这个文件不算错，为 `null`。
 - `opcua`、`mes`、`plc`：没写，或者 `enabled` 为 `false` 时为 `null`。
 - `opcua.sessions`：现在连着的客户端数。`opcua.error`：没启动起来的原因（例如端口被占用），正常时为 `null`。
+- `opcua.security`：同设置里的。`opcua.rejected_clients`：有几个客户端因为证书没被信任连不上，管理员看过要不要信任（见下面）。
 - `mes.url`：只有协议、主机、端口和路径，不带用户名、密码和查询参数。请求头不给出来。
 - `mes.state`：`idle`（全发完了）、`sending`（正在发）、`retrying`（上一次没发成，过一会儿重发）、
   `unavailable`（运行记录库打不开，发不了）。
@@ -839,6 +853,16 @@ OPC UA 服务器、MES 推送和从 PLC 收拍照信号由数据目录的 `integ
 - `content`：文件的内容，**请求头的值都换成 `null`**，不给出来。`mes.url` 原样给出来，所以口令要放在请求头里，不要放在地址里。
 - 还没有这个文件时 `revision`、`content` 为 `null`，不带 `ETag`。
 - `problem`：文件读不了或者格式不对时为 `{"code": ..., "message": ...}`，这时 `content` 为 `null`：不知道口令写在哪，所以不给原文。
+
+加密的设置（要带加密的版本，3.29 的 `supported` 为 `true`；不带的版本写了这几样按格式不对处理）：
+
+- `opcua.security`：`"none"`（默认，不加密）、`"optional"`（加密和不加密的客户端都能连）、`"required"`（只有加密的能连，不加密的
+  只能查有哪些连法）。加密时用的安全策略是 `Basic256Sha256`、`Aes128_Sha256_RsaOaep`、`Aes256_Sha256_RsaPss`，每种都有“签名”和“签名并加密”。
+  后两种取值下，客户端发来的密码总是加密的，不收明文密码。
+- `opcua.trust_any_client`：默认 `false`，加密的客户端要管理员信任过它的证书才能连；`true` 时什么证书都收，只加密、不认是谁。
+- `mes.url` 可以写 `https://`，端口默认 443。`mes.certificate`：MES 的证书，PEM 文本。没写或者为 `null` 时按这台电脑系统里信任的证书
+  机构检查；写了就只认它：是网站自己的证书时要和 MES 用的一模一样，是证书机构的证书时 MES 的证书要由它签发、主机名对得上。
+  没有“不检查证书”的选项。`mes.url` 是 `http://` 时不看这一项。
 
 `PUT /api/v1/integration/config`（`admin`），请求头带 `If-Match`；还没有这个文件时带 `If-None-Match: *`。正文是整份设置：
 
@@ -879,6 +903,53 @@ OPC UA 服务器、MES 推送和从 PLC 收拍照信号由数据目录的 `integ
   真的结果会一直重发）。
 - `message`：没收下的原因，请求头的值已经遮住；收下时为 `null`。
 - 同一时间只发一条，上一条还没结果时返回 409，`reason` 为 `test_running`。
+- 证书没通过检查算 `failed`，`message` 写明原因。
+
+`POST /api/v1/integration/mes/certificate`（`admin`）：连上 MES 做一次 TLS 握手，看它用的证书，不发数据、不保存。给界面用：把指纹给
+管理员看，和 MES 那边核对过再把 `pem` 填进 `mes.certificate`。
+
+```json
+{"url": "https://192.168.1.50:8443/api/inspection"}
+```
+
+返回 200：
+
+```json
+{"certificate": {"subject": "CN=mes.factory.local", "...": "同 3.29 的 certificate"}, "trusted_by_system": false, "problem": "self-signed certificate"}
+```
+
+- `trusted_by_system`：不填 `mes.certificate` 也能通过检查；`problem` 是通不过的原因，能通过时为 `null`。
+- 地址不是 `https://` 返回 400；连不上、不是 TLS 返回 503，`reason` 为 `mes_unreachable`，`message` 写明原因。最多等 10 秒。
+
+`GET /api/v1/integration/opcua/certificate`（`admin`）：OPC UA 服务器的证书，格式同 3.29 的 `certificate`，另有
+`application_uri`。`security` 从来没有打开过时还没有证书，返回 404，`reason` 为 `no_certificate`。证书由服务自己生成（自签名，10 年），`names` 是
+生成那时候这台电脑的名字和地址，和网页的证书是两张；改了设备名会自动重新生成，因为应用程序 URI 里有它。
+
+`POST /api/v1/integration/opcua/certificate`（`admin`，没有正文）：重新生成，返回同 `GET`。换了 IP 地址、私钥可能泄露时用。OPC UA
+服务器会重启，客户端那边要重新信任新的证书。
+
+`GET /api/v1/integration/opcua/clients`（`admin`）：
+
+```json
+{
+  "trusted": [
+    {"certificate": {"subject": "CN=PLC_1", "...": "同 3.29 的 certificate"}, "application_uri": "urn:PLC_1:S7-1500", "time": "2026-12-20T10:00:00.000+08:00"}
+  ],
+  "rejected": [
+    {"certificate": {"subject": "CN=UaExpert@PC-7", "...": "..."}, "application_uri": "urn:PC-7:UaExpert", "time": "2026-12-25T09:12:31.000+08:00"}
+  ]
+}
+```
+
+- `trusted`：信任的，`time` 是信任的时间，存在数据目录里。`rejected`：服务启动以来想连、没被信任的，`time` 是最近一次来连的时间；
+  只记最近 20 个，信任以后或者重启后没有了。
+
+`POST /api/v1/integration/opcua/clients`（`admin`）：信任一个，`{"sha256": "<rejected 里的>"}`，或者 `{"certificate": "<PEM 文本>"}` 先导进来。
+返回 200，正文是这一个，格式同上面 `trusted` 里的一项。马上生效，不影响连着的客户端。证书看不懂返回 400，`reason` 为 `bad_certificate`；`rejected`
+里没有这个 `sha256` 返回 404，`reason` 为 `client_not_found`；最多信任 200 个，满了返回 409。
+
+`DELETE /api/v1/integration/opcua/clients/{sha256}`（`admin`）：不再信任，返回 204；没有返回 404，`reason` 为 `client_not_found`。OPC UA 服务器会
+重启，把正连着的断开。
 
 ### 3.17 名字和上传
 
@@ -1610,6 +1681,83 @@ Modbus TCP（`docs/io-plc-trigger.md`）或者 OPC UA（`docs/io-opcua.md`）给
 
 教字模时要看图上分出来的字：试跑（3.11）把节点的 `teach` 设成 `true`，它的 `glyphs` 输出就是这里 `glyphs` 的写法。
 
+### 3.29 网页和接口的加密 `/api/v1/https`
+
+默认不加密，升级以后和以前一样。打开以后，服务在另一个端口上多收 `https://`，和 `http://` 是同一个服务；从这台电脑自己用
+`http://127.0.0.1` 打开总是能用，设错了也能在工控机上改回来。设置存在数据目录的 `https.json`，证书和私钥在 `https/` 里，只有系统、
+管理员和运行服务的账号能读写。改了马上生效，不用重启服务，不影响检测。
+
+`GET /api/v1/https`（`viewer`）：
+
+```json
+{
+  "supported": true,
+  "enabled": true,
+  "port": 8643,
+  "http": "redirect",
+  "listen": "0.0.0.0",
+  "running": true,
+  "error": null,
+  "certificate": {
+    "source": "generated",
+    "subject": "CN=AOI-01",
+    "issuer": "CN=AOI-01",
+    "self_signed": true,
+    "names": ["AOI-01", "192.168.1.20", "localhost", "127.0.0.1", "::1"],
+    "not_before": "2026-12-24T10:00:00.000+08:00",
+    "not_after": "2036-12-22T10:00:00.000+08:00",
+    "sha256": "7d4c0be1...91",
+    "pem": "-----BEGIN CERTIFICATE-----\n..."
+  },
+  "suggested_names": ["AOI-01", "192.168.1.20"]
+}
+```
+
+- `supported`：这个版本带不带加密（自己编译时没打开 `OI_WITH_OPENSSL` 就不带）。不带时 `certificate` 为 `null`，改设置和证书都
+  返回 409，`reason` 为 `not_supported`；MES 的 `https://` 和 OPC UA 的加密也没有。
+- `enabled`、`port`、`http`：设置。`http` 是打开加密以后别的电脑还能不能用 `http://`：`"allow"` 照样能用；`"redirect"` 只能用
+  加密连接（3.10）。`"redirect"` 时加密的端口没起来，别的电脑也不能退回 `http://`；`https.json` 坏了
+  读不出来时按 `"redirect"` 处理。
+- `listen`：服务监听的地址（启动参数），两个端口一样。为 `127.0.0.1` 时别的电脑连不上，加密不加密都没有用。
+- `running`：加密的端口现在能不能连。`error`：没起来的原因（端口被占用、设置或证书文件坏了），正常时为 `null`，每 5 秒再试。
+- `certificate`：现在用的证书，还没有时为 `null`。`source` 是 `generated`（服务自己生成的）或 `imported`。`names` 是证书上写的主机名和
+  地址，浏览器地址栏里的要在里面才不报“名字不对”。`sha256` 是整张证书的 SHA-256，64 个小写的十六进制字符，不带冒号，和浏览器、别的工具里显示的指纹是同一个。`pem` 可以存成 `.crt`
+  文件，在别的电脑上装成信任的证书。私钥不给出来。
+- `suggested_names`：这台电脑现在的计算机名、IP 地址和启动参数允许的主机名，生成证书时默认用它们。
+
+`PUT /api/v1/https`（`admin`），三个字段都要写：
+
+```json
+{"enabled": true, "port": 8643, "http": "allow"}
+```
+
+- 返回 200，正文同 `GET`。还没有证书时打开，先按 `suggested_names` 生成一张。
+- `port` 1~65535，不能和 `http://` 的端口一样，否则返回 400。端口被占用不算保存失败，看 `error`。
+- 改了设置或者换了证书，WebSocket 推 `config_changed`（4.3）。
+- 关掉或者换端口时，从旧端口连着的（包括发这个请求的）在应答发出去以后断开。
+
+`POST /api/v1/https/certificate`（`admin`），换一张证书，三种写法选一种：
+
+```json
+{"generate": {"names": ["AOI-01", "192.168.1.20"]}}
+```
+
+```json
+{"import": {"certificate": "-----BEGIN CERTIFICATE-----\n...", "private_key": "-----BEGIN PRIVATE KEY-----\n...", "password": ""}}
+```
+
+```json
+{"import": {"pkcs12": "<.pfx 或 .p12 文件的 Base64>", "password": "********"}}
+```
+
+- 返回 200，正文同 `GET`。新的连接马上用新证书，已经连着的不断。换下来的证书和私钥不留。
+- `generate`：自签名，10 年，RSA 3072 位。`names` 1~50 个主机名或 IP 地址，不写时用 `suggested_names`；`localhost`、`127.0.0.1`、`::1` 总会
+  加上。
+- `import`：`certificate` 里第一张是服务器的证书，后面可以跟中间证书。私钥支持 RSA（2048 位以上）和 ECDSA。没有密码时 `password`
+  不写或者为空字符串。
+- 不行时返回 400，原来的证书不变，`reason` 为：`bad_certificate`（看不懂，或者不能给服务器用）、`bad_password`（密码不对，或者要密码）、
+  `key_mismatch`（私钥和证书不是一对）、`certificate_expired`（过期了，或者还没到生效时间）、`bad_names`。
+
 ## 4. WebSocket `GET /api/v1/events`
 
 - 地址 `ws://<主机>:<端口>/api/v1/events`。同时最多 8 个连接，再多的在握手前返回 503，`reason` 为 `too_many_connections`。
@@ -1724,8 +1872,8 @@ Modbus TCP（`docs/io-plc-trigger.md`）或者 OPC UA（`docs/io-opcua.md`）给
 {"type": "stats", "time": "2026-12-10T09:00:06.000+08:00", "stations": [{"id": "top", "state": "running", "interval": {"elapsed_sec": 1.0, "cycles": 10, "...": "同 total"}, "total": {"elapsed_sec": 3601.0, "...": "..."}}]}
 ```
 
-`config_changed`：工位文件、流程或者对接设置（3.16）被替换了，或者新建了流程文件。`what` 为 `station_file`、`integration`
-时 `stations` 为空数组。
+`config_changed`：工位文件、流程或者对接设置（3.16）被替换了，或者新建了流程文件。`what` 为 `station_file`、`integration`、`https`（3.29）
+时 `stations` 为空数组；`https` 时 `revision` 为 `null`。
 
 ```json
 {"type": "config_changed", "time": "2026-12-10T13:10:00.456+08:00", "what": "flow", "stations": ["top", "side"], "revision": "1c9a7f3e5b2d4068", "by": "zhang"}
@@ -1930,12 +2078,15 @@ WebSocket 的预览图和 HTTP 的 `.../image`、`.../region` 用同一种格式
 
 ## 7. 安全
 
-- 版本 1 在局域网上是明文 HTTP，同一网段的人能截获令牌和图像。工控机连产线设备的网口最好和办公网分开。
-  要不要加 TLS 以后单独定。
+- 默认在局域网上是明文 HTTP，同一网段的人能截获令牌和图像。工控机连产线设备的网口最好和办公网分开；分不开的，打开加密
+  （3.29），并把 `http` 设成 `"redirect"`。加密用 TLS 1.2 以上。
+- 自签名的证书只有在别的电脑上装成信任的，或者核对过指纹，才能防住有人冒充工控机；浏览器提示不安全时直接点继续，只防偷看。
+- 证书的私钥只有系统、管理员和运行服务的账号能读，接口、日志和备份里都没有。
 - 账号文件只存加盐的慢哈希，这台电脑上的普通用户读不了；令牌只在内存里，审计日志不写密码、令牌和文件内容。
 - 从网上建不了第一个管理员：没有账号时，别的电脑连不上，本机的浏览器也只按 `viewer`。
 - MES 的口令写在数据目录的 `integration.json` 里，请求头的值接口和日志都不给出来。改设置要 `admin`：它决定结果发到哪、OPC UA
-  给谁连。测试消息能让服务往任意 `http://` 地址发一条固定内容的请求，所以也要 `admin`，并写审计日志。OPC UA 版本 1 也不加密。
+  给谁连。测试消息能让服务往任意 `http://`、`https://` 地址发一条固定内容的请求，所以也要 `admin`，并写审计日志。OPC UA 默认也不加密，
+  在对接设置里打开（3.16）。
 - 暴力猜密码靠登录的失败次数限制挡；DNS 重绑定和跨站请求靠 3.10 的检查挡。
 - 样图（3.12）由服务用 OpenCV 解码，只有登录的工程师能传，大小和张数都有上限。
 - 训练和标注助手（3.19~3.24）在单独的进程里跑，和服务用同一个系统账号，所以：训练环境的目录只有系统和管理员能写；接口只收名字、编号和
@@ -1946,4 +2097,4 @@ WebSocket 的预览图和 HTTP 的 `.../image`、`.../region` 用同一种格式
 
 ## 8. 以后加的（只加资源或字段，不升版本）
 
-运行中改参数立即生效、掩膜和热力图的像素、TLS；试跑时看中间图像、运行中试跑、样图存盘。
+运行中改参数立即生效、掩膜和热力图的像素；试跑时看中间图像、运行中试跑、样图存盘。

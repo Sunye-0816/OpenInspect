@@ -21,6 +21,8 @@ option(OI_WITH_OPENVINO
   "Build the OpenVINO inference backend (downloads the official PyPI wheel, see AGENTS.md)" OFF)
 option(OI_WITH_TENSORRT
   "Build the TensorRT for RTX inference backend (downloads NVIDIA's SDK, see AGENTS.md)" OFF)
+option(OI_WITH_OPENSSL
+  "Build HTTPS and OPC UA encryption into oi_station (downloads OpenSSL from conda-forge, see AGENTS.md)" OFF)
 option(OI_WITH_TRAINING_TOOLS
   "Install the training tools and uv for oi_station --training-tools (downloads uv, see AGENTS.md)" OFF)
 option(OI_WITH_OCR_MODELS
@@ -83,6 +85,11 @@ endif()
 # Aravis 和 GLib 来自 vcpkg.json 的 camera 特性，LGPL，只能动态链接（cmake/OiAravis.cmake）。
 if(OI_WITH_ARAVIS)
   include(OiAravis)
+endif()
+
+# OpenSSL 用 conda-forge 编好的包：配置时下载并校验 SHA256，只给 oi_station 用，随程序带动态库（cmake/OiOpenSSL.cmake）。
+if(OI_WITH_OPENSSL)
+  include(OiOpenSSL)
 endif()
 
 # 装训练环境要用的训练工具和 uv，只在打安装包时打开（cmake/OiTrainingTools.cmake）。

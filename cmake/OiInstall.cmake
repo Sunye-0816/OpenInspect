@@ -6,7 +6,8 @@
 #   cmake --install <编译目录> --prefix <目录> [--config Release] [--component <组件>]
 #
 # 装出来的目录和编译目录里的 bin/ 一个样子，程序按编译目录里的样子找插件和 DLL：
-#   bin/              oi_cli、oi_station、oi_core；Windows 上还有它们要用的 vcpkg 的 DLL
+#   bin/              oi_cli、oi_station、oi_core；OI_WITH_OPENSSL=ON 时还有 OpenSSL 的两个动态库；Windows 上还有它们要用的
+#                     vcpkg 的 DLL
 #   bin/plugins/      插件（oi_add_plugin）；Windows 上还有插件要用的 vcpkg 的 DLL；推理运行库在 onnxruntime/、openvino/，
 #                     文字识别的模型在 ocr_models/（OI_WITH_OCR_MODELS=ON 时）
 #   ui/               界面（OI_INSTALL_UI_DIR，默认 ui/dist，先在 ui/ 里 npm run build；没有时不装）

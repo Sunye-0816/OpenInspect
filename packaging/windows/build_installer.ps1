@@ -72,6 +72,9 @@ $RequiredFiles = @(
     'core\bin\oi_station.exe',
     'core\bin\oi_cli.exe',
     'core\bin\oi_core.dll',
+    'core\bin\libssl-3-x64.dll',
+    'core\bin\libcrypto-3-x64.dll',
+    'core\licenses\openssl\LICENSE.txt',
     'core\ui\index.html',
     'core\licenses\OpenInspect\LICENSE',
     'camera\bin\plugins\oi_plugin_acquire_aravis.dll',
@@ -97,7 +100,8 @@ if ($missing.Count -gt 0) {
     $detail = $missing -join "`n  "
     throw ("missing required installer files:`n  $detail`n" +
         "Hint: configure with preset 'windows-msvc-camera' with -DOI_WITH_ONNXRUNTIME=ON " +
-        "-DOI_WITH_OPENVINO=ON -DOI_WITH_OCR_MODELS=ON -DOI_WITH_TENSORRT=ON -DOI_WITH_TRAINING_TOOLS=ON, " +
+        "-DOI_WITH_OPENVINO=ON -DOI_WITH_OCR_MODELS=ON -DOI_WITH_TENSORRT=ON -DOI_WITH_TRAINING_TOOLS=ON " +
+        "-DOI_WITH_OPENSSL=ON, " +
         "and run 'npm run build' inside ui/ first.")
 }
 

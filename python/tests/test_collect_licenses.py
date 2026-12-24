@@ -346,6 +346,25 @@ def test_vcpkg_dll_check(tmp_path: Path) -> None:
     assert any("rogue.dll" in e and "does not belong" in e for e in err_hdr)
 
 
+def test_openssl_dll_needs_its_license(tmp_path: Path) -> None:
+    """OpenSSL 的 DLL 不从 vcpkg 来，也要带着许可证。"""
+    vcpkg = tmp_path / "vcpkg_installed"
+    _write_file(vcpkg / "vcpkg/info/zlib_1.3.1_x64-windows.list", "x64-windows/bin/zlib1.dll\n")
+    core = tmp_path / "core"
+    _write_file(core / "licenses/OpenInspect/LICENSE", "Apache 2.0\n")
+    _write_file(core / "bin/libssl-3-x64.dll", b"ssl")
+    _write_file(core / "bin/libcrypto-3-x64.dll", b"crypto")
+
+    text, errors = collect_notices("0.1.0", [core], DEFAULT_REGISTRY, vcpkg_installed=vcpkg)
+    assert text is None
+    assert sum("licenses/openssl/ is missing" in e for e in errors) == 2
+
+    _write_file(core / "licenses/openssl/LICENSE.txt", "Apache 2.0\n")
+    text, errors = collect_notices("0.1.0", [core], DEFAULT_REGISTRY, vcpkg_installed=vcpkg)
+    assert errors == []
+    assert text is not None and "openssl" in text
+
+
 def test_real_dependencies_registry(tmp_path: Path) -> None:
     assert DEFAULT_REGISTRY.is_file()
     stage = tmp_path / "real_stage"

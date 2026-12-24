@@ -66,13 +66,20 @@ jobs:
           files=$(grep -rl 'packages\.microsoft\.com' /etc/apt/sources.list.d/ || true)
           echo "Microsoft apt sources: ${files:-none}"
           [ -z "$files" ] || sudo rm -f $files
+      # 界面的端到端测试要测加密的设置，所以带上 OpenSSL；缓存的键和 cpp.yml 一样。
+      - name: Cache OpenSSL package
+        if: hashFiles('ui/playwright.config.ts') != ''
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/openssl
+          key: openssl-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('cmake/OiOpenSSL.cmake') }}
       - name: Build oi_station for the end-to-end tests
         if: hashFiles('ui/playwright.config.ts') != ''
         working-directory: .
         run: |
           sudo apt-get update
           sudo apt-get install -y ninja-build fonts-noto-cjk
-          cmake --preset dev
+          cmake --preset dev -DOI_WITH_OPENSSL=ON -DOI_OPENSSL_DOWNLOAD_DIR=${{ runner.temp }}/openssl
           cmake --build --preset dev
       - name: Install the Playwright browser
         if: hashFiles('ui/playwright.config.ts') != ''
