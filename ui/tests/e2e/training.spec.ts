@@ -120,7 +120,7 @@ test("下载权重：先确认只能测试，下好了能删；有任务在跑�
     await station.installTraining();
     await openModels(page, station.url(), await station.login());
     await page.getByRole("tab", { name: "权重和转换" }).click();
-    await expect(page.getByTestId("weights").locator("tbody tr")).toHaveCount(14);
+    await expect(page.getByTestId("weights").locator("tbody tr")).toHaveCount(17);
     const nano = row(page, "rf-detr-nano-coco");
     const dinov2 = row(page, "dinov2-small");
     await expect(nano).toContainText("仅测试");
@@ -190,6 +190,45 @@ test("从文件导入权重：文件交给任务；校验值不对时说明原�
     await expect(dialog).toBeHidden();
     await expect(bar(page)).toContainText("导入权重 dinov2-small");
     await expect(bar(page)).toContainText("文件的校验值不对");
+});
+
+test("SAM 3 只能从文件导入，要先同意许可证", async ({ page }) => {
+    await station.installTraining();
+    await openModels(page, station.url(), await station.login());
+    await page.getByRole("tab", { name: "权重和转换" }).click();
+    await expect(row(page, "sam2.1-tiny").getByRole("button", { name: "下载" })).toBeEnabled();
+    const sam3 = row(page, "sam3");
+    await expect(sam3).toContainText("标注助手");
+    await expect(sam3.getByRole("button", { name: "下载" })).toHaveCount(0);
+    station.setTrainingScript([
+        { write: "sam3.safetensors", text: "weights" },
+        { say: { type: "result", result: {} } },
+    ]);
+    await sam3.getByRole("button", { name: "从文件导入" }).click();
+    const dialog = page.getByRole("dialog", { name: "从文件导入 sam3" });
+    await expect(dialog.getByRole("link", { name: "它的许可证" })).toHaveAttribute(
+        "href",
+        /^https:\/\/github\.com\/facebookresearch\/sam3\//,
+    );
+    const submit = dialog.getByRole("button", { name: "导入" });
+    await dialog.getByLabel("权重文件").setInputFiles({
+        name: "model.safetensors",
+        mimeType: "application/octet-stream",
+        buffer: Buffer.alloc(1000, 7),
+    });
+    await expect(submit).toBeDisabled();
+    await dialog.getByLabel("我看过并同意它的许可证").check();
+    const started = page.waitForRequest(
+        (r) => r.method() === "POST" && r.url().endsWith("/training/jobs"),
+    );
+    await submit.click();
+    expect((await started).postDataJSON()).toMatchObject({
+        weights: "sam3",
+        accept_evaluation_only: false,
+        accept_license: true,
+    });
+    await expect(sam3).toContainText("已下好");
+    await expect(sam3.getByRole("button", { name: "转换" })).toHaveCount(0);
 });
 
 test("转换官方权重：做完进模型库，标着仅测试；点“看模型”打开它", async ({ page }) => {

@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <cstdint>
 #include <filesystem>
+#include <fstream>
 #include <system_error>
 #include <utility>
 
@@ -24,6 +25,7 @@ constexpr char kInfoFile[] = "dataset.json";
 constexpr char kCheckFile[] = "check.json";
 constexpr char kFilesDir[] = "files";
 constexpr char kCocoDir[] = "coco";
+constexpr char kOriginalLabelsDir[] = "original-labels";
 constexpr std::size_t kMaxPathParts = 4;
 
 bool isKind(const std::string& kind) { return kind == "labeled" || kind == "good_defect"; }
@@ -35,14 +37,28 @@ bool readJson(const fs::path& path, Json* out) {
     return out->is_object();
 }
 
-// 读 dataset.json 里的种类；读不了、不认识时返回 false。
-bool readKind(const fs::path& dir, std::string* kind) {
+// 小写的扩展名，不带点。
+std::string extensionOf(const std::string& path) {
+    const std::size_t dot = path.rfind('.');
+    return dot == std::string::npos ? "" : foldEntryName(path.substr(dot + 1));
+}
+
+// 标注文件，不是图片。
+bool isLabelExtension(const std::string& extension) {
+    return extension == "txt" || extension == "json";
+}
+
+// 读 dataset.json；读不了、种类不认识时返回 false。
+bool readInfo(const fs::path& dir, DatasetInfo* out) {
     Json json;
     if (!readJson(dir / kInfoFile, &json) || !json.contains("kind") || !json["kind"].is_string()) {
         return false;
     }
-    *kind = json["kind"].get<std::string>();
-    return isKind(*kind);
+    out->kind = json["kind"].get<std::string>();
+    out->labeled_here = json.contains("labeled_here") && json["labeled_here"] == true;
+    out->name = dir.filename().u8string();
+    out->dir = displayPath(dir.u8string());
+    return isKind(out->kind);
 }
 
 // 数一遍 files/：几个文件、多大、最新的时间。
@@ -57,6 +73,8 @@ void scanFiles(const fs::path& files, DatasetInfo* info) {
         if (entry_error) continue;
         ++info->file_count;
         info->size_bytes += size;
+        const std::string file = foldEntryName(it->path().filename().u8string());
+        if (isLabelExtension(extensionOf(file)) && file != "classes.txt") info->has_labels = true;
         newest = std::max(newest, time);
     }
     // libc++（macOS）的 file_time_type 用 __int128 计数，std::to_string 没有对应的重载，
@@ -70,9 +88,7 @@ void scanFiles(const fs::path& files, DatasetInfo* info) {
 
 bool readDataset(const fs::path& dir, DatasetInfo* out) {
     DatasetInfo info;
-    if (!readKind(dir, &info.kind)) return false;
-    info.name = dir.filename().u8string();
-    info.dir = displayPath(dir.u8string());
+    if (!readInfo(dir, &info)) return false;
     std::error_code ec;
     const fs::file_time_type created = fs::last_write_time(dir / kInfoFile, ec);
     if (!ec) info.time = toSystemTime(created);
@@ -104,15 +120,56 @@ Status internalError(const std::string& what, const std::error_code& ec) {
     return Status(StatusCode::kInternal, what + ": " + ec.message());
 }
 
-// 小写的扩展名，不带点。
-std::string extensionOf(const std::string& path) {
-    const std::size_t dot = path.rfind('.');
-    return dot == std::string::npos ? "" : foldEntryName(path.substr(dot + 1));
+Status noDataset(const std::string& name, std::string* reason) {
+    *reason = "dataset_not_found";
+    return Status(StatusCode::kNotFound, "no such dataset: " + name);
 }
 
-// 标注文件，不是图片。
-bool isLabelExtension(const std::string& extension) {
-    return extension == "txt" || extension == "json";
+// files 下符合 wanted 的文件，相对路径，用 / 分隔。
+template <typename Wanted>
+std::vector<std::string> listFiles(const fs::path& files, const Wanted& wanted) {
+    std::vector<std::string> found;
+    std::error_code ec;
+    for (fs::recursive_directory_iterator it(files, ec), end; !ec && it != end; it.increment(ec)) {
+        std::error_code entry_error;
+        if (!it->is_regular_file(entry_error)) continue;
+        std::string path = it->path().lexically_relative(files).generic_u8string();
+        if (wanted(path)) found.push_back(std::move(path));
+    }
+    return found;
+}
+
+// 先写在数据集目录里再改名：files/ 里不会留下写了一半的文件。
+Status replaceInFiles(const fs::path& dir, const std::string& name, const std::string& text) {
+    const fs::path partial = temporaryDir(dir);
+    Status st = writeFileDurably(partial.u8string(), text);
+    std::error_code ec;
+    if (st.ok()) {
+        const fs::path target = dir / kFilesDir / name;
+        renameWithRetry(partial, target, ec);
+        if (ec) st = internalError("cannot write " + target.u8string(), ec);
+    }
+    if (!st.ok()) fs::remove(partial, ec);
+    return st;
+}
+
+// 把标注文件复制到 original-labels/，做到一半的不算；已经有了就不再复制。
+Status keepOriginals(const fs::path& dir, const std::vector<std::string>& labels) {
+    const fs::path kept = dir / kOriginalLabelsDir;
+    std::error_code ec;
+    if (labels.empty() || fs::exists(kept, ec)) return Status::Ok();
+    const fs::path staging = temporaryDir(dir);
+    for (const std::string& path : labels) {
+        const fs::path to = staging / fs::u8path(path);
+        fs::create_directories(to.parent_path(), ec);
+        if (!ec) fs::copy_file(dir / kFilesDir / fs::u8path(path), to, ec);
+        if (ec) break;
+    }
+    if (!ec) renameWithRetry(staging, kept, ec);
+    if (!ec) return Status::Ok();
+    const Status st = internalError("cannot copy the original labels to " + kept.u8string(), ec);
+    fs::remove_all(staging, ec);
+    return st;
 }
 
 }  // namespace
@@ -138,6 +195,21 @@ bool isDatasetImage(const std::string& kind, const std::string& path) {
     return isValidDatasetPath(kind, path) && !isLabelExtension(extensionOf(path));
 }
 
+Status readWholeFile(const fs::path& path, std::string* out) {
+    std::error_code ec;
+    if (!fs::is_regular_file(path, ec)) {
+        return Status(StatusCode::kNotFound, "no such file: " + path.u8string());
+    }
+    std::ifstream in(path, std::ios::binary);
+    const std::uintmax_t size = fs::file_size(path, ec);
+    std::string bytes(ec ? 0 : static_cast<std::size_t>(size), '\0');
+    if (ec || !in || !in.read(&bytes[0], static_cast<std::streamsize>(bytes.size()))) {
+        return Status(StatusCode::kInternal, "cannot read " + path.u8string());
+    }
+    *out = std::move(bytes);
+    return Status::Ok();
+}
+
 Json datasetJson(const DatasetInfo& info, bool full) {
     const auto field = [&](const char* name, Json missing) {
         return info.check.is_object() && info.check.contains(name) ? info.check[name] : missing;
@@ -145,6 +217,7 @@ Json datasetJson(const DatasetInfo& info, bool full) {
     Json j;
     j["name"] = info.name;
     j["kind"] = info.kind;
+    j["labeled_here"] = info.labeled_here;
     j["state"] = info.state;
     j["size_bytes"] = info.size_bytes;
     j["time"] = formatLocalTime(info.time);
@@ -184,6 +257,11 @@ std::vector<DatasetInfo> DatasetStore::list() const {
 bool DatasetStore::find(const std::string& name, DatasetInfo* out) const {
     fs::path dir;
     return findNamedDir(fs::u8path(dir_), name, &dir) && readDataset(dir, out);
+}
+
+bool DatasetStore::peek(const std::string& name, DatasetInfo* out) const {
+    fs::path dir;
+    return findNamedDir(fs::u8path(dir_), name, &dir) && readInfo(dir, out);
 }
 
 Status DatasetStore::create(const std::string& name, const std::string& kind, DatasetInfo* out,
@@ -232,17 +310,21 @@ Status DatasetStore::putFile(const std::string& name, const std::string& path,
                              const std::string& bytes, std::string* reason) {
     reason->clear();
     fs::path dir;
-    std::string kind;
-    if (!findNamedDir(fs::u8path(dir_), name, &dir) || !readKind(dir, &kind)) {
-        *reason = "dataset_not_found";
-        return Status(StatusCode::kNotFound, "no such dataset: " + name);
+    DatasetInfo info;
+    if (!findNamedDir(fs::u8path(dir_), name, &dir) || !readInfo(dir, &info)) {
+        return noDataset(name, reason);
     }
     const auto bad_path = [&](const std::string& why) {
         *reason = "bad_path";
         return Status(StatusCode::kInvalidArgument, why + ": " + path);
     };
-    if (!isValidDatasetPath(kind, path)) {
+    if (!isValidDatasetPath(info.kind, path)) {
         return bad_path("not a valid path in a dataset");
+    }
+    if (info.labeled_here && isLabelExtension(extensionOf(path))) {
+        *reason = "labeled_here";
+        return Status(StatusCode::kFailedPrecondition,
+                      "the dataset was labeled in the UI and only takes images now");
     }
     const fs::path files = dir / kFilesDir;
     const fs::path target = files / fs::u8path(path);
@@ -290,6 +372,68 @@ Status DatasetStore::putFile(const std::string& name, const std::string& path,
         fs::remove(partial, ec);
     }
     return st;
+}
+
+std::vector<std::string> DatasetStore::images(const DatasetInfo& dataset) const {
+    std::vector<std::string> paths =
+        listFiles(fs::u8path(dataset.dir) / kFilesDir,
+                  [&](const std::string& path) { return isDatasetImage(dataset.kind, path); });
+    std::sort(paths.begin(), paths.end());
+    return paths;
+}
+
+Status DatasetStore::readImage(const std::string& name, const std::string& path, std::string* bytes,
+                               std::string* reason) const {
+    reason->clear();
+    DatasetInfo info;
+    if (!peek(name, &info)) return noDataset(name, reason);
+    if (!isDatasetImage(info.kind, path)) {
+        *reason = "bad_path";
+        return Status(StatusCode::kInvalidArgument, "not the path of an image: " + path);
+    }
+    const Status st = readWholeFile(fs::u8path(info.dir) / kFilesDir / fs::u8path(path), bytes);
+    if (st.code() == StatusCode::kNotFound) *reason = "file_not_found";
+    return st;
+}
+
+Status DatasetStore::saveLabels(const std::string& name, const std::string& text) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    fs::path dir;
+    DatasetInfo info;
+    if (!findNamedDir(fs::u8path(dir_), name, &dir) || !readInfo(dir, &info)) {
+        return Status(StatusCode::kNotFound, "no such dataset: " + name);
+    }
+    if (info.labeled_here) return replaceInFiles(dir, kLabelsFile, text);
+
+    // 顺序不能换：先留一份原来的，新的写好了再删，全做完才记下来。
+    const fs::path files = dir / kFilesDir;
+    const std::vector<std::string> originals = listFiles(
+        files, [](const std::string& path) { return isLabelExtension(extensionOf(path)); });
+    Status st = keepOriginals(dir, originals);
+    if (st.ok()) st = replaceInFiles(dir, kLabelsFile, text);
+    if (!st.ok()) return st;
+    std::error_code ec;
+    for (const std::string& path : originals) {
+        if (path == kLabelsFile) continue;
+        const fs::path file = files / fs::u8path(path);
+        fs::remove(file, ec);
+        if (ec) return internalError("cannot delete " + file.u8string(), ec);
+        // 空了的目录（labels/）也删，不空的删不掉，不用管。
+        for (fs::path parent = file.parent_path(); parent != files; parent = parent.parent_path()) {
+            if (!fs::remove(parent, ec)) break;
+        }
+    }
+    if (file_counts_.count(name) != 0) {
+        DatasetInfo scanned;
+        scanFiles(files, &scanned);
+        file_counts_[name] = scanned.file_count;
+    }
+    Json json;
+    if (!readJson(dir / kInfoFile, &json)) {
+        return Status(StatusCode::kInternal, "cannot read " + (dir / kInfoFile).u8string());
+    }
+    json["labeled_here"] = true;
+    return replaceFileDurably((dir / kInfoFile).u8string(), json.dump(2) + "\n");
 }
 
 Status DatasetStore::saveCheck(const std::string& name, const std::string& fingerprint, bool ok,

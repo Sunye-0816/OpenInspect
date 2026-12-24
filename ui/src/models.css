@@ -376,13 +376,17 @@
     stroke: var(--panel);
     stroke-width: 2;
 }
-.form-dialog label.accept-evaluation {
+.form-dialog label.accept-evaluation,
+.form-dialog label.accept-license {
     flex-direction: row;
     align-items: center;
     gap: 8px;
+}
+.form-dialog label.accept-evaluation {
     color: var(--ng);
 }
-.accept-evaluation input {
+.accept-evaluation input,
+.accept-license input {
     flex: none;
     width: 20px;
     height: 20px;
