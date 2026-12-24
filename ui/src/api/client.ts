@@ -421,6 +421,10 @@ export const api = {
             box: LabelObject["box"] | null;
         },
     ) => request<{ object: Outline | null }>("POST", "/training/assistant/segment", body),
+    // 找出同一张图里和框住的一样的，按分数从高到低。
+    findAlike: (
+        body: AssistantView & { boxes: readonly LabelObject["box"][]; threshold: number },
+    ) => request<{ objects: Outline[] }>("POST", "/training/assistant/find", body),
     weights: () => request<{ weights: WeightsInfo[] }>("GET", "/training/weights"),
     deleteWeights: (id: string) =>
         request<null>("DELETE", `/training/weights/${encodeURIComponent(id)}`),
