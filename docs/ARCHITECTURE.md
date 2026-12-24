@@ -58,6 +58,8 @@
 需要 OpenCV 的插件通过 `plugins/common/include/oi/cv_bridge.h` 在 `oi::Image` 和 `cv::Mat` 之间转换，两个方向都不拷贝像素：
 `toMat()` 返回指向原图的视图，`fromMat()` 让 `oi::Image` 持有 `cv::Mat` 的引用。
 按路径读写图片文件用 `oi/cv_imgio.h`：先用 `std::filesystem` 读写字节再编解码，Windows 上的中文路径也能用。
+读文字、读码的算子共用 `oi/text_region.h`（找的区域、跟随位姿、转正裁剪、结果按阅读顺序排）和 `oi/op_params.h`
+（读参数并检查类型和范围）；都只有头文件，CMake 目标 `oi::text_region`。
 
 找线、找圆这类插件用 `oi/geom_fit.h`（CMake 目标 `oi::geom_fit`，只用标准 C++，不依赖 OpenCV，不打开
 `OI_WITH_OPENCV` 也编译）稳健地拟合直线和圆：先用最小中值法求初值（组合数不超过 300 时遍历所有两点、三点组合，
@@ -392,7 +394,7 @@ Windows 的 Winsock 和 macOS、Linux 的 socket 写法不同，按 AGENTS.md �
    4 通道图去掉第 4 个通道。
 3. 缩放（`"stretch"`）：不保持长宽比，直接缩放到 `input_width × input_height`。双线性、像素中心对齐、不做抗锯齿，
    即 OpenCV 的 `INTER_LINEAR`，与 rfdetr 推理时的 `antialias=False` 一致。先转成浮点再缩放，结果更接近 PyTorch。
-   文字任务的两种缩放也用 `INTER_LINEAR`：
+   文字任务的两种缩放也用 `INTER_LINEAR`，但是和官方一样，先变成 8 位的 B、G、R 再缩放：
    - `"keep_ratio"`：保持长宽比，长边由算子定，不超过 `input_width`、`input_height`，两边再各取最近的 32 的倍数。
    - `"fit_height"`：高缩放到 `input_height`，宽按同一比例、不超过 `input_width`，右边不够的在归一化之后补 0。
 4. 按模型的通道顺序算 `(x - mean[c]) / std[c]`，排成 NCHW 的 float32。
@@ -544,6 +546,44 @@ rfdetr 的 COCO 预训练模型有 91 个槽位，槽位号就是 COCO 的类别
       }
     ],
     "outputs": ["detect.result", "detect.score", "detect.measurements"]
+  }
+  ```
+
+## 读文字（read.ocr）
+
+`read.ocr` 和 `read.ocr_fixtured`（`plugins/read_ocr/`，依赖 `oi::text_region`，许可证 `Apache-2.0 AND Zlib`）用深度学习读印刷、喷码、激光刻的字，
+中文、英文、数字都能读。模型是百度的 PP-OCRv6（Apache-2.0），打开 `OI_WITH_OCR_MODELS` 后随程序带，装好就能用。和别的深度学习算子一样，推理后端在 `init()` 里从宿主的注册表取。
+
+- **步骤**：把区域转正裁出来 → 找字的模型找出每一行（DB：二值化、外接旋转矩形、往外扩）→ 每一行转正，高缩到 48 → 读字的模型读出内容（CTC：连着重复的算一个字）→ 按从上到下、从左到右排。
+  后处理的参数照官方的 `inference.yml`。一张图最多读 200 行。
+- **区域**：`center_x`、`center_y`、`width`、`height`、`angle_deg`，宽或高是 0 时用整张图。`angle_deg` 是文字从左到右的方向，图上看逆时针为正。
+  `read.ocr_fixtured` 多一个输入 `poses` 和参数 `pose_index`，区域跟着位姿平移、旋转、缩放；没有这个位姿时什么都不读，不报错。
+- **参数**：
+  - `model`（默认 `"small"`）：`"tiny"` 最快，`"small"` 推荐，`"medium"` 最准但慢几倍；`"custom"` 用 `det_model_path`、`rec_model_path` 指的模型，旁边要有 `model.json`；
+  - `layout`（默认 `"auto"`）：`"auto"` 在区域里找文字行；`"line"` 把整个区域当成一行字，不用找，快很多，位置固定或者跟随定位时用它；
+  - `charset`（默认空）：只认这些字，可以写范围，如 `0-9A-Z/-`（两头的 `-` 是它自己）。空表示都认。O 和 0 分不清时有用。得分在限定的字里重新分；
+    图上是别的字时不会悄悄丢掉，给最像的字和很低的得分。没列空格时，结果里没有空格；
+  - `dot_pitch`（默认 0）：喷码这类点阵字相邻两个点的距离（像素）。模型是照笔画连着的字训练的，点稀的读不好，填了以后先模糊到点连起来再读；
+  - `min_score`（默认 0.3）：最没把握的那个字的得分低于它时，整行不要；
+  - `read_flipped`（默认开）：得分低于 0.8 时转 180° 再读一次，留平均得分高的；
+  - `max_side`（默认 1280）：找字时图片长边最多多少像素。大图上的小字读不到时调大；
+  - `box_threshold`（默认 0.45）：找字的把握；`backend`、`device` 同 `detect.rf_detr`。
+- **输出**：`detections`（每行一个：`text` 是内容，`confidence` 是最没把握的那个字的得分，不算空格，`box` 是旋转矩形，`angle_deg` 是文字的方向，`contours` 是从文字左上角起顺时针的四个角）、
+  `count`（行数）、`text`（全部内容，一行一个，换行隔开）。
+- **空格不可靠**：字和字之间空得不多时，模型有时读出空格，有时不读。判定时最好不看空格，或者用 `charset` 不让它出现。
+- **只支持固定尺寸的后端**（TensorRT）：找字的图放进 `max_side × max_side` 里，其余补 0；读字的按 320、640、1280 三种宽度各编译一个。
+- **和官方 PaddleOCR 3.8.0 比**（同样的 `small` 模型，180 张合成图：印刷、点阵、拉丝面刻字、小字、任意角度、中文各 30 张，整行一字不差才算对）：本算子对 157 张，官方对 138 张。
+  差别在任意角度那 30 张（28 比 10）：官方默认不看倒着的字。点阵的 30 张填了 `dot_pitch` 以后从 19 张提高到 25 张。
+- **耗时**（云端 4 核 Xeon 2.1 GHz，Release，2448×2048 的图上 12 行字，第二次起）：OpenVINO 上 `tiny` 126 ms、`small` 288 ms、`medium` 1367 ms；ONNX Runtime 上 202、413、1749 ms。
+  `layout` 为 `"line"` 时，`small` 读一行约 9 ms。
+- **示例节点**：
+
+  ```json
+  {
+    "id": "lot",
+    "op": "read.ocr",
+    "params": {"center_x": 1200.0, "center_y": 400.0, "width": 600.0, "height": 90.0, "charset": "0-9A-Z-"},
+    "inputs": {"image": "input.image"}
   }
   ```
 
