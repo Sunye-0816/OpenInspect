@@ -12,3 +12,19 @@ if(MSVC)
   # cuda_driver.cpp 用 std::getenv 找系统目录，MSVC 会报 C4996。
   target_compile_definitions(oi_infer_tensorrt_impl PRIVATE _CRT_SECURE_NO_WARNINGS)
 endif()
+
+# 真正调用 TensorRT 的部分和插件，要用 NVIDIA 开发包里的头文件，只在 OI_WITH_TENSORRT=ON 时编译。
+if(OI_WITH_TENSORRT)
+  add_library(oi_infer_tensorrt_runtime STATIC trt_runtime.cpp)
+  target_link_libraries(oi_infer_tensorrt_runtime
+    PUBLIC oi_infer_tensorrt_impl PRIVATE oi::tensorrt_headers)
+  set_target_properties(oi_infer_tensorrt_runtime PROPERTIES
+    POSITION_INDEPENDENT_CODE ON
+    CXX_VISIBILITY_PRESET hidden
+    VISIBILITY_INLINES_HIDDEN ON)
+
+  oi_add_plugin(infer_tensorrt
+    COMPONENT tensorrt
+    SOURCES plugin_entry.cpp
+    LIBS oi_infer_tensorrt_runtime)
+endif()

@@ -232,6 +232,18 @@ if(TARGET oi_infer_tensorrt_impl)
     OI_TEST_PLUGIN_PATH="$<TARGET_FILE:oi_plugin_example_threshold>")
   add_test(NAME oi_cuda_driver_tests COMMAND oi_cuda_driver_tests)
   set_tests_properties(oi_cuda_driver_tests PROPERTIES TIMEOUT 120)
+
+  # 用 NVIDIA 开发包里的运行库编译模型，不需要显卡。
+  if(TARGET oi_infer_tensorrt_runtime)
+    add_executable(oi_trt_runtime_tests plugins/test_trt_runtime.cpp)
+    target_link_libraries(oi_trt_runtime_tests PRIVATE oi::core oi_infer_tensorrt_runtime)
+    add_dependencies(oi_trt_runtime_tests oi_fake_cuda)
+    target_compile_definitions(oi_trt_runtime_tests PRIVATE
+      OI_FAKE_CUDA_PATH="$<TARGET_FILE:oi_fake_cuda>"
+      OI_TENSORRT_RUNTIME_DIR="${OI_TENSORRT_RUNTIME_DIR}")
+    add_test(NAME oi_trt_runtime_tests COMMAND oi_trt_runtime_tests)
+    set_tests_properties(oi_trt_runtime_tests PROPERTIES TIMEOUT 300)
+  endif()
 endif()
 
 # calib.to_world 插件：只依赖核心，不带 OpenCV 也编译。

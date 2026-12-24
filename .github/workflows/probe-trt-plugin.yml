@@ -1,0 +1,43 @@
+# 临时的，只在这个分支上跑，合并前删掉：先单独编插件，不等整套 CI。
+# Max 2026-12-24 批准从 NVIDIA 官网下载开发包来编译，不上传、不缓存。
+name: probe-trt-plugin
+
+on:
+  push:
+    branches: [claude/033-trt-plugin]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: probe-trt-plugin
+  cancel-in-progress: true
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    env:
+      OI_PRESET: ${{ matrix.os == 'windows-latest' && 'windows-msvc' || 'dev' }}
+    steps:
+      - uses: actions/checkout@v4
+      - if: runner.os == 'Linux'
+        run: |
+          files=$(grep -rl 'packages\.microsoft\.com' /etc/apt/sources.list.d/ || true)
+          [ -z "$files" ] || sudo rm -f $files
+          sudo apt-get update && sudo apt-get install -y ninja-build
+      - run: cmake --preset ${{ env.OI_PRESET }} -DOI_WITH_TENSORRT=ON
+      - name: 头文件写的是哪种许可证
+        shell: bash
+        run: grep -rhoE 'SPDX-License-Identifier:.*' build/*/_deps/tensorrt/*/TensorRT-RTX-*/include | sort | uniq -c
+      - run: cmake --build --preset ${{ env.OI_PRESET }} --target oi_plugin_infer_tensorrt oi_trt_runtime_tests oi_cuda_driver_tests oi_infer_tensorrt_tests oi_cli
+      - run: ctest --preset ${{ env.OI_PRESET }} -R "trt_runtime|infer_tensorrt_tests|cuda_driver" --output-on-failure
+      - name: 列出插件
+        shell: bash
+        run: |
+          cli=$(find build -name 'oi_cli*' -type f -perm -u+x | grep -E '/oi_cli(\.exe)?$' | head -1)
+          "$cli" "$(dirname "$(find build -name '*oi_plugin_infer_tensorrt.*' \( -name '*.dll' -o -name '*.so' \) | head -1)")"
