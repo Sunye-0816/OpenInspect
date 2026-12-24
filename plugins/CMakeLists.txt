@@ -6,6 +6,7 @@ add_subdirectory(calib_to_world)
 add_subdirectory(io_modbus_tcp)
 add_subdirectory(measure_geometry)
 add_subdirectory(judge_detections)
+add_subdirectory(judge_text)
 add_subdirectory(infer_tensorrt)
 
 # 依赖 OpenCV 的部分只在 OI_WITH_OPENCV=ON 时编译。
