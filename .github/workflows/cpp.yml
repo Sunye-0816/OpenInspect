@@ -51,10 +51,12 @@ jobs:
         with:
           path: ${{ env.OI_OV_DIR }}
           key: openvino-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('cmake/OiOpenVINO.cmake') }}
+      # TensorRT for RTX 的开发包每次从 NVIDIA 官网下（约 83 MB），不缓存（许可证，见 cmake/OiTensorRT.cmake）；没有 macOS 版。
       - run: >-
           cmake --preset ${{ env.OI_PRESET }}
           -DOI_WITH_ONNXRUNTIME=ON -DOI_ONNXRUNTIME_DOWNLOAD_DIR=${{ env.OI_ORT_DIR }}
           -DOI_WITH_OPENVINO=ON -DOI_OPENVINO_DOWNLOAD_DIR=${{ env.OI_OV_DIR }}
+          -DOI_WITH_TENSORRT=${{ runner.os != 'macOS' && 'ON' || 'OFF' }}
       - run: cmake --build --preset ${{ env.OI_PRESET }}
       - run: ctest --preset ${{ env.OI_PRESET }}
 

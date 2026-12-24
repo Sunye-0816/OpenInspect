@@ -19,6 +19,8 @@ option(OI_WITH_ARAVIS
   "Build the Aravis GigE Vision camera driver and tests (Aravis from vcpkg, see AGENTS.md)" OFF)
 option(OI_WITH_OPENVINO
   "Build the OpenVINO inference backend (downloads the official PyPI wheel, see AGENTS.md)" OFF)
+option(OI_WITH_TENSORRT
+  "Build the TensorRT for RTX inference backend (downloads NVIDIA's SDK, see AGENTS.md)" OFF)
 option(OI_WITH_TRAINING_TOOLS
   "Install the training tools and uv for oi_station --training-tools (downloads uv, see AGENTS.md)" OFF)
 
@@ -69,6 +71,11 @@ endif()
 # （cmake/OiOpenVINO.cmake）。
 if(OI_WITH_OPENVINO)
   include(OiOpenVINO)
+endif()
+
+# TensorRT for RTX 用 NVIDIA 官网的开发包：配置时下载并校验 SHA256，只用头文件，运行库由用户自己装（cmake/OiTensorRT.cmake）。
+if(OI_WITH_TENSORRT)
+  include(OiTensorRT)
 endif()
 
 # Aravis 和 GLib 来自 vcpkg.json 的 camera 特性，LGPL，只能动态链接（cmake/OiAravis.cmake）。
