@@ -9,13 +9,17 @@
 import { type DecodedImage, decodeImage } from "../live/oiim";
 import { ApiError, isTokenRejected, toApiError } from "./errors";
 import type {
+    DatasetImages,
     DatasetInfo,
     DatasetKind,
     FlowFileInfo,
     FlowSaved,
     FrameInfo,
+    ImageLabels,
     IntegrationConfig,
     IntegrationState,
+    LabelClass,
+    LabelObject,
     RecordDetail,
     RecordSummary,
     Replay,
@@ -203,6 +207,21 @@ async function requestImage(path: string): Promise<DecodedImage> {
     return decodeImage(buffer);
 }
 
+// 取一个文件；连接中途断了时抛 ApiError。
+async function requestFile(path: string, accept: string): Promise<Blob> {
+    const res = await send("GET", path, null, {}, accept);
+    try {
+        return await res.blob();
+    } catch {
+        throw new ApiError(0, "Unavailable", "", "the connection broke while downloading");
+    }
+}
+
+function datasetUrl(name: string, what: string, path?: string): string {
+    const url = `/training/datasets/${encodeURIComponent(name)}/${what}`;
+    return path === undefined ? url : `${url}?path=${encodeURIComponent(path)}`;
+}
+
 export const api = {
     info: () => request<ServiceInfo>("GET", "/info"),
     me: () => request<Me>("GET", "/auth/me"),
@@ -321,16 +340,12 @@ export const api = {
     importModel: (name: string, files: Record<string, string>) =>
         request<{ model: ModelInfo }>("POST", "/models", { name, files }),
     deleteModel: (name: string) => request<null>("DELETE", `/models/${encodeURIComponent(name)}`),
-    // 下载模型的一个文件；连接中途断了时抛 ApiError。
-    async modelFile(name: string, file: string): Promise<Blob> {
-        const path = `/models/${encodeURIComponent(name)}/files/${encodeURIComponent(file)}`;
-        const res = await send("GET", path, null, {}, "application/octet-stream");
-        try {
-            return await res.blob();
-        } catch {
-            throw new ApiError(0, "Unavailable", "", "the connection broke while downloading");
-        }
-    },
+    // 下载模型的一个文件。
+    modelFile: (name: string, file: string) =>
+        requestFile(
+            `/models/${encodeURIComponent(name)}/files/${encodeURIComponent(file)}`,
+            "application/octet-stream",
+        ),
 
     // 3.19~3.22：训练电脑上的训练环境、数据集、权重和任务。没装的电脑上除了 training 和 jobs 都是
     // 409 training_unavailable。有别的任务在跑时开始不了（409 job_running）。
@@ -351,16 +366,44 @@ export const api = {
         request<{ dataset: DatasetInfo }>("POST", "/training/datasets", { name, kind }),
     // path 是在数据集里的路径，用 / 分隔；同一个路径再传就换掉。
     async putDatasetFile(name: string, path: string, file: Blob): Promise<void> {
-        await send(
-            "PUT",
-            `/training/datasets/${encodeURIComponent(name)}/files?path=${encodeURIComponent(path)}`,
-            { file },
-            {},
-            "application/json",
-        );
+        await send("PUT", datasetUrl(name, "files", path), { file }, {}, "application/json");
     },
     deleteDataset: (name: string) =>
         request<null>("DELETE", `/training/datasets/${encodeURIComponent(name)}`),
+    // 数据集里的一张图，文件原样。
+    datasetFile: (name: string, path: string) =>
+        requestFile(datasetUrl(name, "files", path), "image/*, application/octet-stream"),
+
+    // 3.23：标注。存的时候带读到的版本，别人改过时 412 revision_mismatch。传上来的标注要先检查通过，
+    // 否则 409 dataset_not_ready。
+    datasetImages: (name: string) => request<DatasetImages>("GET", datasetUrl(name, "images")),
+    labels: (name: string, path: string) =>
+        request<ImageLabels>("GET", datasetUrl(name, "labels", path)),
+    putLabels: (
+        name: string,
+        path: string,
+        body: { width: number; height: number; objects: readonly LabelObject[] },
+        revision: string,
+    ) =>
+        request<{ revision: string }>("PUT", datasetUrl(name, "labels", path), body, {
+            "If-Match": `"${revision}"`,
+        }),
+    // 改回没标。
+    deleteLabels: (name: string, path: string) =>
+        request<null>("DELETE", datasetUrl(name, "labels", path)),
+    // 整份换掉：id 为 null 的是新加的，少了的删掉；还有目标在用时 409 class_in_use。
+    putClasses: (
+        name: string,
+        classes: readonly { id: number | null; name: string }[],
+        deleteObjects: boolean,
+        revision: string,
+    ) =>
+        request<{ revision: string; classes: LabelClass[] }>(
+            "PUT",
+            datasetUrl(name, "classes"),
+            { classes, delete_objects: deleteObjects },
+            { "If-Match": `"${revision}"` },
+        ),
     weights: () => request<{ weights: WeightsInfo[] }>("GET", "/training/weights"),
     deleteWeights: (id: string) =>
         request<null>("DELETE", `/training/weights/${encodeURIComponent(id)}`),

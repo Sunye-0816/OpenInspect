@@ -62,6 +62,7 @@ test("检查的结果怎么说", () => {
     const dataset: DatasetInfo = {
         name: "零件A",
         kind: "labeled",
+        labeled_here: false,
         state: "ready",
         size_bytes: 1,
         time: "",
