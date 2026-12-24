@@ -35,6 +35,7 @@ import { LiveStore } from "./live/stationLive";
 import { isLocalClient, liveSubscription } from "./live/subscription";
 import { modelsChanged } from "./modelList";
 import { trainingReconnected, updateJob } from "./trainingJob";
+import { accelerationReconnected, updateAcceleration, updateGpuCheck } from "./accelerationState";
 
 // 流程页带着 React Flow，单独打包，打开流程页时才下载：只看运行画面的电脑不用加载它。
 const FlowView = lazy(() => import("./components/FlowView").then((m) => ({ default: m.FlowView })));
@@ -262,6 +263,9 @@ export function App() {
             if (m.type === "replay") publishReplay(m.replay);
             if (m.type === "training_job") updateJob(m.job);
             if (m.type === "welcome") trainingReconnected();
+            if (m.type === "acceleration") updateAcceleration(m.acceleration);
+            if (m.type === "acceleration_check") updateGpuCheck(m.check);
+            if (m.type === "welcome") accelerationReconnected();
             // 流程、工位文件改了，“用在工位”也跟着变。
             if (
                 m.type === "models_changed" ||

@@ -298,8 +298,9 @@ for (const viewport of VIEWPORTS) {
                     state: s.state ?? "running",
                     camera_message: s.cameraMessage ?? "",
                     total: stats(s.total),
+                    backends: count >= 4 ? [{ node: "detect", backend: "infer.tensorrt" }] : [],
                 }));
-                // 工位多的那几张同时打开对接、带工件编号，看多出来的一行和字放不放得下。
+                // 工位多的那几张同时打开对接、带工件编号和“显卡”，看多出来的一行和字放不放得下。
                 const linked = count >= 4;
                 if (linked) {
                     fake.integration = {

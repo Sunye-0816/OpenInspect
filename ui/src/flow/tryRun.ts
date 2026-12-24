@@ -120,7 +120,7 @@ export function tryErrorOf(e: unknown): TryError {
         case "running":
             return plain("正在运行，不能试跑（会和产线抢 CPU、显卡）。先停止运行再试。");
         case "busy":
-            return plain("别人正在试跑，同一时间只能跑一个。等一下再试。");
+            return plain("别人正在试跑、重跑或者做显卡检查，同一时间只能跑一个。等一下再试。");
         case "frame_gone":
             return plain("这一帧已经不在了（开始运行以后留着的帧会换掉），换一帧或者一张样图。");
         case "sample_not_found":

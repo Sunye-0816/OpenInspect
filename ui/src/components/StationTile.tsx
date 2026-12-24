@@ -5,7 +5,8 @@
 // 最下面是流程出错和相机事件的原因。放不下的名字和原因用省略号截断，鼠标停上去看全文。
 
 import { memo } from "react";
-import type { StationRun, StationStats } from "../api/types";
+import { deviceLabel } from "../acceleration";
+import type { Acceleration, StationRun, StationStats } from "../api/types";
 import type { PreviewStore } from "../live/previewStore";
 import type { StationLive } from "../live/stationLive";
 import { limitText, type OutputItem, summarizeOutputs } from "../outputs";
@@ -18,6 +19,7 @@ interface Props {
     running: boolean; // 整个运行在“运行中”：每秒的统计才有意义
     previews: PreviewStore;
     maxOutputs: number;
+    acceleration: Acceleration | null; // 没读到时为 null
 }
 
 function OutputRow({ item }: { item: OutputItem }) {
@@ -79,6 +81,7 @@ export const StationTile = memo(function StationTile({
     running,
     previews,
     maxOutputs,
+    acceleration,
 }: Props) {
     const { cycle } = live;
     const interval = running ? live.interval : null;
@@ -86,6 +89,7 @@ export const StationTile = memo(function StationTile({
     const timing = running ? interval : total;
     const outcome = cycle?.outcome ?? null;
     const summary = cycle === null ? null : summarizeOutputs(cycle.outputs, maxOutputs);
+    const device = deviceLabel(station, acceleration);
     const cycleError = cycle?.outcome === "error" ? cycle.error : null;
 
     return (
@@ -97,6 +101,15 @@ export const StationTile = memo(function StationTile({
                 {cycle !== null && cycle.part_id !== null && (
                     <span className="part-id" data-testid="part-id" title={cycle.part_id}>
                         {cycle.part_id}
+                    </span>
+                )}
+                {device !== null && (
+                    <span
+                        className={`device-label ${device.warn ? "warn" : ""}`}
+                        data-testid="device"
+                        title={device.detail}
+                    >
+                        {device.text}
                     </span>
                 )}
                 <span className={`badge camera-${station.state}`} data-testid="camera-state">

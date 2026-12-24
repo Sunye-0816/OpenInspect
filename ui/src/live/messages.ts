@@ -4,6 +4,8 @@
 // WebSocket 消息（docs/api/service-api.md 第 4 节），以及页面和 Worker 之间的消息。
 
 import type {
+    Acceleration,
+    GpuCheck,
     LockInfo,
     Replay,
     Role,
@@ -107,6 +109,21 @@ export interface TrainingJobMessage {
     job: TrainingJob;
 }
 
+// 显卡加速的状态变了。
+export interface AccelerationMessage {
+    type: "acceleration";
+    time: string;
+    acceleration: Acceleration;
+    by: string | null;
+}
+
+// 显卡检查的进度。
+export interface AccelerationCheckMessage {
+    type: "acceleration_check";
+    time: string;
+    check: GpuCheck;
+}
+
 export interface DroppedMessage {
     type: "dropped";
     time: string;
@@ -141,6 +158,8 @@ export type ServerMessage =
     | ConfigChangedMessage
     | ModelsChangedMessage
     | TrainingJobMessage
+    | AccelerationMessage
+    | AccelerationCheckMessage
     | LockMessage
     | DroppedMessage
     | ServerErrorMessage;
