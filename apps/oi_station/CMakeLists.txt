@@ -50,6 +50,7 @@ oi_add_third_party_library(oi_open62541
 add_library(oi_station_server STATIC
   acceleration.cpp
   account_cli.cpp
+  annotation_assistant.cpp
   api_json.cpp
   audit_log.cpp
   auth.cpp
