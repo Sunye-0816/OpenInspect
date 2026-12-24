@@ -317,6 +317,52 @@ void testBusyAndCancel() {
     }
 }
 
+// 训练和标注助手也用显卡：开始检查时标注助手让路，检查在跑时开不了它们。
+void testTraining() {
+    CheckFixture f;
+    const fs::path training = f.data_dir / "training";
+    fs::create_directories(training / "jobs");
+    fs::create_directories(training / "weights");
+    const Json env = {{"format", "openinspect.training"},
+                      {"version", 1},
+                      {"dir", training.u8string()},
+                      {"python", OI_FAKE_CHILD_PATH}};
+    writeFile(f.data_dir / "training.json", env.dump());
+    writeFile(training / "weights" / "sam2.1-tiny.safetensors", "weights");
+    writeFile(training / "weights" / "rf-detr-nano.pth", "weights");
+    writeFile(training / "jobs" / "script.json", R"([{"wait": "stop"}])");
+    f.start();
+    f.installRuntime();
+    const std::string assistant = "/api/v1/training/assistant";
+    const std::string jobs = "/api/v1/training/jobs";
+    const auto post = [&](const std::string& url, const Json& body) {
+        return f.cli->Post(url, f.eng, body.dump(), kJson);
+    };
+    const auto state = [&] {
+        return parseBody(f.cli->Get(assistant, f.eng))["assistant"]["state"];
+    };
+    const Json tiny = {{"model", "sam2.1-tiny"}};
+    const Json convert = {{"kind", "convert"},
+                          {"model", "m"},
+                          {"variant", "nano"},
+                          {"weights", "rf-detr-nano-coco"},
+                          {"accept_evaluation_only", true}};
+    CHECK(post(assistant, tiny)->status == 202);
+    CHECK(waitUntil([&] { return state() == "ready"; }));
+
+    CHECK(f.post({{"model", "零件A"}, {"minutes", 1}})->status == 202);
+    CHECK(state() == "off");
+    checkError(post(assistant, tiny), 409, "FailedPrecondition", "check_running", "assistant");
+    checkError(post(jobs, convert), 409, "FailedPrecondition", "check_running", "convert");
+    CHECK(f.cli->Delete(kCheck, f.eng)->status == 204);
+
+    const auto res = post(jobs, convert);
+    CHECK(res && res->status == 202);
+    f.refused(Json::object(), 409, "FailedPrecondition", "job_running");
+    const std::string job = jobs + "/" + parseBody(res)["job"]["id"].dump();
+    CHECK(f.cli->Delete(job, f.eng)->status == 204);
+}
+
 }  // namespace
 
 int main() {
@@ -326,6 +372,7 @@ int main() {
     RUN_TEST(testPassed);
     RUN_TEST(testFailures);
     RUN_TEST(testBusyAndCancel);
+    RUN_TEST(testTraining);
     if (g_failures.load() == 0) std::cout << "acceleration check tests passed\n";
     return g_failures.load();
 }

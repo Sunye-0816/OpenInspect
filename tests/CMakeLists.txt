@@ -1009,8 +1009,9 @@ if(TARGET oi_station_server)
     # 显卡检查（接口文档 3.25）：比较结果的规则，再起服务用假的显卡调接口。
     add_executable(oi_station_acceleration_check_tests oi_station/test_acceleration_check.cpp)
     target_link_libraries(oi_station_acceleration_check_tests PRIVATE oi_station_server)
-    add_dependencies(oi_station_acceleration_check_tests oi_plugin_example_threshold)
+    add_dependencies(oi_station_acceleration_check_tests oi_plugin_example_threshold oi_fake_child)
     target_compile_definitions(oi_station_acceleration_check_tests PRIVATE
+      OI_FAKE_CHILD_PATH="$<TARGET_FILE:oi_fake_child>"
       OI_TEST_PLUGIN_PATH="$<TARGET_FILE:oi_plugin_example_threshold>"
       OI_CLI_TEST_DATA_DIR="${CMAKE_CURRENT_SOURCE_DIR}/data/cli")
     add_test(NAME oi_station_acceleration_check_tests COMMAND oi_station_acceleration_check_tests)

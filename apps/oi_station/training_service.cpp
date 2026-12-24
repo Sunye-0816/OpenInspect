@@ -82,6 +82,17 @@ Status jobRunning(std::string* reason) {
     return Status(StatusCode::kFailedPrecondition, "a training job is using this");
 }
 
+// busy 不是 kNo 时用。
+Status gpuTaken(StationBusy busy, std::string* reason) {
+    if (busy == StationBusy::kGpuCheck) {
+        *reason = "check_running";
+        return Status(StatusCode::kFailedPrecondition,
+                      "a GPU check is running; wait for it or cancel it before starting this");
+    }
+    *reason = "running";
+    return Status(StatusCode::kFailedPrecondition, "stop the run before starting this");
+}
+
 JobRunnerOptions jobOptions(const TrainingServiceOptions& options) {
     JobRunnerOptions j;
     j.on_change = options.on_job;
@@ -252,7 +263,7 @@ Status TrainingService::checkSetup(const Json& body, const TrainingEnvironment& 
 }
 
 Status TrainingService::installEnvironment(const Json& request, const std::string& user,
-                                           bool station_running, Json* job, Json* check,
+                                           StationBusy busy, Json* job, Json* check,
                                            std::string* reason) {
     reason->clear();
     std::unique_lock<std::shared_mutex> active(activity_);
@@ -264,10 +275,7 @@ Status TrainingService::installEnvironment(const Json& request, const std::strin
     const bool check_only = body["check_only"].get<bool>();
     if (!check_only) {
         if (!jobs_.current().is_null()) return jobRunning(reason);
-        if (station_running) {
-            *reason = "running";
-            return Status(StatusCode::kFailedPrecondition, "stop the run before starting this job");
-        }
+        if (busy != StationBusy::kNo) return gpuTaken(busy, reason);
     }
     st = checkSetup(body, env, check, reason);
     if (!st.ok() || check_only) return st;
@@ -508,7 +516,7 @@ Status TrainingService::deleteWeights(const std::string& id, std::string* reason
               : Status::Ok();
 }
 
-Status TrainingService::startJob(const Json& body, const std::string& user, bool station_running,
+Status TrainingService::startJob(const Json& body, const std::string& user, StationBusy busy,
                                  Json* job, std::string* reason) {
     JobStart start;
     Status st = parseJobRequest(body, &start.request, reason);
@@ -527,10 +535,7 @@ Status TrainingService::startJob(const Json& body, const std::string& user, bool
         *reason = "job_running";
         return Status(StatusCode::kFailedPrecondition, "another training job is running");
     }
-    if (station_running && isExclusive(kind)) {
-        *reason = "running";
-        return Status(StatusCode::kFailedPrecondition, "stop the run before starting this job");
-    }
+    if (busy != StationBusy::kNo && isExclusive(kind)) return gpuTaken(busy, reason);
     start.program = env.python;
     start.args = moduleArgs(kWorker);
     start.started_by = user;
@@ -557,8 +562,8 @@ Status TrainingService::startJob(const Json& body, const std::string& user, bool
     return jobs_.start(std::move(start), job, reason);
 }
 
-Status TrainingService::startAssistant(const Json& body, const std::string& user,
-                                       bool station_running, std::string* reason) {
+Status TrainingService::startAssistant(const Json& body, const std::string& user, StationBusy busy,
+                                       std::string* reason) {
     reason->clear();
     const std::string id = body.is_object() ? stringOr(body, "model", "") : "";
     const WeightAsset* asset = findWeightAsset(id);
@@ -575,10 +580,7 @@ Status TrainingService::startAssistant(const Json& body, const std::string& user
         return Status(StatusCode::kFailedPrecondition, "the training environment is " + env.state);
     }
     if (blocksRun()) return jobRunning(reason);
-    if (station_running) {
-        *reason = "running";
-        return Status(StatusCode::kFailedPrecondition, "stop the run before starting this");
-    }
+    if (busy != StationBusy::kNo) return gpuTaken(busy, reason);
     if (!weightReady(env.dir, *asset)) {
         *reason = "weights_missing";
         return Status(StatusCode::kFailedPrecondition, "download " + asset->id + " first");

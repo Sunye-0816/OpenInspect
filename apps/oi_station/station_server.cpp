@@ -809,6 +809,8 @@ struct StationServer::Impl {
     void deleteModel(const Request& req, Response& res, const Identity& who);
     // 3.25。状态和上次推的不一样，或者 who 改了设置时推给界面。
     Json accelerationJson(const Identity* who = nullptr);
+    // 有没有别的事占着显卡。拿着 edit_mutex 时调用，结果才不会马上变。
+    StationBusy stationBusy();
     // 改显卡加速的时候不能在运行、试跑、批量重跑。能改时两个锁都拿着，不能时写好错误返回 false。
     bool lockIdle(Response& res, AuditRecord* record, std::unique_lock<std::mutex>* trying,
                   std::unique_lock<std::mutex>* edit);
@@ -2839,6 +2841,11 @@ Json StationServer::Impl::accelerationJson(const Identity* who) {
     return j;
 }
 
+StationBusy StationServer::Impl::stationBusy() {
+    if (run.state() != RunState::kStopped) return StationBusy::kRun;
+    return acceleration_check.running() ? StationBusy::kGpuCheck : StationBusy::kNo;
+}
+
 bool StationServer::Impl::lockIdle(Response& res, AuditRecord* record,
                                    std::unique_lock<std::mutex>* trying,
                                    std::unique_lock<std::mutex>* edit) {
@@ -3072,6 +3079,7 @@ void StationServer::Impl::postCheck(const Request& req, Response& res, const Ide
                             "a training job is running; wait for it or cancel it first"},
                            &record);
     }
+    training.stopAssistant();  // 让出显卡
     request.on_finish = [this, who](const Json& check) { finishCheck(check, who); };
     sendJson(res, 202, Json{{"check", acceleration_check.start(std::move(request))}});
 }
@@ -3095,8 +3103,8 @@ void StationServer::Impl::postTrainingEnv(const Request& req, Response& res, con
     // 只检查时要等网络，不拿锁；要装时拿着它，查完到任务开始之间不会开始运行。
     std::unique_lock<std::mutex> edit(edit_mutex, std::defer_lock);
     if (!check_only) edit.lock();
-    const Status st = training.installEnvironment(body, who.user, run.state() != RunState::kStopped,
-                                                  &job, &check, &reason);
+    const Status st =
+        training.installEnvironment(body, who.user, stationBusy(), &job, &check, &reason);
     if (!st.ok() && check_only) return sendStatus(res, st, reason);
     if (!st.ok()) return failReplace(res, errorFor(st, reason), &record);
     if (check_only) return sendJson(res, 200, Json{{"check", std::move(check)}});
@@ -3301,8 +3309,7 @@ void StationServer::Impl::postJob(const Request& req, Response& res, const Ident
     std::string reason;
     // 拿着它，查完到任务开始之间不会开始运行。
     std::lock_guard<std::mutex> edit(edit_mutex);
-    const Status st =
-        training.startJob(body, who.user, run.state() != RunState::kStopped, &job, &reason);
+    const Status st = training.startJob(body, who.user, stationBusy(), &job, &reason);
     if (!st.ok()) return failReplace(res, errorFor(st, reason), &record);
     record.target = std::to_string(job["id"].get<std::int64_t>());
     record.detail = job["request"];
@@ -3319,8 +3326,7 @@ void StationServer::Impl::postAssistant(const Request& req, Response& res, const
     std::string reason;
     // 拿着它，查完到开起来之间不会开始运行。
     std::lock_guard<std::mutex> edit(edit_mutex);
-    const Status st =
-        training.startAssistant(body, who.user, run.state() != RunState::kStopped, &reason);
+    const Status st = training.startAssistant(body, who.user, stationBusy(), &reason);
     if (!st.ok()) return sendStatus(res, st, reason);
     sendJson(res, 202, training.assistantJson());
 }

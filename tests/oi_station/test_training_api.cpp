@@ -25,6 +25,7 @@ namespace {
 
 using namespace station_test;
 using oi::StatusCode;
+using oi::station::StationBusy;
 
 const std::string kOctet = "application/octet-stream";
 const std::string kTraining = "/api/v1/training";
@@ -402,17 +403,18 @@ void testDiskSpace() {
     {
         // 软件升级以后包清单变了，要先更新训练环境。
         oi::station::TrainingService service(options);
-        CHECK(!service.startJob(fetch, "", false, &job, &reason).ok() &&
+        CHECK(!service.startJob(fetch, "", StationBusy::kNo, &job, &reason).ok() &&
               reason == "training_unavailable");
     }
     options.tools.packages = "p2";
     oi::station::TrainingService service(options);
     free = (std::uint64_t{512} << 20) + 88249959;
-    CHECK(service.startJob(fetch, "", false, &job, &reason).code() ==
+    CHECK(service.startJob(fetch, "", StationBusy::kNo, &job, &reason).code() ==
               StatusCode::kFailedPrecondition &&
           reason == "disk_full");
     ++free;
-    CHECK(service.startJob(fetch, "", false, &job, &reason).ok() && !service.blocksRun());
+    CHECK(service.startJob(fetch, "", StationBusy::kNo, &job, &reason).ok() &&
+          !service.blocksRun());
 }
 
 void testAssistant() {
