@@ -11,6 +11,7 @@ import {
     formProblems,
     type IntegrationForm,
     keepsSaved,
+    plcRegisters,
     sameForm,
     testContentOf,
     testProblems,
@@ -34,6 +35,17 @@ const FULL = {
         headers: { Authorization: null, "X-Line": null },
         timeout_ms: 3000,
         success: { pointer: "/result/code", equals: "0" },
+    },
+    plc: {
+        enabled: true,
+        host: "192.168.1.20",
+        port: 1502,
+        unit_id: 3,
+        command_address: 100,
+        status_address: 200,
+        stations: ["side", "top"],
+        poll_ms: 10,
+        timeout_ms: 500,
     },
 };
 
@@ -76,6 +88,51 @@ test("MES 什么都没填时不写进文件，填了一半就要填对", () => {
     });
     expect(Object.keys(formProblems(mesForm({ url: "", enabled: true })))).toEqual(["url"]);
     expect(Object.keys(formProblems(mesForm({ url: "mes", enabled: false })))).toEqual(["url"]);
+});
+
+test("PLC：没填的不写进文件，填了一半就要填对，两块寄存器不能重叠", () => {
+    const plc = (fields: Partial<IntegrationForm["plc"]>): IntegrationForm => ({
+        ...EMPTY_FORM,
+        device: "A",
+        plc: { ...EMPTY_FORM.plc, host: "10.0.0.2", stations: ["top"], ...fields },
+    });
+    const wrong = (fields: Partial<IntegrationForm["plc"]>) =>
+        Object.keys(formProblems(plc(fields)));
+    expect(contentOf(plc({ host: "", stations: [] }))).not.toHaveProperty("plc");
+    expect(wrong({ host: "", stations: [] })).toEqual([]);
+    expect(wrong({ host: "", stations: [], enabled: true })).toEqual(["plcHost", "plcStations"]);
+    expect(wrong({})).toEqual([]);
+    expect(formOf({ device: "A", plc: { host: "p", stations: ["top"] } }).plc).toEqual({
+        ...EMPTY_FORM.plc,
+        enabled: true,
+        host: "p",
+        stations: ["top"],
+        commandAddress: "",
+        statusAddress: "",
+    });
+    expect(wrong({ host: "192.168.1 .2" })).toEqual(["plcHost"]);
+    expect(wrong({ port: "0" })).toEqual(["plcPort"]);
+    expect(wrong({ unitId: "256" })).toEqual(["unitId"]);
+    expect(wrong({ pollMs: "4", timeoutMs: "99" })).toEqual(["pollMs", "plcTimeoutMs"]);
+    expect(wrong({ commandAddress: "", statusAddress: "x" })).toEqual([
+        "commandAddress",
+        "statusAddress",
+    ]);
+    // 两个工位：触发号占 2 个，状态占 9 个。
+    const stations = ["top", "side"];
+    expect(wrong({ stations, commandAddress: "8", statusAddress: "0" })).toEqual(["statusAddress"]);
+    expect(wrong({ stations, commandAddress: "9", statusAddress: "0" })).toEqual([]);
+    expect(wrong({ stations, commandAddress: "0", statusAddress: "1" })).toEqual(["statusAddress"]);
+    expect(wrong({ stations, commandAddress: "0", statusAddress: "2" })).toEqual([]);
+    expect(wrong({ stations, statusAddress: "65527" })).toEqual([]);
+    expect(wrong({ stations, statusAddress: "65528" })).toEqual(["statusAddress"]);
+    expect(wrong({ stations, commandAddress: "65535" })).toEqual(["commandAddress"]);
+    expect(wrong({ stations: Array.from({ length: 31 }, (_, i) => `s${i}`) })).toEqual([
+        "plcStations",
+    ]);
+    expect(plcRegisters(EMPTY_FORM.plc, 0)).toEqual({ command: 100, status: [201, 204] });
+    expect(plcRegisters(EMPTY_FORM.plc, 1)).toEqual({ command: 101, status: [205, 208] });
+    expect(plcRegisters({ ...EMPTY_FORM.plc, statusAddress: "" }, 0)).toBeNull();
 });
 
 test("设备名、端口这些的范围", () => {

@@ -323,7 +323,12 @@ for (const viewport of VIEWPORTS) {
                                 message: "no reply: Could not establish connection",
                             },
                         },
-                        plc: null,
+                        plc: {
+                            address: "192.168.1.20:502",
+                            connected: true,
+                            error: null,
+                            stations: [],
+                        },
                     };
                 }
                 await page.setViewportSize(viewport);

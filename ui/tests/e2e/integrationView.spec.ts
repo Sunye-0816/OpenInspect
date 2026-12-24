@@ -9,7 +9,7 @@ import type { AddressInfo } from "node:net";
 import { readFileSync } from "node:fs";
 import path from "node:path";
 import { expect, type Page, test } from "@playwright/test";
-import type { Role } from "../../src/api/types";
+import type { IntegrationState, Role } from "../../src/api/types";
 import { FakeStation } from "./fakeStation";
 import { login, watchPolicyViolations } from "./pages";
 import { ADMIN, GRAY_STATION, TestStation } from "./station";
@@ -33,6 +33,31 @@ const SAVED = {
     },
 };
 
+const PLC_STATE: NonNullable<IntegrationState["plc"]> = {
+    address: "192.168.1.20:502",
+    connected: true,
+    error: null,
+    stations: [
+        {
+            station: "top",
+            number: 1287,
+            captured: 1287,
+            done: 1286,
+            result: 1,
+            time: "2026-12-11T09:21:30.120+08:00",
+        },
+        {
+            station: "side",
+            number: 1286,
+            captured: 1285,
+            done: 1286,
+            result: 5,
+            time: "2026-12-11T09:21:29.480+08:00",
+        },
+        { station: "old", number: null, captured: 0, done: 0, result: 0, time: null },
+    ],
+};
+
 async function open(page: Page, fake: FakeStation, role: Role) {
     fake.tokens.set("tok", { user: "li", role });
     fake.users.set("li", { password: "li-pass", role });
@@ -43,6 +68,7 @@ async function open(page: Page, fake: FakeStation, role: Role) {
     return socket;
 }
 
+const card = (page: Page, name: string) => page.getByRole("region", { name, exact: true });
 const saveButton = (page: Page) => page.getByRole("button", { name: "保存", exact: true });
 
 test("工程师只看得到状态，不去读设置", async ({ page }) => {
@@ -57,7 +83,7 @@ test("工程师只看得到状态，不去读设置", async ({ page }) => {
         await open(page, fake, "engineer");
         await expect(page.getByTestId("admin-only")).toBeVisible();
         await expect(page.getByTestId("status-opcua")).toContainText("连着 2 个客户端");
-        await expect(page.getByTestId("status-off")).toHaveText("没打开");
+        await expect(page.getByTestId("status-off")).toHaveText(["没打开", "没打开"]); // MES、PLC
         await expect(page.getByLabel("设备名")).toHaveCount(0);
         await expect(saveButton(page)).toHaveCount(0);
         // 状态一直在读：开始时没打开的，打开以后看得到。
@@ -104,7 +130,7 @@ test("第一次填：填错的写在那一格旁边，保存以后口令不再�
         await expect(saveButton(page)).toBeDisabled();
 
         // 再改一处：没改的口令写 null，带上一次存的版本。
-        await page.getByLabel("端口").fill("4841");
+        await card(page, "OPC UA").getByLabel("端口").fill("4841");
         await saveButton(page).click();
         await expect(page.getByTestId("link-message")).toHaveText("已保存，已经生效");
         expect(fake.integrationSaves[1]).toMatchObject({
@@ -117,11 +143,11 @@ test("第一次填：填错的写在那一格旁边，保存以后口令不再�
             status: 400,
             body: { error: { code: "InvalidArgument", message: "'mes.url' is odd" } },
         });
-        await page.getByLabel("端口").fill("4842");
+        await card(page, "OPC UA").getByLabel("端口").fill("4842");
         await saveButton(page).click();
         await expect(page.getByTestId("link-message")).toContainText("'mes.url' is odd");
         await page.getByRole("button", { name: "撤销改动" }).click();
-        await expect(page.getByLabel("端口")).toHaveValue("4841");
+        await expect(card(page, "OPC UA").getByLabel("端口")).toHaveValue("4841");
     } finally {
         await fake.dispose();
     }
@@ -217,7 +243,7 @@ test("测试消息：先问，用没保存的设置，三种结果", async ({ pa
         fake.changeIntegration(SAVED);
         await open(page, fake, "admin");
         await page.getByLabel("地址").fill("http://mes-2/api?key=1");
-        await page.getByLabel("端口").fill("x"); // 和 MES 无关的没填好也能试
+        await card(page, "OPC UA").getByLabel("端口").fill("x"); // 和 MES 无关的没填好也能试
         const ask = page.getByRole("button", { name: "发一条测试消息" });
         const result = page.getByTestId("mes-test-result");
         const dialog = page.getByTestId("confirm-dialog");
@@ -265,18 +291,97 @@ test("测试消息：先问，用没保存的设置，三种结果", async ({ pa
     }
 });
 
+test("PLC 触发拍照：填地址、勾工位、看寄存器，拍照方式不对的工位提醒，状态写着每个工位", async ({
+    page,
+}) => {
+    const fake = await FakeStation.start(["top", "side"]);
+    try {
+        fake.run.stations[0]!.trigger = "command";
+        await open(page, fake, "admin");
+        const plc = card(page, "PLC 触发拍照");
+        await expect(plc.getByTestId("status-off")).toHaveText("没打开");
+        await page.getByLabel("设备名").fill("AOI-01");
+        await plc.getByLabel("从 PLC 收拍照信号").check();
+        await saveButton(page).click();
+        await expect(page.getByTestId("link-message")).toHaveText("有 2 处没填对");
+        await expect(plc.getByLabel("PLC 的 IP")).toHaveAttribute("aria-invalid", "true");
+
+        await plc.getByLabel("PLC 的 IP").fill("192.168.1.20");
+        // 按勾的先后排寄存器。
+        await plc.getByLabel("side").check();
+        await expect(plc.getByTestId("plc-station-side")).toContainText("触发号 100，状态 201~204");
+        await expect(plc.getByTestId("plc-station-side")).toContainText("不是等信号拍照的");
+        await plc.getByLabel("top").check();
+        await expect(plc.getByTestId("plc-station-top")).toContainText("触发号 101，状态 205~208");
+        await expect(plc.getByTestId("plc-station-top")).not.toContainText("不是等信号拍照的");
+        await plc.getByLabel("状态起始寄存器").fill("101");
+        await expect(plc.getByLabel("状态起始寄存器")).toHaveAttribute("aria-invalid", "true");
+        await plc.getByLabel("状态起始寄存器").fill("200");
+        // “更多”里填错的，保存时自己展开。
+        await plc.getByText("更多").click();
+        await plc.getByLabel("单元标识").fill("300");
+        await plc.getByText("更多").click();
+        await saveButton(page).click();
+        await expect(page.getByTestId("link-message")).toHaveText("有 1 处没填对");
+        await expect(plc.getByLabel("单元标识")).toBeVisible();
+        await plc.getByLabel("单元标识").fill("1");
+        expect(fake.integrationSaves).toEqual([]);
+        await saveButton(page).click();
+        await expect(page.getByTestId("link-message")).toHaveText("已保存，已经生效");
+        expect(fake.integrationSaves[0]!.content).toMatchObject({
+            device: "AOI-01",
+            plc: {
+                enabled: true,
+                host: "192.168.1.20",
+                port: 502,
+                unit_id: 1,
+                command_address: 100,
+                status_address: 200,
+                stations: ["side", "top"],
+            },
+        });
+
+        fake.integration = { ...fake.integration, plc: PLC_STATE };
+        await expect(plc.getByTestId("status-plc")).toContainText("PLC 已连接，等拍照信号");
+        const rows = plc.getByTestId("plc-stations").locator("tbody tr");
+        await expect(rows).toHaveText([
+            "top12871286拍完了，正在检测09:21:30",
+            "side12861286没拍：上一件还没做完09:21:29",
+            "old—0——",
+        ]);
+        fake.integration = {
+            ...fake.integration,
+            plc: { ...PLC_STATE, connected: false, error: "cannot connect: timed out" },
+        };
+        await expect(plc.getByTestId("status-plc")).toContainText("PLC 连不上，正在重试");
+        await expect(plc.getByTestId("status-plc")).toContainText("timed out");
+        // 运行画面上也写。
+        await page.getByRole("button", { name: "运行", exact: true }).click();
+        await expect(page.getByTestId("integration-plc")).toContainText("PLC 连不上");
+    } finally {
+        await fake.dispose();
+    }
+});
+
 for (const viewport of [
     { width: 1366, height: 768 },
     { width: 1920, height: 1080 },
 ]) {
     test(`截图：对接页 ${viewport.width}×${viewport.height}`, async ({ page }, testInfo) => {
-        const fake = await FakeStation.start(["top"]);
+        const fake = await FakeStation.start(["top", "side", "label"]);
         try {
             fake.changeIntegration({
                 ...SAVED,
                 opcua: { ...SAVED.opcua, listen: "192.168.1.10" },
                 mes: { ...SAVED.mes, success: { pointer: "/result/code", equals: 0 } },
+                plc: {
+                    host: "192.168.1.20",
+                    command_address: 100,
+                    status_address: 200,
+                    stations: ["top", "side", "old"],
+                },
             });
+            fake.run.stations[0]!.trigger = "command";
             fake.integration = {
                 config_error: null,
                 opcua: { endpoint: "opc.tcp://192.168.1.10:4840", sessions: 2, error: null },
@@ -293,7 +398,7 @@ for (const viewport of [
                         message: "no reply: Could not establish connection",
                     },
                 },
-                plc: null,
+                plc: PLC_STATE,
             };
             await page.setViewportSize(viewport);
             await open(page, fake, "admin");
@@ -309,6 +414,9 @@ for (const viewport of [
             const name = (part: string) =>
                 testInfo.outputPath(`link-${viewport.width}x${viewport.height}${part}.png`);
             await page.screenshot({ path: name("") });
+            await card(page, "PLC 触发拍照").scrollIntoViewIfNeeded();
+            await expect(page.getByTestId("plc-stations")).toBeInViewport();
+            await page.screenshot({ path: name("-plc") });
             await page.getByLabel("设备名").fill("");
             await page.getByLabel("地址").fill("https://mes/api");
             await page.getByRole("button", { name: "加一个" }).click();

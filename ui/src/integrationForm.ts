@@ -1,8 +1,8 @@
 // Copyright 2026 The OpenInspect Authors
 // SPDX-License-Identifier: Apache-2.0
 //
-// “对接”页的表单和 integration.json 的内容（接口文档 3.16，写法见 docs/io-opcua.md、docs/io-mes-http.md）
-// 互相换。检查和服务的一样，先在界面上挑出来，好写在填错的那一格旁边；服务照样会再查一遍。
+// “对接”页的表单和 integration.json 的内容（接口文档 3.16，写法见 docs/io-opcua.md、docs/io-mes-http.md、
+// docs/io-plc-trigger.md）互相换。检查和服务的一样，先在界面上挑出来，好写在填错的那一格旁边；服务照样会再查一遍。
 
 export type ListenMode = "local" | "all" | "address";
 export type Anonymous = "none" | "read" | "write";
@@ -36,6 +36,18 @@ export interface IntegrationForm {
         equalsType: EqualsType;
         equals: string; // equalsType 为 number、string 时的值
     };
+    // 从 PLC 收拍照信号（Modbus TCP）。
+    plc: {
+        enabled: boolean;
+        host: string;
+        port: string;
+        unitId: string;
+        commandAddress: string;
+        statusAddress: string;
+        stations: string[]; // 顺序就是寄存器的顺序
+        pollMs: string;
+        timeoutMs: string;
+    };
 }
 
 // 填错的格子和说明。请求头的键是 headers.<第几个>.name、headers.<第几个>.value。
@@ -63,6 +75,17 @@ export const EMPTY_FORM: IntegrationForm = {
         pointer: "",
         equalsType: "number",
         equals: "",
+    },
+    plc: {
+        enabled: false,
+        host: "",
+        port: "502",
+        unitId: "1",
+        commandAddress: "100",
+        statusAddress: "200",
+        stations: [],
+        pollMs: "20",
+        timeoutMs: "1000",
     },
 };
 
@@ -118,16 +141,34 @@ function mesForm(section: Fields): IntegrationForm["mes"] {
     };
 }
 
+function plcForm(section: Fields): IntegrationForm["plc"] {
+    const defaults = EMPTY_FORM.plc;
+    const stations: unknown[] = Array.isArray(section.stations) ? section.stations : [];
+    return {
+        enabled: section.enabled !== false,
+        host: text(section.host, ""),
+        port: text(section.port, defaults.port),
+        unitId: text(section.unit_id, defaults.unitId),
+        commandAddress: text(section.command_address, ""),
+        statusAddress: text(section.status_address, ""),
+        stations: stations.filter((s): s is string => typeof s === "string"),
+        pollMs: text(section.poll_ms, defaults.pollMs),
+        timeoutMs: text(section.timeout_ms, defaults.timeoutMs),
+    };
+}
+
 // content 是接口给的、检查通过的内容；还没有文件时为 null。
 export function formOf(content: unknown): IntegrationForm {
     const root = fieldsOf(content);
     if (root === null) return EMPTY_FORM;
     const opcua = fieldsOf(root.opcua);
     const mes = fieldsOf(root.mes);
+    const plc = fieldsOf(root.plc);
     return {
         device: text(root.device, ""),
         opcua: opcua === null ? EMPTY_FORM.opcua : opcuaForm(opcua),
         mes: mes === null ? EMPTY_FORM.mes : mesForm(mes),
+        plc: plc === null ? EMPTY_FORM.plc : plcForm(plc),
     };
 }
 
@@ -138,6 +179,25 @@ export function sameForm(a: IntegrationForm, b: IntegrationForm): boolean {
 // MES 没打开、什么也没填时，文件里不写 mes。
 function mesLeftOut({ mes }: IntegrationForm): boolean {
     return !mes.enabled && mes.url.trim() === "" && mes.headers.length === 0;
+}
+
+// PLC 同样。
+function plcLeftOut({ plc }: IntegrationForm): boolean {
+    return !plc.enabled && plc.host.trim() === "" && plc.stations.length === 0;
+}
+
+function plcSection(plc: IntegrationForm["plc"]): Fields {
+    return {
+        enabled: plc.enabled,
+        host: plc.host.trim(),
+        port: Number(plc.port),
+        unit_id: Number(plc.unitId),
+        command_address: Number(plc.commandAddress),
+        status_address: Number(plc.statusAddress),
+        stations: plc.stations,
+        poll_ms: Number(plc.pollMs),
+        timeout_ms: Number(plc.timeoutMs),
+    };
 }
 
 // 表单换成 integration.json 的内容，要先检查过。没改的请求头写 null，服务沿用存着的值。
@@ -160,6 +220,7 @@ export function contentOf(form: IntegrationForm): Fields {
             max_measurements: Number(opcua.maxMeasurements),
         },
     };
+    if (!plcLeftOut(form)) content.plc = plcSection(form.plc);
     if (mesLeftOut(form)) return content;
     const section: Fields = { enabled: mes.enabled, url: mes.url.trim() };
     if (mes.headers.length > 0) {
@@ -269,13 +330,63 @@ function mesProblems(mes: IntegrationForm["mes"]): Record<string, string | null>
     return problems;
 }
 
+export interface Registers {
+    command: number;
+    status: [number, number]; // 第一个、最后一个
+}
+
+// 第 index 个工位的寄存器（docs/io-plc-trigger.md）；起始寄存器没填对时为 null。
+export function plcRegisters(plc: IntegrationForm["plc"], index: number): Registers | null {
+    if (addressProblem(plc.commandAddress) !== null) return null;
+    if (addressProblem(plc.statusAddress) !== null) return null;
+    const first = Number(plc.statusAddress) + 1 + 4 * index;
+    return { command: Number(plc.commandAddress) + index, status: [first, first + 3] };
+}
+
+const MAX_PLC_STATIONS = 30;
+
+function addressProblem(value: string): string | null {
+    return integerProblem(value, 0, 65535);
+}
+
+function plcProblems(plc: IntegrationForm["plc"]): Record<string, string | null> {
+    const count = plc.stations.length;
+    const problems: Record<string, string | null> = {
+        plcHost: /^[\w.:%-]+$/.test(plc.host.trim()) ? null : "填 PLC 的 IP，例如 192.168.1.10",
+        plcPort: integerProblem(plc.port, 1, 65535),
+        unitId: integerProblem(plc.unitId, 0, 255),
+        commandAddress: addressProblem(plc.commandAddress),
+        statusAddress: addressProblem(plc.statusAddress),
+        plcStations:
+            count === 0
+                ? "至少勾一个工位"
+                : count > MAX_PLC_STATIONS
+                  ? `最多 ${MAX_PLC_STATIONS} 个工位`
+                  : null,
+        pollMs: integerProblem(plc.pollMs, 5, 1000),
+        plcTimeoutMs: integerProblem(plc.timeoutMs, 100, 10000),
+    };
+    if (problems.commandAddress !== null || problems.statusAddress !== null) return problems;
+    // 两块寄存器都不能超出 65535，也不能重叠。
+    const command = Number(plc.commandAddress);
+    const status = Number(plc.statusAddress);
+    const commandEnd = command + count;
+    const statusEnd = status + 1 + 4 * count;
+    if (commandEnd > 65536) problems.commandAddress = "太大了，后面的工位放不下";
+    if (statusEnd > 65536) problems.statusAddress = "太大了，后面的工位放不下";
+    if (command < statusEnd && status < commandEnd) {
+        problems.statusAddress = `和触发号重叠了：状态要占 ${1 + 4 * count} 个，触发号占 ${count} 个`;
+    }
+    return problems;
+}
+
 function dropEmpty(problems: Record<string, string | null>): FormProblems {
     return Object.fromEntries(
         Object.entries(problems).filter((entry): entry is [string, string] => entry[1] !== null),
     );
 }
 
-// 保存前的检查。关掉的一样也要填对（服务也这么查），什么都没填的 MES 除外。
+// 保存前的检查。关掉的一样也要填对（服务也这么查），什么都没填的 MES、PLC 除外。
 export function formProblems(form: IntegrationForm): FormProblems {
     const { opcua } = form;
     return dropEmpty({
@@ -287,10 +398,11 @@ export function formProblems(form: IntegrationForm): FormProblems {
         port: integerProblem(opcua.port, 1, 65535),
         maxMeasurements: integerProblem(opcua.maxMeasurements, 1, 1000),
         ...(mesLeftOut(form) ? {} : mesProblems(form.mes)),
+        ...(plcLeftOut(form) ? {} : plcProblems(form.plc)),
     });
 }
 
-// 发测试消息只用设备名和 MES 那一半，OPC UA 没填好也能试。
+// 发测试消息只用设备名和 MES 那一半，别的没填好也能试。
 export function testProblems(form: IntegrationForm): FormProblems {
     return dropEmpty({ device: deviceProblem(form.device), ...mesProblems(form.mes) });
 }
@@ -298,5 +410,6 @@ export function testProblems(form: IntegrationForm): FormProblems {
 export function testContentOf(form: IntegrationForm): Fields {
     const content = contentOf(form);
     delete content.opcua;
+    delete content.plc;
     return content;
 }
