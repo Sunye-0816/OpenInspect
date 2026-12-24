@@ -47,12 +47,6 @@ public:
     virtual Status takeKernels(std::string* kernels) = 0;
 };
 
-// GTX 16、RTX 20 系列（代号 Turing，计算能力 7.5）。TensorRT for RTX 在它们上不支持 32
-// 位浮点的矩阵乘法
-// （https://docs.nvidia.com/deeplearning/tensorrt-rtx/latest/getting-started/support-matrix.html），
-// 模型要单独编译一份。
-constexpr int kTuringArchitecture = 75;
-
 // 加载好的 TensorRT 运行库。线程安全。
 class IGpuRuntime {
 public:

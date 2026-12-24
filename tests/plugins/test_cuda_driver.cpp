@@ -7,6 +7,7 @@
 #include <iostream>
 #include <memory>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "cuda_driver.h"
@@ -84,9 +85,12 @@ void testOpen() {
     CHECK(driver->devices()[1].architecture == 61 && !driver->devices()[1].supported);
 
     *g_fake = {};
-    g_fake->architecture = 75;  // GTX 16、RTX 20 系列
-    CHECK(openFake(&driver, &reason).ok());
-    CHECK(driver->devices().size() == 1 && driver->devices()[0].supported);
+    for (const auto& [architecture, supported] :
+         {std::pair{75, true}, std::pair{80, false}, std::pair{86, true}, std::pair{120, true}}) {
+        g_fake->architecture = architecture;
+        CHECK(openFake(&driver, &reason).ok());
+        CHECK(driver->devices().size() == 1 && driver->devices()[0].supported == supported);
+    }
 
     *g_fake = {};
     g_fake->fail_function = "cuDeviceGetCount";
