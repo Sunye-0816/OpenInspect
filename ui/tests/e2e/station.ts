@@ -216,6 +216,12 @@ export class TestStation {
         await this.restart();
     }
 
+    // 当成下好了标注助手的一个权重；空的文件助手打不开。
+    addAnnotatorWeights(model: string, content = "weights"): void {
+        mkdirSync(path.join(this.trainingDir, "weights"), { recursive: true });
+        writeFileSync(path.join(this.trainingDir, "weights", `${model}.safetensors`), content);
+    }
+
     // 之后开始的任务照着做的步骤。
     setTrainingScript(steps: Record<string, unknown>[]): void {
         writeFileSync(path.join(this.trainingDir, "jobs", "script.json"), JSON.stringify(steps));

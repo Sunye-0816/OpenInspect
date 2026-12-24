@@ -390,6 +390,16 @@ void EventHub::modelsChanged(const std::string& model, const std::string& change
     push(std::move(e));
 }
 
+void EventHub::accelerationCheck(const Json& check, std::chrono::system_clock::time_point time) {
+    if (connection_count_.load() == 0) return;
+    Event e;
+    e.kind = Event::Kind::kBroadcast;
+    e.time = time;
+    e.broadcast = {
+        {"type", "acceleration_check"}, {"time", formatLocalTime(time)}, {"check", check}};
+    push(std::move(e));
+}
+
 void EventHub::accelerationChanged(const Json& acceleration, const std::string& by,
                                    std::chrono::system_clock::time_point time) {
     if (connection_count_.load() == 0) return;

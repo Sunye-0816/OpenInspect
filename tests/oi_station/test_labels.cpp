@@ -4,7 +4,8 @@
 // 在界面里标注（docs/api/service-api.md 3.23）的测试。退出码 = 失败的检查数。
 // 1. 只有图片的数据集：标、清掉、改类别，重新打开以后还在；图不见了；别的程序改了文件。
 // 2. 传上来的标注：没检查过不给标，第一次存时转成一份，原来的留着；存到一半断了接着做。
-// 3. 起服务调接口：版本、错误、角色、审计日志、读图片。
+// 3. 自动标的：等人确认，确认、丢掉、重新标；人标好的不动；类别删了跟着没。
+// 4. 起服务调接口：版本、错误、角色、审计日志、读图片。
 #include <httplib.h>
 
 #include <chrono>
@@ -275,6 +276,91 @@ void testConcurrentSaves() {
     CHECK(Labeler(dir.path, "a").images()["classes"][0]["objects"] == 40);
 }
 
+Json suggestion(const std::string& path, const std::vector<Json>& objects) {
+    Json image = labelsBody(objects);
+    image["path"] = path;
+    for (std::size_t i = 0; i < objects.size(); ++i) image["objects"][i]["score"] = 0.9 - 0.1 * i;
+    return image;
+}
+
+void testSuggestions() {
+    TempDir dir;
+    Labeler part(dir.path, "a");
+    createDataset(*part.datasets, "a", "labeled");
+    std::string reason;
+    for (const char* path : {"图/1.png", "2.png", "3.png", "4.png"}) {
+        CHECK(part.datasets->putFile("a", path, "x", &reason).ok());
+    }
+    part.putClasses({newClass("孔"), newClass("划痕")});
+    std::vector<std::string> paths;
+    std::string files;
+    const auto unlabeled = [&](const std::vector<int>& classes) {
+        return part.store.unlabeled("a", classes, &paths, &files, &reason);
+    };
+    const auto suggest = [&](LabelStore& store, const std::vector<Json>& images) {
+        Json text, out;
+        text["images"] = images;
+        CHECK(store.suggest("a", text.dump(), &out).ok());
+        return out;
+    };
+    CHECK(unlabeled({3}).code() == StatusCode::kInvalidArgument && reason.empty());
+    part.put("2.png", {});
+    CHECK(unlabeled({1, 2}).ok() &&
+          paths == std::vector<std::string>({"3.png", "4.png", "图/1.png"}));
+    CHECK(fs::equivalent(fs::u8path(files), dir.path / "a" / "files"));
+
+    // 这期间人标好的 2.png 不动；3.png 什么都没找到，还是没标。
+    const Json hole = boxObject(1, {10, 10, 20, 20});
+    const Json scratch = boxObject(2, {40, 10, 30, 5});
+    const Json result =
+        suggest(part.store, {suggestion("图/1.png", {hole, scratch}), suggestion("2.png", {hole}),
+                             suggestion("3.png", {}), suggestion("4.png", {hole})});
+    CHECK(result == Json({{"dataset", "a"}, {"images", 2}, {"objects", 3}}));
+    CHECK(part.states() == Strings({"2.png labeled 0", "3.png unlabeled 0", "4.png suggested 1",
+                                    "图/1.png suggested 2"}));
+    CHECK(part.images()["classes"][0]["objects"] == 0);  // 没确认的不算
+    Json j = part.labels("图/1.png");
+    CHECK(j["state"] == "suggested" && j["width"] == 100 && j["objects"].size() == 2 &&
+          j["objects"][0]["score"] == 0.9 && j["objects"][1]["class_id"] == 2);
+    CHECK(part.labels("2.png")["objects"].empty());
+    DatasetInfo info;
+    CHECK(part.datasets->find("a", &info) && info.file_count == 5);  // 没放在 files/ 里
+
+    // 重新打开还在。确认就是照常存；不要了就回到没标。
+    Labeler again(dir.path, "a");
+    CHECK(again.labels("图/1.png") == j);
+    again.put("图/1.png", {hole});
+    CHECK(again.labels("图/1.png")["objects"][0]["score"].is_null());
+    again.clear("4.png");
+    CHECK(part.states() == Strings({"2.png labeled 0", "3.png unlabeled 0", "4.png unlabeled 0",
+                                    "图/1.png labeled 1"}));
+    // 标好又清掉的，自动标的也一起没了。
+    part.clear("图/1.png");
+    CHECK(part.states()[3] == "图/1.png unlabeled 0");
+
+    // 再标一遍换掉以前的；类别删了，它的目标也没了。
+    suggest(part.store, {suggestion("3.png", {hole}), suggestion("4.png", {hole, scratch})});
+    suggest(part.store, {suggestion("3.png", {})});
+    CHECK(part.states()[1] == "3.png unlabeled 0" && part.states()[2] == "4.png suggested 2");
+    CHECK(unlabeled({}).ok() && paths.size() == 3);
+    part.putClasses({{{"id", 2}, {"name", "划痕"}}});
+    CHECK(part.labels("4.png")["objects"].size() == 1);
+    CHECK(suggest(part.store, {suggestion("3.png", {hole, scratch})})["objects"] == 1);
+
+    // 训练程序写坏了的不收，以前的还在。
+    Json bad = suggestion("4.png", {scratch});
+    bad["objects"][0].erase("score");
+    Json out, text;
+    text["images"] = std::vector<Json>{bad};
+    CHECK(!part.store.suggest("a", text.dump(), &out).ok());
+    CHECK(!part.store.suggest("a", "[]", &out).ok());
+    text["images"] = std::vector<Json>{suggestion("../1.png", {scratch})};
+    CHECK(!part.store.suggest("a", text.dump(), &out).ok());
+    CHECK(part.states()[2] == "4.png suggested 1");
+    writeFile(dir.path / "a" / "suggestions.json", "{");
+    CHECK(part.states()[2] == "4.png unlabeled 0");
+}
+
 void testServer() {
     TempDir dir;
     const fs::path station_path = dir.path / "station.json";
@@ -385,6 +471,7 @@ int main() {
     RUN_TEST(testFreshDataset);
     RUN_TEST(testImportedLabels);
     RUN_TEST(testConcurrentSaves);
+    RUN_TEST(testSuggestions);
     RUN_TEST(testServer);
     if (g_failures.load() == 0) std::cout << "all oi_station labels tests passed\n";
     return g_failures.load();
