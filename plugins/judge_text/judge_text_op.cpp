@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 //
 // judge.text：按读到的内容判 OK/NG，读码（read.code）和读文字（read.ocr）共用。
+#include <algorithm>
 #include <cmath>
 #include <cstdint>
 #include <exception>
@@ -25,6 +26,7 @@ using oi::Verdict;
 constexpr double kNaN = std::numeric_limits<double>::quiet_NaN();
 constexpr double kUnlimited = std::numeric_limits<double>::infinity();
 constexpr std::int64_t kMaxCount = 100000;
+constexpr std::int64_t kMaxDays = 36500;  // 约一百年，当作不限
 
 class JudgeText : public oi::IOperator {
 public:
@@ -32,31 +34,42 @@ public:
         oi::OperatorInfo i;
         i.name = "judge.text";
         i.label = "内容判定";
-        i.version = "0.1.0";
+        i.version = "0.2.0";
         i.license = "Apache-2.0";
         i.summary =
             "Judge the texts read by read.code or read.ocr: how many there are, whether they "
-            "follow a rule, their length, the lowest confidence and duplicates. Lengths count "
-            "characters, not bytes. Checks that are off have an unknown verdict.";
+            "follow a rule or have a date close enough to today, their length, the lowest "
+            "confidence and duplicates. Lengths count characters, not bytes. Checks that are off "
+            "have an unknown verdict.";
         i.inputs = {{"detections", "std::vector<Detection>", "读到的内容"}};
         i.outputs = {{"measurements", "std::vector<Measurement>", "测量值"}};
         const std::vector<oi::ParamChoice> rules = {
             {"none", "不判内容"},    {"equals", "等于"},
             {"contains", "包含"},    {"starts_with", "开头是"},
             {"ends_with", "结尾是"}, {"format", "格式（# 数字，@ 字母，? 任意字）"},
-            {"regex", "正则表达式"}};
+            {"regex", "正则表达式"}, {"date", "日期（YYYY 或 YY 年，MM 月，DD 日）"}};
         const std::vector<oi::ParamChoice> scopes = {{"all", "每一条都要对"},
                                                      {"any", "有一条对就行"}};
         const double most = static_cast<double>(kMaxCount);
+        const double max_days = static_cast<double>(kMaxDays);
         i.params = {
             {"rule", "How each text is compared with expected; format and regex cover all of it",
              std::string("none"), 0.0, 0.0, "内容要求", "", rules},
             {"expected",
              "Text for the rule. In a format # is a digit, @ a letter, ? any character and a "
-             "backslash makes the next character literal, e.g. OI-@@-####",
+             "backslash makes the next character literal, e.g. OI-@@-####. A date is found "
+             "anywhere in the text, e.g. EXP YYYY/MM/DD; without DD it is the whole month, and "
+             "spaces do not matter",
              std::string(), 0.0, 0.0, "对照内容"},
             {"scope", "Whether every text or at least one must follow the rule", std::string("all"),
              0.0, 0.0, "几条要对", "", scopes},
+            {"min_days",
+             "Earliest date accepted by the date rule, in days from today: 0 is today, negative "
+             "is the past, -36500 for no limit",
+             -kMaxDays, -max_days, max_days, "日期最早离今天几天（过去为负，-36500 不限）"},
+            {"max_days",
+             "Latest date accepted by the date rule, in days from today, 36500 for no limit",
+             kMaxDays, -max_days, max_days, "日期最晚离今天几天（过去为负，36500 不限）"},
             {"min_count", "Minimum number of texts", std::int64_t{1}, 0.0, most, "至少读到几条"},
             {"max_count", "Maximum number of texts, -1 for no limit", std::int64_t{-1}, -1.0, most,
              "最多读到几条（-1 不限）"},
@@ -108,9 +121,16 @@ private:
     oi::Status load(const oi::Params& params) {
         std::string rule, expected, scope;
         bool ignore_spaces = false, ignore_case = false;
+        std::int64_t min_days = 0, max_days = 0;
         oi::Status st = oi::readParam(params, "rule", "none", &rule);
         if (st.ok()) st = oi::readParam(params, "expected", "", &expected);
         if (st.ok()) st = oi::readParam(params, "scope", "all", &scope);
+        if (st.ok()) {
+            st = oi::readParam(params, "min_days", -kMaxDays, -kMaxDays, kMaxDays, &min_days);
+        }
+        if (st.ok()) {
+            st = oi::readParam(params, "max_days", kMaxDays, -kMaxDays, kMaxDays, &max_days);
+        }
         if (st.ok()) st = oi::readParam(params, "min_count", 1, 0, kMaxCount, &min_count_);
         if (st.ok()) st = oi::readParam(params, "max_count", -1, -1, kMaxCount, &max_count_);
         if (st.ok()) st = oi::readParam(params, "min_length", 0, 0, kMaxCount, &min_length_);
@@ -122,6 +142,9 @@ private:
         if (st.ok()) st = oi::readParam(params, "ignore_spaces", false, &ignore_spaces);
         if (st.ok()) st = oi::readParam(params, "ignore_case", false, &ignore_case);
         if (!st.ok()) return st;
+        if (max_days < min_days) return oi::paramError("max_days", "must be at least min_days");
+        earliest_ = min_days == -kMaxDays ? -kUnlimited : static_cast<double>(min_days);
+        latest_ = max_days == kMaxDays ? kUnlimited : static_cast<double>(max_days);
         if (max_count_ != -1 && max_count_ < min_count_) {
             return oi::paramError("max_count", "must be -1 or at least min_count");
         }
@@ -140,14 +163,40 @@ private:
         return oi::Status::Ok();
     }
 
+    // 日期离今天几天。只写到月的是一段：这一段里有合要求的，取合要求的里面离今天最近的；没有的取离要求最近的。
+    double daysFromToday(const oi::DateSpan& date, std::int64_t today) const {
+        const auto first = static_cast<double>(date.first - today);
+        const auto last = static_cast<double>(date.last - today);
+        const double nearest = std::clamp(0.0, first, last);
+        if (nearest < earliest_) return std::min(last, earliest_);
+        return std::max(first, std::min(nearest, latest_));
+    }
+
+    bool inDays(double days) const { return days >= earliest_ && days <= latest_; }
+
     std::vector<Measurement> judge(const std::vector<oi::Detection>& detections) const {
         const auto count = static_cast<double>(detections.size());
         double matched = 0.0, shortest = kNaN, longest = kNaN, lowest = kNaN;
+        double days = kNaN;
+        const std::int64_t today = rule_.isDate() ? oi::localToday() : 0;
         std::set<std::u32string> different;
         for (const oi::Detection& d : detections) {
             const std::u32string text = rule_.normalize(d.text);
             const auto length = static_cast<double>(text.size());
-            if (rule_.matches(text)) ++matched;
+            bool good = false;
+            if (oi::DateSpan date; rule_.isDate()) {
+                if (rule_.findDate(text, &date)) {
+                    const double d_days = daysFromToday(date, today);
+                    good = inDays(d_days);
+                    // 有几个日期时报说明问题的那个：每一条都要对的报第一个不对的，有一条对就行的报第一个对的。
+                    if (std::isnan(days) || (inDays(days) == need_all_ && good != need_all_)) {
+                        days = d_days;
+                    }
+                }
+            } else {
+                good = rule_.matches(text);
+            }
+            if (good) ++matched;
             // fmin、fmax 忽略 NaN，第一条就把它换掉。
             shortest = std::fmin(shortest, length);
             longest = std::fmax(longest, length);
@@ -170,6 +219,7 @@ private:
                   max_count_ < 0 ? kUnlimited : static_cast<double>(max_count_), true),
             check("matched", judge_rule_ ? matched : kNaN, "", need_all_ ? count : 1.0, kUnlimited,
                   judge_rule_ && (any_text || !need_all_)),
+            check("days", days, "", earliest_, latest_, !std::isnan(days)),
             check("shortest", shortest, "", static_cast<double>(min_length_), kUnlimited,
                   min_length_ > 0 && any_text),
             check("longest", longest, "", 0.0,
@@ -186,6 +236,7 @@ private:
     oi::TextRule rule_;
     bool judge_rule_ = false;
     bool need_all_ = true;
+    double earliest_ = -kUnlimited, latest_ = kUnlimited;  // 日期离今天的天数
     std::int64_t min_count_ = 1, max_count_ = -1, min_length_ = 0, max_length_ = 0;
     double min_confidence_ = 0.0;
     bool no_duplicates_ = false;
