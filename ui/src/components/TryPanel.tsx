@@ -24,6 +24,7 @@ import {
 import { type DecodedImage, toRgba } from "../live/oiim";
 import { MAX_SHAPES, overlayShapes, type Shape } from "../live/overlay";
 import { formatFixed, timeText } from "../text";
+import { loadTryImage, type TryImage } from "../tryImages";
 import { TryImageView } from "./TryImageView";
 import { TryZoom } from "./TryZoom";
 import { ReplayPanel } from "./ReplayPanel";
@@ -64,6 +65,10 @@ interface Props {
     onFailedNode?(node: string | null): void;
     // 点了出错说明里的节点：选中它。
     onSelectNode(node: string): void;
+    // 选的图；没选、关了面板时为 null。教字模用。
+    onImage?(image: TryImage | null): void;
+    // 加一就试跑一次（教完字模看效果）。
+    rerun?: number;
 }
 
 // 列表里的一张图：留着的帧，或者样图。每次运行检测序号都从 1 开始，所以键里带上时间。
@@ -102,13 +107,6 @@ function choicesOf(frames: readonly FrameInfo[], samples: readonly SampleInfo[])
 
 function sampleKey(s: SampleInfo): string {
     return `${imageKey({ sample: s.id })}@${s.time}`;
-}
-
-function loadImage(station: string, ref: TryImageRef, maxSide: number): Promise<DecodedImage> {
-    if ("record" in ref) return api.recordImage(ref.record, maxSide);
-    return "frame" in ref
-        ? api.frameImage(station, ref.frame, maxSide)
-        : api.sampleImage(ref.sample, maxSide);
 }
 
 // 缩略图：画在和它一样大的画布上，显示多大由样式定（object-fit: contain）。
@@ -162,6 +160,8 @@ export function TryPanel({
     onResult,
     onFailedNode,
     onSelectNode,
+    onImage,
+    rerun = 0,
 }: Props) {
     const [frames, setFrames] = useState<FrameInfo[]>([]);
     // 当前工位的留帧列表至少读完过一次（成功、404 或出错）后再自动回退选样图。
@@ -441,7 +441,7 @@ export function TryPanel({
         for (const c of choices) {
             if (requested.current.has(c.key)) continue;
             requested.current.add(c.key);
-            loadImage(station, c.ref, THUMB_SIDE).then(
+            loadTryImage(station, c.ref, THUMB_SIDE).then(
                 (image) => {
                     if (requested.current.has(c.key))
                         setThumbs((m) => new Map(m).set(c.key, image));
@@ -470,7 +470,7 @@ export function TryPanel({
         lastAutoTarget.current = null;
         if (chosenRef === null || authPausedRef.current) return;
         let cancelled = false;
-        loadImage(station, chosenRef, VIEW_SIDE).then(
+        loadTryImage(station, chosenRef, VIEW_SIDE).then(
             (image) => {
                 if (!cancelled) setView(image);
             },
@@ -497,7 +497,7 @@ export function TryPanel({
             const c = latest.current.chosen;
             return c === null
                 ? Promise.reject(new Error("没有选图"))
-                : loadImage(station, c.ref, maxSide);
+                : loadTryImage(station, c.ref, maxSide);
         },
         [station],
     );
@@ -586,6 +586,24 @@ export function TryPanel({
         },
         [station],
     );
+
+    const seenRerun = useRef(rerun);
+    useEffect(() => {
+        if (seenRerun.current === rerun) return;
+        seenRerun.current = rerun;
+        void run(true);
+    }, [rerun, run]);
+
+    // 告诉外面选了哪张图；重连后还没核对完时先不给。
+    const reportImage = useRef(onImage);
+    reportImage.current = onImage;
+    useEffect(() => {
+        reportImage.current?.(
+            chosen === null || verifying ? null : { ref: chosen.ref, title: chosen.title },
+        );
+        // chosen 每次渲染都是新对象，按键比较。
+    }, [chosen?.key, verifying]);
+    useEffect(() => () => reportImage.current?.(null), []);
 
     // 改了就试跑：流程（去掉 ui）或者图变了，停手半秒以后跑；刚打开、停止运行时也跑一次。
     // 输入框里有没写进流程的文字（不管合不合法）或重连核对留帧期间不发请求。

@@ -20,7 +20,7 @@ import {
 } from "../flow/params";
 import { isFontParam } from "../fonts";
 import { modelTaskOf, thresholdParam } from "../models";
-import { FontPicker } from "./FontPicker";
+import { FontPicker, type TeachControl } from "./FontPicker";
 import { ModelPicker } from "./ModelPicker";
 import { TryOutputs } from "./TryOutputs";
 
@@ -47,6 +47,7 @@ interface RowProps extends DraftProps {
     editable: boolean;
     info: OperatorInfo;
     flowDir: string;
+    teach: TeachControl;
     onSet(name: string, value: unknown): void;
     onReset(name: string): void;
 }
@@ -57,6 +58,7 @@ function ParamRow({
     content,
     info,
     flowDir,
+    teach,
     editable,
     onSet,
     onReset,
@@ -173,7 +175,15 @@ function ParamRow({
             />
         );
     } else if (isFontParam(info.name, def)) {
-        picker = <FontPicker dir={flowDir} path={state.value} editable={editable} onPick={pick} />;
+        picker = (
+            <FontPicker
+                dir={flowDir}
+                path={state.value}
+                editable={editable}
+                onPick={pick}
+                teach={teach}
+            />
+        );
     }
 
     let note: string | null = null;
@@ -341,6 +351,8 @@ interface Props extends DraftProps {
     editable: boolean;
     // 流程文件所在的目录：从模型库选模型时写相对它的路径。
     flowDir: string;
+    // “教字模…”按钮。
+    teach: TeachControl;
     onSet(name: string, value: unknown): void;
     onReset(name: string): void;
     // 节点改名（新 ID 已经查过能用）。
@@ -388,6 +400,7 @@ export function ParamPanel(props: Props) {
                 editable={editable}
                 info={info}
                 flowDir={flowDir}
+                teach={props.teach}
                 onSet={onSet}
                 onReset={onReset}
                 onInvalidChange={props.onInvalidChange}

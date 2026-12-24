@@ -12,7 +12,7 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { api } from "../api/client";
 import { ApiError, describeError, isTokenRejected } from "../api/errors";
-import type { FlowFileInfo, LockInfo, OperatorInfo, RunStateName } from "../api/types";
+import type { FlowFileInfo, FontInfo, LockInfo, OperatorInfo, RunStateName } from "../api/types";
 import { flowProblems, flowWarnings } from "../flow/check";
 import {
     addNode,
@@ -36,14 +36,17 @@ import { buildGraph, type FlowGraph, textOutputs } from "../flow/graph";
 import { type History, record, redo, startHistory, undo } from "../flow/history";
 import { freeSpot, HEAD_HEIGHT, NODE_WIDTH, nodeSize, placeNodes } from "../flow/layout";
 import { flowLockOf, lockHolderText, sameLock } from "../flow/locks";
+import { writtenParams } from "../flow/params";
 import { missingFlowMeta, type SaveError, saveErrorOf, saveNeedsReload } from "../flow/saveErrors";
 import { filterTryNodes, reuseNodeKeys } from "../flow/tryRun";
 import { useFlowLock } from "../flow/useFlowLock";
-import { parentDir } from "../models";
+import { fileAt, parentDir, relativePath } from "../models";
+import type { TryImage } from "../tryImages";
 import { ConfirmDialog } from "./ConfirmDialog";
 import { type CanvasEdit, type CanvasHandle, FlowCanvas } from "./FlowCanvas";
 import { OperatorPalette } from "./OperatorPalette";
 import { ParamPanel } from "./ParamPanel";
+import { TeachFontDialog } from "./TeachFontDialog";
 import { TryPanel, type TryResultSnapshot } from "./TryPanel";
 import { ReplayPanel } from "./ReplayPanel";
 
@@ -179,6 +182,10 @@ export function FlowEditor(props: Props) {
         props.recordId !== undefined && canEdit && !creating ? (file.content as Json) : null;
     const [tryResult, setTryResult] = useState<TryResultSnapshot | null>(null);
     const [tryFailedNode, setTryFailedNode] = useState<string | null>(null);
+    // 教字模：点了哪个节点的“教字模…”、存进哪个字模文件（null 是新建）。试跑面板里选好了图才打开对话框。
+    const [teaching, setTeaching] = useState<{ node: string; font: string | null } | null>(null);
+    const [tryImage, setTryImage] = useState<TryImage | null>(null);
+    const [tryRerun, setTryRerun] = useState(0);
     const canvas = useRef<CanvasHandle>(null);
 
     const blockers = useMemo(() => editProblems(file.content), [file.content]);
@@ -218,6 +225,16 @@ export function FlowEditor(props: Props) {
             : invalidDrafts > 0
               ? "节点 ID 或参数填写有误。请改正或按 Esc 还原，再保存或试跑。"
               : null;
+    // 不能试跑的原因。
+    const tryNote = authPaused
+        ? AUTH_PAUSED_NOTE
+        : rebound
+          ? "这个工位改用别的流程文件了，不能继续按原草稿试跑。"
+          : checkingConfig
+            ? "工位文件刚变，正在重新核对流程路径，请稍后再试跑。"
+            : configError !== null
+              ? "暂时没法核对这个工位的流程路径，核对通过后再试跑。"
+              : runNote;
     const canSave =
         editable && dirty && !saving && !checkingConfig && configError === null && runNote === null;
     const problems = useMemo(
@@ -399,6 +416,7 @@ export function FlowEditor(props: Props) {
         setTryOpen(false);
         setTryResult(null);
         setTryFailedNode(null);
+        setTeaching(null);
         await finishing;
     }
 
@@ -640,6 +658,21 @@ export function FlowEditor(props: Props) {
     const pickedCount = selectedViews.length;
     const picked = pickedCount === 1 ? (selectedViews[0] ?? null) : null;
 
+    // 正在教字模的节点；选了别的节点、不能改了（要重新登录、锁丢了）时不算，对话框跟着关掉。
+    const teachNode =
+        teaching !== null && teaching.node === picked?.id && editable ? teaching : null;
+
+    // 字模存好了：节点指过去（本来就是它时不算改动），再试跑一次看效果。
+    function onTaught(node: string, font: FontInfo) {
+        const dir = parentDir(file.path);
+        const now = content === null ? undefined : writtenParams(content, node).font_path;
+        if (fileAt([font], dir, now) === undefined) {
+            apply((c) => setParam(c, node, "font_path", relativePath(dir, font.path)));
+        }
+        setTeaching(null);
+        setTryRerun((n) => n + 1);
+    }
+
     let status = "";
     if (authPaused) {
         status = AUTH_PAUSED_STATUS;
@@ -763,6 +796,7 @@ export function FlowEditor(props: Props) {
                                 if (tryOpen) {
                                     setTryResult(null);
                                     setTryFailedNode(null);
+                                    setTeaching(null);
                                 }
                                 setTryOpen(!tryOpen);
                             }}
@@ -918,17 +952,7 @@ export function FlowEditor(props: Props) {
                         recordId={props.recordId}
                         content={trialContent}
                         nodeKeys={nodeKeys}
-                        runNote={
-                            authPaused
-                                ? AUTH_PAUSED_NOTE
-                                : rebound
-                                  ? "这个工位改用别的流程文件了，不能继续按原草稿试跑。"
-                                  : checkingConfig
-                                    ? "工位文件刚变，正在重新核对流程路径，请稍后再试跑。"
-                                    : configError !== null
-                                      ? "暂时没法核对这个工位的流程路径，核对通过后再试跑。"
-                                      : runNote
-                        }
+                        runNote={tryNote}
                         running={running}
                         authPaused={authPaused}
                         hasDraft={pendingDrafts > 0}
@@ -936,6 +960,8 @@ export function FlowEditor(props: Props) {
                         onResult={setTryResult}
                         onFailedNode={setTryFailedNode}
                         onSelectNode={reveal}
+                        onImage={setTryImage}
+                        rerun={tryRerun}
                     />
                 )}
                 {session !== null && content !== null && (
@@ -949,6 +975,15 @@ export function FlowEditor(props: Props) {
                         content={content}
                         editable={editable}
                         flowDir={parentDir(file.path)}
+                        teach={{
+                            blocked: tryNote,
+                            waiting: teachNode !== null && tryImage === null,
+                            start: (font) => {
+                                if (picked === null) return;
+                                setTeaching({ node: picked.id, font: font?.name ?? null });
+                                setTryOpen(true);
+                            },
+                        }}
                         onSet={(name, value) => {
                             if (picked !== null) apply((c) => setParam(c, picked.id, name, value));
                         }}
@@ -981,6 +1016,17 @@ export function FlowEditor(props: Props) {
                     />
                 )}
             </div>
+            {teachNode !== null && tryImage !== null && content !== null && (
+                <TeachFontDialog
+                    station={station}
+                    content={content}
+                    nodeId={teachNode.node}
+                    image={tryImage}
+                    current={teachNode.font}
+                    onSaved={(font) => onTaught(teachNode.node, font)}
+                    onCancel={() => setTeaching(null)}
+                />
+            )}
             {confirmSave && (
                 <ConfirmDialog
                     title="保存共用的流程"

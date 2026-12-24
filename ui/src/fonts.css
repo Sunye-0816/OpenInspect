@@ -1,0 +1,70 @@
+/* Copyright 2026 The OpenInspect Authors
+ * SPDX-License-Identifier: Apache-2.0 */
+.confirm-dialog.teach-dialog {
+    width: 900px;
+}
+.teach-hint {
+    color: var(--muted);
+    font-size: 14px;
+}
+.teach-image {
+    max-width: 100%;
+    align-self: center;
+    border: 1px solid var(--line);
+}
+.teach-dialog textarea {
+    padding: 8px 10px;
+    border: 1px solid var(--line);
+    border-radius: 6px;
+    font:
+        16px/1.4 ui-monospace,
+        Consolas,
+        monospace;
+    resize: vertical;
+}
+.teach-chars {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+    margin: 0;
+    padding: 0;
+    list-style: none;
+}
+.teach-chars li {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 4px;
+    width: 56px;
+    padding: 4px 2px;
+    border: 1px solid var(--line);
+    border-radius: 6px;
+    opacity: 0.6;
+}
+.teach-chars li.picked {
+    border-color: var(--accent);
+    opacity: 1;
+}
+.glyph-image {
+    width: 30px;
+    height: 42px;
+    image-rendering: pixelated;
+}
+.teach-chars input[type="text"] {
+    width: 40px;
+    min-height: 32px;
+    padding: 0;
+    text-align: center;
+}
+.teach-chars label {
+    flex-direction: row;
+    align-items: center;
+    font-size: 13px;
+}
+.teach-target {
+    display: flex;
+    gap: 16px;
+}
+.teach-target label {
+    flex: 1;
+}
