@@ -34,6 +34,11 @@ void testWeights() {
     CHECK(variants.size() ==
           oi::station::detectVariants().size() + oi::station::segmentVariants().size());
     CHECK(oi::station::findWeightAsset("nope") == nullptr);
+    for (const auto& variant : oi::station::anomalyVariants()) {
+        const auto& a = oi::station::anomalyWeights(variant);
+        CHECK(a.use == "init" && a.variant == variant &&
+              a.tasks == std::vector<std::string>{"anomaly"} && a.size_bytes > 0);
+    }
 }
 
 void testRequests() {

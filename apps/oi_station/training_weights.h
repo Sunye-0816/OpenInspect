@@ -17,7 +17,7 @@ namespace station {
 struct WeightAsset {
     std::string id;
     std::string use;                 // "init" 或 "convert"
-    std::vector<std::string> tasks;  // "detect"、"segment"
+    std::vector<std::string> tasks;  // "detect"、"segment"、"anomaly"
     std::string variant;             // 模型尺寸，不分尺寸的为空
     std::string license;
     bool evaluation_only = false;  // 只能用来开发测试
@@ -33,10 +33,13 @@ const std::vector<WeightAsset>& weightAssets();
 
 // 不认识时返回空指针。
 const WeightAsset* findWeightAsset(const std::string& id);
+// 缺陷检测用哪个编码器只看尺寸，用户不用选。
+const WeightAsset& anomalyWeights(const std::string& variant);
 
-// 检测、分割的模型尺寸（不含付费许可的检测 XL、2XL）。
+// 检测、分割（不含付费许可的检测 XL、2XL）和缺陷检测的模型尺寸。
 const std::vector<std::string>& detectVariants();
 const std::vector<std::string>& segmentVariants();
+const std::vector<std::string>& anomalyVariants();
 
 // 3.21 的权重对象。
 Json weightJson(const WeightAsset& asset, bool ready);

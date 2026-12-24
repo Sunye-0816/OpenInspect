@@ -27,6 +27,25 @@ WeightAsset official(const std::string& task, const std::string& variant, const 
     return a;
 }
 
+// 缺陷检测的编码器：timm 发布的带寄存器的 DINOv2，和 python/oi_tools/train_dinomaly.py 的 ENCODERS
+// 一致。
+WeightAsset anomalyEncoder(const std::string& variant, const std::string& revision,
+                           std::uint64_t size_bytes, const std::string& sha256) {
+    WeightAsset a;
+    a.id = "dinov2-reg-" + variant;
+    a.use = "init";
+    a.tasks = {"anomaly"};
+    a.variant = variant;
+    a.license = "Apache-2.0";
+    a.page = "https://huggingface.co/timm/vit_" + variant + "_patch14_reg4_dinov2.lvd142m";
+    a.url = a.page + "/resolve/" + revision + "/model.safetensors";
+    a.file = a.id + ".safetensors";
+    a.size_bytes = size_bytes;
+    a.algorithm = "sha256";
+    a.digest = sha256;
+    return a;
+}
+
 std::vector<WeightAsset> makeAssets() {
     // 版本和 SHA256 同 python/oi_tools/rfdetr_init.py。
     WeightAsset dinov2;
@@ -43,6 +62,12 @@ std::vector<WeightAsset> makeAssets() {
     dinov2.digest = "ae1e99fcefd534ed978cdeb8326f08030c96e28b7a81ffcbc98a857c84d14be1";
     return {
         dinov2,
+        anomalyEncoder("small", "c04b5193082a8d5b0c4856c7937384a48136c5de", 88245200,
+                       "dca70548ecd7b03ffba6172c4db403014511b5ee6073f9fca72ba9e6e602a25d"),
+        anomalyEncoder("base", "3b06466a5548c52b8b98822e1390987695fcbf82", 346344168,
+                       "c24ecfb4a1d8ca79193f6b9efcffc461872a09ddac43a0931357e4802931a006"),
+        anomalyEncoder("large", "f3c408e77602bb412aa65fb03dfa0d5f95cb3832", 1217515128,
+                       "c893d72294d4c327e631ff92f428dbc14c4f93cb5581b6c5f9d89bb5d17def27"),
         official("detect", "nano", "nano_coco/checkpoint_best_regular.pth", "rf-detr-nano.pth",
                  "fb6504cce7fbdc783f7a46991f07639f"),
         official("detect", "small", "small_coco/checkpoint_best_regular.pth", "rf-detr-small.pth",
@@ -80,6 +105,10 @@ const WeightAsset* findWeightAsset(const std::string& id) {
     return it == all.end() ? nullptr : &*it;
 }
 
+const WeightAsset& anomalyWeights(const std::string& variant) {
+    return *findWeightAsset("dinov2-reg-" + variant);
+}
+
 const std::vector<std::string>& detectVariants() {
     static const std::vector<std::string> variants = {"nano", "small", "medium", "large"};
     return variants;
@@ -88,6 +117,11 @@ const std::vector<std::string>& detectVariants() {
 const std::vector<std::string>& segmentVariants() {
     static const std::vector<std::string> variants = {"seg-nano",  "seg-small",  "seg-medium",
                                                       "seg-large", "seg-xlarge", "seg-2xlarge"};
+    return variants;
+}
+
+const std::vector<std::string>& anomalyVariants() {
+    static const std::vector<std::string> variants = {"small", "base", "large"};
     return variants;
 }
 

@@ -705,14 +705,18 @@ Status TrainingService::prepareTrain(const TrainingEnvironment& env, DatasetStor
     }
 
     std::string license = "Apache-2.0";
-    if (request.contains("init") && request["init"].contains("weights")) {
-        const WeightAsset* asset = findWeightAsset(request["init"]["weights"].get<std::string>());
-        if (!weightReady(env.dir, *asset)) {
+    if (task == "anomaly" || request["init"].contains("weights")) {
+        const WeightAsset asset =
+            task == "anomaly" ? anomalyWeights(request["variant"].get<std::string>())
+                              : *findWeightAsset(request["init"]["weights"].get<std::string>());
+        if (!weightReady(env.dir, asset)) {
             *reason = "weights_missing";
-            return Status(StatusCode::kFailedPrecondition, "download " + asset->id + " first");
+            return Status(StatusCode::kFailedPrecondition, "download " + asset.id + " first");
         }
-        worker["init"] = {{"weights", weightPath(env.dir, *asset).u8string()}};
-    } else if (request.contains("init")) {
+        worker["init"] = {{"weights", weightPath(env.dir, asset).u8string()}};
+        // 编码器还要存进训练的检查点和 model.onnx。
+        if (task == "anomaly") *need_bytes += 4 * asset.size_bytes;
+    } else {
         const std::string from = request["init"]["model"].get<std::string>();
         ModelInfo model;
         if (!options_.models->find(from, &model)) {
