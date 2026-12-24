@@ -27,7 +27,7 @@ import { type DragEvent, type Ref, useImperativeHandle, useMemo, useRef, useStat
 import type { TryNodeResult } from "../api/types";
 import type { XY } from "../flow/flowFile";
 import type { FlowGraph, NodeView, PortView } from "../flow/graph";
-import { nodeSize, placeNodes } from "../flow/layout";
+import { nodeSize, placeNodes, type Size } from "../flow/layout";
 import { isListType, portColor } from "../flow/portTypes";
 import { nodeResultText, SKIPPED_TITLE } from "../flow/tryRun";
 
@@ -270,8 +270,9 @@ export function FlowCanvas({ graph, edit, selected, failed = null, results = nul
     const [dragging, setDragging] = useState<ReadonlyMap<string, XY>>(new Map());
     const draggingRef = useRef<ReadonlyMap<string, XY>>(new Map());
     // React Flow 量出来的节点大小。每次给的节点都是新对象，不带上 measured 的话 React Flow 会扔掉量好的
-    // 端口位置重新量，量好之前连线画不出来（每改一下连线闪一下），拉线也找不到端口。
-    const measured = useRef(new Map<string, { width: number; height: number }>());
+    // 端口位置重新量，量好之前连线画不出来（每改一下连线闪一下），拉线也找不到端口。要放在状态里，量好了就再画
+    // 一遍：量好时正好在重画的话，端口位置已经被没带 measured 的那一遍扔掉了，要带上它 React Flow 才会再量。
+    const [measured, setMeasured] = useState<ReadonlyMap<string, Size>>(new Map());
     const [selectedEdges, setSelectedEdges] = useState<ReadonlySet<string>>(new Set());
 
     // 节点、连线删掉了，或者不能改了：选中的跟着去掉。
@@ -297,7 +298,7 @@ export function FlowCanvas({ graph, edit, selected, failed = null, results = nul
                         : null,
                 },
                 ...nodeSize(view),
-                measured: measured.current.get(view.id),
+                measured: measured.get(view.id),
                 draggable: editable,
                 selectable: editable,
                 connectable: editable,
@@ -305,7 +306,7 @@ export function FlowCanvas({ graph, edit, selected, failed = null, results = nul
                 deletable: editable,
                 selected: shownNodes.has(view.id),
             })),
-        [graph, positions, dragging, editable, shownNodes, failed, results],
+        [graph, positions, dragging, measured, editable, shownNodes, failed, results],
     );
     const edges = useMemo(
         (): Edge[] =>
@@ -329,10 +330,11 @@ export function FlowCanvas({ graph, edit, selected, failed = null, results = nul
         let moved: Map<string, XY> | null = null;
         let committed: Map<string, XY> | null = null;
         let selection: Set<string> | null = null;
+        const sizes = new Map<string, Size>();
         const modalOpen = document.querySelector("dialog[open]") !== null;
         for (const c of changes) {
             if (c.type === "dimensions" && c.dimensions !== undefined) {
-                measured.current.set(c.id, c.dimensions);
+                sizes.set(c.id, c.dimensions);
             } else if (c.type === "position" && c.position !== undefined) {
                 if (modalOpen) continue;
                 if (c.dragging === true) {
@@ -349,6 +351,7 @@ export function FlowCanvas({ graph, edit, selected, failed = null, results = nul
                 else selection.delete(c.id);
             }
         }
+        if (sizes.size > 0) setMeasured((old) => new Map([...old, ...sizes]));
         if (committed !== null) {
             const viaKeyboard = [...committed.keys()].every((id) => !draggingRef.current.has(id));
             draggingRef.current = new Map();

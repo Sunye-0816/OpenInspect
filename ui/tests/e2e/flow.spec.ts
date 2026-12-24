@@ -400,6 +400,46 @@ test("流程文件、工位文件有问题时说明原因；收到 config_change
     await expect(page.getByTestId("flow-station")).toHaveCount(0);
 });
 
+test("刚打开就碰上整页重画：连线照样画出来", async ({ page }) => {
+    // 机器慢时，React Flow 量完节点可能刚好落在一次重画的中间，量好的端口位置会被丢掉。这里固定成这个时机：
+    // 量好了先不报，等运行状态那几个字变了（重画已经写进页面、还没收尾）再报。
+    await page.addInitScript(() => {
+        const Original = window.ResizeObserver;
+        const held: (() => void)[] = [];
+        window.ResizeObserver = class extends Original {
+            constructor(callback: ResizeObserverCallback) {
+                super((entries, observer) => {
+                    const isNode = entries.some((e) => e.target.matches(".react-flow__node"));
+                    if (!isNode || document.body.dataset.released === "yes") {
+                        callback(entries, observer);
+                        return;
+                    }
+                    held.push(() => callback(entries, observer));
+                    document.body.dataset.held = "yes";
+                });
+            }
+        };
+        new MutationObserver((records) => {
+            const changed = records.some((r) =>
+                r.target.parentElement?.matches("[data-testid=run-state]"),
+            );
+            if (!changed || held.length === 0) return;
+            document.body.dataset.released = "yes";
+            for (const report of held.splice(0)) report();
+        }).observe(document, { subtree: true, characterData: true });
+    });
+    await page.goto(fake.url());
+    await fake.accept();
+    await page.getByRole("button", { name: "流程", exact: true }).click();
+    await expect(page.locator("body")).toHaveAttribute("data-held", "yes");
+    await expect(page.locator(".react-flow__edge")).toHaveCount(0);
+    // 界面随后会再读一次运行状态，又重画一遍；挡住它，不然看不出来。
+    await page.route("**/api/v1/run", () => {});
+    fake.setRunState("stopped");
+    await expect(page.locator("body")).toHaveAttribute("data-released", "yes");
+    await expect(page.locator(".react-flow__edge").first()).toBeAttached();
+});
+
 test("真的检测服务：示例流程画出来", async ({ page }) => {
     const station = await TestStation.start();
     try {
