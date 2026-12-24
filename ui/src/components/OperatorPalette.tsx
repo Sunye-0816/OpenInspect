@@ -17,6 +17,7 @@ const LAYERS: [string, string][] = [
     ["detect", "检测"],
     ["segment", "分割"],
     ["anomaly", "缺陷"],
+    ["read", "读码、读文字"],
     ["measure", "测量"],
     ["judge", "判定"],
     ["io", "对外输出"],

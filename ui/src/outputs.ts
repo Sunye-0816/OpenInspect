@@ -22,6 +22,7 @@ export type OutputItem =
           verdict: MeasurementVerdict;
       }
     | { kind: "anomaly"; key: string; score: number | null }
+    | { kind: "text"; key: string; text: string }
     | { kind: "value"; key: string; text: string };
 
 export interface OutputSummary {
@@ -83,7 +84,7 @@ export function outputItems(outputs: Readonly<Record<string, OutputValue>>): Out
                 }
                 break;
             case "std::string":
-                if (typeof value === "string") items.push({ kind: "value", key, text: value });
+                if (typeof value === "string") items.push({ kind: "text", key, text: value });
                 break;
         }
     }
@@ -102,6 +103,12 @@ export function summarizeOutputs(
         items = [...items.filter(failed), ...items.filter((i) => !failed(i))];
     }
     return { items: items.slice(0, limit), more: Math.max(0, items.length - limit) };
+}
+
+// 读到的文字写成一行（读码、OCR 一次读到几个时每个一行）：几行之间用“；”隔开，没读到时写“—”。
+export function oneLineText(text: string): string {
+    const lines = text.split(/\r?\n/).filter((line) => line.trim() !== "");
+    return lines.length === 0 ? "—" : lines.join("；");
 }
 
 // 测量的上下限：都有时写“下限 ~ 上限”，只有一边时写“≥ 下限”或“≤ 上限”。

@@ -91,6 +91,17 @@ const OPERATORS: OperatorInfo[] = [
         outputs: [port("ok", "bool", "合格")],
         params: [],
     },
+    {
+        name: "read.code",
+        label: "读码",
+        version: "1.0.0",
+        license: "Apache-2.0",
+        summary: "Code reader for UI tests",
+        side_effects: false,
+        inputs: [port("image", "Image", "图像")],
+        outputs: [port("text", "std::string", "内容")],
+        params: [],
+    },
 ];
 
 // caliper 的 sigma 超出范围、legacy 是算子没有的参数；ghost 的插件没加载。
@@ -320,4 +331,52 @@ test("流程输入、插件没加载、没有参数、选了多个时的说明�
     await expect(panel.getByLabel("节点 ID")).toBeDisabled();
     await page.getByTestId("flow-relock").click();
     await expect(length).toBeEnabled();
+});
+
+test("工件编号取自：选读码的内容，改名跟着改，删掉节点就不取了", async ({ page }) => {
+    fake.flows.set(
+        "top",
+        flowFile("top", {
+            format: "openinspect.flow",
+            version: 1,
+            inputs: [{ name: "image", type: "Image" }],
+            nodes: [
+                { id: "caliper", op: "measure.caliper", inputs: { image: "input.image" } },
+                { id: "code", op: "read.code", inputs: { image: "input.image" } },
+            ],
+        }),
+    );
+    await startEditing(page);
+    const panel = page.getByTestId("param-panel");
+    const from = panel.getByLabel("工件编号取自");
+    await expect(page.getByRole("heading", { name: "读码、读文字" })).toBeVisible();
+    // 没选节点时显示；选了没有文字输出的节点不显示。
+    await expect(from).toHaveValue("");
+    await expect(from.locator("option")).toHaveText(["不从图上读", "读码 code：内容"]);
+    await select(page, "caliper");
+    await expect(from).toHaveCount(0);
+
+    await select(page, "code");
+    await from.selectOption("code.text");
+    await expect(page.getByTestId("flow-lock-status")).toHaveText(UNSAVED);
+    const id = panel.getByLabel("节点 ID");
+    await id.fill("sn");
+    await id.press("Enter");
+    await expect(from).toHaveValue("sn.text");
+    await expect(from.locator("option")).toHaveText(["不从图上读", "读码 sn：内容"]);
+
+    fake.setRunState("stopped");
+    await expect(page.getByTestId("flow-save")).toBeEnabled();
+    await page.keyboard.press("Control+s");
+    await expect.poll(() => fake.flowSaves.length).toBe(1);
+    expect(fake.flowSaves[0]?.content).toMatchObject({ part_id_from: "sn.text" });
+
+    await select(page, "sn");
+    await page.keyboard.press("Delete");
+    await expect(node(page, "sn")).toHaveCount(0);
+    await expect(from).toHaveCount(0);
+    await page.keyboard.press("Control+z");
+    await expect(node(page, "sn")).toBeVisible();
+    await select(page, "sn");
+    await expect(from).toHaveValue("sn.text");
 });

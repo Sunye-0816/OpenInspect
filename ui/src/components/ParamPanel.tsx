@@ -4,7 +4,7 @@
 // 参数面板：改流程时在画布右边，显示选中节点的 ID 和参数，参数按算子声明的参数（ParamDef）生成：开关、整数、
 // 小数、下拉框、路径（文本框，相对路径按流程文件所在的目录算；模型文件上面多一个从模型库选的下拉框）、文字。输入框后面是单位，下面是范围；超出范围、
 // 类型不对时标红。每项能恢复默认值（从文件里删掉这一项）；advanced 的收在“更多参数”里；英文说明放在悬停
-// 提示里。文字、数字和节点 ID 改完（按回车或者离开输入框）才写进流程，Esc 放弃；开关、下拉框一改就写。
+// 提示里。流程里有文字输出（读码、读文字）时，还能选工件编号取自哪一个。文字、数字和节点 ID 改完（按回车或者离开输入框）才写进流程，Esc 放弃；开关、下拉框一改就写。
 
 import { type KeyboardEvent, useLayoutEffect, useState } from "react";
 import type { OperatorInfo, ParamInfo, TryNodeResult } from "../api/types";
@@ -279,6 +279,52 @@ function NodeIdField({
     );
 }
 
+interface PartIdProps {
+    // 流程里的文字输出，和现在选的（<节点ID>.<端口名>，不从图上读时为 null）。
+    options: readonly { key: string; label: string }[];
+    from: string | null;
+    editable: boolean;
+    onChange(key: string | null): void;
+}
+
+// 工件编号取自哪个文字输出（流程的 part_id_from）。管的是整个流程，放在这里是因为选中读码、读文字的节点时
+// 正好要用；没选节点时也显示。
+function PartIdField({ options, from, editable, onChange }: PartIdProps) {
+    const known = from === null || options.some((o) => o.key === from);
+    return (
+        <div
+            className={known ? "param-row param-part-id" : "param-row param-part-id problem"}
+            data-testid="part-id-from"
+        >
+            <label htmlFor="flow-part-id-from" className="param-label">
+                工件编号取自
+            </label>
+            <div className="param-input">
+                <select
+                    id="flow-part-id-from"
+                    value={from ?? ""}
+                    disabled={!editable}
+                    aria-invalid={!known}
+                    onChange={(e) => onChange(e.target.value === "" ? null : e.target.value)}
+                >
+                    <option value="">不从图上读</option>
+                    {!known && <option value={from}>{from}</option>}
+                    {options.map((o) => (
+                        <option key={o.key} value={o.key}>
+                            {o.label}
+                        </option>
+                    ))}
+                </select>
+            </div>
+            <div className="param-note">
+                {known
+                    ? "读到的第一行当这一件的工件编号，写进运行记录，也发给 MES 和 OPC UA。PLC 或上位机给了编号的件，用它们给的。"
+                    : "流程里没有这个文字输出，重新选一个。"}
+            </div>
+        </div>
+    );
+}
+
 interface Props extends DraftProps {
     // 选中的节点：只选了一个时是它，没选、选了多个时为 null；count 是选了几个。
     node: NodeView | null;
@@ -294,11 +340,18 @@ interface Props extends DraftProps {
     onRename(to: string): void;
     // 这个节点这次试跑的结果，写在参数下面；没试跑过时为 null。
     result?: TryNodeResult | null;
+    partId: PartIdProps;
 }
 
 export function ParamPanel(props: Props) {
     const { node, count, info, content, editable, flowDir, onSet, onReset, onRename } = props;
-    const { result = null } = props;
+    const { result = null, partId } = props;
+    const showPartId =
+        node === null
+            ? count === 0 && (partId.options.length > 0 || partId.from !== null)
+            : node.outputs.some((p) =>
+                  partId.options.some((o) => o.key === `${node.id}.${p.name}`),
+              );
     const advanced = info?.params.filter((p) => p.advanced) ?? [];
     // 收起的参数里有问题时先展开，免得看不见。
     const [more, setMore] = useState(
@@ -390,6 +443,7 @@ export function ParamPanel(props: Props) {
                 />
             )}
             {body}
+            {showPartId && <PartIdField {...partId} />}
             {node !== null && result !== null && <TryOutputs result={result} info={info} />}
         </aside>
     );

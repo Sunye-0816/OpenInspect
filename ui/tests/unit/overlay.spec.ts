@@ -142,6 +142,37 @@ test("放大时首像素的中心、边界和亚像素坐标各自对齐，半�
     ]);
 });
 
+test("读码、OCR 的标签只写读到的内容，写成一行，太长的截掉", () => {
+    const label = (text: unknown) => {
+        const shapes = overlayShapes({
+            "read.codes": {
+                type: "std::vector<Detection>",
+                value: [
+                    {
+                        class_id: 0,
+                        class_name: "DataMatrix",
+                        confidence: 0.85,
+                        text,
+                        contours: [[0, 0, 10, 0, 10, 10, 0, 10]],
+                    },
+                ],
+            },
+        });
+        const shape = shapes[0];
+        return shape?.kind === "contours" ? shape.label : undefined;
+    };
+    expect(label("SN20261210-0815")).toBe("SN20261210-0815");
+    expect(label("第一行\r\n二\u001d三 ")).toBe("第一行 二 三");
+    expect(label("好".repeat(32))).toBe("好".repeat(32));
+    expect(label("好".repeat(33))).toBe(`${"好".repeat(31)}…`);
+    // 一个表情占两个 UTF-16 单元，不从中间截断。
+    expect(label("😀".repeat(33))).toBe(`${"😀".repeat(31)}…`);
+    expect(label("\n")).toBeNull();
+    // 没有读到的内容：照别的检测写。
+    expect(label("")).toBe("DataMatrix 0.85");
+    expect(label(5)).toBe("DataMatrix 0.85");
+});
+
 test("类别和置信度的底色不出画布：贴着上边时写在角的下方，贴着右边时往左挪", () => {
     const labels: number[][] = [];
     const noop = () => undefined;
