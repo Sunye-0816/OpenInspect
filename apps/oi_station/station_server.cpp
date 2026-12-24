@@ -25,6 +25,7 @@
 #include <utility>
 #include <vector>
 
+#include "acceleration_check.h"
 #include "api_json.h"
 #include "audit_log.h"
 #include "auth.h"
@@ -78,6 +79,7 @@ constexpr std::size_t kMaxSampleNameBytes = 255;
 constexpr std::size_t kMaxUploadBytes = std::size_t{4} * 1024 * 1024 * 1024;
 // 审计日志里登录用的名字最多记这么多字节：合规的名字（最多 32 个字符）都放得下，乱填的长名字截断。
 constexpr std::size_t kMaxAuditNameBytes = 128;
+constexpr std::size_t kMaxCheckImages = 50;  // 3.25
 // 审计日志 GET /api/v1/audit 的 limit（第 2 节）。
 constexpr std::size_t kDefaultAuditLimit = 100;
 constexpr std::size_t kMaxAuditLimit = 1000;
@@ -524,7 +526,8 @@ struct StationServer::Impl {
           uploads(uploadOptionsFor(options)),
           models((fs::u8path(options.station_file).parent_path() / "models").u8string()),
           training(trainingOptions()),
-          acceleration(accelerationOptions()) {
+          acceleration(accelerationOptions()),
+          acceleration_check(checkOptions()) {
         if (!options.data_dir.empty()) {
             audit = std::make_unique<AuditLog>(options.data_dir, AuditLog::kDefaultMaxBytes,
                                                options.clock);
@@ -585,6 +588,17 @@ struct StationServer::Impl {
         if (options.find_gpus) a.find_gpus = options.find_gpus;
         a.clock = options.clock;
         return a;
+    }
+
+    AccelerationCheckOptions checkOptions() {
+        AccelerationCheckOptions c;
+        c.registry = &registry;
+        c.acceleration = &acceleration;
+        c.data_dir = options.data_dir;
+        c.service_version = OI_STATION_VERSION;
+        c.clock = options.clock;
+        c.on_change = [this](const Json& check) { hub.accelerationCheck(check, now()); };
+        return c;
     }
 
     RunManagerOptions runOptions() {
@@ -719,6 +733,7 @@ struct StationServer::Impl {
     Acceleration acceleration;
     std::mutex acceleration_mutex;
     std::string acceleration_state;
+    AccelerationCheck acceleration_check;
     std::string started_at;
     int port = 0;
     bool started = false;
@@ -801,6 +816,13 @@ struct StationServer::Impl {
     void putAcceleration(const Request& req, Response& res, const Identity& who);
     void postRuntime(const Request& req, Response& res, const Identity& who);
     void deleteRuntime(const Request& req, Response& res, const Identity& who);
+    // 读请求，找模型和图。不对时写好错误返回 false。
+    bool parseCheck(const Json& body, Response& res, CheckRequest* out);
+    bool addCheckRecords(const std::set<std::int64_t>& ids, Response& res, CheckRequest* out);
+    void finishCheck(const Json& check, const Identity& who);
+    void getCheck(const Request& req, Response& res, const Identity& who);
+    void postCheck(const Request& req, Response& res, const Identity& who);
+    void deleteCheck(const Request& req, Response& res, const Identity& who);
     void getTraining(const Request& req, Response& res, const Identity& who);
     void postTrainingEnv(const Request& req, Response& res, const Identity& who);
     void deleteTrainingEnv(const Request& req, Response& res, const Identity& who);
@@ -943,6 +965,9 @@ void StationServer::Impl::setup() {
     addRoute("PUT", "/api/v1/acceleration", Access::kAdmin, &Impl::putAcceleration);
     addRoute("POST", "/api/v1/acceleration/runtime", Access::kAdmin, &Impl::postRuntime);
     addRoute("DELETE", "/api/v1/acceleration/runtime", Access::kAdmin, &Impl::deleteRuntime);
+    addRoute("GET", "/api/v1/acceleration/check", Access::kViewer, &Impl::getCheck);
+    addRoute("POST", "/api/v1/acceleration/check", Access::kEngineer, &Impl::postCheck);
+    addRoute("DELETE", "/api/v1/acceleration/check", Access::kEngineer, &Impl::deleteCheck);
     addRoute("GET", "/api/v1/training", Access::kViewer, &Impl::getTraining);
     addRoute("POST", "/api/v1/training/env", Access::kAdmin, &Impl::postTrainingEnv);
     addRoute("DELETE", "/api/v1/training/env", Access::kAdmin, &Impl::deleteTrainingEnv);
@@ -1403,6 +1428,11 @@ Status StationServer::Impl::startRun(const Identity& who, bool auto_start, std::
         return Status(
             StatusCode::kFailedPrecondition,
             "a training job is running; wait for it or cancel it before starting the run");
+    }
+    if (acceleration_check.running()) {
+        *conflict = "check_running";
+        return Status(StatusCode::kFailedPrecondition,
+                      "a GPU check is running; wait for it or cancel it before starting the run");
     }
     training.stopAssistant();
     stopReplay();
@@ -2196,8 +2226,9 @@ void StationServer::Impl::postFlowTry(const Request& req, Response& res, const I
         std::lock_guard<std::mutex> lock(replay_mutex);
         active = !replay.is_null() && replay["state"] == "running";
     }
-    if (!trying.owns_lock() || active) {
-        sendError(res, {409, "FailedPrecondition", "busy", "another try or replay is running"});
+    if (!trying.owns_lock() || active || acceleration_check.running()) {
+        sendError(res, {409, "FailedPrecondition", "busy",
+                        "another try, replay or GPU check is running"});
         return;
     }
     // 等正在做的替换、开始运行做完；试跑没跑完时开始运行要等着（3.6）。
@@ -2818,18 +2849,18 @@ bool StationServer::Impl::lockIdle(Response& res, AuditRecord* record,
         replaying = !replay.is_null() && replay["state"] == "running";
     }
     const bool idle = run.state() == RunState::kStopped;
-    if (idle && (!trying->owns_lock() || replaying)) {
-        failReplace(res,
-                    {409, "FailedPrecondition", "busy", "another try, replay or check is running"},
-                    record);
+    if (idle && (!trying->owns_lock() || replaying || acceleration_check.running())) {
+        failReplace(
+            res, {409, "FailedPrecondition", "busy", "another try, replay or GPU check is running"},
+            record);
         return false;
     }
     if (idle) *edit = std::unique_lock<std::mutex>(edit_mutex);
     if (!idle || run.state() != RunState::kStopped) {
-        failReplace(
-            res,
-            {409, "FailedPrecondition", "running", "stop the run before changing GPU acceleration"},
-            record);
+        failReplace(res,
+                    {409, "FailedPrecondition", "running",
+                     "stop the run before changing or checking GPU acceleration"},
+                    record);
         return false;
     }
     // 试跑留着的流程用的还是改以前的推理后端。
@@ -2895,6 +2926,158 @@ void StationServer::Impl::deleteRuntime(const Request&, Response& res, const Ide
         writeAudit(record);
         accelerationJson(&who);
     }
+    res.status = 204;
+}
+
+bool StationServer::Impl::parseCheck(const Json& body, Response& res, CheckRequest* out) {
+    const auto bad = [&res](const std::string& why) {
+        sendError(res, {400, "InvalidArgument", "", why});
+        return false;
+    };
+    if (!body.is_object()) return bad("the body must be a JSON object");
+    const auto integer = [&body](const char* name, int low, int high, int* value) {
+        if (!body[name].is_number_integer()) return false;
+        const auto v = body[name].get<std::int64_t>();
+        if (v < low || v > high) return false;
+        *value = static_cast<int>(v);
+        return true;
+    };
+    if (body.contains("runs") && body.contains("minutes")) {
+        return bad("runs and minutes cannot be used together");
+    }
+    if (body.contains("runs") && !integer("runs", 10, 1000, &out->runs)) {
+        return bad("runs must be an integer 10..1000");
+    }
+    if (body.contains("minutes") && !integer("minutes", 1, 120, &out->minutes)) {
+        return bad("minutes must be an integer 1..120");
+    }
+    std::set<std::int64_t> ids[2];
+    const char* const kinds[2] = {"samples", "records"};
+    if (body.contains("images")) {
+        const Json& images = body["images"];
+        if (!images.is_object()) return bad("images must be an object");
+        for (int k = 0; k < 2; ++k) {
+            if (!images.contains(kinds[k])) continue;
+            const Json& list = images[kinds[k]];
+            if (!list.is_array()) return bad(std::string(kinds[k]) + " must be an array");
+            for (const auto& id : list) {
+                if (!id.is_number_integer() || id.get<std::int64_t>() < 1) {
+                    return bad(std::string(kinds[k]) + " must hold ids");
+                }
+                ids[k].insert(id.get<std::int64_t>());
+            }
+        }
+    }
+    if (ids[0].size() + ids[1].size() > kMaxCheckImages) {
+        return bad("at most " + std::to_string(kMaxCheckImages) + " images");
+    }
+    if (body.contains("model") && !body["model"].is_null()) {
+        if (!body["model"].is_string()) return bad("model must be a string");
+        const std::string name = body["model"].get<std::string>();
+        ModelInfo model;
+        if (!models.find(name, &model)) {
+            sendError(res, {404, "NotFound", "model_not_found", "no model named '" + name + "'"});
+            return false;
+        }
+        if (!model.problem_code.empty()) return bad(model.problem_message);
+        out->onnx_path = (fs::u8path(model.dir) / "model.onnx").u8string();
+        out->task = model.meta["task"].get<std::string>();
+        if (model.suggested_threshold) out->threshold = *model.suggested_threshold;
+        out->request["model"] = name;
+    }
+    for (const std::int64_t id : ids[0]) {
+        Sample sample;
+        if (!samples.find(static_cast<std::uint64_t>(id), &sample)) {
+            sendError(res, {404, "NotFound", "sample_not_found",
+                            "sample " + std::to_string(id) + " is not kept"});
+            return false;
+        }
+        out->images.push_back([image = sample.image](Image* to) {
+            *to = image;
+            return Status::Ok();
+        });
+    }
+    if (!ids[1].empty() && !addCheckRecords(ids[1], res, out)) return false;
+    if (!out->images.empty()) {
+        for (int k = 0; k < 2; ++k) out->request["images"][kinds[k]] = ids[k];
+    }
+    if (out->minutes > 0) {
+        out->request["minutes"] = out->minutes;
+    } else {
+        out->request["runs"] = out->runs;
+    }
+    return true;
+}
+
+bool StationServer::Impl::addCheckRecords(const std::set<std::int64_t>& ids, Response& res,
+                                          CheckRequest* out) {
+    std::vector<ReplayInput> rows;
+    try {
+        if (!run.recordsAvailable()) throw std::runtime_error("the database is not open");
+        rows = RecordStore::selectReplay(fs::u8path(options.data_dir) / "records" / "records.db",
+                                         RecordFilter{}, ids);
+    } catch (const std::exception& e) {
+        logError(std::string("[records] check: ") + e.what());
+        sendError(res,
+                  {503, "Unavailable", "records_unavailable", "record database is unavailable"});
+        return false;
+    }
+    if (rows.size() != ids.size()) {
+        sendError(res, {404, "NotFound", "record_not_found", "record not found"});
+        return false;
+    }
+    for (const ReplayInput& row : rows) {
+        std::error_code ec;
+        if (row.path.empty() || !fs::is_regular_file(fs::u8path(row.path), ec)) {
+            sendError(res, {404, "NotFound", "image_gone",
+                            "record " + std::to_string(row.id) + " has no saved image"});
+            return false;
+        }
+        out->images.push_back([this, row](Image* to) {
+            std::string why;
+            if (decodeRecord(row.id, row.path, row.image, to, &why, false)) return Status::Ok();
+            return Status(StatusCode::kNotFound, why);
+        });
+    }
+    return true;
+}
+
+void StationServer::Impl::finishCheck(const Json& check, const Identity& who) {
+    AuditRecord record =
+        auditRecord(who, "acceleration.check", check["request"].value("model", ""));
+    record.detail["state"] = check["state"];
+    writeAudit(record);
+    // 通过以后就可以打开了（check_needed 变了）。
+    if (check["state"] == "passed") accelerationJson(&who);
+}
+
+void StationServer::Impl::getCheck(const Request&, Response& res, const Identity&) {
+    sendJson(res, 200, Json{{"check", acceleration_check.latest()}});
+}
+
+void StationServer::Impl::postCheck(const Request& req, Response& res, const Identity& who) {
+    if (acceleration.state() == "unavailable") {
+        return sendError(res, {409, "FailedPrecondition", "acceleration_unavailable",
+                               "GPU acceleration is not part of this installation"});
+    }
+    CheckRequest request;
+    request.user = who.user;
+    if (!parseCheck(Json::parse(req.body, nullptr, false), res, &request)) return;
+    AuditRecord record = auditRecord(who, "acceleration.check", request.request.value("model", ""));
+    std::unique_lock<std::mutex> trying, edit;
+    if (!lockIdle(res, &record, &trying, &edit)) return;
+    if (training.blocksRun()) {
+        return failReplace(res,
+                           {409, "FailedPrecondition", "job_running",
+                            "a training job is running; wait for it or cancel it first"},
+                           &record);
+    }
+    request.on_finish = [this, who](const Json& check) { finishCheck(check, who); };
+    sendJson(res, 202, Json{{"check", acceleration_check.start(std::move(request))}});
+}
+
+void StationServer::Impl::deleteCheck(const Request&, Response& res, const Identity&) {
+    acceleration_check.cancel();
     res.status = 204;
 }
 
@@ -3486,6 +3669,7 @@ Status StationServer::start(const std::string& address, int port) {
     impl_->models.cleanUp();
     impl_->training.cleanUp();
     impl_->acceleration.start();
+    impl_->acceleration_check.open();
     impl_->started = true;
     impl_->integration.start();
     impl_->hub.start();
@@ -3523,6 +3707,7 @@ void StationServer::stop() {
         impl_->stopRun(Identity{}, true);
         impl_->integration.stop();
         impl_->training.shutdown();
+        impl_->acceleration_check.cancel();
         AuditRecord record;
         record.action = "service.stop";
         record.target = impl_->options.station_file;

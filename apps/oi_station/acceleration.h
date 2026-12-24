@@ -84,6 +84,15 @@ public:
     // 开始运行以前调用：重新看一眼显卡，它不见了就改用 CPU。没打开时什么都不做，返回 false。
     bool prepareRun();
 
+    // 下面三个给显卡检查（acceleration_check.h）用，按顺序调用，检查时不会有别的改动。
+    // 重新看一眼显卡，返回用不了的原因：no_gpu、driver_too_old、not_supported，能用时为空。
+    std::string checkGpu(GpuInfo* gpu);
+    // 核对运行库的每个文件，让插件加载它，暂时打开，编译好的模型先存在 cache_dir。出错时 *reason 是
+    // 3.25 里检查步骤的 reason。
+    Status checkRuntime(const std::string& cache_dir, std::string* version, std::string* reason);
+    // 检查完了：开关恢复原样，删掉 cache_dir。passed 为 true 时记下来，编译好的模型留着用。
+    void endCheck(bool passed, const std::string& cache_dir);
+
 private:
     struct Snapshot;
 
