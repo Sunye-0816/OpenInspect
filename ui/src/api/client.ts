@@ -9,6 +9,8 @@
 import { type DecodedImage, decodeImage } from "../live/oiim";
 import { ApiError, isTokenRejected, toApiError } from "./errors";
 import type {
+    AssistantStatus,
+    AssistantView,
     DatasetImages,
     DatasetInfo,
     DatasetKind,
@@ -29,6 +31,7 @@ import type {
     MesTestResult,
     ModelDetail,
     ModelInfo,
+    Outline,
     Registry,
     RunState,
     SampleInfo,
@@ -404,6 +407,20 @@ export const api = {
             { classes, delete_objects: deleteObjects },
             { "If-Match": `"${revision}"` },
         ),
+    // 3.24：标注助手。算一次可能要几十秒（没有显卡、换了一张图）。
+    assistant: () => request<{ assistant: AssistantStatus }>("GET", "/training/assistant"),
+    startAssistant: (model: string) =>
+        request<{ assistant: AssistantStatus }>("POST", "/training/assistant", { model }),
+    stopAssistant: () => request<null>("DELETE", "/training/assistant"),
+    // 先算好，后面点就快了；又来了新的时 409 superseded。
+    prepareImage: (view: AssistantView) =>
+        request<null>("POST", "/training/assistant/prepare", view),
+    segment: (
+        body: AssistantView & {
+            points: readonly (readonly [number, number, 0 | 1])[];
+            box: LabelObject["box"] | null;
+        },
+    ) => request<{ object: Outline | null }>("POST", "/training/assistant/segment", body),
     weights: () => request<{ weights: WeightsInfo[] }>("GET", "/training/weights"),
     deleteWeights: (id: string) =>
         request<null>("DELETE", `/training/weights/${encodeURIComponent(id)}`),

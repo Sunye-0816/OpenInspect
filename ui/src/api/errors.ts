@@ -133,6 +133,10 @@ const REASON_TEXT: Record<string, string> = {
     weights_missing: "权重还没下好",
     gated: "这个权重要自己申请、下载，再从文件导入",
     license_not_accepted: "要先同意许可证",
+    assistant_off: "标注助手没开着",
+    assistant_busy: "排队等标注助手的太多，请稍等再点",
+    not_supported: "现在这个模型不会做这件事",
+    bad_image: "这张图打不开",
     header_value_missing: "有请求头没填值",
     test_running: "上一条测试消息还没有结果",
 };
