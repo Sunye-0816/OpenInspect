@@ -305,7 +305,7 @@ Windows 的 Winsock 和 macOS、Linux 的 socket 写法不同，按 AGENTS.md �
   - **精度与编译属性**：`"fp32"` 编译时显式设置 `INFERENCE_PRECISION_HINT=f32`（避免在支持 BF16 等低精度的硬件上默认降精度导致输出偏差）；`"fp16"` 先查询设备的 `OPTIMIZATION_CAPABILITIES`，仅在列出 `FP16` 时设为 `f16`，否则返回 `kInvalidArgument`；`"int8"` 及其他值返回 `kInvalidArgument`。编译时固定设置 `PERFORMANCE_HINT=LATENCY`。
   - **专用选项**：`openvino.num_threads`（非负整数，对应 `INFERENCE_NUM_THREADS`，0 表示使用 OpenVINO 默认值）和 `openvino.cache_dir`（模型编译缓存目录，对应 `CACHE_DIR`，空字符串表示不缓存，适合 GPU 加速重复启动）。
   - **元素类型与加载方式**：支持的元素类型与 `infer.onnxruntime` 相同（`float`、`double`、`int8`、`uint8`、`int16`、`uint16`、`int32`、`int64`、`bool`，`float` 输入零拷贝，输出统一转成 `float`）。插件不链接 OpenVINO，仅通过 C 接口（`openvino/c/openvino.h`）按完整路径加载插件旁 `openvino/` 目录里的 C 运行库；每个进程只加载一次、创建一个共享 `ov_core_t`（进程退出时不释放也不调用 `ov_shutdown`）。
-- **`infer.tensorrt`**（`plugins/infer_tensorrt/`，任务 033，优先级 300）：NVIDIA 显卡（RTX 30 系列以后）上的推理后端，用 TensorRT for
+- **`infer.tensorrt`**（`plugins/infer_tensorrt/`，任务 033，优先级 300）：NVIDIA 显卡（GTX 16、RTX 20 系列以后）上的推理后端，用 TensorRT for
   RTX。不碰 TensorRT 的部分总是编译，用假的显卡接口和假的驱动测试；真正调用 TensorRT 的部分（`trt_runtime.cpp`，
   `gpu_runtime.h` 的实现）和插件只在 `OI_WITH_TENSORRT=ON` 时编译，头文件来自 NVIDIA 的开发包（见 AGENTS.md 第 8 节），测试用真的
   运行库加假的驱动。**还没在真的显卡上跑过**，留到现场用界面里的显卡检查来验证（`docs/gpu-acceleration.md`）。
@@ -317,7 +317,10 @@ Windows 的 Winsock 和 macOS、Linux 的 socket 写法不同，按 AGENTS.md �
   - **参数**：`device` 支持 `"auto"`、`"gpu"`、`"gpu:<n>"`，`"cuda"` 等同 `"gpu"`；`precision` 只支持 `"fp32"`，并且关掉了 TensorRT 默认的
     TF32（乘法前把数舍入到 10 位尾数，快一些，但是结果和 CPU 差得更多）；专用选项只有
     `tensorrt.cache_dir`（编译好的模型存在哪，不写时用程序给的目录）。
-  - **编译结果存两份**（`engine_cache.h`）：引擎由模型内容和运行库版本决定，对支持的显卡通用；第一次推理时为这块显卡临时编译的
+  - **GTX 16、RTX 20 系列另外编译**：TensorRT for RTX 在它们上不支持 32 位浮点的矩阵乘法，编译前把矩阵乘法的输入转成 16 位、
+    算完再转回来，结果和 CPU 差得多一些，要不要用看显卡检查。RTX 30 系列以后的显卡还是全部按 32 位算。
+  - **选得太多的 TopK**：TensorRT 一次最多选 3840 个。Dinomaly 给整张热力图排序，再切出最大的一小段，编译前改成只选 3840 个，结果一样。
+  - **编译结果存两份**（`engine_cache.h`）：引擎由模型内容和运行库版本决定，RTX 30 系列以后的显卡通用；第一次推理时为这块显卡临时编译的
     程序还跟显卡和驱动有关。文件带校验值，坏了、对不上就重新编译，不报错；总共超过 4 GB 时从最久没用的删起。
   - **加载时先空跑一次**，第一张真图不会特别慢。几个工位用同一个模型时排队编译，后面的直接读前面存下的。
   - 显存不够时错误消息以 `out of GPU memory` 开头，服务靠它认出来。

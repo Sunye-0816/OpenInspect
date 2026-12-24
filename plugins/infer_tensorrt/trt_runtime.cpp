@@ -39,7 +39,7 @@ constexpr char kParserLibrary[] = "libtensorrt_onnxparser_rtx.so.1";
 #endif
 
 // TopK 一次最多选这么多，见 TensorRT 的算子说明。
-constexpr std::int64_t kMaxTopK = 3840;
+constexpr std::int32_t kMaxTopK = 3840;
 
 // TensorRT 出错时只返回空指针或 false，原因写在日志里。记下最早的几条错误，拼进 Status。
 class ErrorLog : public nv::ILogger {
@@ -72,15 +72,12 @@ private:
 };
 
 // 运行库导出的几个入口。NvInfer.h 里 createInferBuilder
-// 这类内联函数要链接运行库，所以自己按名字找。
+// 这类内联函数要链接运行库，所以自己按名字找；类型直接取头文件里的声明，不自己写。
 struct Library {
-    using CreateFn = void* (*)(void* logger, int version);
-    using CreateParserFn = void* (*)(void* network, void* logger, int version);
-    using VersionFn = const char* (*)();
-
     std::shared_ptr<CudaDriver> driver;
-    CreateFn create_builder = nullptr, create_runtime = nullptr;
-    CreateParserFn create_parser = nullptr;
+    decltype(&::createInferBuilder_INTERNAL) create_builder = nullptr;
+    decltype(&::createInferRuntime_INTERNAL) create_runtime = nullptr;
+    decltype(&::createNvOnnxParser_INTERNAL) create_parser = nullptr;
     std::string version;
 };
 
@@ -121,48 +118,83 @@ std::size_t elementSize(ElementType type) {
     }
 }
 
-// 用 output 的那些层。
-std::vector<nv::ILayer*> consumers(const nv::INetworkDefinition& network,
-                                   const nv::ITensor* output) {
-    std::vector<nv::ILayer*> layers;
+// output 是不是只拿去切：模型的输出、别的算子都没用到它。
+bool onlySliced(const nv::INetworkDefinition& network, const nv::ITensor* output) {
+    if (output->isNetworkOutput()) return false;
     for (std::int32_t i = 0; i < network.getNbLayers(); ++i) {
-        nv::ILayer* layer = network.getLayer(i);
+        const nv::ILayer* layer = network.getLayer(i);
         for (std::int32_t j = 0; j < layer->getNbInputs(); ++j) {
             if (layer->getInput(j) != output) continue;
-            layers.push_back(layer);
-            break;
+            // 补边（Pad）也是用切片做的，越界时填数，不会报错，不能算。
+            if (j != 0 || layer->getType() != nv::LayerType::kSLICE ||
+                static_cast<const nv::ISliceLayer*>(layer)->getMode() !=
+                    nv::SampleMode::kSTRICT_BOUNDS) {
+                return false;
+            }
         }
     }
-    return layers;
+    return true;
 }
 
-// Dinomaly 给整张热力图排序，再切出最大的那一小段求平均，排序的个数超过了 TopK 的上限。只选切得到的
-// 那些，结果一样。切的不是从头开始的固定一段时不动，让编译报错。
+// Dinomaly 给整张热力图排序，再切出最大的那一小段求平均，排序的个数超过了 TopK 的上限。只选最大的
+// 3840 个，切出来的一样；要切的超出这 3840 个时，编译会报越界。
 void shrinkTopK(const nv::INetworkDefinition& network) {
     for (std::int32_t i = 0; i < network.getNbLayers(); ++i) {
         if (network.getLayer(i)->getType() != nv::LayerType::kTOPK) continue;
         auto* top_k = static_cast<nv::ITopKLayer*>(network.getLayer(i));
-        if (top_k->getK() <= kMaxTopK) continue;
-        std::int64_t needed = 0;
-        bool only_slices = true;
-        for (std::int32_t j = 0; j < top_k->getNbOutputs(); ++j) {
-            const nv::ITensor* output = top_k->getOutput(j);
-            only_slices = only_slices && !output->isNetworkOutput();
-            const int axis = output->getDimensions().nbDims - 1;
-            for (nv::ILayer* layer : consumers(network, output)) {
-                if (layer->getType() != nv::LayerType::kSLICE || layer->getNbInputs() != 1) {
-                    only_slices = false;
-                    break;
-                }
-                const auto* slice = static_cast<nv::ISliceLayer*>(layer);
-                if (slice->getStride().d[axis] != 1) only_slices = false;
-                needed = std::max<std::int64_t>(
-                    needed, slice->getStart().d[axis] + slice->getSize().d[axis]);
-            }
+        // 模型里的 K 是一个输入，getK() 是 -1，所以看输出的形状。
+        const nv::Dims shape = top_k->getOutput(0)->getDimensions();
+        bool too_many = false;
+        for (std::int32_t axis = 0; axis < shape.nbDims; ++axis) {
+            if ((top_k->getReduceAxes() >> axis & 1u) != 0) too_many = shape.d[axis] > kMaxTopK;
         }
-        if (only_slices && needed > 0 && needed <= kMaxTopK) {
-            top_k->setK(static_cast<std::int32_t>(needed));
+        if (too_many && onlySliced(network, top_k->getOutput(0)) &&
+            onlySliced(network, top_k->getOutput(1))) {
+            top_k->setK(kMaxTopK);
         }
+    }
+}
+
+// 用 output 的地方全都改成用 replacement：别的算子的输入，和模型的输出（名字、顺序不变）。
+void replaceUses(nv::INetworkDefinition* network, nv::ITensor* output, nv::ITensor* replacement,
+                 const std::vector<nv::ILayer*>& layers) {
+    for (nv::ILayer* layer : layers) {
+        for (std::int32_t i = 0; i < layer->getNbInputs(); ++i) {
+            if (layer->getInput(i) == output) layer->setInput(i, *replacement);
+        }
+    }
+    if (!output->isNetworkOutput()) return;
+    const std::string name = output->getName();
+    output->setName((name + " (16 bit)").c_str());
+    replacement->setName(name.c_str());
+    std::vector<nv::ITensor*> outputs;
+    for (std::int32_t i = 0; i < network->getNbOutputs(); ++i) {
+        outputs.push_back(network->getOutput(i));
+    }
+    for (nv::ITensor* tensor : outputs) network->unmarkOutput(*tensor);
+    for (nv::ITensor* tensor : outputs) {
+        network->markOutput(tensor == output ? *replacement : *tensor);
+    }
+}
+
+// GTX 16、RTX 20 系列上没有 32 位浮点的矩阵乘法：输入转成 16 位，算完再转回来。
+void multiplyIn16Bits(nv::INetworkDefinition* network) {
+    std::vector<nv::ILayer*> layers;  // 原来的那些，不包括下面加的转换
+    for (std::int32_t i = 0; i < network->getNbLayers(); ++i) {
+        layers.push_back(network->getLayer(i));
+    }
+    for (nv::ILayer* layer : layers) {
+        if (layer->getType() != nv::LayerType::kMATRIX_MULTIPLY ||
+            layer->getInput(0)->getType() != nv::DataType::kFLOAT) {
+            continue;
+        }
+        for (std::int32_t i = 0; i < layer->getNbInputs(); ++i) {
+            layer->setInput(
+                i, *network->addCast(*layer->getInput(i), nv::DataType::kHALF)->getOutput(0));
+        }
+        nv::ITensor* output = layer->getOutput(0);
+        replaceUses(network, output, network->addCast(*output, nv::DataType::kFLOAT)->getOutput(0),
+                    layers);
     }
 }
 
@@ -307,8 +339,7 @@ public:
         return library_.driver->devices();
     }
 
-    // 不指定显卡，默认就是给 RTX 30 系列以后的全部显卡编译。
-    Status compile(const std::string& onnx, std::string* engine) override {
+    Status compile(const std::string& onnx, bool turing, std::string* engine) override {
         ErrorLog log;
         const std::unique_ptr<nv::IBuilder> builder(
             static_cast<nv::IBuilder*>(library_.create_builder(&log, NV_TENSORRT_VERSION)));
@@ -317,7 +348,7 @@ public:
         const std::unique_ptr<nv::INetworkDefinition> network(builder->createNetworkV2(0));
         if (!network) return log.failure(StatusCode::kInternal, "cannot create the network");
         const std::unique_ptr<nvonnxparser::IParser> parser(static_cast<nvonnxparser::IParser*>(
-            library_.create_parser(network.get(), &log, NV_TENSORRT_VERSION)));
+            library_.create_parser(network.get(), &log, NV_ONNX_PARSER_VERSION)));
         if (!parser) return log.failure(StatusCode::kInternal, "cannot create the ONNX parser");
         if (!parser->parse(onnx.data(), onnx.size())) {
             return log.failure(StatusCode::kInvalidArgument, "the model is not supported");
@@ -337,10 +368,16 @@ public:
             }
         }
         shrinkTopK(*network);
+        if (turing) multiplyIn16Bits(network.get());
         const std::unique_ptr<nv::IBuilderConfig> config(builder->createBuilderConfig());
         if (!config) return log.failure(StatusCode::kInternal, "cannot create the builder config");
         // TensorRT 默认允许乘法前把数舍入到 10 位尾数（TF32），结果会和 CPU 差得更多。
         config->clearFlag(nv::BuilderFlag::kTF32);
+        // 不指定时是给 RTX 30 系列以后的全部显卡编译，不包括 GTX 16、RTX 20 系列。
+        if (turing && (!config->setNbComputeCapabilities(1) ||
+                       !config->setComputeCapability(nv::ComputeCapability::kSM75, 0))) {
+            return log.failure(StatusCode::kInternal, "cannot compile for this GPU");
+        }
         const std::unique_ptr<nv::IHostMemory> built(
             builder->buildSerializedNetwork(*network, *config));
         if (!built) return log.failure(StatusCode::kInvalidArgument, "the model is not supported");
@@ -384,27 +421,25 @@ Status openTrtRuntime(const std::string& dir, const std::vector<std::string>& dr
     st = loadLibrary((root / kRuntimeLibrary).u8string(), &core);
     if (st.ok()) st = loadLibrary((root / kParserLibrary).u8string(), &parser);
     if (!st.ok()) return {StatusCode::kUnavailable, "cannot load TensorRT: " + st.message()};
-    library.create_builder =
-        reinterpret_cast<Library::CreateFn>(findSymbol(core, "createInferBuilder_INTERNAL"));
-    library.create_runtime =
-        reinterpret_cast<Library::CreateFn>(findSymbol(core, "createInferRuntime_INTERNAL"));
-    library.create_parser = reinterpret_cast<Library::CreateParserFn>(
+    library.create_builder = reinterpret_cast<decltype(library.create_builder)>(
+        findSymbol(core, "createInferBuilder_INTERNAL"));
+    library.create_runtime = reinterpret_cast<decltype(library.create_runtime)>(
+        findSymbol(core, "createInferRuntime_INTERNAL"));
+    library.create_parser = reinterpret_cast<decltype(library.create_parser)>(
         findSymbol(parser, "createNvOnnxParser_INTERNAL"));
     const auto version =
-        reinterpret_cast<Library::VersionFn>(findSymbol(core, "getInferLibVersion"));
+        reinterpret_cast<decltype(&::getInferLibVersion)>(findSymbol(core, "getInferLibVersion"));
     if (library.create_builder == nullptr || library.create_runtime == nullptr ||
         library.create_parser == nullptr || version == nullptr) {
         return {StatusCode::kUnavailable, "the TensorRT libraries do not match"};
     }
-    const std::string found = version();
-    const std::string wanted = std::to_string(NV_TENSORRT_MAJOR) + "." +
-                               std::to_string(NV_TENSORRT_MINOR) + "." +
-                               std::to_string(NV_TENSORRT_PATCH);
-    library.version = wanted + "." + std::to_string(NV_TENSORRT_BUILD);
-    // 不管运行库报的版本带不带最后的编译号都认。
-    if (found != wanted && found != library.version) {
-        return {StatusCode::kUnavailable,
-                "TensorRT " + found + " found, " + library.version + " is needed"};
+    library.version = std::to_string(NV_TENSORRT_MAJOR) + "." + std::to_string(NV_TENSORRT_MINOR) +
+                      "." + std::to_string(NV_TENSORRT_PATCH) + "." +
+                      std::to_string(NV_TENSORRT_BUILD);
+    if (version() != NV_TENSORRT_VERSION) {  // 1.8.2 是 10802
+        return {StatusCode::kUnavailable, "TensorRT " + std::to_string(version()) + " found, " +
+                                              std::to_string(NV_TENSORRT_VERSION) + " (" +
+                                              library.version + ") is needed"};
     }
     reason->clear();
     *runtime = std::make_shared<TrtRuntime>(std::move(library));

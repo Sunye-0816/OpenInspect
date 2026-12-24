@@ -110,8 +110,8 @@ void testOpen() {
 void testCompile() {
     const auto runtime = open();
     if (!runtime) return;
-    const auto compile = [&](const Bytes& model, std::string* engine) {
-        const Status st = runtime->compile(text(model), engine);
+    const auto compile = [&](const Bytes& model, std::string* engine, bool turing = false) {
+        const Status st = runtime->compile(text(model), turing, engine);
         if (!st.ok()) std::cerr << "  " << st.message() << "\n";
         return st;
     };
@@ -122,6 +122,19 @@ void testCompile() {
     CHECK(compile(sortAndSlice(5000, 0, 50), &engine).ok());
     CHECK(compile(sortAndSlice(5000, 0, 3840), &engine).ok());
     CHECK(!compile(sortAndSlice(5000, 0, 3841), &engine).ok());
+    // 倒着数的最后 50 个不在最大的 3840 个里。
+    CHECK(!compile(sortAndSlice(5000, 4950, 5000), &engine).ok());
+
+    // 矩阵乘法的结果既是模型的输出，又接着往下算。给 GTX 16、RTX 20 系列的另编一份。
+    const Bytes multiply = makeModel(
+        "multiply",
+        {makeNode("multiply", "MatMul", {"x", "x"}, {"y"}), makeNode("relu", "Relu", {"y"}, {"z"})},
+        {}, {makeTensorValueInfo("x", kOnnxFloat, {DimSpec::Static(4), DimSpec::Static(4)})},
+        {makeTensorValueInfo("z", kOnnxFloat, {DimSpec::Static(4), DimSpec::Static(4)}),
+         makeTensorValueInfo("y", kOnnxFloat, {DimSpec::Static(4), DimSpec::Static(4)})});
+    std::string turing;
+    CHECK(compile(multiply, &engine).ok());
+    CHECK(compile(multiply, &turing, true).ok() && turing != engine);
 
     Status st = compile(makeModel("bad", {makeNode("n", "NoSuchOperator", {"x"}, {"y"})}, {},
                                   {makeTensorValueInfo("x", kOnnxFloat, {DimSpec::Static(2)})},
@@ -135,7 +148,7 @@ void testCompile() {
             {makeTensorValueInfo("y", kOnnxFloat, {DimSpec::Static(1), DimSpec::Dynamic("W")})}),
         &engine);
     CHECK(st.code() == StatusCode::kInvalidArgument && contains(st.message(), "'x'"));
-    st = runtime->compile("not a model", &engine);
+    st = runtime->compile("not a model", false, &engine);
     CHECK(st.code() == StatusCode::kInvalidArgument && !st.message().empty());
 }
 
