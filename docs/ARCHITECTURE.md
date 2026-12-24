@@ -306,8 +306,10 @@ Windows 的 Winsock 和 macOS、Linux 的 socket 写法不同，按 AGENTS.md �
   - **专用选项**：`openvino.num_threads`（非负整数，对应 `INFERENCE_NUM_THREADS`，0 表示使用 OpenVINO 默认值）和 `openvino.cache_dir`（模型编译缓存目录，对应 `CACHE_DIR`，空字符串表示不缓存，适合 GPU 加速重复启动）。
   - **元素类型与加载方式**：支持的元素类型与 `infer.onnxruntime` 相同（`float`、`double`、`int8`、`uint8`、`int16`、`uint16`、`int32`、`int64`、`bool`，`float` 输入零拷贝，输出统一转成 `float`）。插件不链接 OpenVINO，仅通过 C 接口（`openvino/c/openvino.h`）按完整路径加载插件旁 `openvino/` 目录里的 C 运行库；每个进程只加载一次、创建一个共享 `ov_core_t`（进程退出时不释放也不调用 `ov_shutdown`）。
 - **`infer.tensorrt`**（`plugins/infer_tensorrt/`，任务 033，优先级 300）：NVIDIA 显卡（RTX 30 系列以后）上的推理后端，用 TensorRT for
-  RTX。**还没编成插件**：不碰显卡的部分写好了，总是编译，用假的显卡接口测试；真正调用 TensorRT 的部分（`gpu_runtime.h` 的实现）
-  要等头文件的来源定下来。
+  RTX。**还没编成插件**：不碰 TensorRT 的部分写好了，总是编译，用假的显卡接口和假的驱动测试；真正调用 TensorRT 的部分
+  （`gpu_runtime.h` 的实现）要等头文件的来源定下来。
+  - **和显卡驱动打交道**（`cuda_driver.h`）：显存、传数据、同步只用显卡驱动自带的 CUDA 接口，按名字从系统的驱动库里取函数，声明是自己写的，
+    编译不用装 CUDA，也不带 CUDA 的运行库。没装驱动时加载失败，后端就是不可用，不影响别的。
   - **运行库不随软件分发**，由用户在界面里装到数据目录。所以插件除了 `plugin_api.h` 规定的两个函数，还导出
     `oi_infer_tensorrt_configure`、`oi_infer_tensorrt_probe`（`oi/tensorrt_control.h`）：程序用它们告诉插件运行库在哪、开没开，
     问现在能不能用。`available()` 在开着、运行库能加载、有能用的显卡时才为真，不满足时 `"auto"` 照旧用 OpenVINO。
