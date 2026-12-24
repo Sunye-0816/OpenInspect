@@ -30,6 +30,8 @@ export interface Scene {
     bitmap: ImageBitmap | null;
     objects: readonly LabelObject[];
     names: ReadonlyMap<number, string>;
+    // 目标都是自动标的、还没确认时，每个有多大把握。
+    suggested: readonly number[] | undefined;
     selected: number | null;
     handles: readonly Handle[];
     // 正在画的：多边形点过的点（加上光标），或者拖出来的框。
@@ -128,7 +130,9 @@ export function drawScene(
     const px = 1 / view.zoom; // 一个屏幕像素是几个原图像素
     ctx.lineJoin = "round";
     scene.objects.forEach((o, i) => {
-        if (i !== scene.selected) drawObject(ctx, o, px, false);
+        if (i === scene.selected) return;
+        if (scene.suggested !== undefined) drawProposal(ctx, o, px, true);
+        else drawObject(ctx, o, px, false);
     });
     const selected = scene.selected === null ? undefined : scene.objects[scene.selected];
     if (selected !== undefined) drawObject(ctx, selected, px, true);
@@ -138,8 +142,10 @@ export function drawScene(
     // 类别名写在外框的左上角。
     ctx.font = `${12 * px}px "Microsoft YaHei", "PingFang SC", "Noto Sans CJK SC", sans-serif`;
     ctx.textBaseline = "bottom";
-    for (const o of scene.objects) {
-        const name = scene.names.get(o.class_id) ?? "";
+    for (const [i, o] of scene.objects.entries()) {
+        const score = scene.suggested?.[i];
+        const sure = score === undefined ? "" : ` ${Math.round(score * 100)}%`;
+        const name = (scene.names.get(o.class_id) ?? "") + sure;
         const y = Math.max(o.box[1], 16 * px);
         ctx.fillStyle = classColor(o.class_id);
         ctx.fillRect(o.box[0], y - 16 * px, ctx.measureText(name).width + 8 * px, 16 * px);

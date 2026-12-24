@@ -58,6 +58,14 @@
     background: #fef2f2;
     color: var(--ng);
 }
+.annotate-suggested {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    margin: 0;
+    padding: 6px 12px;
+    background: #fffbeb;
+}
 .annotate-body {
     display: grid;
     grid-template-columns: 260px minmax(0, 1fr) 280px;
@@ -127,6 +135,9 @@
 }
 .annotate-state.labeled {
     color: var(--ok);
+}
+.annotate-state.suggested {
+    color: #b45309;
 }
 .annotate-state.missing {
     color: var(--ng);

@@ -7,7 +7,7 @@ import { useEffect, useState } from "react";
 import { api } from "../api/client";
 import { ApiError, describeError } from "../api/errors";
 import type { TrainingJob } from "../api/types";
-import { jobFailure, jobModel, jobTitle, progressText } from "../training";
+import { jobFailure, jobModel, jobResult, jobTitle, progressText } from "../training";
 import { dismissJob, type LatestJob } from "../trainingJob";
 import { ConfirmDialog } from "./ConfirmDialog";
 import { JobLog } from "./JobLog";
@@ -69,7 +69,7 @@ export function TrainingBar({ latest, canEdit, onOpenModel }: Props) {
                         ? cancelling
                             ? "正在取消"
                             : progressText(job)
-                        : (failure ?? "做完了")}
+                        : (failure ?? jobResult(job))}
                 </span>
             </div>
             {running && <progress value={job.progress?.fraction} aria-label="任务进度" />}

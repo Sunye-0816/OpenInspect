@@ -143,6 +143,7 @@ const REASON_TEXT: Record<string, string> = {
     assistant_busy: "排队等标注助手的太多，请稍等再点",
     not_supported: "现在这个模型不会做这件事",
     bad_image: "这张图打不开",
+    nothing_to_label: "所有的图都标好了，没有要自动标的",
     header_value_missing: "有请求头没填值",
     test_running: "上一条测试消息还没有结果",
 };
