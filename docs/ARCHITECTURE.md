@@ -281,6 +281,7 @@ CMake 目标 `oi::text_region`。
 |---|---|---|
 | `count` | 读到几条 | 总是判，合格范围 `[min_count, max_count]`，默认至少 1 条，`max_count` 为 -1 不限 |
 | `matched` | 有几条合要求 | `rule` 不是 `none` 时。`scope` 为 `all`（默认）要每一条都合，`any` 有一条就行 |
+| `days` | 读到的日期离今天几天，过去为负 | `rule` 为 `date` 并且读到了日期时，合格范围 `[min_days, max_days]` |
 | `shortest`、`longest` | 最短、最长的一条有几个字 | `min_length`、`max_length` 不为 0 时 |
 | `min_confidence` | 最低的置信度 | 参数 `min_confidence` 不为 0 时。二维码用它挡住快读不出来的码 |
 | `repeated` | 重复了几条 | `no_duplicates` 打开时 |
@@ -290,6 +291,9 @@ CMake 目标 `oi::text_region`。
 - `rule`：`equals` 等于，`contains` 包含，`starts_with` 开头是，`ends_with` 结尾是，`format` 格式，`regex` 正则表达式（ECMAScript 写法）。后两种要
   整条都合。格式里 `#` 是一个数字，`@` 是一个英文字母，`?` 是任意一个字，其余照字面；要写 `#` 这几个字本身，前面加反斜杠。
 - `ignore_spaces` 比之前去掉空格，`ignore_case` 不分大小写。都按字算，一个汉字算一个。
+- `rule` 为 `date`（任务 037）：从内容里取出 `expected` 这种写法的日期，离今天的天数要在 `[min_days, max_days]` 里。`YYYY` 或 `YY`（算 20 开头）是年，
+  `MM` 是月，`DD` 是日（可以不写），其余照字面，例如 `EXP YYYY/MM/DD`；空格都不算。`min_days` 为 -36500、`max_days` 为 36500 时那一头不限，两头都不限
+  就只看是不是真有的日期。只有年月的按整个月算，有一天在范围里就合格。没找到日期时 `matched` 不算这一条，`days` 不判。“今天”按本机时间。
 
 ## 几何测量（measure_geometry）
 
@@ -1236,7 +1240,7 @@ React + TypeScript 写的网页（任务 023 起），用 Vite 编译成 `ui/dis
 |---|---|
 | `ui/src/api/` | HTTP 接口、出错的格式和中文说明（`errors.ts`）、登录令牌（`client.ts`）。帧和样图的图是二进制（接口文档第 5 节），取来用 `live/oiim.ts` 解开 |
 | `ui/src/live/` | 实时连接：Web Worker（`liveWorker.ts`）里连 WebSocket、断线重连、把二进制图像解码成 `ImageBitmap`；`runState.ts` 按推送更新运行状态；`stationLive.ts`、`previewStore.ts` 攒着每个工位最近一件的结果和预览图，每一帧画一次；`overlay.ts` 把流程输出画在预览图上；`subscription.ts` 算订阅 |
-| `ui/src/components/` | 顶栏、登录、服务信息、运行画面（`RunView.tsx` 排格子，`StationTile.tsx` 一个工位）、流程页（`FlowView.tsx` 选工位、读流程，`FlowEditor.tsx` 编辑按钮、锁和撤销记录，`FlowCanvas.tsx` 用 React Flow 画、在画布上改，`OperatorPalette.tsx` 算子列表，`ParamPanel.tsx` 参数面板，`TryPanel.tsx` 试跑面板，`TryImageView.tsx` 试跑的图和画在上面的结果，`TryZoom.tsx` 铺满窗口放大看，`TryOutputs.tsx` 选中节点的试跑输出，`CaptureDialog.tsx` 选拍照方式）、模型页（`ModelsPage.tsx` 外壳，`ModelsView.tsx` 模型库的列表和详情，`ImportModelDialog.tsx` 导入，`TrainingBar.tsx` 训练任务的进度条，`JobLog.tsx` 任务的日志，`TrainView.tsx` 训练记录和详情，`TrainDialog.tsx` 开始训练，`TrainingCurve.tsx` 训练曲线，`DatasetsView.tsx` 数据集，`AddDatasetDialog.tsx` 选文件夹上传，`PrelabelDialog.tsx` 自动标，`AnnotatePage.tsx` 标注页（`AnnotateCanvas.tsx` 中间的图，`AnnotateImages.tsx` 图片列表，`AnnotateClasses.tsx` 类别，`AssistantPanel.tsx`、`AssistBar.tsx` 标注助手），`WeightsView.tsx` 权重，`ConvertDialog.tsx` 转换，`EnvironmentView.tsx` 训练环境，`SetupDialog.tsx` 装训练环境）、对接页（`IntegrationView.tsx`，OPC UA 和 MES 的状态和设置）、账号页（`AccountsView.tsx` 改自己的密码、管别人的账号，`AccountDialogs.tsx` 它的对话框）、确认框（`ConfirmDialog.tsx`）、要填东西的对话框的外壳（`ModalDialog.tsx`） |
+| `ui/src/components/` | 顶栏、登录、服务信息、运行画面（`RunView.tsx` 排格子，`StationTile.tsx` 一个工位）、流程页（`FlowView.tsx` 选工位、读流程，`FlowEditor.tsx` 编辑按钮、锁和撤销记录，`FlowCanvas.tsx` 用 React Flow 画、在画布上改，`OperatorPalette.tsx` 算子列表，`ParamPanel.tsx` 参数面板，`TryPanel.tsx` 试跑面板，`TryImageView.tsx` 试跑的图和画在上面的结果，`TryZoom.tsx` 铺满窗口放大看，`TryOutputs.tsx` 选中节点的试跑输出，`CaptureDialog.tsx` 选拍照方式）、模型页（`ModelsPage.tsx` 外壳，`ModelsView.tsx` 模型库的列表和详情，`ImportModelDialog.tsx` 导入，`FontsView.tsx` 字模库，`ImportFontDialog.tsx` 导入字模，`TrainingBar.tsx` 训练任务的进度条，`JobLog.tsx` 任务的日志，`TrainView.tsx` 训练记录和详情，`TrainDialog.tsx` 开始训练，`TrainingCurve.tsx` 训练曲线，`DatasetsView.tsx` 数据集，`AddDatasetDialog.tsx` 选文件夹上传，`PrelabelDialog.tsx` 自动标，`AnnotatePage.tsx` 标注页（`AnnotateCanvas.tsx` 中间的图，`AnnotateImages.tsx` 图片列表，`AnnotateClasses.tsx` 类别，`AssistantPanel.tsx`、`AssistBar.tsx` 标注助手），`WeightsView.tsx` 权重，`ConvertDialog.tsx` 转换，`EnvironmentView.tsx` 训练环境，`SetupDialog.tsx` 装训练环境）、对接页（`IntegrationView.tsx`，OPC UA、MES 和 PLC 触发拍照的状态和设置）、账号页（`AccountsView.tsx` 改自己的密码、管别人的账号，`AccountDialogs.tsx` 它的对话框）、确认框（`ConfirmDialog.tsx`）、要填东西的对话框的外壳（`ModalDialog.tsx`） |
 | `ui/src/outputs.ts`、`ui/src/layout.ts`、`ui/src/deviceSize.ts` | 图旁边列哪些输出；格子怎么排；画布的分辨率跟着框的实际像素走 |
 | `ui/src/flow/` | 流程图：读流程文件（`flowFile.ts`），和注册表合成节点、端口和连线（`graph.ts`），没写位置的节点自动排（`layout.ts`），端口类型的颜色和中文名（`portTypes.ts`），改流程的操作（`edit.ts`），撤销和重做（`history.ts`），参数的值和问题（`params.ts`），保存前的检查（`check.ts`），保存出错的说明（`saveErrors.ts`），试跑结果和样图上传的说明（`tryRun.ts`） |
 | `ui/src/models.ts`、`ui/src/modelList.ts` | 模型库：选来导入的文件哪个是哪个、名字能不能用、训练报告里要显示的；列表在 `models_changed`、`config_changed`、重新连上时重新读 |
@@ -1262,7 +1266,7 @@ React + TypeScript 写的网页（任务 023 起），用 Vite 编译成 `ui/dis
 - 预览图的订阅：长边按格子里画布的实际像素（设备像素）往上取整到 64，本机最多 1024、每秒 10 张，别的电脑
   最多 640、每秒 4 张；不在运行画面、页面切到后台或者窗口最小化时不要预览图，工控机上不白白解码。
 - 结果叠加：预览图上画同一 `seq` 的结果（每个工位留最近 16 件的结果等图来）。`Pose2D` 画十字，朝向那边的线长；
-  `Detection` 画框，上边写类别和置信度（读码、读文字的写读到的内容，最多 32 个字）；带轮廓（`contours`）时不画框，改画轮廓线和半透明的填充，按奇偶规则填，
+  `Detection` 画框，上边写类别和置信度（读码、读文字的写读到的内容，最多 32 个字；读文字分出来的单个字只画框）；带轮廓（`contours`）时不画框，改画轮廓线和半透明的填充，按奇偶规则填，
   孔是空的，文字写在轮廓最高点的上方；`Region` 画矩形、旋转矩形、多边形；`Line2D` 画线段；`Circle2D` 画圆；
   掩膜和热力图版本 1 没有像素，不画。原点在第一个像素中心，画布从图像边界起算，坐标先加 0.5 再按宽高分别缩放。
   半径等长度只缩放。完全移出画布的检测框不留贴边标签。线宽按屏幕像素固定为 2，外面
@@ -1277,6 +1281,9 @@ React + TypeScript 写的网页（任务 023 起），用 Vite 编译成 `ui/dis
   `train_report.json`），两个 JSON 看内容分，不看文件名：浏览器会把重名的下载改成 `model (1).json`。先把文件传上去（3.17），
   再导入（3.18）；名字重了改个名字再点，传过的不重传。下载是一个个文件，文件名前面加模型名，几个模型下到一个文件夹里分得清。
   还有流程在用的不能删。`evaluation_only` 的到处标“仅测试”。
+- 模型页的“字模库”（`FontsView.tsx`，任务 037）：每个字模文件教过哪些字、每个字有几个样子，都画出来看。工程师能改错字、去掉教坏的
+  样子（存的时候带读到的版本，别人改过就不让存），下载成 `<名字>.json` 拷到别的电脑再导入，删除；还有流程在用的不能删。
+  教新的字在流程里做。
 - 训练任务（任务 030）：模型页最上面一条写着正在跑的任务做到哪了，所有人都看得到；工程师能看日志（最后 200 行，跑着时
   每 2 秒读一次）、取消。没做成的写原因和怎么办，点“知道了”收起来（记在浏览器里）；做成的只在这个页面看着它做完时才说。
   权重在另一个分页里（装了训练环境、工程师才有）：联网下载，或者选在别的电脑上下好的文件；
@@ -1331,6 +1338,12 @@ React + TypeScript 写的网页（任务 023 起），用 Vite 编译成 `ui/dis
 - 选模型（`ModelPicker.tsx`）：检测、分割、缺陷检测算子的 `model_path` 上面多一个下拉框，列模型库里任务对得上的模型
   （算子名的第一段就是任务），选中后写相对流程文件所在目录的路径，不在一个盘上时写绝对路径。训练报告里有建议阈值的，
   点一下填进阈值参数。路径照旧能手写：指着模型库里的模型时下拉框跟着选中，任务对不上、用不了、仅测试的写明。
+  读文字（`read.ocr`）用自己的模型时，`det_model_path`、`rec_model_path` 也这样选。
+- 选字模（`FontPicker.tsx`）：`read.ocr_font` 的 `font_path` 上面也多一个下拉框，列字模库（接口文档 3.28）里的文件，写明教过哪些字。
+- 教字模（`TeachFontDialog.tsx`，纯函数在 `flow/teach.ts`）：点“教字模…”，用试跑面板里选的图，把这个节点的 `teach` 打开试跑一次
+  （只跑它和它前面的节点，`useTeachRun.ts`），图上的字一个个框出来。写上图上是什么，每个字就对上了；行数、字数对不上时写明差在哪。
+  单个字能改、能不要；每种字默认最多留 5 个样子。存成新的字模文件，或者加进已有的：先重新读再加，靠版本号不盖掉别人刚存的。
+  存好以后 `font_path` 指过去，再试跑一次看效果。
 - 改节点 ID 在参数面板最上面（流程输入的名字对应工位的相机，不能改）：按回车或离开输入框才改，不能用的标红、
   不改；改了以后别的节点连到它的输入、流程输出跟着改，还选着它。运行结果按 `<节点ID>.<端口名>` 给，名字也跟着变。
 - 工件编号取自（流程 JSON 的 `part_id_from`）：流程里有文字输出（读码、读文字的“内容”）时，没选节点或者选中那个节点，参数面板里多一个

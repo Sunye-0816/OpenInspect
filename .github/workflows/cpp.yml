@@ -31,16 +31,18 @@ jobs:
       - name: Install Ninja
         if: runner.os != 'Windows'
         run: ${{ runner.os == 'macOS' && 'brew install ninja' || 'sudo apt-get update && sudo apt-get install -y ninja-build' }}
-      # 这一组同时打开 OI_WITH_ONNXRUNTIME 和 OI_WITH_OPENVINO：配置时下载 ONNX Runtime 官方包和 OpenVINO 的
-      # PyPI wheel 并校验 SHA256，下载的包缓存起来。
+      # 这一组同时打开 OI_WITH_ONNXRUNTIME、OI_WITH_OPENVINO 和 OI_WITH_OPENSSL：配置时下载 ONNX Runtime 官方包、OpenVINO 的
+      # PyPI wheel、conda-forge 的 OpenSSL 并校验 SHA256，下载的包缓存起来。下面 cpp-opencv 那几组不打开 OpenSSL，不带加密的也编到、测到。
       - name: Inference runtime download directories
         shell: bash
         run: |
           ort="$RUNNER_TEMP/onnxruntime"
           ov="$RUNNER_TEMP/openvino"
-          if [ "$RUNNER_OS" = "Windows" ]; then ort="$(cygpath -m "$ort")"; ov="$(cygpath -m "$ov")"; fi
+          ssl="$RUNNER_TEMP/openssl"
+          if [ "$RUNNER_OS" = "Windows" ]; then ort="$(cygpath -m "$ort")"; ov="$(cygpath -m "$ov")"; ssl="$(cygpath -m "$ssl")"; fi
           echo "OI_ORT_DIR=$ort" >> "$GITHUB_ENV"
           echo "OI_OV_DIR=$ov" >> "$GITHUB_ENV"
+          echo "OI_SSL_DIR=$ssl" >> "$GITHUB_ENV"
       - name: Cache ONNX Runtime package
         uses: actions/cache@v4
         with:
@@ -51,11 +53,17 @@ jobs:
         with:
           path: ${{ env.OI_OV_DIR }}
           key: openvino-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('cmake/OiOpenVINO.cmake') }}
+      - name: Cache OpenSSL package
+        uses: actions/cache@v4
+        with:
+          path: ${{ env.OI_SSL_DIR }}
+          key: openssl-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('cmake/OiOpenSSL.cmake') }}
       # TensorRT for RTX 的开发包每次从 NVIDIA 官网下（约 83 MB），不缓存（许可证，见 cmake/OiTensorRT.cmake）；没有 macOS 版。
       - run: >-
           cmake --preset ${{ env.OI_PRESET }}
           -DOI_WITH_ONNXRUNTIME=ON -DOI_ONNXRUNTIME_DOWNLOAD_DIR=${{ env.OI_ORT_DIR }}
           -DOI_WITH_OPENVINO=ON -DOI_OPENVINO_DOWNLOAD_DIR=${{ env.OI_OV_DIR }}
+          -DOI_WITH_OPENSSL=ON -DOI_OPENSSL_DOWNLOAD_DIR=${{ env.OI_SSL_DIR }}
           -DOI_WITH_TENSORRT=${{ runner.os != 'macOS' && 'ON' || 'OFF' }}
       - run: cmake --build --preset ${{ env.OI_PRESET }}
       - run: ctest --preset ${{ env.OI_PRESET }}

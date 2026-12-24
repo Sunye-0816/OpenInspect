@@ -17,6 +17,8 @@ export const TASK_TEXT: Record<string, string> = {
     segment: "分割",
     anomaly: "缺陷检测",
     classify: "分类",
+    text_detect: "找文字行",
+    text_recognize: "认字",
 };
 
 export function taskText(task: string | undefined): string {
@@ -114,10 +116,17 @@ export function sortPickedFiles<F extends PickedFile>(picked: readonly F[]): Pic
 // 流程里选模型
 // ---------------------------------------------------------------------------
 
-// 算子的这个参数选哪种任务的模型；不是选模型的参数时为 null。算子名的第一段就是任务
+// 读文字（read.ocr）要两个模型，参数名对应的任务。
+const TEXT_MODEL_TASKS: Record<string, string> = {
+    det_model_path: "text_detect",
+    rec_model_path: "text_recognize",
+};
+
+// 算子的这个参数选哪种任务的模型；不是选模型的参数时为 null。读文字的看参数名，别的算子名的第一段就是任务
 // （detect.rf_detr、segment.rf_detr、anomaly.dinomaly）。
 export function modelTaskOf(op: string, param: ParamInfo): string | null {
     const layer = op.split(".")[0] ?? "";
+    if (layer === "read") return TEXT_MODEL_TASKS[param.name] ?? null;
     return param.name === "model_path" && layer in TASK_TEXT ? layer : null;
 }
 
@@ -169,17 +178,17 @@ export function parentDir(path: string): string {
     return path.replaceAll("\\", "/").replace(/\/[^/]*$/, "");
 }
 
-// 流程里写的路径（相对路径按流程文件所在的目录 dir 算）指着哪个模型，没有时为 undefined。
-export function modelAt(
-    models: readonly ModelInfo[],
+// 流程里写的路径（相对路径按流程文件所在的目录 dir 算）指着模型库、字模库里的哪一个，没有时为 undefined。
+export function fileAt<T extends { path: string }>(
+    files: readonly T[],
     dir: string,
     value: unknown,
-): ModelInfo | undefined {
+): T | undefined {
     if (typeof value !== "string" || value === "") return undefined;
     const own = parsePath(value);
     const full = own.root === "" ? parsePath(`${dir}/${value}`) : own;
-    return models.find((m) => {
-        const path = parsePath(m.path);
+    return files.find((f) => {
+        const path = parsePath(f.path);
         const windows = path.root !== "/";
         return (
             samePart(path.root, full.root, windows) &&

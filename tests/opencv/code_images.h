@@ -41,6 +41,12 @@ inline const std::vector<std::string> kCode39 = {
 inline const std::vector<std::string> kEan13 = {
     "#.#...#.##.#..###.##..##..##.##.####.#.#...##.#.#.#..###.#.#....#...#..#..#...##"
     "#.#..##.##..#.#"};
+// EAN-8，“96385074”
+inline const std::vector<std::string> kEan8 = {
+    "#.#...#.##.#.####.####.#.##.###.#.#.#..###.###..#.#...#..#.###..#.#"};
+// UPC-E，“01234565”
+inline const std::vector<std::string> kUpcE = {
+    "#.#.##..##..#..##.####.#..###.#.###..#.#.####.#.#.#"};
 // ITF，“12345678901231”
 inline const std::vector<std::string> kItf = {
     "#.#.###.#...#.#.###...###.###.#...#.#...###.#...###...#.#.#...#.#.###...###.#.##"
@@ -52,6 +58,57 @@ inline const std::vector<std::string> kGs1 = {
     "##...##..###.##.", "####...####.#.##", "#.###..#..#.#...", "###.##.#####.#.#",
     "##.####..##.#.#.", "##.#.#..##.#.#.#", "#.##...####.#.#.", "################",
 };
+
+// 任意内容的 EAN-13。digits 是 13 位数字，最后一位是校验位。
+inline std::string ean13Modules(const std::string& digits) {
+    // 左边奇数组的数字，1 是条；偶数组是它反色再倒过来，右边的是它反色。
+    static const char* const kOdd[10] = {"0001101", "0011001", "0010011", "0111101", "0100011",
+                                         "0110001", "0101111", "0111011", "0110111", "0001011"};
+    // 第一位数字不画出来，由左边六位各用哪一组表示：1 是偶数组。
+    static const char* const kParity[10] = {"000000", "001011", "001101", "001110", "010011",
+                                            "011001", "011100", "010101", "010110", "011010"};
+    const auto digit = [&](std::size_t i) { return static_cast<std::size_t>(digits[i] - '0'); };
+    const auto inverted = [](std::string s) {
+        for (char& c : s) c = c == '0' ? '1' : '0';
+        return s;
+    };
+    std::string bits = "101";
+    for (std::size_t i = 1; i <= 6; ++i) {
+        std::string s = kOdd[digit(i)];
+        if (kParity[digit(0)][i - 1] == '1') {
+            s = inverted(s);
+            std::reverse(s.begin(), s.end());
+        }
+        bits += s;
+    }
+    bits += "01010";
+    for (std::size_t i = 7; i <= 12; ++i) bits += inverted(kOdd[digit(i)]);
+    bits += "101";
+    std::replace(bits.begin(), bits.end(), '1', '#');
+    std::replace(bits.begin(), bits.end(), '0', '.');
+    return bits;
+}
+
+// 任意内容的 Code 39，宽条是窄条的两倍。
+inline std::string code39Modules(const std::string& text) {
+    static const std::string kChars = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ-. $/+%*";
+    // 每个字符 5 条 4 空，从高位起，1 是宽的。
+    static const int kWide[] = {0x034, 0x121, 0x061, 0x160, 0x031, 0x130, 0x070, 0x025, 0x124,
+                                0x064, 0x109, 0x049, 0x148, 0x019, 0x118, 0x058, 0x00D, 0x10C,
+                                0x04C, 0x01C, 0x103, 0x043, 0x142, 0x013, 0x112, 0x052, 0x007,
+                                0x106, 0x046, 0x016, 0x181, 0x0C1, 0x1C0, 0x091, 0x190, 0x0D0,
+                                0x085, 0x184, 0x0C4, 0x0A8, 0x0A2, 0x08A, 0x02A, 0x094};
+    std::string modules;
+    for (const char c : "*" + text + "*") {
+        const int wide = kWide[kChars.find(c)];
+        for (int i = 0; i < 9; ++i) {
+            modules += std::string((wide >> (8 - i)) & 1 ? 2 : 1, i % 2 == 0 ? '#' : '.');
+        }
+        modules += '.';
+    }
+    modules.pop_back();
+    return modules;
+}
 
 struct Drawing {
     cv::Point2d center{400.0, 300.0};

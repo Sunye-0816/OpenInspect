@@ -199,3 +199,38 @@
     min-width: 200px;
     overflow-wrap: anywhere;
 }
+
+/* PLC 触发拍照：每个工位的寄存器和现在的触发号。 */
+.plc-station {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0 16px;
+}
+
+.plc-warn {
+    flex-basis: 100%;
+    padding-left: 37px; /* 和工位名对齐 */
+    color: var(--warn);
+    font-size: 14px;
+}
+
+.plc-more {
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+}
+
+.plc-stations {
+    margin-top: 8px;
+    border-collapse: collapse;
+    font-size: 14px;
+    font-variant-numeric: tabular-nums;
+}
+
+.plc-stations th,
+.plc-stations td {
+    padding: 4px 8px;
+    border: 1px solid var(--line);
+    text-align: left;
+}

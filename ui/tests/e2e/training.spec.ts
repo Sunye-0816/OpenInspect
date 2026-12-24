@@ -37,7 +37,7 @@ test("没装训练环境：工程师看到一句说明，操作工什么也不�
     await expect(page.getByTestId("training-note")).toHaveText(
         "训练和转换请到装了训练环境的电脑上做。",
     );
-    await expect(page.getByRole("tab")).toHaveCount(0);
+    await expect(page.getByRole("tab")).toHaveText(["模型库", "字模库"]);
     const viewer = await browser.newPage();
     await openModels(viewer, station.url());
     await expect(viewer.getByTestId("no-models")).toBeVisible();

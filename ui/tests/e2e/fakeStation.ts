@@ -16,6 +16,9 @@ import path from "node:path";
 import type {
     Acceleration,
     FlowFileInfo,
+    FontContent,
+    FontGlyph,
+    FontInfo,
     FrameInfo,
     GpuCheck,
     IntegrationState,
@@ -401,6 +404,10 @@ export class FakeStation {
     // 3.18 模型库（只有读的接口）；reports 是训练报告，按模型的名字。
     models: ModelInfo[] = [];
     readonly reports = new Map<string, Record<string, unknown>>();
+    // 3.28 字模库。content 为 null 的是用不了的文件。存、删以后推 fonts_changed。
+    readonly fonts = new Map<string, { info: FontInfo; content: FontContent | null }>();
+    // 收到的存字模的请求。
+    readonly fontSaves: { name: string; ifMatch?: string; ifNoneMatch?: string }[] = [];
     // 3.12 样图，从新到旧。上传的文件不解码：图用 uploadImage 画。
     readonly samples: { info: SampleInfo; image: FakeImage }[] = [];
     uploadImage: FakeImage = gradient(640, 480);
@@ -613,6 +620,75 @@ export class FakeStation {
                 revision,
                 by,
             });
+        }
+    }
+
+    // 字模库里放一个文件（以 by 的名义存），推 fonts_changed。glyphs 为 null 是用不了的文件。
+    putFont(name: string, glyphs: FontGlyph[] | null, by = "li"): FontInfo {
+        const info: FontInfo = {
+            name,
+            path: `D:/OpenInspect/一号线/fonts/${name}.json`,
+            revision: this.nextRevision(),
+            glyphs: glyphs?.length ?? 0,
+            chars: [...new Set(glyphs?.map((g) => g.char))].sort(),
+            problem:
+                glyphs === null
+                    ? { code: "InvalidArgument", message: "font file is not valid JSON" }
+                    : null,
+            size_bytes: 1000,
+            time: TIME,
+            used_by: this.fonts.get(name)?.info.used_by ?? [],
+        };
+        const content: FontContent | null =
+            glyphs === null ? null : { format: "openinspect.ocr_font", version: 1, name, glyphs };
+        this.fonts.set(name, { info, content });
+        this.broadcastFonts(name, "saved", by);
+        return info;
+    }
+
+    private broadcastFonts(font: string, change: "saved" | "deleted", by: string | null): void {
+        for (const s of this.sockets) {
+            s.sendJson({ type: "fonts_changed", time: TIME, font, change, by });
+        }
+    }
+
+    private async onFont(
+        req: IncomingMessage,
+        name: string,
+        who: { user: string | null; role: Role },
+        json: (status: number, body: unknown) => void,
+        res: ServerResponse,
+    ): Promise<void> {
+        const old = this.fonts.get(name);
+        if (req.method !== "GET" && who.role === "viewer") {
+            json(403, errorBody("PermissionDenied", "", "engineer required"));
+        } else if (req.method === "GET") {
+            if (old === undefined) json(404, errorBody("NotFound", "font_not_found", "no font"));
+            else json(200, { font: old.info, content: old.content });
+        } else if (req.method === "DELETE") {
+            const used = old?.info.used_by ?? [];
+            if (used.length > 0) {
+                const body = errorBody("FailedPrecondition", "font_in_use", "still used") as object;
+                json(409, { ...body, used_by: used });
+                return;
+            }
+            if (this.fonts.delete(name)) this.broadcastFonts(name, "deleted", who.user);
+            res.writeHead(204).end();
+        } else {
+            const { content } = (await readJson(req)) as { content: FontContent };
+            const ifMatch = req.headers["if-match"];
+            const ifNoneMatch = req.headers["if-none-match"];
+            this.fontSaves.push({ name, ifMatch, ifNoneMatch });
+            if (ifNoneMatch === "*" && old !== undefined) {
+                json(412, errorBody("FailedPrecondition", "file_exists", "the font exists"));
+            } else if (ifNoneMatch !== "*" && old === undefined) {
+                json(404, errorBody("NotFound", "font_not_found", "no font"));
+            } else if (ifNoneMatch !== "*" && ifMatch !== `"${old?.info.revision}"`) {
+                json(412, errorBody("FailedPrecondition", "revision_mismatch", "font changed"));
+            } else {
+                const font = this.putFont(name, content.glyphs, who.user ?? "");
+                json(200, { font, backup: null });
+            }
         }
     }
 
@@ -1399,6 +1475,9 @@ export class FakeStation {
                 case "/api/v1/models":
                     json(200, { models: this.models });
                     return;
+                case "/api/v1/fonts":
+                    json(200, { fonts: [...this.fonts.values()].map((f) => f.info) });
+                    return;
                 case "/api/v1/station-file":
                 case "/api/v1/station-file/lock":
                     await this.onStationFile(req, url, token, who, json, res);
@@ -1427,6 +1506,11 @@ export class FakeStation {
                         return;
                     }
                     if (await this.onTryRoutes(req, url, who, json, res)) return;
+                    const font = /^\/api\/v1\/fonts\/([^/]+)$/.exec(url.pathname)?.[1];
+                    if (font !== undefined) {
+                        await this.onFont(req, decodeURIComponent(font), who, json, res);
+                        return;
+                    }
                     const name = /^\/api\/v1\/models\/([^/]+)$/.exec(url.pathname)?.[1];
                     const model = this.models.find(
                         (m) => m.name === decodeURIComponent(name ?? ""),

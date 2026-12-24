@@ -6,7 +6,7 @@
 import type { IntegrationState } from "./api/types";
 
 export interface IntegrationItem {
-    key: "config" | "opcua" | "mes";
+    key: "config" | "opcua" | "mes" | "plc";
     level: "ok" | "warn" | "error";
     text: string;
     detail: string; // 原因，鼠标停上去看；没有时为空字符串
@@ -47,7 +47,7 @@ export function integrationItems(state: IntegrationState): IntegrationItem[] {
         items.push({
             key: "config",
             level: "error",
-            text: "OPC UA 和 MES 没打开：integration.json 有错",
+            text: "OPC UA、MES 和 PLC 触发都没打开：integration.json 有错",
             detail: state.config_error,
         });
     }
@@ -61,5 +61,18 @@ export function integrationItems(state: IntegrationState): IntegrationItem[] {
         });
     }
     if (state.mes !== null) items.push(mesItem(state.mes));
+    if (state.plc !== null) {
+        const { connected, error, address } = state.plc;
+        items.push(
+            connected
+                ? { key: "plc", level: "ok", text: "PLC 已连接，等拍照信号", detail: address }
+                : {
+                      key: "plc",
+                      level: error === null ? "warn" : "error",
+                      text: error === null ? "正在连接 PLC" : "PLC 连不上，正在重试",
+                      detail: error ?? address,
+                  },
+        );
+    }
     return items;
 }

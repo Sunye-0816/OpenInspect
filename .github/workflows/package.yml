@@ -1,6 +1,6 @@
 name: Package
 
-# Windows 安装包（任务 025）。在 windows-latest 上编 Release（相机、ONNX Runtime、OpenVINO、TensorRT for RTX、训练工具、文字识别的模型都打开），
+# Windows 安装包（任务 025）。在 windows-latest 上编 Release（相机、ONNX Runtime、OpenVINO、TensorRT for RTX、OpenSSL、训练工具、文字识别的模型都打开），
 # 先检查 cmake --install 装出来的目录能用，再用 NSIS 打安装包、在这台机器上真的装一遍做冒烟测试，安装包上传为 artifact。
 # 打包脚本在 packaging/windows/（agy/025-installer）：还没有时只编译和检查装出来的目录，打包和冒烟测试跳过。
 #
@@ -19,6 +19,7 @@ on:
       - "packaging/**"
       - "tools/collect_licenses.py"
       - "cmake/OiInstall.cmake"
+      - "cmake/OiOpenSSL.cmake"
       - "cmake/OiTrainingTools.cmake"
       - "cmake/OiOcrModels.cmake"
       - ".github/workflows/package.yml"
@@ -68,13 +69,14 @@ jobs:
         with:
           python-version: "3.12"
 
-      # ONNX Runtime、OpenVINO 的下载包和 vcpkg 的二进制包：缓存的键和 cpp.yml 一样，能用上 main 上已经存好的。
+      # ONNX Runtime、OpenVINO、OpenSSL 的下载包和 vcpkg 的二进制包：缓存的键和 cpp.yml 一样，能用上 main 上已经存好的。
       # 文字识别的模型（约 176 MB）只有这里用。
       - name: Inference runtime download directories
         shell: bash
         run: |
           echo "OI_ORT_DIR=$(cygpath -m "$RUNNER_TEMP/onnxruntime")" >> "$GITHUB_ENV"
           echo "OI_OV_DIR=$(cygpath -m "$RUNNER_TEMP/openvino")" >> "$GITHUB_ENV"
+          echo "OI_SSL_DIR=$(cygpath -m "$RUNNER_TEMP/openssl")" >> "$GITHUB_ENV"
           echo "OI_OCR_DIR=$(cygpath -m "$RUNNER_TEMP/ocr_models")" >> "$GITHUB_ENV"
       - name: Cache ONNX Runtime package
         uses: actions/cache@v4
@@ -86,6 +88,11 @@ jobs:
         with:
           path: ${{ env.OI_OV_DIR }}
           key: openvino-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('cmake/OiOpenVINO.cmake') }}
+      - name: Cache OpenSSL package
+        uses: actions/cache@v4
+        with:
+          path: ${{ env.OI_SSL_DIR }}
+          key: openssl-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('cmake/OiOpenSSL.cmake') }}
       - name: Cache OCR models
         uses: actions/cache@v4
         with:
@@ -131,6 +138,7 @@ jobs:
           -DOI_WITH_ONNXRUNTIME=ON -DOI_ONNXRUNTIME_DOWNLOAD_DIR=${{ env.OI_ORT_DIR }}
           -DOI_WITH_OPENVINO=ON -DOI_OPENVINO_DOWNLOAD_DIR=${{ env.OI_OV_DIR }}
           -DOI_WITH_TENSORRT=ON -DOI_WITH_TRAINING_TOOLS=ON
+          -DOI_WITH_OPENSSL=ON -DOI_OPENSSL_DOWNLOAD_DIR=${{ env.OI_SSL_DIR }}
           -DOI_WITH_OCR_MODELS=ON -DOI_OCR_MODELS_DOWNLOAD_DIR=${{ env.OI_OCR_DIR }}
       - name: Build
         run: cmake --build --preset windows-msvc-camera
@@ -147,6 +155,10 @@ jobs:
           foreach ($name in 'acquire_aravis', 'infer_onnxruntime', 'infer_openvino', 'infer_tensorrt') {
             $dll = Join-Path $stage "bin/plugins/oi_plugin_$name.dll"
             if (-not (Test-Path -LiteralPath $dll)) { throw "missing $dll" }
+          }
+          foreach ($name in 'bin/libssl-3-x64.dll', 'bin/libcrypto-3-x64.dll', 'licenses/openssl/LICENSE.txt') {
+            $file = Join-Path $stage $name
+            if (-not (Test-Path -LiteralPath $file)) { throw "missing $file" }
           }
           foreach ($name in 'uv.exe', 'oi_tools/worker.py', 'oi_tools/training_packages.json') {
             $file = Join-Path $stage "training/$name"

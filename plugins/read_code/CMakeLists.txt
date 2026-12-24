@@ -17,7 +17,7 @@ else()
 endif()
 
 # 读码的算法单独编成静态库，测试直接链接它。
-add_library(oi_code_reader STATIC code_reader.cpp stripes.cpp)
+add_library(oi_code_reader STATIC code_reader.cpp ean_check.cpp stripes.cpp)
 target_include_directories(oi_code_reader PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 target_link_libraries(oi_code_reader PUBLIC opencv_core PRIVATE opencv_imgproc oi_zxing)
 set_target_properties(oi_code_reader PROPERTIES

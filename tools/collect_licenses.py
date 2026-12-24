@@ -39,6 +39,11 @@ SKIP_DLL_PREFIXES = (
     ("bin", "plugins", "onnxruntime"),
     ("bin", "plugins", "openvino"),
 )
+# 不从 vcpkg 来、装在 bin/ 里的第三方 DLL，和它在 licenses/ 下的目录。
+OTHER_DLL_LICENSES = {
+    "libssl-3-x64.dll": "openssl",
+    "libcrypto-3-x64.dll": "openssl",
+}
 
 
 @dataclass(frozen=True)
@@ -296,7 +301,7 @@ def check_vcpkg_dlls(
     vcpkg_installed: Path,
     errors: list[str],
 ) -> None:
-    """检查安装目录里的每个第三方 DLL 都能对应到 vcpkg 包且已有 licenses/vcpkg/<包>/。"""
+    """检查安装目录里的每个第三方 DLL 都带着许可证（vcpkg 包的，或者 OTHER_DLL_LICENSES 里的）。"""
     dll_to_pkgs = _load_vcpkg_dll_owners(vcpkg_installed, errors)
     if dll_to_pkgs is None:
         return
@@ -316,6 +321,12 @@ def check_vcpkg_dlls(
             if rel_posix.lower() in seen_rel:
                 continue
             seen_rel.add(rel_posix.lower())
+
+            other = OTHER_DLL_LICENSES.get(rel_parts_lower[-1])
+            if other is not None:
+                if other not in merged.subdirs:
+                    errors.append(f"DLL '{rel_posix}': licenses/{other}/ is missing")
+                continue
 
             owners = dll_to_pkgs.get(rel_parts_lower[-1])
             if not owners:

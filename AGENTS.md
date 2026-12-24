@@ -83,7 +83,7 @@ OpenInspect 是一套开源的机器视觉标准检测软件：C++17 核心框�
 | `core/src/license_policy.cpp` + `third_party/license_policy.json` | 许可证白名单（两处必须一致） |
 | `third_party/dependencies.json` | 第三方组件登记表 |
 | `python/oi_tools/model_meta.py` + `core/include/oi/model_meta.h` | `model.json` 格式，C++ 和 Python 共用（两处必须一致） |
-| `AGENTS.md`、`CLAUDE.md`、`.github/`、根 `CMakeLists.txt`、`vcpkg.json`、`cmake/OiOnnxRuntime.cmake`、`cmake/OiOpenVINO.cmake`、`cmake/OiTensorRT.cmake`、`cmake/OiAravis.cmake`、`cmake/OiInstall.cmake`、`cmake/OiTrainingTools.cmake`、`cmake/OiOcrModels.cmake`、`cmake/vcpkg-triplets/`、`cmake/vcpkg-ports/` | 协作规则、CI、构建和安装规则、ONNX Runtime、OpenVINO、TensorRT for RTX、uv 和文字识别模型的版本和 SHA256、LGPL 库的链接方式 |
+| `AGENTS.md`、`CLAUDE.md`、`.github/`、根 `CMakeLists.txt`、`vcpkg.json`、`cmake/OiOnnxRuntime.cmake`、`cmake/OiOpenVINO.cmake`、`cmake/OiTensorRT.cmake`、`cmake/OiAravis.cmake`、`cmake/OiOpenSSL.cmake`、`cmake/OiInstall.cmake`、`cmake/OiTrainingTools.cmake`、`cmake/OiOcrModels.cmake`、`cmake/vcpkg-triplets/`、`cmake/vcpkg-ports/` | 协作规则、CI、构建和安装规则、ONNX Runtime、OpenVINO、TensorRT for RTX、OpenSSL、uv 和文字识别模型的版本和 SHA256、LGPL 库的链接方式 |
 | `docs/api/service-api.md` | 检测服务 `oi_station` 的 HTTP 和 WebSocket 接口，服务和界面共用 |
 | `ui/package.json`、`ui/package-lock.json`、`ui/.npmrc` | 界面的 npm 依赖和版本（同 `vcpkg.json`：加依赖、升版本都单独提契约 PR） |
 
@@ -105,7 +105,7 @@ OpenInspect 是一套开源的机器视觉标准检测软件：C++17 核心框�
 | `tests/` | C++ 测试（零依赖的迷你框架，退出码 = 失败数） |
 | `third_party/` | 许可证策略、依赖登记表、需要直接带源码的第三方代码 |
 | `tools/` | 脚本：`check_licenses.py` 等 |
-| `cmake/` | 构建和安装规则：插件和第三方库的 CMake 函数、ONNX Runtime、OpenVINO、TensorRT for RTX、Aravis、训练工具、文字识别模型的接入，vcpkg 的三元组和改过的 port |
+| `cmake/` | 构建和安装规则：插件和第三方库的 CMake 函数、ONNX Runtime、OpenVINO、TensorRT for RTX、Aravis、OpenSSL、训练工具、文字识别模型的接入，vcpkg 的三元组和改过的 port |
 | `packaging/` | 安装包。`windows/`：NSIS 安装程序、加账号脚本和示例工位 |
 | `docs/` | `ARCHITECTURE.md`、Windows 安装指南 `install-windows.md`、模型准备指南 `prepare-models.md`、对接说明 `io-modbus-tcp.md`、`io-plc-trigger.md`、`io-opcua.md`（PLC）和 `io-mes-http.md`（MES）、决策记录 `adr/`、任务单 `tasks/`、检测服务接口 `api/` |
 | `models/` | 只放说明。模型文件不提交 |
@@ -286,6 +286,18 @@ Windows 上用 `windows-msvc-camera` 预设。
   换掉这些库。
 - Linux 上要先装 `sudo apt-get install bison autoconf autoconf-archive automake libtool`：vcpkg 编译 GLib 时要先编译 gettext 的
   命令行工具，它需要 bison；libusb 的配置脚本用后面几个生成。这些工具是 GPL，只在编译机上运行，不链接、不分发。
+
+**需要加密的部分（OpenSSL）**：`oi_station` 的 HTTPS（网页、发给 MES）和 OPC UA 加密只在 `OI_WITH_OPENSSL=ON` 时编译
+（`cmake --preset dev -DOI_WITH_OPENSSL=ON`）；不打开时照样能编，接口和界面写明这个版本不带加密。配置时 `cmake/OiOpenSSL.cmake` 下载
+conda-forge 编好的 OpenSSL（目前 3.5.10，长期支持版；Windows x64、macOS arm64、Linux x86_64 和 aarch64），校验 SHA256 后取出头文件、
+动态库和许可证。
+
+- 只有 `apps/oi_station` 和它的测试能用，链接 `oi::openssl`；核心和插件不用。用到 OpenSSL 的代码集中在少数几个 `.cpp` 里，头文件不露出它的类型。
+- 动态链接，两个动态库装在 `oi_station` 旁边，许可证装进 `licenses/openssl/`。
+- 不用 OpenSSL 里收 `FILE*` 的函数（Windows 上要和它用同一个运行库），读写文件用自己的代码，再从内存解析。
+- open62541 的加密在 `apps/oi_station/open62541_openssl.c` 里打开，不改它的源码。
+- 离线编译：把解开的 conda 包目录传给 `-DOI_OPENSSL_ROOT=<目录>`。升级版本：改 `cmake/OiOpenSSL.cmake` 的版本号、编号和 SHA256，
+  同时更新 `third_party/dependencies.json`，单独提契约 PR。3.5.x 出安全补丁就跟着升级。
 
 **界面（`ui/`）**：需要 Node.js 22.12 以上（CI 用 26 LTS）。界面是网页，和平台无关，CI 只在 Linux 上编译和测试。
 
