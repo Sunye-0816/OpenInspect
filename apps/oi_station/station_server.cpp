@@ -509,7 +509,8 @@ struct StationServer::Impl {
           run(registry, runOptions()),
           uploads(uploadOptionsFor(options)),
           models((fs::u8path(options.station_file).parent_path() / "models").u8string()),
-          training(trainingOptions()) {
+          training(trainingOptions()),
+          acceleration(accelerationOptions()) {
         if (!options.data_dir.empty()) {
             audit = std::make_unique<AuditLog>(options.data_dir, AuditLog::kDefaultMaxBytes,
                                                options.clock);
@@ -558,6 +559,18 @@ struct StationServer::Impl {
             hub.modelsChanged(model, "added", by, now());
         };
         return t;
+    }
+
+    // uploads 在 acceleration 之前构造。
+    AccelerationOptions accelerationOptions() {
+        AccelerationOptions a;
+        a.data_dir = options.data_dir;
+        a.plugin = options.acceleration;
+        a.package = options.runtime_package;
+        a.uploads = &uploads;
+        if (options.find_gpus) a.find_gpus = options.find_gpus;
+        a.clock = options.clock;
+        return a;
     }
 
     RunManagerOptions runOptions() {
@@ -688,6 +701,10 @@ struct StationServer::Impl {
     ModelLibrary models;
     // 训练环境、数据集、权重和训练任务（3.19~3.22）。
     TrainingService training;
+    // 显卡加速（3.25），和上次推给界面的状态。
+    Acceleration acceleration;
+    std::mutex acceleration_mutex;
+    std::string acceleration_state;
     std::string started_at;
     int port = 0;
     bool started = false;
@@ -761,6 +778,15 @@ struct StationServer::Impl {
     void getModelFile(const Request& req, Response& res, const Identity& who);
     void postModel(const Request& req, Response& res, const Identity& who);
     void deleteModel(const Request& req, Response& res, const Identity& who);
+    // 3.25。状态和上次推的不一样，或者 who 改了设置时推给界面。
+    Json accelerationJson(const Identity* who = nullptr);
+    // 改显卡加速的时候不能在运行、试跑、批量重跑。能改时两个锁都拿着，不能时写好错误返回 false。
+    bool lockIdle(Response& res, AuditRecord* record, std::unique_lock<std::mutex>* trying,
+                  std::unique_lock<std::mutex>* edit);
+    void getAcceleration(const Request& req, Response& res, const Identity& who);
+    void putAcceleration(const Request& req, Response& res, const Identity& who);
+    void postRuntime(const Request& req, Response& res, const Identity& who);
+    void deleteRuntime(const Request& req, Response& res, const Identity& who);
     void getTraining(const Request& req, Response& res, const Identity& who);
     void postTrainingEnv(const Request& req, Response& res, const Identity& who);
     void deleteTrainingEnv(const Request& req, Response& res, const Identity& who);
@@ -888,6 +914,10 @@ void StationServer::Impl::setup() {
     addRoute("GET", "/api/v1/models/:model", Access::kViewer, &Impl::getModel);
     addRoute("DELETE", "/api/v1/models/:model", Access::kEngineer, &Impl::deleteModel);
     addRoute("GET", "/api/v1/models/:model/files/:file", Access::kEngineer, &Impl::getModelFile);
+    addRoute("GET", "/api/v1/acceleration", Access::kViewer, &Impl::getAcceleration);
+    addRoute("PUT", "/api/v1/acceleration", Access::kAdmin, &Impl::putAcceleration);
+    addRoute("POST", "/api/v1/acceleration/runtime", Access::kAdmin, &Impl::postRuntime);
+    addRoute("DELETE", "/api/v1/acceleration/runtime", Access::kAdmin, &Impl::deleteRuntime);
     addRoute("GET", "/api/v1/training", Access::kViewer, &Impl::getTraining);
     addRoute("POST", "/api/v1/training/env", Access::kAdmin, &Impl::postTrainingEnv);
     addRoute("DELETE", "/api/v1/training/env", Access::kAdmin, &Impl::deleteTrainingEnv);
@@ -1333,6 +1363,9 @@ Status StationServer::Impl::startRun(const Identity& who, bool auto_start, std::
     stopReplay();
     // 3.11：开始运行时放掉试跑留着的流程，带模型的流程不用在内存里放两份。
     releaseTriedFlow();
+    if (run.state() == RunState::kStopped) {
+        if (acceleration.prepareRun()) accelerationJson();
+    }
     bool not_stopped = false;
     const Status st = run.start(who.authenticated ? who.user : "", &not_stopped);
     if (not_stopped) {
@@ -2721,6 +2754,108 @@ void StationServer::Impl::deleteModel(const Request& req, Response& res, const I
     res.status = 204;
 }
 
+Json StationServer::Impl::accelerationJson(const Identity* who) {
+    Json j = acceleration.toJson();
+    std::lock_guard<std::mutex> lock(acceleration_mutex);
+    const std::string state = j["state"].get<std::string>();
+    const bool changed = !acceleration_state.empty() && state != acceleration_state;
+    acceleration_state = state;
+    if (changed || who != nullptr) {
+        hub.accelerationChanged(j, who != nullptr ? who->user : "", now());
+    }
+    return j;
+}
+
+bool StationServer::Impl::lockIdle(Response& res, AuditRecord* record,
+                                   std::unique_lock<std::mutex>* trying,
+                                   std::unique_lock<std::mutex>* edit) {
+    *trying = std::unique_lock<std::mutex>(try_mutex, std::try_to_lock);
+    bool replaying;
+    {
+        std::lock_guard<std::mutex> lock(replay_mutex);
+        replaying = !replay.is_null() && replay["state"] == "running";
+    }
+    const bool stopped = run.state() == RunState::kStopped;
+    if (stopped && (!trying->owns_lock() || replaying)) {
+        failReplace(res,
+                    {409, "FailedPrecondition", "busy", "another try, replay or check is running"},
+                    record);
+        return false;
+    }
+    if (stopped) *edit = std::unique_lock<std::mutex>(edit_mutex);
+    if (!stopped || run.state() != RunState::kStopped) {
+        failReplace(
+            res,
+            {409, "FailedPrecondition", "running", "stop the run before changing GPU acceleration"},
+            record);
+        return false;
+    }
+    // 试跑留着的流程用的还是改以前的推理后端。
+    releaseTriedFlow();
+    return true;
+}
+
+void StationServer::Impl::getAcceleration(const Request&, Response& res, const Identity&) {
+    sendJson(res, 200, accelerationJson());
+}
+
+void StationServer::Impl::putAcceleration(const Request& req, Response& res, const Identity& who) {
+    const Json body = Json::parse(req.body, nullptr, false);
+    if (!body.is_object() || !body.contains("enabled") || !body["enabled"].is_boolean()) {
+        return sendError(
+            res, {400, "InvalidArgument", "", "the body must be {\"enabled\": true or false}"});
+    }
+    const bool enabled = body["enabled"].get<bool>();
+    AuditRecord record = auditRecord(who, enabled ? "acceleration.enable" : "acceleration.disable",
+                                     acceleration.gpuName());
+    std::unique_lock<std::mutex> trying, edit;
+    if (!lockIdle(res, &record, &trying, &edit)) return;
+    bool changed = false;
+    std::string reason;
+    const Status st = acceleration.setEnabled(enabled, &changed, &reason);
+    if (!st.ok()) return failReplace(res, errorFor(st, reason), &record);
+    if (changed) writeAudit(record);
+    sendJson(res, 200, accelerationJson(changed ? &who : nullptr));
+}
+
+void StationServer::Impl::postRuntime(const Request& req, Response& res, const Identity& who) {
+    const Json body = Json::parse(req.body, nullptr, false);
+    if (!body.is_object() || !body.contains("upload") || !body["upload"].is_string()) {
+        return sendError(res,
+                         {400, "InvalidArgument", "",
+                          "the body must be {\"upload\": \"<id>\", \"accept_license\": true}"});
+    }
+    AuditRecord record =
+        auditRecord(who, "acceleration.runtime_install", options.runtime_package.version);
+    if (!body.contains("accept_license") || body["accept_license"] != true) {
+        return failReplace(res,
+                           {400, "InvalidArgument", "license_not_accepted",
+                            "the NVIDIA license agreement must be accepted (accept_license)"},
+                           &record);
+    }
+    std::unique_lock<std::mutex> trying, edit;
+    if (!lockIdle(res, &record, &trying, &edit)) return;
+    std::string reason;
+    const Status st = acceleration.install(body["upload"].get<std::string>(), who.user, &reason);
+    if (!st.ok()) return failReplace(res, errorFor(st, reason), &record);
+    record.detail["accept_license"] = true;
+    writeAudit(record);
+    sendJson(res, 200, accelerationJson(&who));
+}
+
+void StationServer::Impl::deleteRuntime(const Request&, Response& res, const Identity& who) {
+    AuditRecord record = auditRecord(who, "acceleration.runtime_remove", "");
+    std::unique_lock<std::mutex> trying, edit;
+    if (!lockIdle(res, &record, &trying, &edit)) return;
+    const Status st = acceleration.remove(&record.target);
+    if (!st.ok()) return failReplace(res, errorFor(st), &record);
+    if (!record.target.empty()) {
+        writeAudit(record);
+        accelerationJson(&who);
+    }
+    res.status = 204;
+}
+
 void StationServer::Impl::getTraining(const Request&, Response& res, const Identity&) {
     sendJson(res, 200, training.environmentJson());
 }
@@ -3186,6 +3321,7 @@ Status StationServer::start(const std::string& address, int port) {
     impl_->uploads.clear();
     impl_->models.cleanUp();
     impl_->training.cleanUp();
+    impl_->acceleration.start();
     impl_->started = true;
     impl_->integration.start();
     impl_->hub.start();

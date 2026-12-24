@@ -48,6 +48,7 @@ oi_add_third_party_library(oi_open62541
 
 # 除 main.cpp 以外都编成静态库，测试（tests/oi_station）直接调用，或在进程内起服务。
 add_library(oi_station_server STATIC
+  acceleration.cpp
   account_cli.cpp
   api_json.cpp
   audit_log.cpp
@@ -96,7 +97,9 @@ add_library(oi_station_server STATIC
   utf8_text.cpp
   windows_service.cpp
   zip_file.cpp)
-target_include_directories(oi_station_server PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
+# plugins/common 里只有头文件的约定：oi/tensorrt_control.h、oi/select_backend.h。
+target_include_directories(oi_station_server PUBLIC
+  ${CMAKE_CURRENT_SOURCE_DIR} ${PROJECT_SOURCE_DIR}/plugins/common/include)
 # 工位的运行和存图用 oi_cli live 的 LiveRunner、LiveImageSaver，样图的 PGM、PPM 用 oi_cli 读
 # PGM、PPM 的代码（都在 apps/oi_cli）。
 target_link_libraries(oi_station_server

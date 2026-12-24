@@ -280,7 +280,7 @@ Status TrainingService::installEnvironment(const Json& request, const std::strin
 
     const std::string dir = body["dir"].get<std::string>();
     if (dir != env.dir) {
-        st = createTrainingDir(dir);
+        st = createProtectedDir(dir);
         if (!st.ok()) return st;
     }
     const Json chosen = {{"dir", dir}, {"source", body["source"]}, {"proxy", body["proxy"]}};

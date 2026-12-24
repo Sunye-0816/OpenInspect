@@ -114,10 +114,10 @@ void testTrainingDir() {
     CHECK(oi::station::checkTrainingDir(good.u8string()).ok());
 #endif
     // 已经有的空目录重新建，自己能往里写。
-    CHECK(oi::station::createTrainingDir(good.u8string()).ok() && fs::is_directory(good));
+    CHECK(oi::station::createProtectedDir(good.u8string()).ok() && fs::is_directory(good));
     writeFile(good / "a", "x");
     CHECK(fileText(good / "a") == "x");
-    CHECK(!oi::station::createTrainingDir(good.u8string()).ok());
+    CHECK(!oi::station::createProtectedDir(good.u8string()).ok());
 }
 
 struct Fixture {

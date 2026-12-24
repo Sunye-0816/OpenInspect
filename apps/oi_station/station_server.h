@@ -14,6 +14,7 @@
 #include <string>
 #include <vector>
 
+#include "acceleration.h"
 #include "oi/registry.h"
 #include "oi/status.h"
 #include "oi/types.h"
@@ -39,6 +40,8 @@ struct StationServerOptions {
     std::string ui_dir;
     // 安装程序带的训练工具（--training-tools）。没有时不能装训练环境（3.19）。
     TrainingTools training_tools;
+    // infer.tensorrt 插件的两个函数（findAccelerationPlugin），空表示没有显卡加速（3.25）。
+    AccelerationPlugin acceleration;
     // 每个工位留着最近几帧（3.8），0 表示不留。
     std::size_t keep_frames = 4;
     // 存图（工位文件的 save_images）写文件的函数，见 image_file.h。空表示这个版本不能存图：
@@ -47,6 +50,7 @@ struct StationServerOptions {
 
     // 下面几项只有测试会改。
     std::function<std::vector<GpuInfo>(const std::string& work_dir)> find_gpus;
+    RuntimePackage runtime_package = defaultRuntimePackage();
     std::function<Status(const std::string& source, const std::string& proxy)> check_sites;
     std::function<std::chrono::system_clock::time_point()> clock;  // 空时用系统时钟
     std::chrono::seconds token_lifetime{12 * 3600};

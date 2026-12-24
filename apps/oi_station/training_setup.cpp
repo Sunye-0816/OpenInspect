@@ -196,9 +196,10 @@ bool parseGpuLine(const std::string& line, GpuInfo* out) {
     *out = GpuInfo();
     out->name = fields[0];
     out->driver = fields[1];
+    if (fields.size() > 2) out->compute = std::atof(fields[2].c_str());
     if (std::atoi(fields[1].c_str()) < kMinDriver) {
         out->problem = "driver_too_old";
-    } else if (fields.size() > 2 && std::atof(fields[2].c_str()) < kMinComputeCapability) {
+    } else if (fields.size() > 2 && out->compute < kMinComputeCapability) {
         out->problem = "not_supported";
     }
     return true;
@@ -276,12 +277,13 @@ Status checkTrainingDir(const std::string& dir) {
     return Status::Ok();
 }
 
-Status createTrainingDir(const std::string& dir) {
+Status createProtectedDir(const std::string& dir) {
     const fs::path path = fs::u8path(dir).lexically_normal();
     std::error_code ec;
     // 空目录可能是别人建的，建它的人改得了权限，所以重新建。
     if (fs::exists(path, ec)) fs::remove(path, ec);
-    if (ec) return badDir("cannot be replaced: " + ec.message());
+    if (ec)
+        return Status(StatusCode::kInvalidArgument, "cannot replace " + dir + ": " + ec.message());
 #if defined(_WIN32)
     std::wstring sid;
     const Status st = processSid(&sid);
@@ -292,7 +294,7 @@ Status createTrainingDir(const std::string& dir) {
     PSECURITY_DESCRIPTOR descriptor = nullptr;
     if (!ConvertStringSecurityDescriptorToSecurityDescriptorW(sddl.c_str(), SDDL_REVISION_1,
                                                               &descriptor, nullptr)) {
-        return lastError("cannot build the permissions of the training directory");
+        return lastError("cannot build the permissions of " + dir);
     }
     std::unique_ptr<void, decltype(&LocalFree)> descriptor_owner(descriptor, &LocalFree);
     SECURITY_ATTRIBUTES attributes = {};
@@ -301,7 +303,8 @@ Status createTrainingDir(const std::string& dir) {
     if (!CreateDirectoryW(path.c_str(), &attributes)) return lastError("cannot create " + dir);
 #else
     fs::create_directories(path, ec);
-    if (ec) return badDir("cannot be created: " + ec.message());
+    if (ec)
+        return Status(StatusCode::kInvalidArgument, "cannot create " + dir + ": " + ec.message());
     fs::permissions(path, fs::perms::group_write | fs::perms::others_write,
                     fs::perm_options::remove, ec);
 #endif
