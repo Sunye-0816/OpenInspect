@@ -50,7 +50,7 @@ struct CycleResult {
     std::string station_id;
     std::uint64_t seq = 0;       // 该工位从 1 开始的检测序号
     std::uint64_t frame_id = 0;  // 相机帧号（0 表示相机不提供）
-    // 工件编号（LiveRunOptions::take_part_id 给的），没有时为空。
+    // 工件编号（LiveRunOptions 的 take_part_id、part_id_from_text 给的），没有时为空。
     std::string part_id;
     // 是哪个拍照信号拍的（LiveRunner::trigger）；不是等信号拍照的工位为 0。
     std::uint64_t trigger_id = 0;
@@ -157,6 +157,10 @@ struct LiveRunOptions {
     // 不得抛异常。可以为空。
     std::function<std::string(const std::string& station_id, std::int64_t time_ns)> take_part_id =
         nullptr;
+    // take_part_id 没给编号、流程写了 part_id_from 时，跑完流程以后在工位线程里调用：把读到的文字
+    // 变成工件编号，不合要求时返回空字符串。流程出错、但出错前已经读到文字时也调用。不得抛异常。
+    // 可以为空。
+    std::function<std::string(const std::string& text)> part_id_from_text = nullptr;
     // 拍照信号的编号从这里取（先加一再用），要比 LiveRunner 活得久。为空表示没有地方收信号：
     // 有等信号拍照的工位时 init() 失败。
     std::atomic<std::uint64_t>* trigger_ids = nullptr;

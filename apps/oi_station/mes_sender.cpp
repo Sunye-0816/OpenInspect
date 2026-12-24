@@ -26,11 +26,17 @@ constexpr const char* kCursorName = "mes";
 Json mesMessage(const std::string& device, const Json& record) {
     // 几个输出里的测量项接在一起，顺序同流程的 outputs。
     Json measurements = Json::array();
+    Json texts = Json::array();
     for (const auto& item : record.at("outputs").items()) {
-        if (item.value().at("type") != "std::vector<Measurement>") continue;
-        for (const auto& m : item.value().at("value")) measurements.push_back(m);
+        const Json& type = item.value().at("type");
+        const Json& value = item.value().at("value");
+        if (type == "std::vector<Measurement>") {
+            for (const auto& m : value) measurements.push_back(m);
+        } else if (type == "std::string") {
+            texts.push_back(textJson(item.key(), value));
+        }
     }
-    return pieceMessage(device, record.at("id"), record, std::move(measurements));
+    return pieceMessage(device, record.at("id"), record, std::move(measurements), std::move(texts));
 }
 
 MesSender::MesSender(MesSenderOptions options)

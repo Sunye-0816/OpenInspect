@@ -212,13 +212,21 @@ Json measurementsJson(const std::vector<Measurement>& measurements) {
 }
 
 Json pieceMessage(const std::string& device, const Json& record, const Json& fields,
-                  Json measurements) {
+                  Json measurements, Json texts) {
     Json j;
     j["device"] = device;
     if (!record.is_null()) j["record"] = record;
     for (const char* key : {"time", "station", "part_id", "seq", "outcome", "error"})
         j[key] = fields.at(key);
     j["measurements"] = std::move(measurements);
+    j["texts"] = std::move(texts);
+    return j;
+}
+
+Json textJson(const std::string& name, const Json& value) {
+    Json j;
+    j["name"] = name;
+    j["value"] = value;
     return j;
 }
 

@@ -28,6 +28,10 @@ public:
     // 1~128 字节的合法 UTF-8，没有控制字符。空字符串（表示清掉）不算合法编号，调用方先判断。
     static bool isValid(const std::string& part_id);
 
+    // 从图上读到的文字（流程的 part_id_from）里取编号：第一个不是空的行，去掉两头的空白。没有这样的
+    // 行，或者它不是合法编号时返回空字符串，不往后面的行找。
+    static std::string fromText(const std::string& text);
+
     // 写一个编号；part_id 为空表示清掉：之后到的帧没有编号。
     void set(const std::string& station, const std::string& part_id, std::int64_t time_ns);
     void set(const std::string& station, const std::string& part_id);  // 时间是现在

@@ -35,6 +35,18 @@ void testValid() {
     CHECK(!PartIds::isValid("\xFF"));
 }
 
+void testFromText() {
+    CHECK(PartIds::fromText("SN-1") == "SN-1");
+    CHECK(PartIds::fromText(" \r\n\n  工件 1 \t\r\nSN-2") == "工件 1");
+    CHECK(PartIds::fromText("").empty() && PartIds::fromText(" \n\t\n").empty());
+    // 第一行不合要求就没有编号，不拿别的行来顶。
+    CHECK(PartIds::fromText(std::string(129, 'x') + "\nSN-2").empty());
+    CHECK(PartIds::fromText("01\x1D"
+                            "21\nSN-2")
+              .empty());  // GS1 的分隔符
+    CHECK(PartIds::fromText("\xFF").empty());
+}
+
 void testTakeByTime() {
     PartIds ids;
     CHECK(ids.next("top").empty());
@@ -141,6 +153,82 @@ struct Collector : RunListener {
         return cycles.size();
     }
 };
+
+// 假的读码算子：每件换一段文字，每三件里有一件读完以后报错，还有一件没读到。
+class ReadTextOp final : public oi::IOperator {
+public:
+    oi::OperatorInfo info() const override {
+        oi::OperatorInfo i;
+        i.name = "test.read_text";
+        i.version = "1.0.0";
+        i.license = "Apache-2.0";
+        i.inputs = {{"image", "Image"}};
+        i.outputs = {{"text", "std::string"}};
+        return i;
+    }
+    oi::Status init(const oi::Params&) override { return oi::Status::Ok(); }
+    oi::Status run(oi::Context& ctx, const std::vector<std::string>&,
+                   const std::vector<std::string>& out) override {
+        const int n = next_++;
+        const std::string id = " R" + std::to_string(n) + "\nsecond line";
+        ctx.set(out[0], n % 3 == 2 ? std::string("\n") : id);
+        if (n % 3 == 1) return oi::Status(oi::StatusCode::kInternal, "failed after reading");
+        return oi::Status::Ok();
+    }
+
+private:
+    int next_ = 0;
+};
+
+// 流程写了 part_id_from：外面给了的用外面的，没给的用读到的，读到什么就是哪一件的。
+void testFromFlow() {
+    TempDir dir;
+    oi::Registry registry;
+    CHECK(registry.addCameraDriver(&makeRunDriver).ok());
+    const auto make = []() -> std::unique_ptr<oi::IOperator> {
+        return std::make_unique<ReadTextOp>();
+    };
+    CHECK(registry.add(make).ok());
+    // 编号取自的输出不必写进 outputs。
+    writeFile(dir.path / "read.json", R"({"format": "openinspect.flow", "version": 1,
+        "name": "读码", "inputs": [{"name": "image", "type": "Image"}],
+        "nodes": [{"id": "read", "op": "test.read_text", "inputs": {"image": "input.image"}}],
+        "outputs": [], "part_id_from": "read.text"})");
+    Json top = station("top", "a");
+    top["flow"] = (dir.path / "read.json").u8string();
+    writeStationFile(dir.path / "station.json", {top});
+
+    Collector collector;
+    RunManagerOptions opts;
+    opts.station_file = (dir.path / "station.json").u8string();
+    opts.data_dir = dir.path.u8string();
+    opts.listener = &collector;
+    RunManager manager(registry, opts);
+    bool flag = false;
+    CHECK(manager.start("", &flag).ok());
+    CHECK(waitUntil([&] { return collector.count() >= 30; }));
+    manager.partIds().set("top", "GIVEN");
+    CHECK(waitUntil([&] { return collector.used("top").count("GIVEN") != 0; }));
+    const std::size_t before = collector.count();
+    CHECK(waitUntil([&] { return collector.count() >= before + 10; }));
+    CHECK(manager.stop("", &flag).ok());
+
+    std::size_t given = 0;
+    for (std::size_t i = 0; i < collector.cycles.size(); ++i) {
+        const Json& c = collector.cycles[i];
+        CHECK(c["outcome"] == (i % 3 == 1 ? "error" : "none"));
+        if (c["part_id"] == "GIVEN") {
+            ++given;
+        } else {
+            CHECK(c["part_id"] == (i % 3 == 2 ? Json(nullptr) : Json("R" + std::to_string(i))));
+        }
+    }
+    CHECK(given == 1);
+    RecordFilter filter;
+    filter.part_id = "R3";
+    const Json page = RecordStore::list(dir.path / "records" / "records.db", filter);
+    CHECK(page["records"].size() == 1 && page["records"][0]["seq"] == 4);
+}
 
 void testRun() {
     TempDir dir;
@@ -318,8 +406,10 @@ void testUpgrade() {
 
 int main() {
     testValid();
+    testFromText();
     testTakeByTime();
     testConcurrent();
+    testFromFlow();
     testRun();
     testHttp();
     testUpgrade();

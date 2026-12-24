@@ -174,6 +174,7 @@ oi::cli::CycleResult cycle(const std::string& station, std::uint64_t seq) {
     list[1].verdict = oi::Verdict::kFail;
     r.outputs.emplace_back("a.measurements", oi::Value(list));
     r.outputs.emplace_back("b.measurements", oi::Value(std::vector<oi::Measurement>{list[0]}));
+    r.outputs.emplace_back("read.text", oi::Value(std::string("批号 2")));
     return r;
 }
 
@@ -284,7 +285,8 @@ void testNodes() {
         "part_id": "SN7", "seq": 7, "outcome": "pass", "error": null, "measurements": [
         {"name": "宽度", "value": 7.0, "unit": "mm", "lower": 1.0, "upper": null, "verdict": "pass"},
         {"name": "孔径", "value": null, "unit": "", "lower": 0.0, "upper": 0.0, "verdict": "fail"},
-        {"name": "宽度", "value": 7.0, "unit": "mm", "lower": 1.0, "upper": null, "verdict": "pass"}]})");
+        {"name": "宽度", "value": 7.0, "unit": "mm", "lower": 1.0, "upper": null, "verdict": "pass"}],
+        "texts": [{"name": "read.text", "value": "批号 2"}]})");
     const Json message = parseText(c.read(kResult + "Json").get<std::string>());
     expected["time"] = message["time"];
     CHECK(message == expected && message["time"].is_string());

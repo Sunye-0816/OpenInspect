@@ -65,6 +65,9 @@
   "measurements": [
     {"name": "宽度", "value": 12.53, "unit": "mm", "lower": 12.0, "upper": 12.5, "verdict": "fail"},
     {"name": "孔径", "value": 5.01, "unit": "mm", "lower": 4.9, "upper": null, "verdict": "pass"}
+  ],
+  "texts": [
+    {"name": "read.text", "value": "SN20261210-0815"}
   ]
 }
 ```
@@ -75,11 +78,12 @@
 | `record` | 运行记录的编号，每件加 1，和界面“记录”页里的一样 |
 | `time` | 检测完成的时间，带时区 |
 | `station` | 工位 ID |
-| `part_id` | 工件编号，外面没给时为 `null`（见“工件编号”） |
+| `part_id` | 工件编号，外面没给、图上也没读到时为 `null`（见“工件编号”） |
 | `seq` | 这次运行里的第几件，每次开始运行从 1 数 |
 | `outcome` | `pass` 合格，`fail` 不合格，`none` 流程里没有判定，`error` 流程出错（没找到工件等） |
 | `error` | `outcome` 为 `error` 时是 `{"code": ..., "message": ...}`，否则为 `null` |
 | `measurements` | 全部测量项，顺序和流程里一样，没有时是空数组。`verdict` 取 `pass`、`fail`、`unknown`（没判定）。`value` 为 `null` 表示没量出来，`lower`、`upper` 为 `null` 表示这一边不限 |
+| `texts` | 流程输出里的文字，也就是读码、读文字的“内容”，顺序和流程里一样，没有时是空数组。`name` 是 `<节点 ID>.<端口>`，`value` 是读到的内容，一次读到几个时每个一行（`\n` 隔开），没读到时是空字符串 |
 
 不带图片，也不带检测框、位姿这类输出。要看图，用 `record` 到界面的“记录”页或者
 [记录接口](api/service-api.md) 里查。以后可能加字段，MES 遇到不认识的字段请忽略。
@@ -87,7 +91,7 @@
 ### 测试消息
 
 在“对接”页点“发一条测试消息”时，发的就是上面这种消息，`record` 和 `seq` 是 0，`station` 是 `"test"`，`part_id` 是 `"TEST"`，
-`outcome` 是 `"none"`，`measurements` 是空数组。真的结果 `record` 从 1 开始，MES 可以靠 `record` 为 0 认出来、不入库，但是照样要应答。
+`outcome` 是 `"none"`，`measurements`、`texts` 是空数组。真的结果 `record` 从 1 开始，MES 可以靠 `record` 为 0 认出来、不入库，但是照样要应答。
 
 ## MES 怎么应答
 
@@ -116,13 +120,18 @@
 
 ## 工件编号
 
-视觉不读码。要在消息里带上工件编号，由 PLC、上位机或者扫码程序在**触发拍照之前**写给视觉，写成功了再触发：
+编号有两个来源，外面给了的用外面的，没给才用图上读的。
+
+**图上读的**：流程里有读码或者读文字的节点时，在“流程”页把“工件编号取自”设成它的“内容”。读到几行时取第一行。没读到，或者
+超过 128 字节、带控制字符时，这一件的 `part_id` 是 `null`。
+
+**外面给的**：由 PLC、上位机或者扫码程序在**触发拍照之前**写给视觉，写成功了再触发：
 
 - HTTP：`PUT /api/v1/stations/<工位 ID>/part`，正文 `{"part_id": "SN20261210-0815"}`，要 `engineer` 角色，见
   [接口文档](api/service-api.md) 3.15。
 - OPC UA：写变量 `Stations/<工位 ID>/NextPartId`，见 [io-opcua.md](io-opcua.md)。
 
-每个编号只用一次。没写新编号就拍照的件，`part_id` 是 `null`，不会带上一件的编号。
+每个编号只用一次。没写新编号就拍照的件不会带上一件的编号：图上读到了用读到的，否则 `part_id` 是 `null`。
 
 ## 看状态
 
