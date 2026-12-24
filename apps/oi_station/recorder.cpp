@@ -383,12 +383,17 @@ RecordCursor::RecordCursor(const fs::path& path, std::string name, system_clock:
             position_ = saved.num();
             return;
         }
-        Query first(db_.get(), "SELECT min(id) FROM records WHERE time_ms>=CAST(? AS INTEGER)",
+        // 还没有 since 以后的记录时从下一条开始；sqlite_sequence 是用过的最大编号，记录删光了也在。
+        // 要一句查完：分成两句时，两句之间写进来的那条会被跳过去，永远不处理。
+        Query first(db_.get(),
+                    "SELECT coalesce("
+                    "(SELECT min(id)-1 FROM records WHERE time_ms>=CAST(? AS INTEGER)),"
+                    "(SELECT seq FROM sqlite_sequence WHERE name='records'),0)",
                     {to_string(millis(since))});
-        if (first.next()) start = first.num();  // 没有时是 0
+        if (first.next()) start = first.num();
     }
     // 读完了再写：读没结束就写，中间别的连接写过时会失败。
-    advance(start > 0 ? start - 1 : lastId());
+    advance(start);
 }
 
 std::int64_t RecordCursor::lastId() { return scalar(db_.get(), "SELECT max(id) FROM records"); }

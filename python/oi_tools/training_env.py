@@ -5,8 +5,9 @@
 由服务用 uv 带起来的 Python 运行，这时候还没有别的包，所以只用标准库。训练目录里：
   python/    uv 下载的 Python
   env/       装好的环境
-  download/  下好的安装包，全部装好才删，所以中途断了再点一次会接着来
-  installing 正在改 env/ 的记号；开始时它还在，说明上次没装完，env/ 要重来
+  download/  下好的安装包，装好、试训通过才删，所以中途断了再点一次会接着来
+  installing 从开始改 env/ 到试训通过之间的记号；开始时它还在，说明上次没装完，或者装好了
+             不能用，env/ 要重来
 清单 training_packages.json 由 tools/update_training_packages.py 生成。
 """
 from __future__ import annotations
@@ -219,7 +220,11 @@ def install(
     on_stage: Callable[[str], None],
     on_bytes: Callable[[int, int], None],
 ) -> str:
-    """装好 root/env，返回里面 Python 的相对路径。已经装着的包版本没变就不动。"""
+    """装好 root/env，返回里面 Python 的相对路径。已经装着的包版本没变就不动。
+
+    之后要试训（verify），通过了再调用 finish。版本都对，文件也可能是坏的（比如让杀毒软件删了
+    几个）：试训通不过时，下一次全部重装。
+    """
     manifest = read_manifest()
     wanted = {str(p["name"]): p for p in packages_for(manifest, device)}
     env, mark = root / "env", root / "installing"
@@ -232,10 +237,14 @@ def install(
     on_stage("install")
     mark.touch()
     install_packages(uv, root, missing, installed.keys() - wanted.keys())
-    mark.unlink()
+    return env_python(env).relative_to(root).as_posix()
+
+
+def finish(root: Path) -> None:
+    """试训通过了：环境能用，安装包用不着了。"""
+    (root / "installing").unlink(missing_ok=True)
     for used in ("download", "cache"):
         shutil.rmtree(root / used, ignore_errors=True)
-    return env_python(env).relative_to(root).as_posix()
 
 
 def _same_python(env: Path, version: str) -> bool:

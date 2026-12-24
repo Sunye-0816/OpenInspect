@@ -264,6 +264,16 @@ void testServer() {
     j = f.waitForEnd(id);
     CHECK(j["result"] == Json({{"model", "b-2"}}) && j["request"]["license"] == "MIT");
     CHECK(fileText(fs::u8path(f.workerFile(id)["init"]["checkpoint"].get<std::string>())) == "pth");
+    // 名字已经是最长的（64 个字），加不下“-2”：截掉末尾的字，不能白训练。
+    std::string longest;
+    for (int i = 0; i < 64; ++i) longest += "件";
+    Json renamed = changed;
+    renamed["model"] = longest;
+    id = f.start(renamed, script);
+    fs::create_directories(f.dir.path / "models" / fs::u8path(longest));
+    CHECK(waitUntil([&] { return cli.Post(f.path(id) + "/stop", f.eng)->status == 202; }));
+    CHECK(f.waitForEnd(id)["result"] ==
+          Json({{"model", longest.substr(0, 62 * std::string("件").size()) + "-2"}}));
 
     // 缺陷检测：数据集要是良品图的，用哪个编码器看尺寸；不能提前结束。
     Json anomaly = {{"kind", "train"},    {"model", "缺陷"}, {"task", "anomaly"},

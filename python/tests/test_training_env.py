@@ -201,12 +201,24 @@ def test_install_and_update(
     assert root / python == te.env_python(root / "env") and site["ranges"] == b""
     # 只有源码的在最后，这时 setuptools 已经装好了。
     assert uv.log[0] == "venv" and uv.log[-1] == "freia-1.0.tar.gz" and len(uv.log) == 4
-    assert sorted(p.name for p in root.iterdir()) == ["env"]
     assert stages[-2:] == ["download", "install"]
+    # 装好了，试训没通过：再装一次从头装，不用重新下载。
+    install(first)
+    assert uv.log[0] == "venv" and len(uv.log) == 4 and site["ranges"] == b""
+    te.finish(root)
+    assert sorted(p.name for p in root.iterdir()) == ["env"]
+
+    # 能用的环境后来坏了（文件让杀毒软件删了），版本看着还对：第一次重装试训不过，再装一次全部重来。
+    install(first)
+    assert uv.log == [] and site["ranges"] == b""
+    install(first)
+    assert uv.log[0] == "venv" and len(uv.log) == 4 and site["ranges"] != b""
+    te.finish(root)
 
     # 升级：只装变了的，删掉不要的。
     install(second)
     assert uv.log == ["remove old", "numpy-2.0-py3-none-any.whl"]
+    te.finish(root)
     # Python 换了版本就整个重装。
     install(second, "3.12.17")
     assert uv.log[0] == "venv"
@@ -242,6 +254,8 @@ def test_worker_install(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, reachab
     monkeypatch.setattr(te, "install", fake_install)
     monkeypatch.setattr(te, "read_manifest", lambda: {"version": "p1"})
     monkeypatch.setattr(te, "verify", lambda *args: calls.update(verify=args) or report)
+    # 试训通过了才算装好。
+    monkeypatch.setattr(te, "finish", lambda root: calls.update(finished="verify" in calls))
     monkeypatch.setattr(weight_download, "fetch_weights", fake_fetch)
     sent: list[dict[str, Any]] = []
     channel = worker.Channel(lambda data: sent.append(json.loads(data)))
@@ -252,8 +266,25 @@ def test_worker_install(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, reachab
     assert calls["root"] == tmp_path and calls["device"] == "cuda" and calls["source"] == "china"
     # 下不了权重不算没装好，检查时从随机参数开始。
     assert calls["verify"] == (tmp_path, tmp_path / "out", "cuda", target if reachable else None)
+    assert calls["finished"] is True
     assert [m["stage"] for m in sent] == ["download", "download", "verify"]
     assert (sent[1]["done_bytes"], sent[1]["total_bytes"]) == (5, 10)
+
+
+def test_worker_install_with_a_broken_environment(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def broken(*args: Any) -> None:
+        raise te.EnvironmentBrokenError("exit code 1")
+
+    monkeypatch.setattr(te, "install", lambda **kwargs: "env/bin/python")
+    monkeypatch.setattr(te, "verify", broken)
+    monkeypatch.setattr(te, "finish", lambda root: pytest.fail("not usable"))
+    target = tmp_path / "dinov2.safetensors"
+    target.touch()
+    job = {**INSTALL, "dir": str(tmp_path), "weights": {"target": str(target)}}
+    with pytest.raises(te.EnvironmentBrokenError):
+        worker.install(job, tmp_path / "out", worker.Channel(lambda data: None))
 
 
 def test_error_reason() -> None:

@@ -5,10 +5,12 @@
 // 重启后接着发、各种应答、记录库换掉，口令不出现在日志和接口里，对接状态的接口。
 #include <sqlite3.h>
 
+#include <atomic>
 #include <limits>
 #include <optional>
 #include <sstream>
 #include <string>
+#include <thread>
 #include <vector>
 
 #include "fake_mes.h"
@@ -445,6 +447,54 @@ void testDatabase() {
     CHECK(ids.size() >= 2 && ids[ids.size() - 2] == 1 && ids.back() == 2);
 }
 
+// 第一次打开时从哪一条开始：正好在找位置时写进来的那一件也不能漏。
+void testFirstPosition() {
+    Records records;
+    records.add(3, system_clock::now() - std::chrono::hours(1));
+    const auto now = system_clock::now();
+    CHECK(RecordCursor(records.file(), "old", now).position() == 3);
+    // 记录清空过，编号接着原来的往下排：前面的不算没发。
+    records.sql("DELETE FROM records;");
+    CHECK(RecordCursor(records.file(), "cleared", now).position() == 3);
+    records.add(2, now + std::chrono::seconds(1));
+    CHECK(RecordCursor(records.file(), "new", now).position() == 3);
+
+    std::atomic<bool> done{false};
+    std::thread writer([&] {
+        sqlite3* db = nullptr;
+        CHECK(sqlite3_open(records.file().u8string().c_str(), &db) == SQLITE_OK);
+        sqlite3_busy_timeout(db, 3000);
+        while (!done) {
+            const auto time = system_clock::now().time_since_epoch();
+            const std::string sql =
+                "INSERT INTO records(time_ms) VALUES(" +
+                std::to_string(std::chrono::duration_cast<milliseconds>(time).count()) + ")";
+            CHECK(sqlite3_exec(db, sql.c_str(), nullptr, nullptr, nullptr) == SQLITE_OK);
+        }
+        sqlite3_close(db);
+    });
+    int missed = 0;
+    for (int i = 0; i < 300; ++i) {
+        const auto since = system_clock::now();
+        const RecordCursor cursor(records.file(), "race " + std::to_string(i), since);
+        const auto ms = std::chrono::duration_cast<milliseconds>(since.time_since_epoch()).count();
+        sqlite3* db = nullptr;
+        CHECK(sqlite3_open(records.file().u8string().c_str(), &db) == SQLITE_OK);
+        sqlite3_stmt* q = nullptr;
+        const std::string sql =
+            "SELECT count(*) FROM records WHERE time_ms>=" + std::to_string(ms) +
+            " AND id<=" + std::to_string(cursor.position());
+        CHECK(sqlite3_prepare_v2(db, sql.c_str(), -1, &q, nullptr) == SQLITE_OK &&
+              sqlite3_step(q) == SQLITE_ROW);
+        if (sqlite3_column_int(q, 0) > 0) ++missed;
+        sqlite3_finalize(q);
+        sqlite3_close(db);
+    }
+    done = true;
+    writer.join();
+    CHECK(missed == 0);
+}
+
 StationServerOptions serverOptions(const TempDir& dir) {
     StationServerOptions o;
     o.station_file = (dir.path / "station.json").u8string();
@@ -543,6 +593,7 @@ int main() {
     RUN_TEST(testReplies);
     RUN_TEST(testReplyInArray);
     RUN_TEST(testDatabase);
+    RUN_TEST(testFirstPosition);
     RUN_TEST(testServer);
     if (g_failures.load() == 0) std::cout << "all MES tests passed\n";
     return g_failures.load() == 0 ? 0 : 1;
