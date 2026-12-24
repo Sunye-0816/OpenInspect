@@ -440,6 +440,33 @@ def _train_detection(job: Mapping[str, Any], out: Path, channel: Channel) -> Non
     train_on(split, args, _DetectionProgress(channel))
 
 
+def prelabel(job: Mapping[str, Any], out: Path, channel: Channel) -> dict[str, Any]:
+    # annotator.py 用这个文件里的东西，所以到用的时候才导入。
+    from oi_tools import prelabel as prelabeling
+    from oi_tools.sam_models import load_model
+
+    channel.progress("prepare")
+    model = load_model(job["model"], Path(job["weights"]), "auto")
+    start = time.monotonic()
+    channel.progress("label", fraction=0.0)
+
+    def on_image(done: int, total: int) -> None:
+        elapsed = time.monotonic() - start
+        channel.frequent_progress(
+            "label", fraction=done / total, remaining_sec=elapsed * (total - done) / done
+        )
+
+    return prelabeling.prelabel(
+        model,
+        files=Path(job["files"]),
+        images=job["images"],
+        prompts=job["prompts"],
+        threshold=job["threshold"],
+        out=out,
+        on_image=on_image,
+    )
+
+
 Task = Callable[[Mapping[str, Any], Path, Channel], dict[str, Any]]
 TASKS: dict[str, Task] = {
     "check_dataset": check_dataset,
@@ -447,6 +474,7 @@ TASKS: dict[str, Task] = {
     "install": install,
     "convert": convert,
     "train": train,
+    "prelabel": prelabel,
 }
 
 
