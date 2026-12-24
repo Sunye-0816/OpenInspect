@@ -7,7 +7,7 @@
 import { ApiError, describeError } from "../api/errors";
 import type { TryImageRef, TryNodeResult, TryNodeState } from "../api/types";
 import type { OutputValue } from "../live/messages";
-import { outputItems } from "../outputs";
+import { oneLineText, outputItems } from "../outputs";
 import { formatFixed, formatNumber } from "../text";
 import { nodeOfError } from "./saveErrors";
 
@@ -75,6 +75,7 @@ function briefParts(port: string, out: OutputValue): string[] {
     if (list !== null) return [`${port} ${Array.isArray(out.value) ? out.value.length : 0} 项`];
     const item = outputItems({ [port]: out })[0];
     if (item?.kind === "value") return [`${port}：${item.text}`];
+    if (item?.kind === "text") return [`${port}：${oneLineText(item.text)}`];
     return [`${port}：${out.type}`];
 }
 

@@ -9,7 +9,7 @@ import { deviceLabel } from "../acceleration";
 import type { Acceleration, StationRun, StationStats } from "../api/types";
 import type { PreviewStore } from "../live/previewStore";
 import type { StationLive } from "../live/stationLive";
-import { limitText, type OutputItem, summarizeOutputs } from "../outputs";
+import { limitText, oneLineText, type OutputItem, summarizeOutputs } from "../outputs";
 import { formatFixed, formatNumber, OUTCOME_TEXT, STATION_STATE_TEXT } from "../text";
 import { PreviewCanvas } from "./PreviewCanvas";
 
@@ -46,6 +46,18 @@ function OutputRow({ item }: { item: OutputItem }) {
                         {item.key} 异常分数
                     </span>
                     <span className="value">{formatFixed(item.score, 3)}</span>
+                </li>
+            );
+        case "text":
+            // 可能很长：名字下面单独一行，放不下的截掉，悬停看全文。
+            return (
+                <li className="output">
+                    <span className="name" title={item.key}>
+                        {item.key}
+                    </span>
+                    <span className="text" title={item.text}>
+                        {oneLineText(item.text)}
+                    </span>
                 </li>
             );
         case "value":

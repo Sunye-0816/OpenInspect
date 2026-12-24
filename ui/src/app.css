@@ -509,6 +509,14 @@ main {
     font-size: 0.85em;
 }
 
+.output .text {
+    grid-column: 1 / -1;
+    overflow: hidden;
+    font-weight: bold;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
 .output.verdict-pass {
     border-left-color: var(--ok);
 }
@@ -1276,6 +1284,12 @@ main {
 
 .param-row.problem .param-note {
     color: var(--ng);
+}
+
+/* 管整个流程的设置，和上面这个节点的参数隔开。 */
+.param-part-id {
+    padding-top: 10px;
+    border-top: 1px solid var(--line);
 }
 
 .param-more summary {

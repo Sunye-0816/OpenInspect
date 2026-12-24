@@ -19,6 +19,7 @@ import {
     resetParam,
     setFlowOutput,
     setParam,
+    setPartIdFrom,
     setPositions,
     suggestNodeId,
 } from "../../src/flow/edit";
@@ -295,6 +296,22 @@ test("流程输出：勾上、去掉；原来没写 outputs 的先写成全部�
     expect(setFlowOutput(noOutputs, all, "gauge.pose", false).outputs).toEqual(
         everything.filter((k) => k !== "gauge.pose"),
     );
+});
+
+test("工件编号取自：选、不选；删节点、改名时跟着改", () => {
+    const content = sample();
+    const chosen = setPartIdFrom(content, "judge.ok");
+    expect(chosen).toEqual({ ...content, part_id_from: "judge.ok" });
+    expect(setPartIdFrom(chosen, "judge.ok")).toBe(chosen);
+    expect(setPartIdFrom(chosen, null)).toEqual(content);
+    expect(setPartIdFrom(content, null)).toBe(content);
+
+    expect(removeNodes(chosen, ["judge"])).not.toHaveProperty("part_id_from");
+    expect(removeNodes(chosen, ["gauge2"]).part_id_from).toBe("judge.ok");
+    expect(renameNode(chosen, "judge", "check").part_id_from).toBe("check.ok");
+    expect(renameNode(chosen, "gauge", "width").part_id_from).toBe("judge.ok");
+    expect(renameNode(content, "judge", "check")).not.toHaveProperty("part_id_from");
+    expect(editProblems({ ...content, part_id_from: 5 })).toEqual(["part_id_from 不是字符串"]);
 });
 
 test("位置：节点写进 ui，流程输入写进顶层 ui.inputs，ui 里别的键留着", () => {

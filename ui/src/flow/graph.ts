@@ -56,11 +56,28 @@ export interface EdgeView {
 export interface FlowGraph {
     nodes: NodeView[];
     edges: EdgeView[];
-    // 流程输出里写了、但没有这个端口的。
+    // 流程输出、“工件编号取自”里写了、但没有这个端口的，或者类型不对的。
     problems: string[];
 }
 
 export const MISSING_OPERATOR_TEXT = "注册表里没有这个算子：插件没加载，或者算子名写错了";
+
+// 文字输出（读码、OCR 的“内容”）的端口类型，工件编号只能取自它。
+const TEXT_TYPE = "std::string";
+
+// 能当工件编号的输出，按画出来的顺序。
+export function textOutputs(graph: FlowGraph): { key: string; label: string }[] {
+    return graph.nodes
+        .filter((n) => n.kind === "operator")
+        .flatMap((n) =>
+            n.outputs
+                .filter((p) => p.type === TEXT_TYPE)
+                .map((p) => ({
+                    key: `${n.id}.${p.name}`,
+                    label: `${n.title} ${n.id}：${p.label}`,
+                })),
+        );
+}
 
 export function inputNodeId(name: string): string {
     return `input.${name}`;
@@ -85,6 +102,7 @@ export function buildGraph(
     };
     for (const n of flow.nodes) for (const [, source] of n.inputs) addReference(source);
     for (const o of flow.outputs ?? []) addReference(o);
+    if (flow.partIdFrom !== null) addReference(flow.partIdFrom);
 
     const nodes: NodeView[] = flow.inputs.map((input) => ({
         id: inputNodeId(input.name),
@@ -190,6 +208,16 @@ export function buildGraph(
         const node = ref === null ? undefined : byId.get(ref.node);
         if (node === undefined || !node.outputs.some((p) => p.name === ref?.port)) {
             problems.push(`流程输出 ${o} 不存在`);
+        }
+    }
+    if (flow.partIdFrom !== null) {
+        const ref = splitSourceKey(flow.partIdFrom);
+        const port =
+            ref === null ? undefined : byId.get(ref.node)?.outputs.find((p) => p.name === ref.port);
+        if (port === undefined) {
+            problems.push(`“工件编号取自”的 ${flow.partIdFrom} 不存在`);
+        } else if (port.type !== null && port.type !== TEXT_TYPE) {
+            problems.push(`“工件编号取自”的 ${flow.partIdFrom} 不是文字（${port.type}）`);
         }
     }
     return { nodes, edges, problems };

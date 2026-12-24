@@ -34,6 +34,9 @@ test("输出简要：几何类型写个数，测量写数值和合格，简单�
     expect(outputBrief({ found: { type: "std::vector<Detection>", value: [] } })).toBe(
         "0 个检测结果",
     );
+    expect(outputBrief({ text: { type: "std::string", value: "LOT-42\n批号 7" } })).toBe(
+        "text：LOT-42；批号 7",
+    );
     expect(outputBrief({ edges: { type: "std::vector<Line2D>", value: [{}] } })).toBe("1 条直线");
     expect(
         outputBrief({

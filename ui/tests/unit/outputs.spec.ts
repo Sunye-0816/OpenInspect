@@ -6,7 +6,7 @@
 import { expect, test } from "@playwright/test";
 import { gridSize, outputLimit } from "../../src/layout";
 import type { OutputValue } from "../../src/live/messages";
-import { limitText, outputItems, summarizeOutputs } from "../../src/outputs";
+import { limitText, oneLineText, outputItems, summarizeOutputs } from "../../src/outputs";
 import { formatFixed, formatNumber } from "../../src/text";
 
 function measurement(name: string, value: number | null, verdict = "pass") {
@@ -62,7 +62,7 @@ test("异常分数和简单类型列出来；几何类型、图像和形状不�
         { kind: "value", key: "check.ok", text: "否" },
         { kind: "value", key: "count.n", text: "1234567" },
         { kind: "value", key: "fit.rms", text: "—" },
-        { kind: "value", key: "ocr.text", text: "LOT-42" },
+        { kind: "text", key: "ocr.text", text: "LOT-42" },
     ]);
 });
 
@@ -86,6 +86,13 @@ test("太多时只列前几项，超限的排到前面；放得下时照原来�
     expect(names(2)).toEqual(["c", "a"]);
     expect(summarizeOutputs(outputs, 2).more).toBe(2);
     expect(summarizeOutputs({}, 3)).toEqual({ items: [], more: 0 });
+});
+
+test("读到的文字写成一行：几行用“；”隔开，没读到写“—”", () => {
+    expect(oneLineText("LOT-42")).toBe("LOT-42");
+    expect(oneLineText("LOT-42\r\n\n批号 7\n")).toBe("LOT-42；批号 7");
+    expect(oneLineText("")).toBe("—");
+    expect(oneLineText(" \n")).toBe("—");
 });
 
 test("上下限的写法", () => {

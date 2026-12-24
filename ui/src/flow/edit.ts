@@ -6,7 +6,7 @@
 // 规则同服务加载流程（core/src/flow.cpp）：节点 ID 是字母、数字、下划线，不以数字开头，input 留给流程输入；
 // 连线两端类型相同，每个输入端口只接一条线，不能成环。
 
-import { parseFlow, splitSourceKey, type XY } from "./flowFile";
+import { parseFlow, partIdFrom, splitSourceKey, type XY } from "./flowFile";
 import type { FlowGraph } from "./graph";
 
 type Json = Record<string, unknown>;
@@ -76,6 +76,9 @@ export function editProblems(content: unknown): string[] {
         !(Array.isArray(root.outputs) && root.outputs.every((o) => typeof o === "string"))
     ) {
         problems.push("outputs 不是字符串数组");
+    }
+    if (root.part_id_from !== undefined && typeof root.part_id_from !== "string") {
+        problems.push("part_id_from 不是字符串");
     }
     for (const node of root.nodes as unknown[]) {
         if (!isRecord(node) || typeof node.id !== "string") continue;
@@ -151,7 +154,7 @@ export function addNode(content: Json, op: string, at: XY): { content: Json; id:
     return { content: { ...content, nodes: [...(content.nodes as unknown[]), node] }, id };
 }
 
-// 删节点：别的节点连到它们的输入断开，流程输出里去掉它们的端口。
+// 删节点：别的节点连到它们的输入断开，流程输出里去掉它们的端口；工件编号取自它们的，改成不从图上读。
 export function removeNodes(content: Json, ids: readonly string[]): Json {
     if (ids.length === 0) return content;
     const removed = new Set(ids);
@@ -176,10 +179,11 @@ export function removeNodes(content: Json, ids: readonly string[]): Json {
     if (Array.isArray(next.outputs) && next.outputs.some(fromRemoved)) {
         next = { ...next, outputs: next.outputs.filter((o) => !fromRemoved(o)) };
     }
+    if (fromRemoved(next.part_id_from)) next = setPartIdFrom(next, null);
     return next;
 }
 
-// 节点改名：别的节点连到它的输入、流程输出跟着改。新 ID 先用 nodeIdError 查过。
+// 节点改名：别的节点连到它的输入、流程输出、工件编号取自跟着改。新 ID 先用 nodeIdError 查过。
 export function renameNode(content: Json, from: string, to: string): Json {
     if (from === to) return content;
     const rename = (key: unknown): unknown => {
@@ -201,6 +205,9 @@ export function renameNode(content: Json, from: string, to: string): Json {
     });
     if (Array.isArray(next.outputs) && next.outputs.some((o) => rename(o) !== o)) {
         next = { ...next, outputs: next.outputs.map(rename) };
+    }
+    if (rename(next.part_id_from) !== next.part_id_from) {
+        next = { ...next, part_id_from: rename(next.part_id_from) };
     }
     return next;
 }
@@ -297,6 +304,14 @@ export function setFlowOutput(content: Json, graph: FlowGraph, key: string, on: 
     const current = flowOutputs(content, graph);
     if (current.includes(key) === on) return content;
     return { ...content, outputs: on ? [...current, key] : current.filter((o) => o !== key) };
+}
+
+// 工件编号取自哪个输出；null 是不从图上读（文件里删掉这一项）。
+export function setPartIdFrom(content: Json, key: string | null): Json {
+    if (partIdFrom(content) === key) return content;
+    if (key !== null) return { ...content, part_id_from: key };
+    const { part_id_from: _removed, ...rest } = content;
+    return rest;
 }
 
 // 写位置：节点写进节点的 ui，流程输入（input.<名称>）写进顶层 ui.inputs.<名称>。ui 里别的键留着。

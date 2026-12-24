@@ -3,7 +3,7 @@
 //
 // 一个工位的流程：上面是编辑用的按钮和锁的状态，下面是流程图。点“编辑”锁定流程（别人在改时写明是谁、从什么
 // 时候开始），锁上以后能改：从左边的算子列表拖进画布加节点，从端口拉线，选中按 Delete 删，拖动节点，
-// 勾流程输出，在右边的参数面板改参数和节点 ID，撤销、重做（Ctrl+Z、Ctrl+Y）。点“保存”（Ctrl+S）先在界面上
+// 勾流程输出，在右边的参数面板改参数和节点 ID、选工件编号取自哪个输出，撤销、重做（Ctrl+Z、Ctrl+Y）。点“保存”（Ctrl+S）先在界面上
 // 查一遍，有问题就列出来（点一项选中那个节点），没问题再写回服务；出错时说明原因，能对应到节点的把节点标红、
 // 选中。点“完成”解锁，有没保存的改动时先确认。锁丢了时变成只读，改动留着，重新锁上还能接着改。
 // 流程文件还不在时按钮叫“新建流程”，从流程页给的空流程开始改，第一次保存时建文件。
@@ -27,11 +27,12 @@ import {
     resetParam,
     setFlowOutput,
     setParam,
+    setPartIdFrom,
     setPositions,
     suggestNodeId,
 } from "../flow/edit";
-import { parseFlow, type XY } from "../flow/flowFile";
-import { buildGraph, type FlowGraph } from "../flow/graph";
+import { parseFlow, partIdFrom, type XY } from "../flow/flowFile";
+import { buildGraph, type FlowGraph, textOutputs } from "../flow/graph";
 import { type History, record, redo, startHistory, undo } from "../flow/history";
 import { freeSpot, HEAD_HEIGHT, NODE_WIDTH, nodeSize, placeNodes } from "../flow/layout";
 import { flowLockOf, lockHolderText, sameLock } from "../flow/locks";
@@ -955,6 +956,12 @@ export function FlowEditor(props: Props) {
                             if (picked !== null) apply((c) => resetParam(c, picked.id, name));
                         }}
                         result={picked === null ? null : (nodeResults?.get(picked.id) ?? null)}
+                        partId={{
+                            options: textOutputs(shown),
+                            from: partIdFrom(content),
+                            editable,
+                            onChange: (key) => apply((c) => setPartIdFrom(c, key)),
+                        }}
                         onRename={(to) => {
                             if (picked === null) return;
                             const from = picked.id;

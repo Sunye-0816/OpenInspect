@@ -12,7 +12,12 @@ import {
     splitSourceKey,
     stationIds,
 } from "../../src/flow/flowFile";
-import { buildGraph, type FlowGraph, MISSING_OPERATOR_TEXT } from "../../src/flow/graph";
+import {
+    buildGraph,
+    type FlowGraph,
+    MISSING_OPERATOR_TEXT,
+    textOutputs,
+} from "../../src/flow/graph";
 import {
     autoLayout,
     freeSpot,
@@ -52,6 +57,12 @@ const OPERATORS = new Map(
             [port("values", "std::vector<Measurement>", "测量值")],
         ),
         operator("io.out", [port("values", "std::vector<Measurement>")], []),
+        operator(
+            "read.code",
+            [port("image", "Image")],
+            [port("count", "std::int64_t", "个数"), port("text", "std::string", "内容")],
+            "读码",
+        ),
     ].map((o) => [o.name, o]),
 );
 
@@ -101,6 +112,7 @@ test("解析流程：不是对象、没有 nodes 数组时出错；坏了的条�
                 { id: "c", op: "mid", inputs: [], position: null },
             ],
             outputs: ["a.pose"],
+            partIdFrom: null,
             problems: [
                 "流程输入 image 重复，只画了第一个",
                 "第 3 个流程输入没有 name 或 type，没画",
@@ -112,6 +124,26 @@ test("解析流程：不是对象、没有 nodes 数组时出错；坏了的条�
     });
     const noOutputs = parseFlow(flow([]));
     expect(noOutputs.ok && noOutputs.flow.outputs).toBeNull();
+});
+
+test("工件编号取自：列出文字输出，选的不在、不是文字时说明", () => {
+    const read = { id: "code", op: "read.code", inputs: { image: "input.image" } };
+    const base = { inputs: [{ name: "image", type: "Image" }], nodes: [read], outputs: [] };
+    const graph = graphOf({ ...base, part_id_from: "code.text" });
+    expect(graph.problems).toEqual([]);
+    expect(textOutputs(graph)).toEqual([{ key: "code.text", label: "读码 code：内容" }]);
+
+    const problems = (from: unknown) => graphOf({ ...base, part_id_from: from }).problems;
+    expect(problems("code.count")).toEqual([
+        "“工件编号取自”的 code.count 不是文字（std::int64_t）",
+    ]);
+    expect(problems("code.label")).toEqual(["“工件编号取自”的 code.label 不存在"]);
+    expect(problems("input.image")).toEqual(["“工件编号取自”的 input.image 不存在"]);
+    expect(problems("text")).toEqual(["“工件编号取自”的 text 不存在"]);
+    expect(problems("")).toEqual([]);
+    // 插件没加载：端口按引用推出来，不报。
+    const missing = { ...read, op: "read.none" };
+    expect(graphOf({ ...base, nodes: [missing], part_id_from: "code.text" }).problems).toEqual([]);
 });
 
 test("工位文件里的工位 ID 和来源键", () => {

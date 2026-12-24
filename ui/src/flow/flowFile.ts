@@ -31,6 +31,8 @@ export interface FlowSpec {
     nodes: FlowNodeSpec[];
     // 流程输出（<节点ID>.<端口名>）；没写时为 null，表示全部节点的全部输出端口。
     outputs: string[] | null;
+    // 工件编号取自哪个输出（<节点ID>.<端口名>），不从图上读时为 null。
+    partIdFrom: string | null;
     // 跳过了的地方，给人看。
     problems: string[];
 }
@@ -46,6 +48,12 @@ function position(ui: unknown): XY | null {
     const { x, y } = ui;
     if (typeof x !== "number" || typeof y !== "number") return null;
     return Number.isFinite(x) && Number.isFinite(y) ? { x, y } : null;
+}
+
+// 工件编号取自哪个输出；没写、写成空字符串时为 null（同服务）。
+export function partIdFrom(content: Record<string, unknown>): string | null {
+    const from = content.part_id_from;
+    return typeof from === "string" && from !== "" ? from : null;
 }
 
 export function parseFlow(content: unknown): ParsedFlow {
@@ -98,7 +106,10 @@ export function parseFlow(content: unknown): ParsedFlow {
         outputs = content.outputs.filter((o: unknown): o is string => typeof o === "string");
     }
     const name = typeof content.name === "string" ? content.name : "";
-    return { ok: true, flow: { name, inputs, nodes, outputs, problems } };
+    return {
+        ok: true,
+        flow: { name, inputs, nodes, outputs, partIdFrom: partIdFrom(content), problems },
+    };
 }
 
 // 工位文件里的工位 ID，顺序同文件。

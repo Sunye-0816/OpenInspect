@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 //
 // 画在预览图上的流程输出（docs/api/service-api.md 第 6 节）：Pose2D 画十字和方向，Detection 画轮廓或框和类别、
-// 置信度，Region 画矩形、旋转矩形、多边形，Line2D 画线段，Circle2D 画圆。坐标是原图的像素；掩膜和热力图
+// 置信度（读码、OCR 写读到的内容），Region 画矩形、旋转矩形、多边形，Line2D 画线段，Circle2D 画圆。坐标是原图的像素；掩膜和热力图
 // 版本 1 只有尺寸、没有像素，不画。线宽、十字、字按屏幕像素固定，不随图缩放。
 // 输出是服务发来的 JSON，形状不对的跳过，不报错。
 
@@ -79,7 +79,19 @@ function regionPoints(v: unknown): Point[] | null {
     return null;
 }
 
+// 标签上最多写这么多个字，再长的截掉：二维码里可能有几百个字，全写上去把图盖住了。
+const MAX_LABEL_CHARS = 32;
+
+// 读到的文字写成一行：换行和看不见的控制字符换成空格。
+function textLabel(text: string): string {
+    const chars = [...text.replace(/[\u0000-\u001f\u007f-\u009f]+/g, " ").trim()];
+    if (chars.length <= MAX_LABEL_CHARS) return chars.join("");
+    return `${chars.slice(0, MAX_LABEL_CHARS - 1).join("")}…`;
+}
+
 function detectionLabel(d: Record<string, unknown>): string | null {
+    // 读码、OCR 只写读到的内容，码制和置信度要看时在试跑结果、记录的原始数据里。
+    if (typeof d.text === "string" && d.text !== "") return textLabel(d.text) || null;
     const name =
         typeof d.class_name === "string" && d.class_name !== ""
             ? d.class_name
