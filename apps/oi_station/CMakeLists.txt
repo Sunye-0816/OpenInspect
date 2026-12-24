@@ -64,6 +64,7 @@ add_library(oi_station_server STATIC
   event_hub.cpp
   file_write.cpp
   flow_try.cpp
+  font_library.cpp
   http_rules.cpp
   image_decode.cpp
   image_file.cpp
@@ -113,7 +114,7 @@ target_include_directories(oi_station_server PUBLIC
 # PGM、PPM 的代码（都在 apps/oi_cli）。
 target_link_libraries(oi_station_server
   PUBLIC oi::core oi::modbus_tcp oi_cli_live oi_station_third_party oi_monocypher oi_sqlite
-  PRIVATE oi_cli_netpbm oi_open62541)
+  PRIVATE oi_cli_netpbm oi_open62541 oi::ocr_font_file)
 target_compile_definitions(oi_station_server PUBLIC OI_STATION_VERSION="${PROJECT_VERSION}")
 if(WIN32)
   # 系统随机数 BCryptGenRandom（secure_random.cpp）与 Windows 服务管理器（windows_service.cpp）。

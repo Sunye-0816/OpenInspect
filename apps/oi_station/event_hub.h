@@ -212,6 +212,11 @@ public:
     void modelsChanged(const std::string& model, const std::string& change, const std::string& by,
                        std::chrono::system_clock::time_point time);
 
+    // 字模库里存了、删了一个字模文件（4.3 的 fonts_changed），推给所有连接。change 为 "saved" 或
+    // "deleted"。
+    void fontsChanged(const std::string& font, const std::string& change, const std::string& by,
+                      std::chrono::system_clock::time_point time);
+
     // 训练任务的进度（4.3 的 training_job），推给所有连接。epoch_result 是新加的一轮，平时为 null。
     void trainingJob(const Json& job, const Json& epoch_result,
                      std::chrono::system_clock::time_point time);
