@@ -339,6 +339,8 @@ public:
         shrinkTopK(*network);
         const std::unique_ptr<nv::IBuilderConfig> config(builder->createBuilderConfig());
         if (!config) return log.failure(StatusCode::kInternal, "cannot create the builder config");
+        // TensorRT 默认允许乘法前把数舍入到 10 位尾数（TF32），结果会和 CPU 差得更多。
+        config->clearFlag(nv::BuilderFlag::kTF32);
         const std::unique_ptr<nv::IHostMemory> built(
             builder->buildSerializedNetwork(*network, *config));
         if (!built) return log.failure(StatusCode::kInvalidArgument, "the model is not supported");

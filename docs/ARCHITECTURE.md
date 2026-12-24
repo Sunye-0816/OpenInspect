@@ -314,7 +314,8 @@ Windows 的 Winsock 和 macOS、Linux 的 socket 写法不同，按 AGENTS.md �
   - **运行库不随软件分发**，由用户在界面里装到数据目录。所以插件除了 `plugin_api.h` 规定的两个函数，还导出
     `oi_infer_tensorrt_configure`、`oi_infer_tensorrt_probe`（`oi/tensorrt_control.h`）：程序用它们告诉插件运行库在哪、开没开，
     问现在能不能用。`available()` 在开着、运行库能加载、有能用的显卡时才为真，不满足时 `"auto"` 照旧用 OpenVINO。
-  - **参数**：`device` 支持 `"auto"`、`"gpu"`、`"gpu:<n>"`，`"cuda"` 等同 `"gpu"`；`precision` 只支持 `"fp32"`；专用选项只有
+  - **参数**：`device` 支持 `"auto"`、`"gpu"`、`"gpu:<n>"`，`"cuda"` 等同 `"gpu"`；`precision` 只支持 `"fp32"`，并且关掉了 TensorRT 默认的
+    TF32（乘法前把数舍入到 10 位尾数，快一些，但是结果和 CPU 差得更多）；专用选项只有
     `tensorrt.cache_dir`（编译好的模型存在哪，不写时用程序给的目录）。
   - **编译结果存两份**（`engine_cache.h`）：引擎由模型内容和运行库版本决定，对支持的显卡通用；第一次推理时为这块显卡临时编译的
     程序还跟显卡和驱动有关。文件带校验值，坏了、对不上就重新编译，不报错；总共超过 4 GB 时从最久没用的删起。
