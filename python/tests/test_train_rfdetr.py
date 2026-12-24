@@ -150,8 +150,8 @@ def test_report_epochs(monkeypatch: pytest.MonkeyPatch) -> None:
 def test_prepare_split(tmp_path: Path) -> None:
     labels = {"a": HOLE, "b": HOLE, "c": HOLE, "d": HOLE, "e": HOLE}
     data = write_yolo(tmp_path / "data", labels)
-    classes, train, val, notes = tr.prepare_split(data, None, 0.2, 0, need_polygons=False)
-    assert classes == ["孔"]
+    classes, train, val, notes, source = tr.prepare_split(data, None, 0.2, 0, need_polygons=False)
+    assert classes == ["孔"] and source is None
     assert (len(train), len(val)) == (4, 1)
     assert notes == [
         "dropped 1 class(es) without any object: 划痕",
@@ -166,7 +166,8 @@ def test_prepare_split_with_separate_validation(tmp_path: Path) -> None:
     data = write_yolo(tmp_path / "data", {"a": HOLE, "b": SCRATCH})
     # 验证集的类别顺序不同，要按名字对上。
     val_dir = write_yolo(tmp_path / "val", {"c": HOLE, "good": ""}, classes="划痕\n孔\n")
-    classes, train, val, notes = tr.prepare_split(data, val_dir, 0.2, 0, need_polygons=False)
+    split = tr.prepare_split(data, val_dir, 0.2, 0, need_polygons=False)
+    classes, train, val, notes = split[:4]
     assert classes == ["孔", "划痕"]
     assert (len(train), len(val)) == (2, 2)
     assert [o.class_index for image in val for o in image.objects] == [1]
@@ -216,6 +217,11 @@ def test_report_and_summary() -> None:
         {"image": "漏.png", "missed": ["划痕"], "false_alarms": ["孔"]}
     ]
     json.dumps(report)
+    files = Path("数据集") / "files"
+    named = [LabeledImage(files / "图" / i.path.name, ()) for i in images]
+    located = tr.build_report(["孔", "划痕"], named, matches, ("零件A", files))
+    assert located["val_dataset"] == "零件A"
+    assert located["problem_images"][0]["path"] == "图/漏.png"
     head = {"model": "m", "train_seconds": 90.0, "val_images": 2}
     text = tr.format_summary({**head, **report}, Path("out"))
     assert "孔: found 2/2, missed 0, false alarms 1" in text

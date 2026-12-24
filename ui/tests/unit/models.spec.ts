@@ -90,9 +90,14 @@ test("报告里漏检、误报的图；没有、格式不对时为空", () => {
     };
     const rows = problemImages(report);
     expect(rows).toEqual([
-        { image: "a.png", missed: ["孔", "孔", "异物"], falseAlarms: [] },
-        { image: "b.png", missed: [], falseAlarms: [] },
+        { image: "a.png", missed: ["孔", "孔", "异物"], falseAlarms: [], place: null },
+        { image: "b.png", missed: [], falseAlarms: [], place: null },
     ]);
+    const located = {
+        val_dataset: "零件A",
+        problem_images: [{ image: "a.png", path: "图/a.png" }],
+    };
+    expect(problemImages(located)[0]?.place).toEqual({ dataset: "零件A", path: "图/a.png" });
     expect(countText(rows[0]?.missed ?? [])).toBe("2 个孔、1 个异物");
     expect(problemImages(null)).toEqual([]);
     expect(problemImages({ classes: [] })).toEqual([]);

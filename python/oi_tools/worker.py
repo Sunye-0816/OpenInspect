@@ -437,6 +437,8 @@ def _train_detection(job: Mapping[str, Any], out: Path, channel: Channel) -> Non
         )
     except ValueError as exc:
         raise JobError("dataset_invalid", str(exc)) from exc
+    source = job["dataset"] if val_dataset is None else val_dataset
+    split = split._replace(val_source=(source["name"], Path(source["files"])))
     train_on(split, args, _DetectionProgress(channel))
 
 

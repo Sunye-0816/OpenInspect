@@ -239,6 +239,9 @@ def test_train_passes_the_options_on(tmp_path: Path, monkeypatch: pytest.MonkeyP
     assert (args.epochs, args.batch_size, args.lr) == (50, 4, 0.0002)
     assert args.no_flip and args.seed == 3 and args.device == "cuda"
     assert (len(split2.train), len(split2.val)) == (8, 3)
+    # 验证图在哪个数据集里：没另外选时就是训练的那个。
+    assert split.val_source == ("零件A", split.val[0].path.parent)
+    assert split2.val_source == ("验证", split2.val[0].path.parent)
     assert (args2.init, args2.backbone_weights) == (str(checkpoint), None)
     assert args2.source == "产线 2"
 

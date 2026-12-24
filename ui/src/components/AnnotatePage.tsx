@@ -75,10 +75,11 @@ const TOOLS: { id: Tool; text: string; key: string; hint: string }[] = [
 
 interface Props {
     dataset: string;
+    first?: string; // 先打开哪张；没写、不在了就从等着确认的、没标的开始
     onClose(): void;
 }
 
-export function AnnotatePage({ dataset, onClose }: Props) {
+export function AnnotatePage({ dataset, first, onClose }: Props) {
     const dialog = useRef<HTMLDialogElement>(null);
     const canvas = useRef<HTMLDivElement>(null);
     const source = useMemo(() => new ImageSource(dataset), [dataset]);
@@ -123,7 +124,6 @@ export function AnnotatePage({ dataset, onClose }: Props) {
         return list;
     }
 
-    // 从第一张等着确认的、没标的开始。
     useEffect(() => {
         let cancelled = false;
         api.datasetImages(dataset).then(
@@ -132,7 +132,8 @@ export function AnnotatePage({ dataset, onClose }: Props) {
                 const list = sortImages(r);
                 setListing(list);
                 setPath(
-                    stepImage(list.images, "suggested", null, 1) ??
+                    list.images.find((i) => i.path === first && i.state !== "missing")?.path ??
+                        stepImage(list.images, "suggested", null, 1) ??
                         stepImage(list.images, "unlabeled", null, 1) ??
                         stepImage(list.images, "all", null, 1),
                 );
@@ -144,7 +145,7 @@ export function AnnotatePage({ dataset, onClose }: Props) {
         return () => {
             cancelled = true;
         };
-    }, [dataset]);
+    }, [dataset, first]);
 
     useEffect(() => {
         setSelected(null);

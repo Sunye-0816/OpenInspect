@@ -261,6 +261,8 @@ export interface ProblemImage {
     image: string;
     missed: string[]; // 漏掉的目标的类别，一个目标一个
     falseAlarms: string[];
+    // 在界面里训练的才有：在哪个数据集里、哪张图，能打开它的标注。
+    place: { dataset: string; path: string } | null;
 }
 
 // 验证图里漏检、误报了的图，按报告里的顺序。
@@ -268,6 +270,9 @@ export function problemImages(report: unknown): ProblemImage[] {
     if (!isRecord(report) || !Array.isArray(report.problem_images)) return [];
     const names = (v: unknown) =>
         Array.isArray(v) ? v.filter((n): n is string => typeof n === "string") : [];
+    const dataset = report.val_dataset;
+    const place = (path: unknown) =>
+        typeof dataset === "string" && typeof path === "string" ? { dataset, path } : null;
     return report.problem_images.flatMap((row: unknown): ProblemImage[] =>
         isRecord(row) && typeof row.image === "string"
             ? [
@@ -275,6 +280,7 @@ export function problemImages(report: unknown): ProblemImage[] {
                       image: row.image,
                       missed: names(row.missed),
                       falseAlarms: names(row.false_alarms),
+                      place: place(row.path),
                   },
               ]
             : [],
