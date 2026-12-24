@@ -82,6 +82,7 @@ void testMinimalDefaults() {
     CHECK(s.flow_path == "top.json");  // base_dir 为空时保持原样
     CHECK(s.grab_timeout_ms == 1000);
     CHECK(s.reconnect_interval_ms == 2000);
+    CHECK(s.pair_window_ms == 50);
     CHECK(s.save_when == oi::SaveImagesWhen::kNever);
     CHECK(s.save_dir.empty());
     CHECK(s.save_max_files == 1000);
@@ -246,8 +247,10 @@ void testTopLevelErrors() {
                  "\"version\" must be an integer");
     EXPECT_ERROR(R"({"format": "openinspect.station", "version": "1", "stations": []})",
                  "\"version\" must be an integer");
-    EXPECT_ERROR(R"({"format": "openinspect.station", "version": 2, "stations": []})",
-                 "unsupported station file version 2");
+    EXPECT_ERROR(R"({"format": "openinspect.station", "version": 0, "stations": []})",
+                 "unsupported station file version 0 (this build reads 1 to 2)");
+    EXPECT_ERROR(R"({"format": "openinspect.station", "version": 3, "stations": []})",
+                 "unsupported station file version 3 (this build reads 1 to 2)");
     EXPECT_ERROR(R"({"format": "openinspect.station", "version": 1, "station": []})",
                  "unknown key \"station\" in the station file");
     EXPECT_ERROR(R"({"format": "openinspect.station", "version": 1})", "missing \"stations\"");
@@ -276,9 +279,9 @@ void testStationErrors() {
     EXPECT_ERROR(withStations(R"({"id": "top", "flow": "a.json", "cameras": {}})"),
                  "\"cameras\" must be an array");
     EXPECT_ERROR(withStations(R"({"id": "top", "flow": "a.json", "cameras": []})"),
-                 "must have exactly one camera");
+                 "must have at least one camera");
     EXPECT_ERROR(withCamera(std::string(kCamera) + R"(, {"driver": "acquire.aravis", "id": "b"})"),
-                 "must have exactly one camera");
+                 "has 2 cameras; several cameras in one station need \"version\": 2");
     EXPECT_ERROR(withStationKeys(R"(, "grab_timeout_ms": 9)"), "[10, 60000]");
     EXPECT_ERROR(withStationKeys(R"(, "grab_timeout_ms": 60001)"), "[10, 60000]");
     EXPECT_ERROR(withStationKeys(R"(, "grab_timeout_ms": 100.5)"), "[10, 60000]");
@@ -394,6 +397,81 @@ void testSaveImagesErrors() {
           "");
 }
 
+// 用几台相机（JSON 文本，逗号隔开）和工位的额外键拼出格式版本 2 的工位文件。
+std::string withCameras(const std::string& cameras, const std::string& extra = "") {
+    return R"({"format": "openinspect.station", "version": 2, "stations": [)"
+           R"({"id": "box", "flow": "box.json", "cameras": [)" +
+           cameras + "]" + extra + "}]}";
+}
+
+// 一台测试相机；extra 是相机对象里额外的键（以逗号开头）。
+std::string patternCamera(const std::string& input, int number, const std::string& extra = "") {
+    return R"({"input": ")" + input + R"(", "driver": "acquire.test_pattern", "id": "pattern-)" +
+           std::to_string(number) + "\"" + extra + "}";
+}
+
+void testSeveralCameras() {
+    oi::StationFile file;
+    const std::string two = patternCamera("top", 1) + "," + patternCamera("side", 2);
+    oi::Status st = oi::parseStationFile(withCameras(two), "", &file);
+    CHECK(st.ok());
+    CHECK(file.stations.size() == 1);
+    if (st.ok() && file.stations.size() == 1) {
+        const oi::StationConfig& s = file.stations[0];
+        CHECK(s.cameras.size() == 2);
+        CHECK(s.pair_window_ms == 50);
+        if (s.cameras.size() == 2) {
+            CHECK(s.cameras[0].input == "top" && s.cameras[0].open.id == "pattern-1");
+            CHECK(s.cameras[1].input == "side" && s.cameras[1].open.id == "pattern-2");
+        }
+    }
+    st = oi::parseStationFile(withCameras(two, R"(, "pair_window_ms": 20)"), "", &file);
+    CHECK(st.ok() && file.stations.size() == 1 && file.stations[0].pair_window_ms == 20);
+
+    // 版本 2 也能只有一台相机，和版本 1 一样。
+    CHECK(parseError(withCameras(patternCamera("image", 1))).empty());
+
+    // 最多 8 台。
+    std::string many = patternCamera("c1", 1);
+    for (int i = 2; i <= 8; ++i) many += "," + patternCamera("c" + std::to_string(i), i);
+    CHECK(parseError(withCameras(many)).empty());
+    EXPECT_ERROR(withCameras(many + "," + patternCamera("c9", 9)), "must have at most 8 cameras");
+
+    // 都是等信号拍照，或者都按同样的间隔拍。
+    const std::string command = R"(, "trigger": "command")";
+    const std::string timed = R"(, "software_trigger_interval_ms": 200)";
+    CHECK(parseError(withCameras(patternCamera("top", 1, command) + "," +
+                                 patternCamera("side", 2, command)))
+              .empty());
+    CHECK(parseError(
+              withCameras(patternCamera("top", 1, timed) + "," + patternCamera("side", 2, timed)))
+              .empty());
+    EXPECT_ERROR(withCameras(patternCamera("top", 1, command) + "," + patternCamera("side", 2)),
+                 "station \"box\": all cameras of a station must have the same \"trigger\"");
+    EXPECT_ERROR(withCameras(patternCamera("top", 1, timed) + "," + patternCamera("side", 2)),
+                 "and \"software_trigger_interval_ms\"");
+
+    // 每台相机各用一个流程输入；没写 input 就是 image。
+    EXPECT_ERROR(withCameras(patternCamera("top", 1) + "," + patternCamera("top", 2)),
+                 "station \"box\" has two cameras with \"input\": \"top\"");
+    // 只差大小写也不行：存图的文件名在 Windows 上不分大小写。
+    EXPECT_ERROR(withCameras(patternCamera("top", 1) + "," + patternCamera("Top", 2)),
+                 "station \"box\" has two cameras with \"input\": \"Top\"");
+    EXPECT_ERROR(withCameras(std::string(kCamera) + R"(, {"driver": "acquire.aravis", "id": "b"})"),
+                 "two cameras with \"input\": \"image\"");
+    EXPECT_ERROR(
+        withCameras(patternCamera("top", 1) + "," + patternCamera("side", 1)),
+        "camera \"pattern-1\" (driver \"acquire.test_pattern\") is listed twice in station "
+        "\"box\"");
+
+    EXPECT_ERROR(withCameras(two, R"(, "pair_window_ms": 0)"), "[1, 10000]");
+    EXPECT_ERROR(withCameras(two, R"(, "pair_window_ms": 10001)"), "[1, 10000]");
+    EXPECT_ERROR(withCameras(patternCamera("image", 1), R"(, "pair_window_ms": 50)"),
+                 "\"pair_window_ms\" needs more than one camera");
+    EXPECT_ERROR(withStationKeys(R"(, "pair_window_ms": 50)"),
+                 "\"pair_window_ms\" needs more than one camera");
+}
+
 // 用顶层 records 的内容（JSON 文本）拼出工位文件。
 std::string withRecords(const std::string& records) {
     return R"({"format": "openinspect.station", "version": 1, "records": )" + records +
@@ -482,6 +560,7 @@ int main() {
     testTopLevelErrors();
     testStationErrors();
     testCameraErrors();
+    testSeveralCameras();
     testFeatureErrors();
     testSaveImagesErrors();
     testRecords();

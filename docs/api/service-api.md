@@ -18,6 +18,9 @@
   耗时是数字，单位看字段名的后缀（`_ms` 毫秒，`_sec` 秒）。
 - 返回都带 `Cache-Control: no-store`。不发 CORS 头，所以浏览器里只有服务自己给的页面（同源）能调接口。
 - 路径里的 `{id}` 是工位 ID，按磁盘上现在的工位文件找；找不到返回 404，`reason` 为 `station_not_found`。
+- **几台相机的工位**：一个工位可以有几台相机拍同一个工件，每台一张图，一起算一件（ARCHITECTURE.md 的“几台相机拍同一个工件”）。
+  相机用它的 `input`（流程输入的名字，例如 `top`、`side`）区分，在工位文件里排第一的是主相机。本文件里标着“几台相机的工位”的字段，
+  只有这种工位才写，一台相机的工位没有这些字段；原来只有一张图的字段（`frame_id`、`image` 等）在这种工位里是主相机的。
 
 ### 出错时的返回
 
@@ -353,7 +356,7 @@
 }
 ```
 
-- `content`：文件内容，键的顺序和文件里一样，格式见 ARCHITECTURE.md 的“工位文件（格式版本 1）”。
+- `content`：文件内容，键的顺序和文件里一样，格式见 ARCHITECTURE.md 的“工位文件（格式版本 1、2）”。
 - 文件不是合法的 JSON 时 `content` 为 `null`，`text` 是文件的原文，界面可以给人看、让人改。
 - `problem`：`parseStationFile` 检查不通过时为 `{"code": ..., "message": ...}`。工位文件有错时服务照样启动，
   只是开始不了运行，这样才能在界面上把它改好。
@@ -477,6 +480,24 @@
 - 工位的 `state` 由相机事件得出：`waiting_camera`（启动时相机打不开，在等它上线，`kWaiting`）、`running`
   （`kConnected`）、`reconnecting`（运行中断开或重连设参失败，`kDisconnected`、`kReconnectError`）；
   没在运行时为 `stopped`。`camera_message` 是最近一次相机事件的原因，没有时为空字符串。
+- 几台相机的工位：`state` 取最差的那台（有一台 `reconnecting` 就是 `reconnecting`，否则有一台 `waiting_camera` 就是
+  `waiting_camera`），`camera_message` 是第一台没连上的相机的原因，前面带相机的名字（`side: ...`）。另外多两个字段：
+
+```json
+{
+  "cameras": [
+    {"input": "top", "state": "running", "message": ""},
+    {"input": "side", "state": "reconnecting", "message": "grab: camera not responding"}
+  ],
+  "pairing": {"window_ms": 50, "max_offset_ms": 12.4, "min_interval_ms": 480.2}
+}
+```
+
+  - `cameras`：每台相机的状态，按工位文件里的顺序，`state`、`message` 的取值同工位的 `state`、`camera_message`。
+  - `pairing`：接线触发时按到达时间凑图的情况，别的拍照方式为 `null`。`window_ms` 是工位文件的 `pair_window_ms`；`max_offset_ms` 是
+    这次运行里凑成的件，几张图到达时间最多差多少；`min_interval_ms` 是同一台相机前后两帧最短隔多少；还没有时为 `null`。
+    `min_interval_ms` 不到 `window_ms` 的两倍时，少一张图就可能把前后两件的图凑到一起，界面要提醒把 `pair_window_ms` 改小。
+    停止以后保留，直到下次开始。
 - `next_part_id`：最后写进来、还没用掉的工件编号（3.15），没有时为 `null`。
 - `trigger`：什么时候拍，同工位文件里相机的 `trigger`：`camera`（相机自己出图或者接线触发）、`command`（等信号，3.27）。
 - `trigger_ready`：`trigger` 为 `command` 时，现在能不能收信号：在运行、相机连着、上一件做完了。每件都会变，只是读的那一刻
@@ -486,7 +507,8 @@
 - `total` 是 `StationStatsSnapshot` 的全程统计，字段名和 `apps/oi_cli/live_runner.h` 里的一样；`saved_images`、
   `save_dropped` 是存图线程存下和丢掉的张数（存图按工位文件的 `save_images`，同 `oi_cli live`）；`recorded`、
   `record_dropped` 是记录线程记下和丢掉的条数（3.13），记录库打不开时每件都算丢掉。`missed_triggers` 是没拍成的信号数
-  （3.27），运行中被拒绝的也算。
+  （3.27），运行中被拒绝的也算；几台相机的工位，图没凑齐、没检测的件也算（4.3 的 `trigger_missed`），`dropped_frames` 是几台
+  相机丢帧数的和。
   停止以后保留上次运行的统计，直到下次开始。
 
 `POST /api/v1/run/start`（`engineer`），正文可以不带：
@@ -558,6 +580,19 @@
 {"frames": [{"seq": 36012, "frame_id": 88213, "time": "2026-12-10T09:00:05.320+08:00", "width": 2448, "height": 2048, "channels": 1, "depth": "u16"}]}
 ```
 
+几台相机的工位，一个 `seq` 是一件，有几张图。每一项多一个 `images`，按工位文件里相机的顺序，外面的字段是主相机的：
+
+```json
+{"seq": 512, "frame_id": 88213, "time": "2026-12-25T09:00:05.320+08:00", "width": 2448, "height": 2048, "channels": 1, "depth": "u8", "images": [
+  {"input": "top", "frame_id": 88213, "offset_ms": 0.0, "width": 2448, "height": 2048, "channels": 1, "depth": "u8"},
+  {"input": "side", "frame_id": 4107, "offset_ms": 12.4, "width": 1280, "height": 1024, "channels": 3, "depth": "u8"}
+]}
+```
+
+- `offset_ms`：这张图比这一件最早到的那张晚到多少毫秒。
+
+取图的两个资源都可以带 `input=side`，取这台相机的图；不带时取主相机的。这一件没有这台相机的图时返回 404，`reason` 为 `input_not_found`。
+
 `GET /api/v1/stations/top/frames/36012/image?max_side=1024`（`viewer`）：
 
 - 返回二进制（`Content-Type: application/octet-stream`），格式见第 5 节，`type` 为 `image`：整张图缩小到长边
@@ -601,7 +636,7 @@
 
 - `content`：要试的流程，可以是还没保存的；不带时跑磁盘上的流程文件。相对路径参数照样按流程文件所在的目录解析。
 - `image`：`{"frame": <seq>}` 用这个工位留着的一帧，`{"sample": <编号>}` 用一张样图，`{"record": <编号>}` 用一条运行记录
-  存下的原图（3.13），只能写其中一个。
+  存下的原图（3.13），只能写其中一个。几台相机的工位见下面的“几台相机的工位怎么试跑”。
 - `reload`：可选，为 `true` 时不用留着的流程，重新加载（见下）。
 
 服务按顺序检查和执行：
@@ -614,7 +649,7 @@
 4. 加载流程，检查同 `PUT` 的第 4 步：加载不通过时返回加载的错误码，和 `PUT` 一样（多为 400，算子不存在是 404，
    能对应到节点的带 `node`），输入对不上返回 400 `inputs_mismatch`。
    `side_effects` 的节点，以及要用到它们输出的节点，先从流程里去掉，不加载、不运行。
-5. 把图放进流程唯一的输入（版本 1 每个工位正好一台相机），跑一次，返回 200：
+5. 把图放进流程的输入，跑一次，返回 200：
 
 ```json
 {
@@ -644,6 +679,15 @@
   开始运行时放掉留着的流程。
 - 开始运行（3.6）要等正在跑的试跑跑完。
 - 全部节点都跳过时什么都不跑，照样返回 200。
+
+几台相机的工位怎么试跑：
+
+- `image` 写 `{"frame": <seq>}` 或 `{"record": <编号>}` 时，用这一件的全部图，按相机的名字放进流程的输入。
+- 样图写 `{"samples": {"top": 3, "side": 4}}`，每台相机各一张，几台相机可以用同一张；不能写 `sample`。
+- 图和工位现在的相机对不上（样图少一台、多一台，或者这一件拍了以后加过、改过相机）时返回 400，`reason` 为 `images_mismatch`。
+- 返回的 `image` 里多一个 `images`：每台相机一张，按工位文件里相机的顺序，`{"input": "side", "width": 1280, "height": 1024, "channels": 3, "depth": "u8"}`，
+  用样图时再带 `sample`；外面的尺寸是主相机的。
+- `nodes` 里每个节点多一个 `input`：它的输出画在哪台相机的图上，算法同第 6 节流程输出的 `input`。
 
 ### 3.12 样图 `/api/v1/samples`
 
@@ -692,6 +736,7 @@
   消息（4.3）。加这个功能以前的记录，`part_id` 为 `null`。
 - `image`：存下的原图的尺寸、通道数和位深；没存图，或者服务已经删掉了这张图（按 `records` 的保留设置，或者按
   `save_images` 的 `max_files`），为 `null`。图片文件在服务外面被删了时这里照样有，取图返回 404 `image_gone`。
+- `images`：几台相机的工位才有，同 3.8 的 `images`，`image` 为 `null` 时它也是 `null`。一件的几张图一起存、一起删，不会只有一部分。
 
 `GET /api/v1/records?station=top&outcome=fail&outcome=error&from=<时间>&to=<时间>&before=<编号>&limit=100`（`viewer`）：
 
@@ -710,7 +755,7 @@
 记录已经删了返回 404，`reason` 为 `record_not_found`。
 
 `GET /api/v1/records/1024/image?max_side=1024`、`GET /api/v1/records/1024/region?x=1200&y=980&w=64&h=64`（`viewer`）：
-同 3.8 的帧，二进制头里另带 `"record": 1024`（第 5 节）。记录已经删了返回 404 `record_not_found`；没存图、图已经删了
+同 3.8 的帧（几台相机的工位同样可以带 `input`），二进制头里另带 `"record": 1024`（第 5 节）。记录已经删了返回 404 `record_not_found`；没存图、图已经删了
 或者图片文件不在了返回 404 `image_gone`。
 
 ### 3.14 批量重跑 `/api/v1/stations/{id}/flow/replay`
@@ -731,7 +776,7 @@
   - `{"ids": [1024, 1031]}`：最多 1000 个，都得是这个工位的记录，不是的返回 400，`reason` 为 `station_mismatch`。
   - 按条件：`outcome`（数组）、`from`、`to`、`limit`，意思同上面列记录的参数，只取这个工位的记录，从新到旧最多 `limit`
     件（1~1000，默认 1000）。
-- 没存图（或者图已经删了）的记录跳过，计入 `skipped`。一件都没选到、或者全都跳过时照样返回 202，`state` 直接是 `done`。
+- 没存图（或者图已经删了）的记录跳过，计入 `skipped`；几台相机的工位，拍了以后加过、改过相机，图和现在的相机对不上的也跳过。一件都没选到、或者全都跳过时照样返回 202，`state` 直接是 `done`。
 - 检查同 3.11 的第 1~4 步：运行中 409 `running`，正在试跑或重跑 409 `busy`，工位文件有错 409 `station_file_invalid`，
   加载出错同 `PUT`。都通过以后返回 202，服务在后台一件一件地跑：
 
@@ -786,6 +831,7 @@
   上一件的。
 - 按时间对应：一帧用的是它到达之前最后写进来的编号，更早写的、没用上的作废。所以检测比拍照慢、几帧排着队时不会配错，
   丢了一帧也不会影响后面的。等信号拍照的工位（3.27）按**收到信号的时间**对应，不按帧到达的时间：给完信号就可以写下一件的编号。
+  几台相机的工位按这一件最早到的那张图算。
 - 开始运行时（状态变成 `starting`）清空所有工位的编号，变成 `starting` 以后写的留着。编号只在内存里，服务重启就没了。
 - `GET /api/v1/run` 的 `next_part_id` 只管外面给的编号。
 - 不用锁定，不写审计日志。
@@ -1605,13 +1651,14 @@ Modbus TCP（`docs/io-plc-trigger.md`）或者 OPC UA（`docs/io-opcua.md`）给
 
 - `trigger_id`：这个信号的编号，服务启动以后从 1 往上数，几个工位一起数。这一件的 `cycle` 消息（4.3）带着它；没拍成时
   `trigger_missed` 消息带着它。收下的信号一定有其中一条，除非消息在慢客户端那里被丢掉（4.4）。
+- 几台相机的工位，一个信号每台都拍一张，凑齐了算一件；有一台没有图，这一件就没拍成（`no_image`）。
 - 一次只做一件，不排队。不能拍时返回 409，工位文件里没有这个工位返回 404：
 
 | `reason` | 什么时候 |
 |---|---|
 | `not_running` | 没在运行，或者正在开始、停止 |
 | `not_command` | 这个工位不是等信号拍照的（工位文件里相机的 `trigger`） |
-| `not_ready` | 相机没连上 |
+| `not_ready` | 相机没连上（几台相机的工位，有一台没连上） |
 | `busy` | 上一件还没做完 |
 
 - 除了 `not_command`，被拒绝的也推 `trigger_missed`；运行中的还算进 `missed_triggers`（3.6）。
@@ -1810,7 +1857,7 @@ Modbus TCP（`docs/io-plc-trigger.md`）或者 OPC UA（`docs/io-opcua.md`）给
 | `results` | `true` | 要不要 `cycle` 消息 |
 | `stats` | `true` | 要不要 `stats` 消息 |
 | `preview.max_side` | 0 | 预览图的长边最多多少像素（16~4096）；0 表示不要预览图 |
-| `preview.max_fps` | 10 | 每个工位每秒最多几张预览图（0.1~30） |
+| `preview.max_fps` | 10 | 每个工位每秒最多几件的预览图（0.1~30）。几台相机的工位，一件每台相机各一张，要么都发，要么都不发 |
 
 `trigger_missed` 按 `results` 订阅。`run_state`、`config_changed`、`lock`、`replay`、`models_changed`、`training_job`、`dropped` 不用订阅，总会发。看不懂的消息服务回一条
 `{"type": "error", "code": "InvalidArgument", "message": "..."}`，连接不断。
@@ -1830,6 +1877,8 @@ Modbus TCP（`docs/io-plc-trigger.md`）或者 OPC UA（`docs/io-opcua.md`）给
 ```json
 {"type": "camera", "time": "2026-12-10T09:12:00.500+08:00", "station": "top", "event": "disconnected", "is_reconnect": false, "message": "grab: camera not responding", "station_state": "reconnecting"}
 ```
+
+几台相机的工位多一个 `input`，是哪台相机；`station_state` 是整个工位的（3.6）。
 
 `cycle`：每件的结果。
 
@@ -1860,6 +1909,7 @@ Modbus TCP（`docs/io-plc-trigger.md`）或者 OPC UA（`docs/io-opcua.md`）给
 - `outcome`：`pass`、`fail`、`none`（没有 PASS、FAIL 的测量）、`error`（流程出错，原因在 `error`，这时
   `outputs` 可能不全或者为空）。总判定的规则同 `oi_cli live`。
 - `flow_ms`、`latency_ms` 同 `CycleResult`。
+- `images`：几台相机的工位才有，同 3.8 的 `images`。
 - `outputs`：流程的输出（流程 JSON 的 `outputs`，没写时为全部节点的全部输出端口），键是 `<节点ID>.<端口名>`，
   写法见第 6 节。
 
@@ -1870,6 +1920,9 @@ Modbus TCP（`docs/io-plc-trigger.md`）或者 OPC UA（`docs/io-opcua.md`）给
 ```json
 {"type": "trigger_missed", "time": "2026-12-10T09:00:05.320+08:00", "station": "top", "trigger_id": null, "reason": "busy"}
 ```
+
+几台相机的工位：图没凑齐的件不检测，也推一条，`reason` 为 `no_image`，多一个 `missing`，是没有图的相机，例如 `["side"]`；别的 `reason`
+时是空数组。接线触发的工位也会有（`trigger_id` 为 `null`），一台相机的工位只有等信号拍照的才有。
 
 `stats`：运行中每秒一次，`interval` 是上一秒的统计，`total` 是全程统计，字段同 3.6 的 `total`。
 
@@ -1938,8 +1991,8 @@ Modbus TCP（`docs/io-plc-trigger.md`）或者 OPC UA（`docs/io-opcua.md`）给
 
 - 工位线程只把结果放进服务内部有上限的队列，转 JSON、缩图、发送都在别的线程，工位线程从不等客户端。
 - 每个连接一个发送队列，最多 64 条或者 32 MiB，先到哪个算哪个。
-- 预览图每个工位最多排一张：新的来了，还没发出去的旧的直接换掉（计入 `dropped.previews`），所以客户端收得慢时
-  预览图自动降帧。
+- 预览图每个工位最多排一件的（几台相机的工位是每台相机一张）：新的来了，还没发出去的旧的直接换掉（按张计入 `dropped.previews`），
+  所以客户端收得慢时预览图自动降帧。
 - 队列满了先丢预览图，再丢最旧的 `cycle` 或 `trigger_missed` 消息（计入 `dropped.cycles`）。其它消息不丢；队列里全是
   不能丢的消息还是满的，服务用关闭码 4429 断开这个连接，不影响别的连接。
 - 一件的预览图在同一 `seq` 的 `cycle` 消息之后发，界面可以按 `seq` 把结果画在图上。
@@ -1965,6 +2018,7 @@ WebSocket 的预览图和 HTTP 的 `.../image`、`.../region` 用同一种格式
 |---|---|
 | `type` | `preview`：WebSocket 推的预览图；`image`：HTTP 取的整张缩小图；`region`：HTTP 取的原图局部 |
 | `station`、`seq`、`frame_id` | 哪个工位的哪一件，同 `cycle` 消息 |
+| `input` | 几台相机的工位才有：是哪台相机的图 |
 | `sample` | 样图的 `image`、`region`（3.12）：样图编号，这时没有 `station`、`seq`、`frame_id` |
 | `record` | 运行记录的 `image`、`region`（3.13）：记录编号，`station`、`seq`、`frame_id` 同这条记录 |
 | `x`、`y` | 这块的左上角在原图里的位置（原图像素）；`preview`、`image` 为 0 |
@@ -2007,6 +2061,16 @@ WebSocket 的预览图和 HTTP 的 `.../image`、`.../region` 用同一种格式
 | `std::vector<Measurement>` | 见下 |
 | `AnomalyResult` | 见下 |
 | `std::vector<Line2D>`、`std::vector<Circle2D>` | 见下 |
+
+几台相机的工位，每个输出多一个 `input`：它的坐标是哪台相机的图上的，界面只画在这张图上：
+
+```json
+{"locate_side.poses": {"type": "std::vector<Pose2D>", "value": ["..."], "input": "side"}}
+```
+
+- 服务按流程的连线算：节点有图像输入时，看这些图像从哪个流程输入来（经过预处理算子也算，例如 `input.side` → 去畸变 → 定位）；没有图像
+  输入时（例如 `judge.detections`、几何测量），看它的全部输入。都来自同一台相机时是那台相机，来自几台或者哪台都不是时为 `null`，不画。
+- 运行记录里的 `outputs` 也带着它，流程后来改了，旧记录照样画得对。
 
 通用规则：点写成 `{"x": ..., "y": ...}`；角度都是度，在图像上看逆时针为正（同 `Pose2D::angle_deg`）；
 `has_physical` 为 `false` 时毫米字段为 `null`；`float` 字段（`confidence`、`AnomalyResult::score`）转成 double 写，
