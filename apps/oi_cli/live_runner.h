@@ -1,7 +1,7 @@
 // Copyright 2026 The OpenInspect Authors
 // SPDX-License-Identifier: Apache-2.0
 //
-// oi_cli live 的连续运行引擎（工位线程、相机重连、软件触发、总判定与统计）。
+// oi_cli live 的连续运行引擎（工位线程、相机重连、软件触发、等信号拍照、总判定与统计）。
 // 只依赖核心（oi::core）、oi_cli_camera_utils 和 oi_cli_bench_stats，不依赖 OpenCV / Aravis，
 // 单独编成静态库 oi_cli_live 供命令行与单元测试直接链接。
 #pragma once
@@ -52,6 +52,8 @@ struct CycleResult {
     std::uint64_t frame_id = 0;  // 相机帧号（0 表示相机不提供）
     // 工件编号（LiveRunOptions::take_part_id 给的），没有时为空。
     std::string part_id;
+    // 是哪个拍照信号拍的（LiveRunner::trigger）；不是等信号拍照的工位为 0。
+    std::uint64_t trigger_id = 0;
     CycleOutcome outcome = CycleOutcome::kNone;
     // outcome == kError 时流程返回的错误码。
     StatusCode error_code = StatusCode::kOk;
@@ -80,6 +82,39 @@ struct CameraEvent {
     std::string message;        // 失败或断开原因（kConnected 时为空）
 };
 
+// 一次拍照信号收没收下（LiveRunner::trigger）。
+enum class TriggerReply {
+    kAccepted,
+    kNoStation,   // 没有这个工位
+    kNotCommand,  // 这个工位不是等信号拍照的（StationCamera::trigger）
+    kNotRunning,  // 没在运行（LiveRunner 自己不用，给 oi_station）
+    kNotReady,    // 相机没连上，或者正在停止
+    kBusy,        // 上一件还没做完。不排队：等到能拍时，工件可能已经走了
+};
+
+// 信号没拍成的原因。
+enum class TriggerMiss {
+    kNotRunning,  // 没在运行（LiveRunner 自己不用，给 oi_station）
+    kNotReady,    // 相机没连上，或者收下以后相机断开、停止运行了
+    kBusy,        // 上一件还没做完
+    kNoImage,     // 拍了，但是等了 grab_timeout_ms 没收到图
+};
+
+// 等信号拍照的工位上发生的事。
+enum class TriggerEventKind {
+    kReady,     // 能收信号了
+    kNotReady,  // 不能收了：收下了一个信号，或者相机断开、工位停了
+    kCaptured,  // 图收到了，工件可以动了；接着跑流程，做完以后是 on_cycle
+    kMissed,    // 收下的信号没拍成，不会有 on_cycle
+};
+
+struct TriggerEvent {
+    std::string station_id;
+    TriggerEventKind kind = TriggerEventKind::kNotReady;
+    std::uint64_t trigger_id = 0;               // kCaptured、kMissed 时是哪个信号
+    TriggerMiss miss = TriggerMiss::kNotReady;  // kMissed 时
+};
+
 // 单个工位在一段区间或全程内的统计快照（存图张数与丢弃张数由存图线程单独计）。
 struct StationStatsSnapshot {
     std::string station_id;
@@ -92,6 +127,7 @@ struct StationStatsSnapshot {
     std::uint64_t dropped_frames = 0;
     std::uint64_t reconnect_count = 0;     // 断线重连次数（启动后首次连上不算）
     std::uint64_t camera_error_count = 0;  // 重连时 setFeature() / start() 失败次数
+    std::uint64_t missed_triggers = 0;     // 没拍成的信号数，当场被拒绝的也算
     std::uint64_t timing_count = 0;        // 参与耗时统计的成功次数
     TimingSummary flow_ms;                 // 流程耗时（mean / p50 / p95 / max，毫秒）
     TimingSummary latency_ms;              // 端到端延迟（mean / p50 / p95 / max，毫秒）
@@ -105,6 +141,9 @@ struct LiveCallbacks {
     // 相机等待、连接、断开或重连设参失败时调用（kWaiting 可能在 init()
     // 主线程调用，其余在工位线程调用）。回调不得抛异常。
     std::function<void(const CameraEvent&)> on_camera_event;
+    // 等信号拍照的工位上发生的事，在工位线程里调用。当场被拒绝的信号不在这里报，看 trigger() 的
+    // 返回。回调不得抛异常。
+    std::function<void(const TriggerEvent&)> on_trigger_event = nullptr;
 };
 
 struct LiveRunOptions {
@@ -114,9 +153,13 @@ struct LiveRunOptions {
     // 省掉每件一次的拷贝。
     bool collect_outputs = false;
     // 取到一帧以后、跑流程之前在工位线程里调用，返回这一件的工件编号（没有时为空字符串）。
-    // frame_time_ns 是 Image::timestamp_ns（相机不给时间时不大于 0）。不得抛异常。可以为空。
-    std::function<std::string(const std::string& station_id, std::int64_t frame_time_ns)>
-        take_part_id = nullptr;
+    // time_ns 是 Image::timestamp_ns（相机不给时间时不大于 0）；等信号拍照时是收到信号的时间。
+    // 不得抛异常。可以为空。
+    std::function<std::string(const std::string& station_id, std::int64_t time_ns)> take_part_id =
+        nullptr;
+    // 拍照信号的编号从这里取（先加一再用），要比 LiveRunner 活得久。为空表示没有地方收信号：
+    // 有等信号拍照的工位时 init() 失败。
+    std::atomic<std::uint64_t>* trigger_ids = nullptr;
 };
 
 // 连续运行引擎：负责工位启动准备、每工位独立线程取图与跑流程、自动重连、软件触发和统计汇总。
@@ -148,6 +191,13 @@ public:
 
     bool stopRequested() const noexcept;
 
+    // 给一个工位一次拍照信号，可以从任意线程调用。收下时马上返回，*trigger_id 是它的编号；它最后
+    // 一定有一个结果：on_cycle，或者 kMissed 事件（可能在这个函数返回之前就来了）。
+    TriggerReply trigger(const std::string& station_id, std::uint64_t* trigger_id);
+
+    // 等信号拍照的工位现在能不能收信号；别的工位总是 false。
+    bool triggerReady(std::size_t index) const;
+
     // 全部工位线程是否均已退出（--cycles 模式下主线程可据此及时结束等待）。
     bool allFinished() const noexcept;
 
@@ -170,6 +220,9 @@ private:
     void runStation(StationRuntime& rt);
     bool sleepInterruptibleMs(std::int64_t duration_ms) const;
     void emitCameraEvent(const CameraEvent& event) const;
+    // 下面几个只在工位线程里调用，等信号拍照的工位用。
+    void setReady(StationRuntime& rt, bool ready);
+    void missSignal(StationRuntime& rt, std::uint64_t trigger_id, TriggerMiss miss);
 
     LiveCallbacks callbacks_;
     LiveRunOptions options_;
