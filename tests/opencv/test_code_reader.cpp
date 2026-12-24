@@ -363,6 +363,21 @@ void testNoPartialItf() {
     CHECK(read * 10 >= total * 9);
 }
 
+// Code 39 读出来的就是条码里写的，不换算成药品码、全 ASCII。
+void testPlainCode39() {
+    std::cout << "-- testPlainCode39\n";
+    for (const char* text : {"OI-39", "L7M0B7", "KSD4M6", "81QV22", "000014", "123417", "P/N12",
+                             "A+B%C", "-12345000"}) {
+        Drawing d;
+        d.angle_deg = 25.0;
+        d.module = 2.5;
+        cv::Mat scene = background(800, 600, false, 14);
+        drawCode({code39Modules(text)}, d, &scene);
+        const Sample s{"code39", nullptr, "Code39", text};
+        CHECK(readsOnly(readCodes(shoot(scene, 0.7, 3.0, 15), options()), s, text));
+    }
+}
+
 void testSeveralCodes() {
     std::cout << "-- testSeveralCodes\n";
     cv::Mat scene = background(1000, 800, false, 9);
@@ -621,6 +636,7 @@ int main(int argc, char** argv) {
     testNoWrongEan13();
     testLooksLikeEan();
     testNoPartialItf();
+    testPlainCode39();
     testSeveralCodes();
     testStackedBars();
     testTwoDotCodes();

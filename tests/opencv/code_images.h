@@ -89,6 +89,27 @@ inline std::string ean13Modules(const std::string& digits) {
     return bits;
 }
 
+// 任意内容的 Code 39，宽条是窄条的两倍。
+inline std::string code39Modules(const std::string& text) {
+    static const std::string kChars = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ-. $/+%*";
+    // 每个字符 5 条 4 空，从高位起，1 是宽的。
+    static const int kWide[] = {0x034, 0x121, 0x061, 0x160, 0x031, 0x130, 0x070, 0x025, 0x124,
+                                0x064, 0x109, 0x049, 0x148, 0x019, 0x118, 0x058, 0x00D, 0x10C,
+                                0x04C, 0x01C, 0x103, 0x043, 0x142, 0x013, 0x112, 0x052, 0x007,
+                                0x106, 0x046, 0x016, 0x181, 0x0C1, 0x1C0, 0x091, 0x190, 0x0D0,
+                                0x085, 0x184, 0x0C4, 0x0A8, 0x0A2, 0x08A, 0x02A, 0x094};
+    std::string modules;
+    for (const char c : "*" + text + "*") {
+        const int wide = kWide[kChars.find(c)];
+        for (int i = 0; i < 9; ++i) {
+            modules += std::string((wide >> (8 - i)) & 1 ? 2 : 1, i % 2 == 0 ? '#' : '.');
+        }
+        modules += '.';
+    }
+    modules.pop_back();
+    return modules;
+}
+
 struct Drawing {
     cv::Point2d center{400.0, 300.0};
     double angle_deg = 0.0;     // 图像上看逆时针为正

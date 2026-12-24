@@ -208,7 +208,10 @@ private:
         if (image.cols < 8 || image.rows < 1 || symbologies == 0) return results;
         std::vector<BarcodeFormat> formats;
         for (const auto& def : kSymbologies) {
-            if ((symbologies & def.bit) != 0) formats.push_back(def.format);
+            if ((symbologies & def.bit) == 0) continue;
+            // 只按标准的 Code 39 读。不指明的话，正好 6 位的内容约有十分之一会被 ZXing 换算成
+            // 意大利药品码，带 $ % / + 的内容（如 P/N12）会当作全 ASCII 换成别的字符。
+            formats.push_back(def.bit == kCode39 ? BarcodeFormat::Code39Std : def.format);
         }
         ZXing::ReaderOptions o;
         o.formats(ZXing::BarcodeFormats(std::move(formats)));
