@@ -50,7 +50,7 @@ type Json = Record<string, unknown>;
 
 const CONNECTING_NOTE = "正在连接检测服务，连上以后才能保存、试跑，可以先改着。";
 const AUTH_PAUSED_NOTE = "登录已失效，重新登录后才能保存、试跑，改动还留着。";
-const AUTH_PAUSED_STATUS = "登录已失效（服务可能重启过）。重新登录后接着改，改动还留着。";
+const AUTH_PAUSED_STATUS = "登录已失效（服务重启过，或者账号改了）。重新登录后接着改，改动还留着。";
 const RUNNING_NOTE =
     "正在运行：停止运行以后才能保存、试跑（试跑会和产线抢 CPU、显卡），可以先改着。";
 // 连续按方向键挪同一批节点，间隔不超过这个毫秒数时合成一步撤销。

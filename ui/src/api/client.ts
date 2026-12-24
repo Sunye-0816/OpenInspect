@@ -36,6 +36,7 @@ import type {
     ModelInfo,
     Outline,
     Registry,
+    Role,
     RunState,
     SampleInfo,
     ServiceInfo,
@@ -48,6 +49,7 @@ import type {
     TryRequest,
     TryResult,
     UploadInfo,
+    UserInfo,
     WeightsInfo,
 } from "./types";
 
@@ -227,6 +229,9 @@ function datasetUrl(name: string, what: string, path?: string): string {
     const url = `/training/datasets/${encodeURIComponent(name)}/${what}`;
     return path === undefined ? url : `${url}?path=${encodeURIComponent(path)}`;
 }
+
+// 名字放在查询参数里：它可以有 /，也可以是 ..。
+const userPath = (name: string) => `/users?name=${encodeURIComponent(name)}`;
 
 export const api = {
     info: () => request<ServiceInfo>("GET", "/info"),
@@ -489,6 +494,23 @@ export const api = {
             Authorization: `Bearer ${t}`,
         }).catch(() => undefined);
     },
+
+    // 改自己的密码，这次登录接着能用。
+    changePassword: (oldPassword: string, newPassword: string) =>
+        request<null>("PUT", "/auth/password", {
+            old_password: oldPassword,
+            new_password: newPassword,
+        }),
+
+    // 3.26：管理员管账号，不能是自己的。
+    users: () => request<{ users: UserInfo[] }>("GET", "/users"),
+    addUser: (name: string, role: Role, password: string) =>
+        request<{ user: UserInfo }>("POST", "/users", { name, role, password }),
+    setUserRole: (name: string, role: Role) =>
+        request<{ user: UserInfo }>("PUT", userPath(name), { role }),
+    setUserPassword: (name: string, password: string) =>
+        request<{ user: UserInfo }>("PUT", userPath(name), { password }),
+    deleteUser: (name: string) => request<null>("DELETE", userPath(name)),
 
     // 服务那边作废令牌、解开它持有的锁。连不上服务也在本地清掉。
     async logout(): Promise<void> {

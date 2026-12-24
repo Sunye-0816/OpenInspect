@@ -1140,7 +1140,7 @@ React + TypeScript 写的网页（任务 023 起），用 Vite 编译成 `ui/dis
 |---|---|
 | `ui/src/api/` | HTTP 接口、出错的格式和中文说明（`errors.ts`）、登录令牌（`client.ts`）。帧和样图的图是二进制（接口文档第 5 节），取来用 `live/oiim.ts` 解开 |
 | `ui/src/live/` | 实时连接：Web Worker（`liveWorker.ts`）里连 WebSocket、断线重连、把二进制图像解码成 `ImageBitmap`；`runState.ts` 按推送更新运行状态；`stationLive.ts`、`previewStore.ts` 攒着每个工位最近一件的结果和预览图，每一帧画一次；`overlay.ts` 把流程输出画在预览图上；`subscription.ts` 算订阅 |
-| `ui/src/components/` | 顶栏、登录、服务信息、运行画面（`RunView.tsx` 排格子，`StationTile.tsx` 一个工位）、流程页（`FlowView.tsx` 选工位、读流程，`FlowEditor.tsx` 编辑按钮、锁和撤销记录，`FlowCanvas.tsx` 用 React Flow 画、在画布上改，`OperatorPalette.tsx` 算子列表，`ParamPanel.tsx` 参数面板，`TryPanel.tsx` 试跑面板，`TryImageView.tsx` 试跑的图和画在上面的结果，`TryZoom.tsx` 铺满窗口放大看，`TryOutputs.tsx` 选中节点的试跑输出）、模型页（`ModelsPage.tsx` 外壳，`ModelsView.tsx` 模型库的列表和详情，`ImportModelDialog.tsx` 导入，`TrainingBar.tsx` 训练任务的进度条，`JobLog.tsx` 任务的日志，`TrainView.tsx` 训练记录和详情，`TrainDialog.tsx` 开始训练，`TrainingCurve.tsx` 训练曲线，`DatasetsView.tsx` 数据集，`AddDatasetDialog.tsx` 选文件夹上传，`PrelabelDialog.tsx` 自动标，`AnnotatePage.tsx` 标注页（`AnnotateCanvas.tsx` 中间的图，`AnnotateImages.tsx` 图片列表，`AnnotateClasses.tsx` 类别，`AssistantPanel.tsx`、`AssistBar.tsx` 标注助手），`WeightsView.tsx` 权重，`ConvertDialog.tsx` 转换，`EnvironmentView.tsx` 训练环境，`SetupDialog.tsx` 装训练环境）、对接页（`IntegrationView.tsx`，OPC UA 和 MES 的状态和设置）、确认框（`ConfirmDialog.tsx`）、要填东西的对话框的外壳（`ModalDialog.tsx`） |
+| `ui/src/components/` | 顶栏、登录、服务信息、运行画面（`RunView.tsx` 排格子，`StationTile.tsx` 一个工位）、流程页（`FlowView.tsx` 选工位、读流程，`FlowEditor.tsx` 编辑按钮、锁和撤销记录，`FlowCanvas.tsx` 用 React Flow 画、在画布上改，`OperatorPalette.tsx` 算子列表，`ParamPanel.tsx` 参数面板，`TryPanel.tsx` 试跑面板，`TryImageView.tsx` 试跑的图和画在上面的结果，`TryZoom.tsx` 铺满窗口放大看，`TryOutputs.tsx` 选中节点的试跑输出）、模型页（`ModelsPage.tsx` 外壳，`ModelsView.tsx` 模型库的列表和详情，`ImportModelDialog.tsx` 导入，`TrainingBar.tsx` 训练任务的进度条，`JobLog.tsx` 任务的日志，`TrainView.tsx` 训练记录和详情，`TrainDialog.tsx` 开始训练，`TrainingCurve.tsx` 训练曲线，`DatasetsView.tsx` 数据集，`AddDatasetDialog.tsx` 选文件夹上传，`PrelabelDialog.tsx` 自动标，`AnnotatePage.tsx` 标注页（`AnnotateCanvas.tsx` 中间的图，`AnnotateImages.tsx` 图片列表，`AnnotateClasses.tsx` 类别，`AssistantPanel.tsx`、`AssistBar.tsx` 标注助手），`WeightsView.tsx` 权重，`ConvertDialog.tsx` 转换，`EnvironmentView.tsx` 训练环境，`SetupDialog.tsx` 装训练环境）、对接页（`IntegrationView.tsx`，OPC UA 和 MES 的状态和设置）、账号页（`AccountsView.tsx` 改自己的密码、管别人的账号，`AccountDialogs.tsx` 它的对话框）、确认框（`ConfirmDialog.tsx`）、要填东西的对话框的外壳（`ModalDialog.tsx`） |
 | `ui/src/outputs.ts`、`ui/src/layout.ts`、`ui/src/deviceSize.ts` | 图旁边列哪些输出；格子怎么排；画布的分辨率跟着框的实际像素走 |
 | `ui/src/flow/` | 流程图：读流程文件（`flowFile.ts`），和注册表合成节点、端口和连线（`graph.ts`），没写位置的节点自动排（`layout.ts`），端口类型的颜色和中文名（`portTypes.ts`），改流程的操作（`edit.ts`），撤销和重做（`history.ts`），参数的值和问题（`params.ts`），保存前的检查（`check.ts`），保存出错的说明（`saveErrors.ts`），试跑结果和样图上传的说明（`tryRun.ts`） |
 | `ui/src/models.ts`、`ui/src/modelList.ts` | 模型库：选来导入的文件哪个是哪个、名字能不能用、训练报告里要显示的；列表在 `models_changed`、`config_changed`、重新连上时重新读 |
@@ -1148,12 +1148,13 @@ React + TypeScript 写的网页（任务 023 起），用 Vite 编译成 `ui/dis
 | `ui/src/datasets.ts`、`ui/src/datasetUpload.ts` | 数据集：选的文件夹里哪些要传、检查出的问题怎么说；几个文件一起传，断了接着传 |
 | `ui/src/annotate/` | 标注页的逻辑：缩放和坐标（`view.ts`），改框和轮廓（`shapes.ts`），画到画布上（`drawLabels.ts`），读图和提前取下一张（`imageSource.ts`），自动存和别人先改过怎么办（`labelSaver.ts`），图片列表（`imageList.ts`），标注助手（`assist.ts` 和 `use*.ts`） |
 | `ui/src/integration.ts`、`ui/src/integrationForm.ts`、`ui/src/useIntegration.ts` | 对接：状态怎么说；对接页的表单和 `integration.json` 互相换、保存前的检查（和服务的一样）；每 2 秒读一次状态 |
+| `ui/src/accounts.ts` | 账号：角色能做什么，名字和新密码存之前的检查（和服务的一样） |
 | `ui/tests/unit/` | 单元测试，Playwright 跑，不开浏览器 |
 | `ui/tests/e2e/` | 端到端测试：在临时目录里写工位文件、建账号，起 `build/dev` 里的 `oi_station`（插件目录 `bin/test_plugins`），用 Chromium 打开 `ui/dist`。`flowStation.spec.ts` 在真服务上从头走一遍改流程：测试相机先跑几件留下帧，改参数、试跑、保存，查磁盘上的流程文件和备份，上传样图试跑，再开始运行。真服务做不出来的画面（各种几何输出的叠加、指定的判定和计数、大量预览图、各种流程图、指定的试跑结果）用 `fakeStation.ts`：假的服务，只给界面用到的接口，WebSocket 上发什么由测试定；`parts.ts` 画合成的零件图 |
 
 - 登录：本机来的不登录按操作工看，点顶栏的“登录”换成工程师；别的电脑来的（`GET /api/v1/info` 的 `login_required`）
   先登录。令牌放在 `sessionStorage`：刷新页面不用重新登录，每个标签页各是一次登录。服务说令牌过期或者不认识
-  （HTTP 401，或者 WebSocket 关闭码 4401，比如服务重启过）时清掉令牌、提示重新登录，按没登录接着看；流程页有没保存
+  （HTTP 401，或者 WebSocket 关闭码 4401，比如服务重启过、账号改了）时清掉令牌、提示重新登录，按没登录接着看；流程页有没保存
   的改动时不重建流程页也不切到登录页，改动只读留着并弹出登录框，期间停发试跑、保存和续期请求，用同一账号重新登录后
   按丢锁处理（重新锁上接着改、保存），换账号或取消登录先确认“丢掉改动”。对接页也这样，只是没有锁。
 - WebSocket 和图像解码都在 Worker 里，页面的主线程只管画。断线自动重连，等 1 秒起、每次加倍、最多 10 秒。

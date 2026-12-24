@@ -12,7 +12,8 @@ import type { LoginResult } from "../api/types";
 function loginErrorText(e: unknown): string {
     if (!(e instanceof ApiError)) return "登录出错";
     // 服务启动时没给账号文件：谁也登录不了。
-    if (e.code === "FailedPrecondition") return "服务没有账号文件（启动时没加 --users），不能登录";
+    if (e.code === "FailedPrecondition" && e.reason === "")
+        return "服务没有账号文件（启动时没加 --users），不能登录";
     return describeError(e);
 }
 

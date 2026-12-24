@@ -51,7 +51,7 @@ const FLOW = {
     ],
 };
 
-const EXPIRED_NOTE = "登录已失效（服务可能重启过）。重新登录后接着改，改动还留着。";
+const EXPIRED_NOTE = "登录已失效（服务重启过，或者账号改了）。重新登录后接着改，改动还留着。";
 
 let fake: FakeStation;
 

@@ -33,6 +33,12 @@ export interface Me {
     client: string;
 }
 
+// 3.26：一个账号，不带密码。
+export interface UserInfo {
+    name: string;
+    role: Role;
+}
+
 // 3.2 注册表。label 是界面上显示的中文名，插件没写时为空字符串（界面显示 name）；summary、description 是英文。
 export interface PortInfo {
     name: string;
