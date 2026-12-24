@@ -88,6 +88,7 @@ Authenticator::Authenticator(AuthOptions options)
 void Authenticator::setUsersLocked(UsersFile users) {
     users_ = std::move(users);
     users_valid_ = true;
+    unreadable_ = false;
     dummy_hash_ =
         users_.users.empty() ? kDummyHash : dummyHashLike(users_.users.front().password_hash);
 }
@@ -137,8 +138,14 @@ void Authenticator::refreshUsersLocked(TimePoint t, bool force) {
     UsersFile fresh;
     const Status st = loadUsersFile(options_.users_file, &fresh);
     if (!st.ok()) {
+        // 一时打不开（被杀毒、备份软件占着）的文件没有变，也要再读；日志只写一次。
+        const bool logged = unreadable_;
+        unreadable_ = st.code() == StatusCode::kInternal;
+        if (unreadable_) stamp_.size = UINTMAX_MAX;
         users_valid_ = false;
-        logError("[oi_station] " + st.message() + " (logins are refused until it is fixed)");
+        if (!logged || !unreadable_) {
+            logError("[oi_station] " + st.message() + " (logins are refused until it is fixed)");
+        }
         return;
     }
     dropSessionsLocked(fresh);
@@ -231,7 +238,8 @@ LoginOutcome Authenticator::verifyLocked(std::unique_lock<std::mutex>* lock,
     if (match) {
         // 算哈希的时候账号文件可能改了：账号还在、密码没变才算数。
         refreshUsersLocked(t, true);
-        *account = users_valid_ ? users_.find(user) : nullptr;
+        if (!users_valid_) return LoginOutcome::kUsersFileInvalid;
+        *account = users_.find(user);
         match = *account != nullptr && (*account)->password_hash == hash;
     }
     if (!match) {

@@ -6,7 +6,8 @@
 // 2.
 // 审计日志：字段和顺序、从新到旧读（limit、before、more）、跳过坏行、超过上限时改名、写不了时报错；
 // 3. 登录和令牌（假时钟、便宜的哈希参数）：令牌的样子和有效期、失败次数限制和解锁、退出登录、
-//    账号文件改了以后令牌作废、文件坏了时拒绝新的登录、令牌个数上限、排队太多、多个线程同时登录。
+//    账号文件改了以后令牌作废、文件坏了时拒绝新的登录、一时读不了以后恢复、令牌个数上限、排队太多、
+//    多个线程同时登录。
 // 退出码 = 失败的检查数。
 #include <algorithm>
 #include <atomic>
@@ -26,6 +27,13 @@
 #include <system_error>
 #include <thread>
 #include <vector>
+
+#if defined(_WIN32)
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <winsock2.h>  // 它自己包含 windows.h，不和 httplib.h 冲突
+#endif
 
 #include "api_json.h"
 #include "audit_log.h"
@@ -618,6 +626,49 @@ void testUsersFileChanges() {
     CHECK(check(auth, wang) == TokenCheck::kValid);
 }
 
+// 占住账号文件，别的打开都失败，时间和大小不变：杀毒软件、备份软件会这样。root 读什么都行，占不住。
+struct HeldFile {
+    explicit HeldFile(const fs::path& p) : path(p) {
+#if defined(_WIN32)
+        handle = CreateFileW(path.c_str(), GENERIC_READ, 0, nullptr, OPEN_EXISTING, 0, nullptr);
+#else
+        fs::permissions(path, fs::perms::none);
+#endif
+    }
+    ~HeldFile() {
+#if defined(_WIN32)
+        CloseHandle(handle);
+#else
+        fs::permissions(path, fs::perms::owner_read | fs::perms::owner_write);
+#endif
+    }
+    bool held() const { return !std::ifstream(path); }
+
+    fs::path path;
+#if defined(_WIN32)
+    HANDLE handle = INVALID_HANDLE_VALUE;
+#endif
+};
+
+// 一时读不了：能读以后马上又能登录，不用等文件再变。
+void testUsersFileHeld() {
+    TempDir dir;
+    FakeClock clock;
+    const fs::path users = dir.path / "users.json";
+    std::vector<TestUser> all = kUsers;
+    writeUsers(users, all);
+    oi::station::Authenticator auth(authOptions(users, clock));
+    CHECK(auth.loadUsers().ok());
+    all.push_back({"li", Role::kAdmin, "li-password"});
+    writeUsers(users, all);  // 文件变了，要重新读
+    {
+        const HeldFile file(users);
+        if (!file.held()) return;
+        CHECK(login(auth, "c", "li", "li-password") == LoginOutcome::kUsersFileInvalid);
+    }
+    CHECK(login(auth, "c", "li", "li-password") == LoginOutcome::kOk);
+}
+
 void testNoUsersFile() {
     FakeClock clock;
     oi::station::AuthOptions o;
@@ -736,6 +787,7 @@ int main() {
     testLoginAndTokens();
     testLockout();
     testUsersFileChanges();
+    testUsersFileHeld();
     testNoUsersFile();
     testSessionLimit();
     testBusyAndConcurrent();
