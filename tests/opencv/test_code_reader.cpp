@@ -307,6 +307,35 @@ void testTwoDotCodes() {
     CHECK(readCodes(shoot(scene, 0.7, 4.0, 19), o).size() == 2);
 }
 
+// 点阵码旁边有一张黑白分明的标签、画面边上是工件外面的黑底：它们的灰度变化比点阵码大几十倍，
+// 点阵码不能因此被当成底纹跳过去。
+void testDotsBesideLabel() {
+    std::cout << "-- testDotsBesideLabel\n";
+    for (const double module : {8.0, 11.0, 14.0}) {
+        cv::Mat scene = background(1200, 900, true, 22);
+        Drawing d;
+        d.center = {500, 480};
+        d.angle_deg = -20.0;
+        d.module = module;
+        d.contrast = 60.0;
+        d.quiet = -1.0;
+        d.dots = true;
+        drawCode(kDataMatrix, d, &scene);
+        Drawing label;
+        label.center = {980, 200};
+        label.quiet = 4.0;
+        label.contrast = 190.0;
+        drawCode(kQr, label, &scene);
+        scene.colRange(0, 150).setTo(10);
+        const cv::Mat image = shoot(scene, 0.7, 4.0, 23);
+        const auto dots = readCodes(image, options(oi::code::kDataMatrix));
+        CHECK(readsOnly(dots, kSamples[1], "module " + std::to_string(module)));
+        Options o = options();
+        o.max_codes = 5;
+        CHECK(readCodes(image, o).size() == 2);
+    }
+}
+
 void testTextStyle() {
     std::cout << "-- testTextStyle\n";
     cv::Mat scene = background(800, 600, false, 11);
@@ -439,6 +468,7 @@ int main(int argc, char** argv) {
     testSeveralCodes();
     testStackedBars();
     testTwoDotCodes();
+    testDotsBesideLabel();
     testTextStyle();
     testQuality();
     testInputUntouched();
