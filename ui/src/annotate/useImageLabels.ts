@@ -53,6 +53,15 @@ function labelIo(dataset: string, path: string, size: { width: number; height: n
             if (suggested === undefined && (objects.length > 0 || none)) {
                 return (await api.putLabels(dataset, path, { ...size, objects }, base)).revision;
             }
+            // 删标注的接口不带版本，先看一眼，别把别人刚标的清掉。
+            if ((await revision()) !== base) {
+                throw new ApiError(
+                    412,
+                    "FailedPrecondition",
+                    "revision_mismatch",
+                    "labels changed",
+                );
+            }
             await api.deleteLabels(dataset, path);
             return revision();
         },

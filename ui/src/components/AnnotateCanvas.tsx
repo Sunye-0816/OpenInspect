@@ -64,7 +64,9 @@ export function AnnotateCanvas(props: Props) {
     const canvasRef = useRef<HTMLCanvasElement>(null);
     const boxRef = useRef<HTMLDivElement>(null);
     const [pixels, setPixels] = useState<Size>({ width: 0, height: 0 }); // 画布有几个设备像素
-    const drag = useRef<(Drag & { id: number; x: number; y: number; far: boolean }) | null>(null);
+    const drag = useRef<
+        (Drag & { id: number; x: number; y: number; far: boolean; on: ImageBitmap }) | null
+    >(null);
     // 正在拖的目标现在的样子，和拖出来的框。
     const [moving, setMoving] = useState<{ index: number; object: LabelObject } | null>(null);
     const [rubber, setRubber] = useState<LabelObject | null>(null);
@@ -192,7 +194,7 @@ export function AnnotateCanvas(props: Props) {
         const started = begin(e, x, y);
         if (started === null) return;
         e.currentTarget.setPointerCapture(e.pointerId);
-        drag.current = { ...started, id: e.pointerId, x, y, far: false };
+        drag.current = { ...started, id: e.pointerId, x, y, far: false, on: bitmap };
         setDragging(true);
     }
 
@@ -206,11 +208,22 @@ export function AnnotateCanvas(props: Props) {
         return null;
     }
 
+    // 按着鼠标的时候翻了图、删了或者撤销了这个目标：这一下不算，不然会改到别的上面。
+    function stale(d: Drag & { on: ImageBitmap }): boolean {
+        const target = d.kind === "move" || d.kind === "handle" ? d : null;
+        return d.on !== bitmap || (target !== null && objects[target.index] !== target.object);
+    }
+
     function move(e: PointerEvent) {
         const [x, y] = at(e);
         if (tool === "polygon" && draft.length > 0) setCursor(image(x, y));
         const d = drag.current;
         if (d === null || d.id !== e.pointerId) return;
+        if (stale(d)) {
+            setMoving(null);
+            setRubber(null);
+            return;
+        }
         if (d.kind === "pan") {
             view.pan(x - d.x, y - d.y);
             drag.current = { ...d, x, y };
@@ -230,6 +243,7 @@ export function AnnotateCanvas(props: Props) {
         setDragging(false);
         setMoving(null);
         setRubber(null);
+        if (stale(d)) return;
         if (commit && !d.far && d.kind === "box" && assisting) point(d.x, d.y, true);
         if (!commit || !d.far || d.kind === "pan") return;
         const object = dragged(d, ...at(e));

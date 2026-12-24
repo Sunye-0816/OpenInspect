@@ -11,7 +11,7 @@ import {
     sortImages,
     stepImage,
 } from "../../src/annotate/imageList";
-import { decodePnm } from "../../src/annotate/imageSource";
+import { decodePnm, ImageSource } from "../../src/annotate/imageSource";
 import type { DatasetImages, LabelObject } from "../../src/api/types";
 
 const box = (class_id: number, ...b: [number, number, number, number]): LabelObject => ({
@@ -105,4 +105,20 @@ test("PGM、PPM：8 位、16 位，有注释；坏的不认", () => {
     ]) {
         expect(() => decodePnm(bad)).toThrow();
     }
+});
+
+test("提前取图：只留最近几张，正看着的一直留着", async () => {
+    const closed: string[] = [];
+    const fetched: string[] = [];
+    const source = new ImageSource("零件A", 3, async (path) => {
+        fetched.push(path);
+        return { close: () => closed.push(path) } as unknown as ImageBitmap;
+    });
+    await source.get("1.png");
+    for (const path of ["2.png", "3.png", "4.png", "5.png"]) source.prepare(path);
+    await expect.poll(() => closed).toEqual(["2.png", "3.png"]);
+    await source.get("5.png"); // 提前取好的不用再取
+    expect(fetched).toHaveLength(5);
+    source.prepare("6.png");
+    await expect.poll(() => closed).toEqual(["2.png", "3.png", "1.png"]);
 });

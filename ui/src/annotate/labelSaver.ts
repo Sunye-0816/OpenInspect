@@ -34,7 +34,9 @@ export class LabelSaver {
     private pending: Marks | null = null;
     private sending: Promise<boolean> | null = null;
     private timer: ReturnType<typeof setTimeout> | undefined;
-    private conflict = false;
+    // 别人改过这张图：asking 等用户说用谁的，mine 用户说用自己的，存上为止。
+    private conflict: "asking" | "mine" | null = null;
+    private discarded = false;
     private revision: string;
     private readonly io: LabelIo;
     private readonly onState: (state: SaveState) => void;
@@ -59,7 +61,7 @@ export class LabelSaver {
 
     change(marks: Marks): void {
         this.pending = marks;
-        if (this.conflict) return;
+        if (this.conflict === "asking") return;
         this.onState({ state: "saving" });
         this.later(SAVE_DELAY_MS);
     }
@@ -68,7 +70,7 @@ export class LabelSaver {
     async flush(): Promise<boolean> {
         clearTimeout(this.timer);
         while (this.unsaved) {
-            if (this.conflict) return false;
+            if (this.conflict === "asking") return false;
             this.sending ??= this.send();
             if (!(await this.sending)) return false;
         }
@@ -77,21 +79,16 @@ export class LabelSaver {
 
     // 别人改过这张图，还是用自己的。
     async overwrite(): Promise<boolean> {
-        try {
-            this.revision = await this.io.revision();
-        } catch (e) {
-            this.fail(e);
-            return false;
-        }
-        this.conflict = false;
+        this.conflict = "mine";
         return this.flush();
     }
 
-    // 没存上的不要了，也不再重试。
+    // 没存上的不要了，也不再重试。之后不能再用它存。
     discard(): void {
         clearTimeout(this.timer);
+        this.discarded = true;
         this.pending = null;
-        this.conflict = false;
+        this.conflict = null;
     }
 
     private later(ms: number): void {
@@ -105,11 +102,14 @@ export class LabelSaver {
         try {
             if (marks === null) return true;
             this.onState({ state: "saving" });
+            if (this.conflict === "mine") this.revision = await this.io.revision();
             this.revision = await this.io.save(marks, this.revision);
+            this.conflict = null;
             this.onSaved(marks);
             if (this.pending === null) this.onState({ state: "saved" });
             return true;
         } catch (e) {
+            if (this.discarded) return false;
             this.pending ??= marks;
             this.fail(e);
             return false;
@@ -120,7 +120,7 @@ export class LabelSaver {
 
     private fail(e: unknown): void {
         if (e instanceof ApiError && e.reason === "revision_mismatch") {
-            this.conflict = true;
+            this.conflict = "asking";
             this.onState({ state: "conflict" });
         } else if (e instanceof ApiError && e.status === 0) {
             this.onState({ state: "offline", message: describeError(e) });

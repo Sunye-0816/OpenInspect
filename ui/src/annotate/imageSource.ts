@@ -58,24 +58,41 @@ async function fetchImage(dataset: string, path: string): Promise<ImageBitmap> {
 }
 
 export class ImageSource {
-    private readonly dataset: string;
+    private readonly fetch: (path: string) => Promise<ImageBitmap>;
     private readonly keep: number;
     // 最近用的在后。
     private readonly images = new Map<string, Promise<ImageBitmap>>();
+    private shown: string | null = null; // 正看着的
 
-    constructor(dataset: string, keep = 4) {
-        this.dataset = dataset;
+    constructor(
+        dataset: string,
+        keep = 4,
+        fetch = (path: string): Promise<ImageBitmap> => fetchImage(dataset, path),
+    ) {
         this.keep = keep;
+        this.fetch = fetch;
     }
 
+    // 现在要看的。
     get(path: string): Promise<ImageBitmap> {
-        const image = this.images.get(path) ?? fetchImage(this.dataset, path);
+        this.shown = path;
+        return this.take(path);
+    }
+
+    // 等一下可能要看的，先取好。
+    prepare(path: string): void {
+        this.take(path).catch(() => undefined);
+    }
+
+    private take(path: string): Promise<ImageBitmap> {
+        const image = this.images.get(path) ?? this.fetch(path);
         this.images.delete(path);
         this.images.set(path, image);
         // 没取到的不留着，下次再取。
         image.catch(() => this.images.get(path) === image && this.images.delete(path));
         for (const [old, bitmap] of this.images) {
             if (this.images.size <= this.keep) break;
+            if (old === this.shown) continue; // 关掉了画布就画不出来
             this.images.delete(old);
             bitmap.then(
                 (b) => b.close(),

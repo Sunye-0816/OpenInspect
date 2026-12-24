@@ -156,7 +156,7 @@ export function AnnotatePage({ dataset, first, onClose }: Props) {
     // 提前取下一张。
     const next = listing === null ? null : stepImage(listing.images, filter, path, 1);
     useEffect(() => {
-        if (bitmap !== null && next !== null) source.get(next).catch(() => undefined);
+        if (bitmap !== null && next !== null) source.prepare(next);
     }, [bitmap, next, source]);
 
     const target = { dataset, path, image: bitmap, next };
@@ -247,7 +247,7 @@ export function AnnotatePage({ dataset, first, onClose }: Props) {
 
     // 自动标的都对，收下，到下一张等着确认的。
     function confirm() {
-        if (marks.suggested === undefined || listing === null) return;
+        if (marks.suggested === undefined || listing === null || bitmap === null) return;
         setObjects([...marks.objects]);
         canvas.current?.focus();
         void open(
@@ -287,8 +287,10 @@ export function AnnotatePage({ dataset, first, onClose }: Props) {
     function keyDown(e: KeyboardEvent) {
         const target = e.target as HTMLElement;
         if (target.closest("dialog") !== dialog.current) return;
-        // 在输入框里打字、用键盘拖滑块时不当快捷键；滑块上的回车、Esc 还是收下、不要。
+        // 在输入框里打字、用键盘拖滑块时不当快捷键；滑块上的回车、Esc 还是收下、不要。连按两次 Esc 浏览器会硬
+        // 关掉对话框，onCancel 挡不住，在这里挡。
         const slider = target.closest("input[type=range]") !== null;
+        if (e.key === "Escape") e.preventDefault();
         if (slider ? !["Enter", "Escape"].includes(e.key) : target.closest("input, select")) return;
         const done = () => e.preventDefault();
         if (e.ctrlKey || e.metaKey) {
@@ -309,9 +311,9 @@ export function AnnotatePage({ dataset, first, onClose }: Props) {
             else setTool("select");
         } else if (e.key === "Enter" && draft.length > 0) finish();
         else if (e.key === "Enter" && assist.pending) accept();
-        else if (e.key === "Enter" && suggested && !target.closest(".annotate-suggested"))
-            confirm();
-        else if (e.key === "Backspace" && draft.length > 0) setDraft(draft.slice(0, -2));
+        else if (e.key === "Enter" && suggested && !target.closest(".annotate-suggested")) {
+            if (!e.repeat) confirm(); // 一直按着的不算，每张都要看过
+        } else if (e.key === "Backspace" && draft.length > 0) setDraft(draft.slice(0, -2));
         else if (e.key === "Backspace" && assist.pending) assist.back();
         else if (e.key === "Delete" || e.key === "Backspace") {
             if (selected !== null) remove(selected);
