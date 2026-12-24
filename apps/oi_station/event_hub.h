@@ -201,8 +201,9 @@ public:
     // 显卡加速的状态变了。by 为空表示服务自己发现的（显卡不见了、又好了）。
     void accelerationChanged(const Json& acceleration, const std::string& by,
                              std::chrono::system_clock::time_point time);
-    // 工位文件或流程被替换了（4.3 的 config_changed），推给所有连接。what 为 "station_file" 或
-    // "flow"；stations 是用这个流程文件的工位，替换工位文件时为空。by 是替换的人。
+    // 工位文件、流程或加密设置改了（4.3 的 config_changed），推给所有连接。what 为 "station_file"、
+    // "flow" 或 "https"；stations 是用这个流程文件的工位，不是流程时为空；revision 为空时推 null。
+    // by 是改的人。
     void configChanged(const std::string& what, const std::vector<std::string>& stations,
                        const std::string& revision, const std::string& by,
                        std::chrono::system_clock::time_point time);

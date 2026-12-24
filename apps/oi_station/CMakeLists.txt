@@ -93,6 +93,7 @@ add_library(oi_station_server STATIC
   label_document.cpp
   label_store.cpp
   label_suggestions.cpp
+  local_host_names.cpp
   lock_manager.cpp
   mes_client.cpp
   mes_sender.cpp
@@ -108,11 +109,13 @@ add_library(oi_station_server STATIC
   run_manager.cpp
   sample_store.cpp
   secure_random.cpp
+  secure_web.cpp
   self_check.cpp
   sha256.cpp
   station_log.cpp
   station_server.cpp
   time_text.cpp
+  tls_certificate.cpp
   training_jobs.cpp
   training_requests.cpp
   training_service.cpp
@@ -136,8 +139,9 @@ target_link_libraries(oi_station_server
   PRIVATE oi_cli_netpbm oi_open62541 oi::ocr_font_file)
 target_compile_definitions(oi_station_server PUBLIC OI_STATION_VERSION="${PROJECT_VERSION}")
 if(WIN32)
-  # 系统随机数 BCryptGenRandom（secure_random.cpp）与 Windows 服务管理器（windows_service.cpp）。
-  target_link_libraries(oi_station_server PRIVATE bcrypt advapi32)
+  # 系统随机数 BCryptGenRandom（secure_random.cpp）、Windows 服务管理器（windows_service.cpp）、
+  # 列出网卡地址 GetAdaptersAddresses（local_host_names.cpp）。
+  target_link_libraries(oi_station_server PRIVATE bcrypt advapi32 iphlpapi)
 endif()
 if(TARGET oi::cv_imgio)
   # 带 OpenCV 编译时能存图（image_file.cpp），同 oi_cli live；样图认 PNG、JPEG、BMP（image_decode.cpp）。
