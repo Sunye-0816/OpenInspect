@@ -73,8 +73,10 @@ public:
 
     // files/ 里的图片的相对路径，按路径排序。
     std::vector<std::string> images(const DatasetInfo& dataset) const;
-    // 读一张图原样的字节。出错时 *reason 是 "dataset_not_found"、"file_not_found"（kNotFound）、
-    // "bad_path"（kInvalidArgument）或空。
+    // 一张图在磁盘上的完整路径，和它原样的字节。出错时 *reason 是 "dataset_not_found"、
+    // "file_not_found"（kNotFound）、"bad_path"（kInvalidArgument）或空。
+    Status imageFile(const std::string& name, const std::string& path, std::string* file,
+                     std::string* reason) const;
     Status readImage(const std::string& name, const std::string& path, std::string* bytes,
                      std::string* reason) const;
 

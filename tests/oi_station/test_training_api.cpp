@@ -6,6 +6,7 @@
 // 1. 起服务调接口：检查数据集、下载权重、训练、转换、提前结束、取消；和检测运行互斥；WebSocket、
 //    审计日志；服务退出时正在跑的任务。
 // 2. 磁盘不够、训练环境要更新时不能开始。
+// 3. 标注助手（3.24）：开、关、问，开始训练和运行时让路。
 #include <httplib.h>
 
 #include <cstdint>
@@ -414,11 +415,114 @@ void testDiskSpace() {
     CHECK(service.startJob(fetch, "", false, &job, &reason).ok() && !service.blocksRun());
 }
 
+void testAssistant() {
+    Fixture f;
+    httplib::Client& cli = *f.cli;
+    const std::string url = kTraining + "/assistant";
+    const auto post = [&](const std::string& path, const Json& body) {
+        return cli.Post(path, f.eng, body.dump(), "application/json");
+    };
+    const auto assistant = [&] { return parseBody(cli.Get(url, f.eng))["assistant"]; };
+    const auto open = [&] {
+        const auto res = post(url, {{"model", "sam2.1-tiny"}});
+        CHECK(res && res->status == 202 && parseBody(res)["assistant"]["state"] != "off");
+        CHECK(waitUntil([&] { return assistant()["state"] == "ready"; }));
+    };
+    const Json tiny = {{"model", "sam2.1-tiny"}};
+    Json click = {{"dataset", "a"},
+                  {"image", "图/1.png"},
+                  {"region", {0, 0, 64, 64}},
+                  {"points", Json::array({{5, 6, 1}})}};
+
+    checkError(post(url, tiny), 409, "FailedPrecondition", "training_unavailable", "no training");
+    f.install();
+    checkError(cli.Get(url, f.viewer), 403, "PermissionDenied", "", "viewer");
+    CHECK(assistant()["state"] == "off" && assistant()["error"].is_null());
+    checkError(post(url, tiny), 409, "FailedPrecondition", "weights_missing", "no weights");
+    for (const Json& body : {Json(), Json{{"model", "dinov2-small"}}, Json{{"model", 1}}}) {
+        checkError(post(url, body), 400, "InvalidArgument", "", body.dump());
+    }
+
+    CHECK(post(kTraining + "/datasets", {{"name", "a"}, {"kind", "labeled"}})->status == 200);
+    const std::string files = kTraining + "/datasets/a/files?path=";
+    for (const char* name : {"%E5%9B%BE/1.png", "bad.png"}) {
+        CHECK(cli.Put(files + name, f.eng, "x", kOctet)->status == 204);
+    }
+    checkError(post(url + "/segment", click), 409, "FailedPrecondition", "assistant_off",
+               "not opened");
+    fs::create_directories(f.training / "weights");
+    writeFile(f.training / "weights" / "sam2.1-tiny.safetensors", "weights");
+    open();
+    CHECK(assistant()["model"] == "sam2.1-tiny" && assistant()["started_by"] == "zhang");
+    const Json job = Json::parse(fileText(f.training / "assistant" / "annotator.json"));
+    CHECK(job["model"] == "sam2.1-tiny" && job["device"] == "auto");
+
+    // 点一下：图换成磁盘上的路径，别的照原样交给它。
+    auto res = post(url + "/segment", click);
+    CHECK(res && res->status == 200);
+    Json asked = parseBody(res)["request"];
+    CHECK(asked["method"] == "segment" && asked["points"] == click["points"] &&
+          asked["region"] == click["region"] && asked["box"].is_null() &&
+          !asked.contains("dataset"));
+    CHECK(fileText(fs::u8path(asked["image"].get<std::string>())) == "x");
+    CHECK(post(url + "/prepare", {{"dataset", "a"}, {"image", "bad.txt"}})->status == 400);
+    res = post(url + "/prepare", {{"dataset", "a"}, {"image", "图/1.png"}});
+    CHECK(res && res->status == 204 && res->body.empty());
+    const auto refused = [&](const char* field, const Json& value, int status,
+                             const std::string& code, const std::string& reason) {
+        Json body = click;
+        body[field] = value;
+        checkError(post(url + "/segment", body), status, code, reason, body.dump());
+    };
+    refused("points", Json::array(), 400, "InvalidArgument", "");
+    refused("dataset", "b", 404, "NotFound", "dataset_not_found");
+    refused("image", "2.png", 404, "NotFound", "file_not_found");
+    refused("image", "../1.png", 400, "InvalidArgument", "bad_path");
+    refused("image", "bad.png", 400, "InvalidArgument", "bad_image");
+    checkError(post(url + "/find", {{"dataset", "a"}, {"image", "bad.png"}, {"text", "hole"}}), 400,
+               "InvalidArgument", "not_supported", "find with SAM 2.1");
+
+    // 检查数据集不用让路，转换、训练、开始运行要；在跑的时候开不了。
+    f.waitForEnd(f.start({{"kind", "check_dataset"}, {"dataset", "a"}}, kCheckOk));
+    CHECK(assistant()["state"] == "ready");
+    writeFile(f.training / "weights" / "rf-detr-nano.pth", "weights");
+    const std::int64_t id = f.start({{"kind", "convert"},
+                                     {"model", "m"},
+                                     {"variant", "nano"},
+                                     {"weights", "rf-detr-nano-coco"},
+                                     {"accept_evaluation_only", true}},
+                                    Json::array({kWait}));
+    CHECK(assistant()["state"] == "off" && assistant()["error"].is_null());
+    checkError(post(url, tiny), 409, "FailedPrecondition", "job_running", "while converting");
+    CHECK(cli.Delete(f.path(id), f.eng)->status == 204);
+    open();
+    CHECK(cli.Post("/api/v1/run/start", f.eng)->status == 200);
+    CHECK(assistant()["state"] == "off");
+    checkError(post(url, tiny), 409, "FailedPrecondition", "running", "while running");
+    CHECK(cli.Post("/api/v1/run/stop", f.eng)->status == 200);
+
+    // 删掉它正用着的权重；关掉。
+    open();
+    CHECK(cli.Delete(kTraining + "/weights/sam2.1-tiny", f.eng)->status == 204);
+    CHECK(assistant()["state"] == "off");
+    writeFile(f.training / "weights" / "sam2.1-tiny.safetensors", "weights");
+    open();
+    for (int i = 0; i < 2; ++i) CHECK(cli.Delete(url, f.eng)->status == 204);
+    CHECK(assistant()["state"] == "off");
+
+    // 起不来的原因看得到。
+    writeFile(f.training / "weights" / "sam2.1-tiny.safetensors", "");
+    CHECK(post(url, tiny)->status == 202);
+    CHECK(waitUntil([&] { return assistant()["state"] == "off"; }));
+    CHECK(assistant()["error"]["message"] == "bad weights");
+}
+
 }  // namespace
 
 int main() {
     testServer();
     testDiskSpace();
+    testAssistant();
     if (g_failures.load() == 0) std::cout << "all training API tests passed\n";
     return g_failures.load();
 }

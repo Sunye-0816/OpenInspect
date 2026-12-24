@@ -7,8 +7,8 @@ import type { DatasetInfo, DatasetKind, DatasetProblem } from "./api/types";
 import { modelNameError } from "./models";
 
 export const DATASET_KIND_TEXT: Record<DatasetKind, string> = {
-    labeled: "标好的图（检测、分割）",
-    good_defect: "良品图（缺陷检测）",
+    labeled: "检测、分割（目标要标出来）",
+    good_defect: "缺陷检测（良品图，不用标）",
 };
 
 export const DATASET_STATE_TEXT: Record<DatasetInfo["state"], string> = {
@@ -46,9 +46,11 @@ export interface PickedFolder<F extends FolderFile> {
     problem: string | null;
 }
 
+// labeledHere：要传进去的数据集在界面里标过，只能再放图片，标注文件不传。
 export function pickFolder<F extends FolderFile>(
     all: readonly F[],
     kind: DatasetKind,
+    labeledHere = false,
 ): PickedFolder<F> {
     const name = all[0]?.path.split("/")[0] ?? "";
     const files: { path: string; file: F }[] = [];
@@ -62,7 +64,7 @@ export function pickFolder<F extends FolderFile>(
         const image = IMAGE.test(path);
         const wanted =
             kind === "labeled"
-                ? image || LABEL.test(path)
+                ? image || (!labeledHere && LABEL.test(path))
                 : image && parts.length > 1 && (parts[0] === "good" || parts[0] === "defect");
         // 以点开头的是系统自己放的（macOS 的 ._0001.jpg）。
         if (!wanted || parts.some((p) => p.startsWith("."))) continue;
@@ -82,8 +84,6 @@ export function pickFolder<F extends FolderFile>(
         }
     } else if (images === 0) {
         problem = "文件夹里没有图片";
-    } else if (labels === 0) {
-        problem = "没找到标注：COCO 是一个 .json 文件，YOLO 是每张图一个 .txt 文件";
     }
     if (files.length > MAX_FILES) problem ??= `文件太多，一个数据集最多 ${MAX_FILES} 个`;
     return { name, files, images, labels, bytes, skipped: all.length - files.length, problem };

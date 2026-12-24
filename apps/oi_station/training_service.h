@@ -1,8 +1,8 @@
 // Copyright 2026 The OpenInspect Authors
 // SPDX-License-Identifier: Apache-2.0
 //
-// 训练用的资源（docs/api/service-api.md 3.19~3.23）：训练环境的状态、数据集、标注、权重和训练任务。只管
-// 内容和检查，请求、权限、审计日志由 station_server.cpp 管。线程安全。
+// 训练用的资源（docs/api/service-api.md 3.19~3.24）：训练环境的状态、数据集、标注、权重、训练任务和
+// 标注助手。只管内容和检查，请求、权限、审计日志由 station_server.cpp 管。线程安全。
 #pragma once
 
 #include <chrono>
@@ -12,7 +12,9 @@
 #include <mutex>
 #include <shared_mutex>
 #include <string>
+#include <vector>
 
+#include "annotation_assistant.h"
 #include "api_json.h"
 #include "dataset_store.h"
 #include "label_store.h"
@@ -112,10 +114,26 @@ public:
     // 列出、看日志、提前结束、取消。没装训练环境时是空的。
     JobRunner& jobs();
 
-    // 推出太密没推的进度，隔一会儿调用一次。
-    void flush() { jobs_.flush(); }
-    // 服务退出：取消正在跑的任务。
-    void shutdown() { jobs_.shutdown(); }
+    // 3.24：标注助手。能不能开和 startJob 里的训练一样查。
+    Json assistantJson() const { return Json{{"assistant", assistant_.json()}}; }
+    Status startAssistant(const Json& body, const std::string& user, bool station_running,
+                          std::string* reason);
+    // 开始运行以前也要关掉它，让出显卡。
+    void stopAssistant() { assistant_.stop(); }
+    // method 是 "segment"、"find" 或 "prepare"，等它算完才返回。
+    Status askAssistant(const std::string& method, const Json& body, Json* out,
+                        std::string* reason);
+
+    // 推出太密没推的进度，关掉没人用的助手。隔一会儿调用一次。
+    void flush() {
+        jobs_.flush();
+        assistant_.flush();
+    }
+    // 服务退出：取消正在跑的任务，关掉助手。
+    void shutdown() {
+        jobs_.shutdown();
+        assistant_.shutdown();
+    }
 
 private:
     // 数据集所在的地方，也给出训练环境。这台电脑没装训练环境时 *reason 是 "training_unavailable"。
@@ -129,8 +147,8 @@ private:
     Status checkSetup(const Json& body, const TrainingEnvironment& env, Json* check,
                       std::string* reason) const;
     Status saveEnvironment(const Json& fields) const;
-    // 训练程序怎么起：用 python 运行 oi_tools.worker。
-    void setWorker(const std::string& python, JobStart* start) const;
+    // 用训练环境的 Python 运行 oi_tools 里一个模块的 main()，后面还要加上任务文件。
+    std::vector<std::string> moduleArgs(const std::string& module) const;
 
     // 查一种任务的数据集、权重、模型，填好 *start；*need_bytes 是大约要用多少磁盘。
     Status prepareCheck(DatasetStore& store, JobStart* start, std::string* reason);
@@ -155,6 +173,7 @@ private:
     // 放文件、删数据集、删权重的时候不能开始任务，几个文件能一起放。
     std::shared_mutex activity_;
     JobRunner jobs_;
+    AnnotationAssistant assistant_;
 };
 
 }  // namespace station

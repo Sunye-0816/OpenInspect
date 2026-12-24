@@ -459,6 +459,28 @@ export interface ImageLabels {
     objects: LabelObject[];
 }
 
+// 3.24 标注助手。
+export interface AssistantStatus {
+    state: "off" | "starting" | "ready";
+    model: string | null;
+    can_find: boolean;
+    device: string | null;
+    started_by: string | null;
+    // 上次没起来、中途出错退出的原因。
+    error: { code: string; reason?: string; message: string } | null;
+}
+// 看图的哪一块，null 是整张图。
+export interface AssistantView {
+    dataset: string;
+    image: string;
+    region: LabelObject["box"] | null;
+}
+export interface Outline {
+    box: LabelObject["box"];
+    polygons: number[][];
+    score: number;
+}
+
 // 3.21 训练和转换能用的公开权重。
 export interface WeightsInfo {
     id: string;

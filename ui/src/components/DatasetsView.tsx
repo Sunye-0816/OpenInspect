@@ -18,6 +18,7 @@ import { sizeText } from "../models";
 import { timeText } from "../text";
 import { updateJob } from "../trainingJob";
 import { AddDatasetDialog } from "./AddDatasetDialog";
+import { AnnotatePage } from "./AnnotatePage";
 import { ConfirmDialog } from "./ConfirmDialog";
 
 const errorText = (e: unknown) => (e instanceof ApiError ? describeError(e) : "操作没成功");
@@ -25,11 +26,12 @@ const errorText = (e: unknown) => (e instanceof ApiError ? describeError(e) : "�
 interface PanelProps {
     dataset: DatasetInfo;
     blocked: string | null;
+    onAnnotate(): void;
     onAddFiles(): void;
     onDeleted(): void;
 }
 
-function DatasetPanel({ dataset, blocked, onAddFiles, onDeleted }: PanelProps) {
+function DatasetPanel({ dataset, blocked, onAnnotate, onAddFiles, onDeleted }: PanelProps) {
     const [detail, setDetail] = useState<DatasetInfo | null>(null);
     const [error, setError] = useState<string | null>(null);
     const [deleting, setDeleting] = useState(false);
@@ -107,7 +109,9 @@ function DatasetPanel({ dataset, blocked, onAddFiles, onDeleted }: PanelProps) {
                     <p className="param-note">
                         {dataset.problem_count > problems.length &&
                             `只列出前 ${problems.length} 个。`}
-                        改好以后点“补充文件”传改过的文件夹，再检查一遍。
+                        {dataset.labeled_here
+                            ? "在“标注”里改好，再检查一遍。"
+                            : "改好以后点“补充文件”传改过的文件夹，再检查一遍。"}
                     </p>
                 </>
             )}
@@ -134,6 +138,11 @@ function DatasetPanel({ dataset, blocked, onAddFiles, onDeleted }: PanelProps) {
                         }
                     >
                         检查
+                    </button>
+                )}
+                {dataset.kind === "labeled" && (
+                    <button type="button" onClick={onAnnotate}>
+                        标注
                     </button>
                 )}
                 <button type="button" disabled={checking} onClick={onAddFiles}>
@@ -180,6 +189,7 @@ export function DatasetsView({ phase, blocked }: Props) {
     const [selected, setSelected] = useState<string | null>(null);
     // 正在添加（"new"）或者往哪个数据集里补文件。
     const [adding, setAdding] = useState<DatasetInfo | "new" | null>(null);
+    const [annotating, setAnnotating] = useState<string | null>(null); // 正在标哪个数据集
     const [loads, setLoads] = useState(0);
     const reload = () => setLoads((n) => n + 1);
     const current = list?.find((d) => d.name === selected);
@@ -217,7 +227,7 @@ export function DatasetsView({ phase, blocked }: Props) {
             {list === null && error === null && <p className="placeholder">正在读数据集…</p>}
             {list !== null && list.length === 0 && (
                 <p className="placeholder" data-testid="no-datasets">
-                    还没有数据集。点“添加数据集”，选装着图片和标注的文件夹。
+                    还没有数据集。点“添加数据集”，选装着图片的文件夹。
                 </p>
             )}
             {list !== null && list.length > 0 && (
@@ -276,6 +286,7 @@ export function DatasetsView({ phase, blocked }: Props) {
                             key={current.name}
                             dataset={current}
                             blocked={blocked}
+                            onAnnotate={() => setAnnotating(current.name)}
                             onAddFiles={() => setAdding(current)}
                             onDeleted={() => {
                                 setSelected(null);
@@ -286,6 +297,15 @@ export function DatasetsView({ phase, blocked }: Props) {
                         <p className="placeholder model-detail">点一个数据集，在这里看详情。</p>
                     )}
                 </div>
+            )}
+            {annotating !== null && (
+                <AnnotatePage
+                    dataset={annotating}
+                    onClose={() => {
+                        setAnnotating(null);
+                        reload();
+                    }}
+                />
             )}
             {adding !== null && (
                 <AddDatasetDialog
