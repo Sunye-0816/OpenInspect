@@ -34,6 +34,7 @@ import { applyLockMessage } from "./flow/locks";
 import { applyMessage } from "./live/runState";
 import { LiveStore } from "./live/stationLive";
 import { isLocalClient, liveSubscription } from "./live/subscription";
+import { fontsChanged } from "./fontList";
 import { modelsChanged } from "./modelList";
 import { trainingReconnected, updateJob } from "./trainingJob";
 import { accelerationReconnected, updateAcceleration, updateGpuCheck } from "./accelerationState";
@@ -274,6 +275,9 @@ export function App() {
                 m.type === "welcome"
             ) {
                 modelsChanged();
+            }
+            if (m.type === "fonts_changed" || m.type === "config_changed" || m.type === "welcome") {
+                fontsChanged();
             }
             if (m.type === "config_changed" && m.what === "integration") {
                 setIntegrationKey((n) => n + 1);

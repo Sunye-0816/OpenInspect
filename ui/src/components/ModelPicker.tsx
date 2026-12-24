@@ -6,7 +6,7 @@
 
 import type { ParamInfo } from "../api/types";
 import { useModels } from "../modelList";
-import { modelAt, problemText, relativePath, taskText } from "../models";
+import { fileAt, problemText, relativePath, taskText } from "../models";
 import "../models.css";
 import { formatNumber } from "../text";
 
@@ -25,7 +25,7 @@ interface Props {
 export function ModelPicker(props: Props) {
     const { task, dir, path, editable, threshold, onSet, onPick } = props;
     const { models, error } = useModels();
-    const current = modelAt(models ?? [], dir, path);
+    const current = fileAt(models ?? [], dir, path);
     const choices = (models ?? []).filter((m) => m.meta?.task === task);
     const problem = current === undefined ? null : problemText(current);
     const suggested = current?.suggested_threshold ?? null;

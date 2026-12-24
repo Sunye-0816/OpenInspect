@@ -5,7 +5,7 @@
 
 import { expect, test } from "@playwright/test";
 import type { ModelInfo, OperatorInfo, ParamInfo } from "../../src/api/types";
-import { modelAt, modelTaskOf, parentDir, relativePath, thresholdParam } from "../../src/models";
+import { fileAt, modelTaskOf, parentDir, relativePath, thresholdParam } from "../../src/models";
 
 function model(path: string): ModelInfo {
     return {
@@ -56,13 +56,13 @@ test("流程里的路径指着哪个模型", () => {
     const scratch = model("D:/OI/models/划痕/model.onnx");
     const models = [hole, scratch];
     const dir = "D:/OI/flows";
-    expect(modelAt(models, dir, "../models/划痕/model.onnx")).toBe(scratch);
-    expect(modelAt(models, dir, "..\\Models\\孔\\.\\MODEL.onnx")).toBe(hole);
-    expect(modelAt(models, dir, "d:/oi/models/孔/model.onnx")).toBe(hole);
-    expect(modelAt(models, dir, "models/孔/model.onnx")).toBeUndefined();
-    expect(modelAt(models, dir, "")).toBeUndefined();
-    expect(modelAt(models, dir, 3)).toBeUndefined();
-    for (const m of models) expect(modelAt(models, dir, relativePath(dir, m.path))).toBe(m);
+    expect(fileAt(models, dir, "../models/划痕/model.onnx")).toBe(scratch);
+    expect(fileAt(models, dir, "..\\Models\\孔\\.\\MODEL.onnx")).toBe(hole);
+    expect(fileAt(models, dir, "d:/oi/models/孔/model.onnx")).toBe(hole);
+    expect(fileAt(models, dir, "models/孔/model.onnx")).toBeUndefined();
+    expect(fileAt(models, dir, "")).toBeUndefined();
+    expect(fileAt(models, dir, 3)).toBeUndefined();
+    for (const m of models) expect(fileAt(models, dir, relativePath(dir, m.path))).toBe(m);
 });
 
 test("哪个参数选模型、选什么任务的，建议阈值填到哪", () => {
@@ -70,6 +70,10 @@ test("哪个参数选模型、选什么任务的，建议阈值填到哪", () =>
     expect(modelTaskOf("anomaly.dinomaly", param("model_path"))).toBe("anomaly");
     expect(modelTaskOf("detect.rf_detr", param("config_path"))).toBeNull();
     expect(modelTaskOf("locate.shape_match", param("model_path"))).toBeNull();
+    expect(modelTaskOf("read.ocr", param("det_model_path"))).toBe("text_detect");
+    expect(modelTaskOf("read.ocr_fixtured", param("rec_model_path"))).toBe("text_recognize");
+    expect(modelTaskOf("read.ocr_font", param("font_path"))).toBeNull();
+    expect(modelTaskOf("detect.rf_detr", param("det_model_path"))).toBeNull();
     const info = (...names: string[]) => ({ params: names.map(param) }) as OperatorInfo;
     expect(thresholdParam(info("model_path", "score_threshold"))?.name).toBe("score_threshold");
     expect(thresholdParam(info("threshold"))?.name).toBe("threshold");

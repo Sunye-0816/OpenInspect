@@ -292,6 +292,35 @@ export interface ModelDetail extends ModelInfo {
     report: Record<string, unknown> | null;
 }
 
+// 3.28 字模库里的一个字模文件：教字模读文字（read.ocr_font）用。
+export interface FontInfo {
+    name: string;
+    // 绝对路径，分隔符是 /。
+    path: string;
+    revision: string;
+    // 一共几个样子；chars 是教过哪些字，不重复。文件用不了时是 0 个，原因在 problem。
+    glyphs: number;
+    chars: string[];
+    problem: { code: string; message: string } | null;
+    size_bytes: number;
+    time: string;
+    used_by: string[];
+}
+// 教过的一个样子：20×28 的小图，每行 20 个十六进制数，0 是背景，f 是笔画。
+export interface FontGlyph {
+    char: string;
+    pixels: string[];
+    aspect: number;
+    top: number;
+    bottom: number;
+}
+export interface FontContent {
+    format: "openinspect.ocr_font";
+    version: 1;
+    name: string;
+    glyphs: FontGlyph[];
+}
+
 // 3.17 传上来的大文件，按编号用一次。
 export interface UploadInfo {
     id: string;

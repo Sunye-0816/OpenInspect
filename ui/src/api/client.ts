@@ -16,6 +16,8 @@ import type {
     DatasetInfo,
     DatasetKind,
     FlowFileInfo,
+    FontContent,
+    FontInfo,
     FlowSaved,
     FrameInfo,
     GpuCheck,
@@ -357,6 +359,24 @@ export const api = {
             `/models/${encodeURIComponent(name)}/files/${encodeURIComponent(file)}`,
             "application/octet-stream",
         ),
+
+    // 3.28：字模库。存、删要 engineer，不用先锁定：存的时候带读到的版本，别人改过时 412 revision_mismatch；
+    // 新建时 revision 写 null，已有同名的 412 file_exists。工位的流程在用的不能删（409 font_in_use）。
+    fonts: () => request<{ fonts: FontInfo[] }>("GET", "/fonts"),
+    // 文件用不了时 content 为 null，原因在 font.problem。
+    font: (name: string) =>
+        request<{ font: FontInfo; content: FontContent | null }>(
+            "GET",
+            `/fonts/${encodeURIComponent(name)}`,
+        ),
+    saveFont: (name: string, content: FontContent, revision: string | null) =>
+        request<{ font: FontInfo; backup: string | null }>(
+            "PUT",
+            `/fonts/${encodeURIComponent(name)}`,
+            { content },
+            revision === null ? { "If-None-Match": "*" } : { "If-Match": `"${revision}"` },
+        ),
+    deleteFont: (name: string) => request<null>("DELETE", `/fonts/${encodeURIComponent(name)}`),
 
     // 3.19~3.22：训练电脑上的训练环境、数据集、权重和任务。没装的电脑上除了 training 和 jobs 都是
     // 409 training_unavailable。有别的任务在跑时开始不了（409 job_running）。
