@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 //
 // 参数面板：改流程时在画布右边，显示选中节点的 ID 和参数，参数按算子声明的参数（ParamDef）生成：开关、整数、
-// 小数、下拉框、路径（文本框，相对路径按流程文件所在的目录算；模型文件上面多一个从模型库选的下拉框）、文字。输入框后面是单位，下面是范围；超出范围、
+// 小数、下拉框、路径（文本框，相对路径按流程文件所在的目录算；模型、字模文件上面多一个从库里选的下拉框）、文字。输入框后面是单位，下面是范围；超出范围、
 // 类型不对时标红。每项能恢复默认值（从文件里删掉这一项）；advanced 的收在“更多参数”里；英文说明放在悬停
 // 提示里。流程里有文字输出（读码、读文字）时，还能选工件编号取自哪一个。文字、数字和节点 ID 改完（按回车或者离开输入框）才写进流程，Esc 放弃；开关、下拉框一改就写。
 
@@ -18,7 +18,9 @@ import {
     rangeText,
     unknownParams,
 } from "../flow/params";
+import { isFontParam } from "../fonts";
 import { modelTaskOf, thresholdParam } from "../models";
+import { FontPicker } from "./FontPicker";
 import { ModelPicker } from "./ModelPicker";
 import { TryOutputs } from "./TryOutputs";
 
@@ -143,6 +145,13 @@ function ParamRow({
         );
     }
 
+    // 从库里选了文件：写了一半的路径不要了。
+    function pick(path: string) {
+        setDraft(null);
+        setError(null);
+        onSet(def.name, path);
+    }
+
     const modelTask = modelTaskOf(info.name, def);
     let picker = null;
     if (modelTask !== null) {
@@ -160,13 +169,11 @@ function ParamRow({
                     }
                 }
                 onSet={onSet}
-                onPick={(path) => {
-                    setDraft(null);
-                    setError(null);
-                    onSet(def.name, path);
-                }}
+                onPick={pick}
             />
         );
+    } else if (isFontParam(info.name, def)) {
+        picker = <FontPicker dir={flowDir} path={state.value} editable={editable} onPick={pick} />;
     }
 
     let note: string | null = null;

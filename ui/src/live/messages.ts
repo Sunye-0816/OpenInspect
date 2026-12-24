@@ -112,6 +112,15 @@ export interface ModelsChangedMessage {
     by: string | null;
 }
 
+// 字模库里存了、删了一个字模文件。
+export interface FontsChangedMessage {
+    type: "fonts_changed";
+    time: string;
+    font: string;
+    change: "saved" | "deleted";
+    by: string | null;
+}
+
 // 训练任务的状态变了、有新进度。
 export interface TrainingJobMessage {
     type: "training_job";
@@ -168,6 +177,7 @@ export type ServerMessage =
     | StatsMessage
     | ConfigChangedMessage
     | ModelsChangedMessage
+    | FontsChangedMessage
     | TrainingJobMessage
     | AccelerationMessage
     | AccelerationCheckMessage
