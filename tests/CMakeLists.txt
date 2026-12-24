@@ -210,6 +210,28 @@ if(TARGET oi_infer_tensorrt_impl)
   target_link_libraries(oi_infer_tensorrt_tests PRIVATE oi::core oi_infer_tensorrt_impl)
   add_test(NAME oi_infer_tensorrt_tests COMMAND oi_infer_tensorrt_tests)
   set_tests_properties(oi_infer_tensorrt_tests PROPERTIES TIMEOUT 120)
+
+  # 假的显卡驱动，放在单独的目录里。
+  add_library(oi_fake_cuda MODULE plugins/fake_cuda.cpp)
+  target_link_libraries(oi_fake_cuda PRIVATE oi::core)
+  set(oi_fake_cuda_dir ${CMAKE_BINARY_DIR}/bin/fake_cuda)
+  set_target_properties(oi_fake_cuda PROPERTIES
+    LIBRARY_OUTPUT_DIRECTORY ${oi_fake_cuda_dir}
+    RUNTIME_OUTPUT_DIRECTORY ${oi_fake_cuda_dir})
+  foreach(cfg Debug Release RelWithDebInfo MinSizeRel)
+    string(TOUPPER ${cfg} CFG)
+    set_target_properties(oi_fake_cuda PROPERTIES
+      LIBRARY_OUTPUT_DIRECTORY_${CFG} ${oi_fake_cuda_dir}
+      RUNTIME_OUTPUT_DIRECTORY_${CFG} ${oi_fake_cuda_dir})
+  endforeach()
+  add_executable(oi_cuda_driver_tests plugins/test_cuda_driver.cpp)
+  target_link_libraries(oi_cuda_driver_tests PRIVATE oi::core oi_infer_tensorrt_impl)
+  add_dependencies(oi_cuda_driver_tests oi_fake_cuda oi_plugin_example_threshold)
+  target_compile_definitions(oi_cuda_driver_tests PRIVATE
+    OI_FAKE_CUDA_PATH="$<TARGET_FILE:oi_fake_cuda>"
+    OI_TEST_PLUGIN_PATH="$<TARGET_FILE:oi_plugin_example_threshold>")
+  add_test(NAME oi_cuda_driver_tests COMMAND oi_cuda_driver_tests)
+  set_tests_properties(oi_cuda_driver_tests PROPERTIES TIMEOUT 120)
 endif()
 
 # calib.to_world 插件：只依赖核心，不带 OpenCV 也编译。
