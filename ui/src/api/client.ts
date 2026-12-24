@@ -253,6 +253,24 @@ export const api = {
     testMes: (content: unknown) =>
         request<MesTestResult>("POST", "/integration/mes/test", { content }),
     stationFile: () => request<StationFileInfo>("GET", "/station-file"),
+    // 3.4、3.7：替换工位文件，要先锁定（规则同 lockFlow）。If-Match 带读到的版本：别人改过时 412
+    // revision_mismatch；运行中 409 running。要 engineer。
+    lockStationFile: () => request<{ lock: LockInfo }>("POST", "/station-file/lock"),
+    unlockStationFile: (id: string) =>
+        request<null>("DELETE", `/station-file/lock?id=${encodeURIComponent(id)}`),
+    saveStationFile: (content: unknown, revision: string) =>
+        request<{ revision: string; backup: string | null }>(
+            "PUT",
+            "/station-file",
+            { content },
+            { "If-Match": `"${revision}"` },
+        ),
+    // 3.27：给一次拍照信号。收下就返回，不等拍完；不能拍时 409，原因另外推 trigger_missed。要 engineer。
+    trigger: (station: string) =>
+        request<{ station: string; trigger_id: number }>(
+            "POST",
+            `/stations/${encodeURIComponent(station)}/trigger`,
+        ),
     // 流程文件不在时是 404 file_not_found，ApiError 的 body 里有 path 和 shared_with。
     flow: (station: string) =>
         request<FlowFileInfo>("GET", `/stations/${encodeURIComponent(station)}/flow`),

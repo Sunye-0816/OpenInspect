@@ -181,6 +181,7 @@ test("预览图：按同一 seq 的结果画叠加，别的件的结果不画上
         seq,
         frame_id: seq,
         part_id: null,
+        trigger_id: null,
         outcome: "pass",
         error: null,
         flow_ms: 1,

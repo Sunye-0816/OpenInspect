@@ -17,9 +17,10 @@ interface Props {
     live: LiveStore;
     previews: PreviewStore;
     integrationKey: number; // 重新连上服务、有人改了对接设置就加一
+    canShoot: boolean; // 能给拍照信号：工程师、管理员
 }
 
-export function RunView({ run, live, previews, integrationKey }: Props) {
+export function RunView({ run, live, previews, integrationKey, canShoot }: Props) {
     const snapshot = useSyncExternalStore(live.subscribe, live.getSnapshot);
     const { acceleration } = useAcceleration();
     // 工位列表（换行隔开）；还没读到运行状态时为 null。
@@ -63,6 +64,7 @@ export function RunView({ run, live, previews, integrationKey }: Props) {
                         station={s}
                         live={snapshot.get(s.id) ?? NO_LIVE}
                         running={running}
+                        canShoot={canShoot}
                         previews={previews}
                         maxOutputs={maxOutputs}
                         acceleration={acceleration}

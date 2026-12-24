@@ -159,6 +159,7 @@ export interface StationStats {
     dropped_frames: number;
     reconnect_count: number;
     camera_error_count: number;
+    missed_triggers: number; // 没拍成的拍照信号（3.27）
     timing_count: number;
     flow_ms: TimingSummary;
     latency_ms: TimingSummary;
@@ -171,6 +172,10 @@ export interface StationRun {
     id: string;
     state: StationStateName;
     camera_message: string;
+    // 什么时候拍：camera 是相机自己出图或者接线触发，command 是等信号（3.27）。
+    trigger: "camera" | "command";
+    // command 时，读的那一刻能不能收信号；camera 时为 null。
+    trigger_ready: boolean | null;
     total: StationStats;
     // 用模型的节点这次运行实际用的推理后端；没在运行时为空。
     backends: { node: string; backend: string }[];
@@ -202,7 +207,7 @@ export interface FrameInfo {
 }
 
 // 3.13 列表不带流程输出。
-export interface RecordSummary extends Omit<CycleMessage, "type" | "outputs"> {
+export interface RecordSummary extends Omit<CycleMessage, "type" | "outputs" | "trigger_id"> {
     id: number;
     image: Pick<FrameInfo, "width" | "height" | "channels" | "depth"> | null;
 }
@@ -245,6 +250,22 @@ export interface IntegrationState {
         last_sent_at: string | null;
         last_error: { time: string; record: number; message: string } | null;
     } | null;
+    plc: {
+        address: string;
+        connected: boolean;
+        error: string | null;
+        stations: PlcStation[];
+    } | null;
+}
+
+// 一个工位在 PLC 里的寄存器。还没读到过触发号时 number、time 为 null。
+export interface PlcStation {
+    station: string;
+    number: number | null;
+    captured: number;
+    done: number;
+    result: number;
+    time: string | null;
 }
 
 // 对接设置。content 里请求头的值都是 null；还没有文件时 revision、content 为 null，文件有错时只有 content 为 null。

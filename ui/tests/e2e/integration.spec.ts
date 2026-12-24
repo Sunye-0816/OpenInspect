@@ -38,6 +38,7 @@ test("没打开时不显示也不再读，重新连上服务以后再看", async
                 last_sent_at: null,
                 last_error: { time: "2026-12-23T10:00:00+08:00", record: 9, message: "HTTP 503" },
             },
+            plc: null,
         };
         socket.close(1012);
         await fake.accept();

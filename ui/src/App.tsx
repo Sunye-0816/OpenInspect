@@ -422,6 +422,7 @@ export function App() {
                             live={liveStore}
                             previews={previewStore}
                             integrationKey={integrationKey}
+                            canShoot={me.role !== "viewer"}
                         />
                     )}
                     {/* 仅在需要重置（登录、退出、无改动失效、放弃草稿）时换 key；同账号重登保留草稿。 */}

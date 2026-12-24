@@ -66,11 +66,21 @@ export interface CycleMessage {
     seq: number;
     frame_id: number;
     part_id: string | null; // 工件编号，外面没给、图上也没读到时为 null
+    trigger_id: number | null; // 是哪个拍照信号拍的；不是等信号拍照的工位为 null
     outcome: "pass" | "fail" | "none" | "error";
     error: RunError | null;
     flow_ms: number;
     latency_ms: number;
     outputs: Record<string, OutputValue>;
+}
+
+// 一个拍照信号没拍成，不管信号从哪来。trigger_id：当场被拒绝的为 null。
+export interface TriggerMissedMessage {
+    type: "trigger_missed";
+    time: string;
+    station: string;
+    trigger_id: number | null;
+    reason: "not_running" | "not_ready" | "busy" | "no_image";
 }
 
 export interface StatsMessage {
@@ -154,6 +164,7 @@ export type ServerMessage =
     | RunStateMessage
     | CameraMessage
     | CycleMessage
+    | TriggerMissedMessage
     | StatsMessage
     | ConfigChangedMessage
     | ModelsChangedMessage

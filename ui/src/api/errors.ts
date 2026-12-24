@@ -152,6 +152,9 @@ const REASON_TEXT: Record<string, string> = {
     nothing_to_label: "所有的图都标好了，没有要自动标的",
     header_value_missing: "有请求头没填值",
     test_running: "上一条测试消息还没有结果",
+    not_running: "没在运行",
+    not_ready: "相机没连上",
+    not_command: "这个工位的拍照方式不是“等信号拍照”",
 };
 
 const CODE_TEXT: Record<string, string> = {

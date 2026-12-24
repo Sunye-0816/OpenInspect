@@ -60,6 +60,7 @@ export function stats(fields: Partial<StationStats> = {}): StationStats {
         dropped_frames: 0,
         reconnect_count: 0,
         camera_error_count: 0,
+        missed_triggers: 0,
         timing_count: 0,
         flow_ms: timing,
         latency_ms: timing,
@@ -85,6 +86,7 @@ export function cycle(
         seq,
         frame_id: seq,
         part_id: partId,
+        trigger_id: null,
         outcome,
         error: outcome === "error" ? { code: "Internal", message: errorMessage } : null,
         flow_ms: 35.2,
@@ -368,6 +370,15 @@ export class FakeStation {
     stationFileProblem: RunError | null = null;
     // 工位文件里相机的 input（取到的图放进流程的哪个输入）；没有的不写，按默认 image。
     readonly cameraInputs = new Map<string, string>();
+    // 工位文件里相机的其它键（features、trigger 等），按工位。
+    readonly cameraExtras = new Map<string, Record<string, unknown>>();
+    // 保存过的工位文件，没保存过时按 run 里的工位拼一个；收到的保存请求；工位文件的锁。
+    stationFile: { revision: string; content: unknown } | null = null;
+    readonly stationFileSaves: { ifMatch: string | null; content: unknown }[] = [];
+    stationFileLock: { lock: LockInfo; token: string | null } | null = null;
+    // 收到的拍照信号（工位），回复由测试放进来，用一个少一个；没有时收下。
+    readonly triggers: string[] = [];
+    readonly triggerReplies: FlowReply[] = [];
     // 流程的锁，按流程文件的路径。token 为 null 的是测试放的别人的锁。
     readonly flowLocks = new Map<string, { lock: LockInfo; token: string | null }>();
     // 收到的锁定、续期、解锁请求，例如 "POST top"、"DELETE top"，以及完整明细（含查询参数 id）。
@@ -416,7 +427,7 @@ export class FakeStation {
     recordMissing = false;
     recordPartId: string | null = null;
     // 3.16 对接状态，默认都没打开。
-    integration: IntegrationState = { config_error: null, opcua: null, mes: null };
+    integration: IntegrationState = { config_error: null, opcua: null, mes: null, plc: null };
     integrationReads = 0;
     // 3.16 对接设置：content 是文件里的原文（带口令），给出去时换成 null。没有文件时 revision 为 null。
     integrationConfig: { revision: string | null; content: Record<string, unknown> | null } = {
@@ -473,6 +484,8 @@ export class FakeStation {
                 id,
                 state: "running",
                 camera_message: "",
+                trigger: "camera",
+                trigger_ready: null,
                 total: stats(),
                 backends: [],
             })),
@@ -551,8 +564,10 @@ export class FakeStation {
     }
 
     // 别人改了工位文件（例如改了共用名单或把工位改绑到别的流程文件）：推 config_changed (station_file)。
-    changeStationFile(by = "li"): void {
+    // 不给内容时只是版本变了。返回新版本。
+    changeStationFile(by = "li", content = this.stationFileNow().content): string {
         const revision = this.nextRevision();
+        this.stationFile = { revision, content };
         for (const s of this.sockets) {
             s.sendJson({
                 type: "config_changed",
@@ -563,6 +578,7 @@ export class FakeStation {
                 by,
             });
         }
+        return revision;
     }
 
     private pathOf(station: string): string {
@@ -781,6 +797,113 @@ export class FakeStation {
             backup: file === null ? null : `backups/20261211_093000_${n}_flow_${station}.json`,
             shared_with: shared,
         });
+    }
+
+    stationFileContent(): unknown {
+        return this.stationFileNow().content;
+    }
+
+    private stationFileNow(): { revision: string; content: unknown } {
+        if (this.stationFile !== null) return this.stationFile;
+        return {
+            revision: "fedcba9876543210",
+            content: {
+                format: "openinspect.station",
+                version: 1,
+                name: "一号线",
+                stations: this.run.stations.map((s) => ({
+                    id: s.id,
+                    flow: `flows/${s.id}.json`,
+                    cameras: [
+                        {
+                            ...(this.cameraInputs.has(s.id)
+                                ? { input: this.cameraInputs.get(s.id) }
+                                : {}),
+                            driver: "acquire.aravis",
+                            id: s.id,
+                            ...this.cameraExtras.get(s.id),
+                        },
+                    ],
+                })),
+            },
+        };
+    }
+
+    // 别人锁上了工位文件。
+    lockStationFileAsOther(user: string): void {
+        this.stationFileLock = { lock: this.newStationFileLock(user), token: null };
+    }
+
+    private newStationFileLock(user: string): LockInfo {
+        const path = "D:/OpenInspect/一号线/station.json";
+        return {
+            ...this.newLock("", user, "127.0.0.1"),
+            target: "station_file",
+            path,
+            stations: [],
+        };
+    }
+
+    // 3.4、3.7 工位文件的读、锁、存，按真服务的顺序查运行中、锁、版本，不检查内容。
+    private async onStationFile(
+        req: IncomingMessage,
+        url: URL,
+        token: string | null,
+        who: { user: string | null; role: Role },
+        json: (status: number, body: unknown) => void,
+        res: ServerResponse,
+    ): Promise<void> {
+        const now = this.stationFileNow();
+        if (req.method === "GET") {
+            json(200, {
+                path: "D:/OpenInspect/一号线/station.json",
+                ...now,
+                text: null,
+                problem: this.stationFileProblem,
+            });
+            return;
+        }
+        if (who.role === "viewer" || who.user === null) {
+            json(403, errorBody("PermissionDenied", "", "engineer required"));
+            return;
+        }
+        const held = this.stationFileLock;
+        const locked = () =>
+            json(409, {
+                ...(errorBody("FailedPrecondition", "locked", "locked by someone else") as object),
+                lock: held?.lock,
+            });
+        if (url.pathname.endsWith("/lock")) {
+            if (req.method === "POST") {
+                if (held !== null && held.token !== token) {
+                    locked();
+                    return;
+                }
+                const lock = this.newStationFileLock(who.user);
+                this.stationFileLock = { lock, token };
+                json(200, { lock });
+                return;
+            }
+            if (held?.lock.id === url.searchParams.get("id")) this.stationFileLock = null;
+            res.writeHead(204).end();
+            return;
+        }
+        const body = (await readJson(req)) as { content?: unknown } | null;
+        const header = req.headers["if-match"];
+        const ifMatch = typeof header === "string" ? header.replace(/^"|"$/g, "") : null;
+        this.stationFileSaves.push({ ifMatch, content: body?.content });
+        if (this.run.state !== "stopped") {
+            json(409, errorBody("FailedPrecondition", "running", "stop the run first"));
+        } else if (held === null) {
+            json(409, errorBody("FailedPrecondition", "lock_required", "lock the file first"));
+        } else if (held.token !== token) {
+            locked();
+        } else if (ifMatch !== now.revision) {
+            json(412, errorBody("FailedPrecondition", "revision_mismatch", "the file changed"));
+        } else {
+            const revision = this.changeStationFile(who.user, body?.content);
+            json(200, { revision, backup: "backups/20261211_093000_001_station.json" });
+        }
     }
 
     // 帧、样图、试跑（3.8、3.11、3.12）。是这几个路径时处理完返回 true。
@@ -1277,30 +1400,8 @@ export class FakeStation {
                     json(200, { models: this.models });
                     return;
                 case "/api/v1/station-file":
-                    json(200, {
-                        path: "D:/OpenInspect/一号线/station.json",
-                        revision: "fedcba9876543210",
-                        content: {
-                            format: "openinspect.station",
-                            version: 1,
-                            name: "一号线",
-                            stations: this.run.stations.map((s) => ({
-                                id: s.id,
-                                flow: `flows/${s.id}.json`,
-                                cameras: [
-                                    {
-                                        ...(this.cameraInputs.has(s.id)
-                                            ? { input: this.cameraInputs.get(s.id) }
-                                            : {}),
-                                        driver: "acquire.aravis",
-                                        id: s.id,
-                                    },
-                                ],
-                            })),
-                        },
-                        text: null,
-                        problem: this.stationFileProblem,
-                    });
+                case "/api/v1/station-file/lock":
+                    await this.onStationFile(req, url, token, who, json, res);
                     return;
                 default: {
                     const lock = /^\/api\/v1\/stations\/([^/]+)\/flow\/lock$/.exec(url.pathname);
@@ -1315,6 +1416,14 @@ export class FakeStation {
                             json,
                             res,
                         );
+                        return;
+                    }
+                    const shoot = /^\/api\/v1\/stations\/([^/]+)\/trigger$/.exec(url.pathname);
+                    if (shoot !== null) {
+                        const station = decodeURIComponent(shoot[1] ?? "");
+                        const id = this.triggers.push(station);
+                        const reply = this.triggerReplies.shift();
+                        json(reply?.status ?? 200, reply?.body ?? { station, trigger_id: id });
                         return;
                     }
                     if (await this.onTryRoutes(req, url, who, json, res)) return;
