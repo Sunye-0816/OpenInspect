@@ -26,7 +26,7 @@ set(_oi_trt_file_win-x64 TensorRT-RTX-1.8.2.18-Windows-amd64-cuda-12.9-Release-e
 set(_oi_trt_sha256_win-x64 f1e2ba67abad790869d185911f7984c2ec0b8722ead1214876a91fb0c69c9bba)
 set(_oi_trt_libs_win-x64 bin/tensorrt_rtx_1_8.dll bin/tensorrt_onnxparser_rtx_1_8.dll)
 set(_oi_trt_file_linux-x64 TensorRT-RTX-1.8.2.18-Linux-x86_64-cuda-12.9-Release-external.tar.zst)
-set(_oi_trt_sha256_linux-x64 0000000000000000000000000000000000000000000000000000000000000000)
+set(_oi_trt_sha256_linux-x64 838815f3a6583846b17cb41ee011f3e0589f4c3f494f9c37d9a1e1234cd5cecb)
 set(_oi_trt_libs_linux-x64 lib/libtensorrt_rtx.so.1 lib/libtensorrt_onnxparser_rtx.so.1)
 
 set(OI_TENSORRT_DOWNLOAD_DIR "${CMAKE_BINARY_DIR}/_deps/tensorrt" CACHE PATH
