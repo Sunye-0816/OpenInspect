@@ -5,8 +5,10 @@
 // uv 和训练程序用假的。
 #include <httplib.h>
 
+#include <chrono>
 #include <cstdint>
 #include <filesystem>
+#include <functional>
 #include <iostream>
 #include <memory>
 #include <string>
@@ -126,6 +128,7 @@ struct Fixture {
     fs::path training = data_dir / "training";
     std::vector<GpuInfo> gpus;
     oi::Status sites;
+    std::function<void()> while_checking;  // 正在连下载的网站时做的事
     std::unique_ptr<oi::station::StationServer> server;
     std::unique_ptr<httplib::Client> cli;
     httplib::Headers admin, engineer;
@@ -147,7 +150,10 @@ struct Fixture {
                   .ok());
         if (with_uv) options.training_tools.uv = OI_FAKE_CHILD_PATH;
         options.find_gpus = [this](const std::string&) { return gpus; };
-        options.check_sites = [this](const std::string&, const std::string&) { return sites; };
+        options.check_sites = [this](const std::string&, const std::string&) {
+            if (while_checking) while_checking();
+            return sites;
+        };
         server = std::make_unique<oi::station::StationServer>(testRegistry(), options);
         CHECK(server->start("127.0.0.1", 0).ok());
         cli = std::make_unique<httplib::Client>("127.0.0.1", server->port());
@@ -300,6 +306,18 @@ void testInstall() {
     CHECK(!fs::exists(f.training / "env") && !fs::exists(f.training / "python"));
     CHECK(f.state()["state"] == "not_installed" && f.state()["versions"].empty());
     CHECK(parseBody(f.cli->Get(datasets, f.engineer))["datasets"].size() == 1);
+
+    // 只检查时要等网站，等的时候照样能传图片。
+    int put = 0;
+    f.while_checking = [&] {
+        httplib::Client other("127.0.0.1", f.server->port());
+        other.set_read_timeout(std::chrono::seconds(3));
+        const auto reply = other.Put(datasets + "/a/files?path=1.png", f.engineer, "x",
+                                     "application/octet-stream");
+        put = reply ? reply->status : 0;
+    };
+    CHECK(f.post(only_check)->status == 200 && put == 204);
+    f.while_checking = nullptr;
 
     std::vector<std::string> audit;
     for (const auto& e : readAuditFile(f.data_dir / "audit.jsonl")) {

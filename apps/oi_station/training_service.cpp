@@ -7,6 +7,7 @@
 #include <utility>
 
 #include "config_files.h"
+#include "entry_name.h"
 #include "file_write.h"
 #include "named_dirs.h"
 #include "training_requests.h"
@@ -105,6 +106,18 @@ JobRunnerOptions jobOptions(const TrainingServiceOptions& options) {
 bool isChecking(const Json& job, const std::string& dataset) {
     return job.is_object() && job["kind"] == "check_dataset" &&
            job["request"]["dataset"] == dataset;
+}
+
+// name 加上 suffix；加上以后太长、不能当名字时，去掉 name 末尾的几个字。
+std::string withSuffix(std::string name, const std::string& suffix) {
+    while (!name.empty() && !isValidEntryName(name + suffix)) {
+        // UTF-8 里一个字的后几个字节都是 10xxxxxx，连同第一个字节一起去掉。
+        while (name.size() > 1 && (static_cast<unsigned char>(name.back()) & 0xC0) == 0x80) {
+            name.pop_back();
+        }
+        name.pop_back();
+    }
+    return name + suffix;
 }
 
 // 检测运行时不能跑的任务。
@@ -268,13 +281,16 @@ Status TrainingService::installEnvironment(const Json& request, const std::strin
                                            StationBusy busy, Json* job, Json* check,
                                            std::string* reason) {
     reason->clear();
-    std::unique_lock<std::shared_mutex> active(activity_);
+    const bool check_only =
+        request.is_object() && request.contains("check_only") && request["check_only"] == true;
+    // 只检查时什么都不改，但是要等显卡驱动和网站，占着的话传图片、开始任务都要跟着等。
+    std::unique_lock<std::shared_mutex> active(activity_, std::defer_lock);
+    if (!check_only) active.lock();
     const TrainingEnvironment env = readTrainingEnvironment(options_.data_dir, options_.tools);
     if (options_.tools.uv.empty() || options_.data_dir.empty()) return unavailable(reason);
     Json body;
     Status st = parseSetupRequest(request, env.dir, &body, reason);
     if (!st.ok()) return st;
-    const bool check_only = body["check_only"].get<bool>();
     if (!check_only) {
         if (!jobs_.current().is_null()) return jobRunning(reason);
         if (busy != StationBusy::kNo) return gpuTaken(busy, reason);
@@ -884,7 +900,7 @@ Status TrainingService::publishModel(const std::string& out_dir, const std::stri
     std::string reason;
     Status st = options_.models->import(published, files, &model, &reason);
     for (int n = 2; st.code() == StatusCode::kAlreadyExists && n < 100; ++n) {
-        published = name + "-" + std::to_string(n);
+        published = withSuffix(name, "-" + std::to_string(n));
         st = options_.models->import(published, files, &model, &reason);
     }
     if (!st.ok()) return st;

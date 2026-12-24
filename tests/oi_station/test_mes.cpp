@@ -9,6 +9,7 @@
 #include <optional>
 #include <sstream>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "fake_mes.h"
@@ -445,6 +446,52 @@ void testDatabase() {
     CHECK(ids.size() >= 2 && ids[ids.size() - 2] == 1 && ids.back() == 2);
 }
 
+// 装着的时候，每次查完一句记录表就马上写进来一件：正好卡在两句查询中间。
+struct WriteAfterQuery {
+    static inline const Records* records = nullptr;
+
+    explicit WriteAfterQuery(const Records& r) {
+        records = &r;
+        CHECK(sqlite3_auto_extension(reinterpret_cast<void (*)()>(onOpen)) == SQLITE_OK);
+    }
+    ~WriteAfterQuery() {
+        sqlite3_reset_auto_extension();
+        records = nullptr;
+    }
+
+    static int onOpen(sqlite3* db, const char**, const struct sqlite3_api_routines*) {
+        return sqlite3_trace_v2(db, SQLITE_TRACE_PROFILE, onDone, nullptr);
+    }
+    static int onDone(unsigned, void*, void* statement, void*) {
+        const std::string sql = sqlite3_sql(static_cast<sqlite3_stmt*>(statement));
+        if (records == nullptr || sql.find("FROM records") == std::string::npos) return 0;
+        // 写的这一句自己不算。
+        const Records* target = std::exchange(records, nullptr);
+        const auto now = std::chrono::duration_cast<milliseconds>(
+            (system_clock::now() + std::chrono::hours(1)).time_since_epoch());
+        target->sql("INSERT INTO records(time_ms) VALUES(" + std::to_string(now.count()) + ");");
+        records = target;
+        return 0;
+    }
+};
+
+// 第一次打开时从哪一条开始：正好在找位置时写进来的那一件也不能漏。
+void testFirstPosition() {
+    Records records;
+    records.add(3, system_clock::now() - std::chrono::hours(1));
+    const auto now = system_clock::now();
+    CHECK(RecordCursor(records.file(), "old", now).position() == 3);
+    {
+        const WriteAfterQuery writing(records);
+        CHECK(RecordCursor(records.file(), "busy", now).position() == 3);
+    }
+    const std::int64_t last = RecordCursor(records.file(), "busy", now).lastId();
+    CHECK(last > 3);  // 真的写进来了
+    // 记录清空过，编号接着原来的往下排：前面的不算没发。
+    records.sql("DELETE FROM records;");
+    CHECK(RecordCursor(records.file(), "cleared", now).position() == last);
+}
+
 StationServerOptions serverOptions(const TempDir& dir) {
     StationServerOptions o;
     o.station_file = (dir.path / "station.json").u8string();
@@ -543,6 +590,7 @@ int main() {
     RUN_TEST(testReplies);
     RUN_TEST(testReplyInArray);
     RUN_TEST(testDatabase);
+    RUN_TEST(testFirstPosition);
     RUN_TEST(testServer);
     if (g_failures.load() == 0) std::cout << "all MES tests passed\n";
     return g_failures.load() == 0 ? 0 : 1;

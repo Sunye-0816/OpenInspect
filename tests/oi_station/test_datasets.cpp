@@ -137,6 +137,22 @@ void testStore() {
     CHECK(store.find("零件A", &info) && info.state == "unchecked");
     CHECK(store.saveCheck("没有", before, true, result).code() == StatusCode::kNotFound);
 
+    // 在资源管理器里改名、换成一样大的旧文件：个数、总大小、最新的时间都没变，也要重新检查。
+    const auto recheck = [&] {
+        CHECK(store.find("零件A", &info));
+        CHECK(store.saveCheck("零件A", info.fingerprint, true, result).ok());
+        CHECK(store.find("零件A", &info) && info.state == "ready");
+    };
+    const fs::path images = root / fs::u8path("零件A/files/images");
+    recheck();
+    fs::rename(images / "2.png", images / "02.png");
+    CHECK(store.find("零件A", &info) && info.state == "unchecked");
+    recheck();
+    writeFile(images / "02.png", "2");
+    fs::last_write_time(images / "02.png",
+                        fs::last_write_time(images / "3.png") - std::chrono::hours(1));
+    CHECK(store.find("零件A", &info) && info.state == "unchecked");
+
     // 几个线程一起放。
     std::vector<std::thread> threads;
     for (int t = 0; t < 4; ++t) {

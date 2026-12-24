@@ -61,14 +61,24 @@ bool readInfo(const fs::path& dir, DatasetInfo* out) {
     return isKind(out->kind);
 }
 
+// FNV-1a，只用来看文件变没变，不防人伪造。
+void hashBytes(const void* data, std::size_t size, std::uint64_t* hash) {
+    const auto* bytes = static_cast<const unsigned char*>(data);
+    for (std::size_t i = 0; i < size; ++i) *hash = (*hash ^ bytes[i]) * 1099511628211ULL;
+}
+
 // 数一遍 files/：几个文件、多大、最新的时间。
 void scanFiles(const fs::path& files, DatasetInfo* info) {
     fs::file_time_type newest = fs::file_time_type::min();
+    const std::size_t root = files.generic_u8string().size() + 1;
+    // 每个文件的路径、大小、时间各算一个数加起来，和遍历的顺序无关。只看个数、总大小和最新的时间的话，
+    // 改名、挪目录、换成更旧的文件都看不出来。
+    std::uint64_t content = 0;
     std::error_code ec;
     for (fs::recursive_directory_iterator it(files, ec), end; !ec && it != end; it.increment(ec)) {
         std::error_code entry_error;
         if (!it->is_regular_file(entry_error)) continue;
-        const std::uintmax_t size = it->file_size(entry_error);
+        const std::uint64_t size = it->file_size(entry_error);
         const fs::file_time_type time = it->last_write_time(entry_error);
         if (entry_error) continue;
         ++info->file_count;
@@ -76,13 +86,18 @@ void scanFiles(const fs::path& files, DatasetInfo* info) {
         const std::string file = foldEntryName(it->path().filename().u8string());
         if (isLabelExtension(extensionOf(file)) && file != "classes.txt") info->has_labels = true;
         newest = std::max(newest, time);
+
+        // libc++（macOS）的 file_time_type 用 __int128 计数，先转成 64 位。
+        const std::int64_t ticks = static_cast<std::int64_t>(time.time_since_epoch().count());
+        const std::string path = it->path().generic_u8string().substr(root);
+        std::uint64_t hash = 14695981039346656037ULL;
+        hashBytes(path.data(), path.size(), &hash);
+        hashBytes(&size, sizeof size, &hash);
+        hashBytes(&ticks, sizeof ticks, &hash);
+        content += hash;
     }
-    // libc++（macOS）的 file_time_type 用 __int128 计数，std::to_string 没有对应的重载，
-    // 先转成 64 位。
-    const std::int64_t newest_ticks =
-        info->file_count == 0 ? 0 : static_cast<std::int64_t>(newest.time_since_epoch().count());
     info->fingerprint = std::to_string(info->file_count) + "-" + std::to_string(info->size_bytes) +
-                        "-" + std::to_string(newest_ticks);
+                        "-" + std::to_string(content);
     if (info->file_count > 0) info->time = toSystemTime(newest);
 }
 

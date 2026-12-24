@@ -260,6 +260,7 @@ def install(job: Mapping[str, Any], out: Path, channel: Channel) -> dict[str, An
         print(f"the initial weights were not downloaded: {exc}", file=sys.stderr)
         weights = None
     report = training_env.verify(root, out, device, weights)
+    training_env.finish(root)
     return {"python": python, "packages": training_env.read_manifest()["version"], **report}
 
 
