@@ -21,6 +21,8 @@ namespace station {
 namespace {
 
 constexpr std::size_t kMaxTextBytes = 500;
+constexpr std::size_t kMaxPoints = 50;
+constexpr std::size_t kMaxExamples = 20;
 
 bool contains(const std::vector<std::string>& all, const std::string& value) {
     return std::find(all.begin(), all.end(), value) != all.end();
@@ -245,6 +247,61 @@ void checkGatedWeights(Json* fetch, Reader* reader) {
     (*fetch)["accept_license"] = accepted;
 }
 
+bool isNumbers(const Json& value, std::size_t count) {
+    return value.is_array() && value.size() == count &&
+           std::all_of(value.begin(), value.end(), [](const Json& v) { return v.is_number(); });
+}
+
+// [左, 上, 宽, 高]，不能是空的。
+bool isBox(const Json& value) {
+    return isNumbers(value, 4) && value[2].get<double>() > 0 && value[3].get<double>() > 0;
+}
+
+// 一组框或点；没写时是空的。
+Json parseList(const Json& body, const char* name, bool (*is_valid)(const Json&),
+               std::size_t max_count, Reader* reader) {
+    if (!reader->has(name)) return Json::array();
+    const Json& list = body[name];
+    if (!list.is_array() || list.size() > max_count ||
+        !std::all_of(list.begin(), list.end(), is_valid)) {
+        reader->fail(std::string(name) + " is not valid");
+        return Json::array();
+    }
+    return list;
+}
+
+bool isPoint(const Json& value) { return isNumbers(value, 3) && (value[2] == 0 || value[2] == 1); }
+
+void parseSegment(const Json& body, Json* out, Reader* reader) {
+    const Json points = parseList(body, "points", isPoint, kMaxPoints, reader);
+    const Json box = reader->has("box") ? body["box"] : Json();
+    if (!box.is_null() && !isBox(box)) reader->fail("box is not valid");
+    const bool wanted =
+        std::any_of(points.begin(), points.end(), [](const Json& point) { return point[2] == 1; });
+    if (!wanted && box.is_null()) reader->fail("give a point on the object or a box around it");
+    (*out)["points"] = points;
+    (*out)["box"] = box;
+}
+
+void parseFind(const Json& body, Json* out, Reader* reader) {
+    const Json boxes = parseList(body, "boxes", isBox, kMaxExamples, reader);
+    const Json exclude = parseList(body, "exclude", isBox, kMaxExamples, reader);
+    if (boxes.size() + exclude.size() > kMaxExamples) {
+        reader->fail("boxes and exclude hold at most " + std::to_string(kMaxExamples) + " boxes");
+    }
+    const std::string text = reader->text("text", false);
+    if (boxes.empty() && text.empty()) reader->fail("give boxes or text");
+    const Json threshold = reader->has("threshold") ? body["threshold"] : Json(0.5);
+    if (!threshold.is_number() || !(threshold.get<double>() >= 0) ||
+        !(threshold.get<double>() <= 1)) {
+        reader->fail("threshold must be a number from 0 to 1");
+    }
+    (*out)["boxes"] = boxes;
+    (*out)["exclude"] = exclude;
+    (*out)["text"] = text.empty() ? Json() : Json(text);
+    (*out)["threshold"] = threshold;
+}
+
 }  // namespace
 
 Status parseJobRequest(const Json& body, Json* out, std::string* reason) {
@@ -313,6 +370,25 @@ Status parseSetupRequest(const Json& body, const std::string& default_dir, Json*
     if (!proxy.empty() && !parseProxy(proxy, &host, &port)) {
         reader.fail("proxy must be http://<host>:<port> without a user name");
     }
+    if (reader.status().ok()) *out = std::move(fields);
+    return reader.status();
+}
+
+Status parseAssistantRequest(const std::string& method, const Json& body, Json* out) {
+    if (!body.is_object()) {
+        return Status(StatusCode::kInvalidArgument, "the request body must be a JSON object");
+    }
+    std::string reason;  // 这里的错误都没有 reason
+    Reader reader(body, &reason);
+    Json fields = {{"method", method}};
+    fields["dataset"] = reader.text("dataset", true);
+    fields["image"] = reader.text("image", true);
+    fields["region"] = reader.has("region") ? body["region"] : Json();
+    if (!fields["region"].is_null() && !isBox(fields["region"])) {
+        reader.fail("region is not valid");
+    }
+    if (method == "segment") parseSegment(body, &fields, &reader);
+    if (method == "find") parseFind(body, &fields, &reader);
     if (reader.status().ok()) *out = std::move(fields);
     return reader.status();
 }
