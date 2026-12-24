@@ -718,8 +718,14 @@
 
 ### 3.15 工件编号 `PUT /api/v1/stations/{id}/part`
 
-软件不读码，工件编号由外面给：PLC、上位机或者扫码的程序在拍照前写进来，写成功了再触发拍照。OPC UA 也能写
-（`docs/io-opcua.md`），两边写的是同一个。
+工件编号有两个来源：
+
+- 外面给：PLC、上位机或者扫码的程序在拍照前写进来，写成功了再触发拍照。OPC UA 也能写（`docs/io-opcua.md`），两边写的是
+  同一个。
+- 从图上读：流程 JSON 写了 `part_id_from` 时，流程跑完以后取那个输出的文字（读码、OCR）。有几行时取第一个不是空的行，去掉
+  两头的空白；没读到，或者不符合下面 `part_id` 的要求时，这一件没有编号。
+
+外面给了的用外面的，没给才用图上读的。
 
 请求（`engineer`）和返回：
 
@@ -737,6 +743,7 @@
 - 按时间对应：一帧用的是它到达之前最后写进来的编号，更早写的、没用上的作废。所以检测比拍照慢、几帧排着队时不会配错，
   丢了一帧也不会影响后面的。
 - 开始运行时（状态变成 `starting`）清空所有工位的编号，变成 `starting` 以后写的留着。编号只在内存里，服务重启就没了。
+- `GET /api/v1/run` 的 `next_part_id` 只管外面给的编号。
 - 不用锁定，不写审计日志。
 
 ### 3.16 对接 `/api/v1/integration`
@@ -1527,7 +1534,7 @@ TensorRT for RTX，许可证不同于本软件，安装包不带，由用户自�
 
 - `time` 是流程跑完的时间。`seq` 是这个工位从 1 开始连续的检测序号，客户端看到跳号说明中间的结果被丢了（4.4）。
   `frame_id` 是相机帧号，0 表示相机不提供。
-- `part_id`：这一件的工件编号（3.15），没给时为 `null`。
+- `part_id`：这一件的工件编号（3.15），外面没给、图上也没读到时为 `null`。
 - `outcome`：`pass`、`fail`、`none`（没有 PASS、FAIL 的测量）、`error`（流程出错，原因在 `error`，这时
   `outputs` 可能不全或者为空）。总判定的规则同 `oi_cli live`。
 - `flow_ms`、`latency_ms` 同 `CycleResult`。
@@ -1708,6 +1715,16 @@ WebSocket 的预览图和 HTTP 的 `.../image`、`.../region` 用同一种格式
 - 外轮廓和孔都在 `contours` 里，不分先后，填充时用奇偶规则。
 - 没做分割，或者没有目标像素时，`mask` 为 `null`，`contours` 为 `[]`。以前存的运行记录里没有 `contours` 和
   `mask` 的 `x`、`y`，客户端按没有轮廓处理。
+
+读码、OCR 的结果多一个 `text`，是读出来的内容；别的检测没有这个字段：
+
+```json
+[{"class_id": 0, "class_name": "DataMatrix", "confidence": 0.8500000238418579, "box": {"kind": "rotated_rect", "cx": 620.0, "cy": 410.5, "width": 120.0, "height": 120.5, "angle_deg": -90.0}, "mask": null, "contours": [[680.2, 350, 680, 470.5, 559.8, 471, 560, 350.5]], "text": "SN20261210-0815"}]
+```
+
+- `class_name` 是码制（`QRCode`、`DataMatrix`、`Code128` 等）或者文字的种类。
+- `contours` 只有一条，是四个角：从内容自己的左上角起，在图像上看顺时针排。`box` 的 `angle_deg` 是内容“从左到右”的方向，
+  倒着的字是 180。
 
 `std::vector<Measurement>`，`verdict` 取 `pass`、`fail`、`unknown`：
 

@@ -113,6 +113,8 @@ Json detectionJson(const Detection& d) {
         }
         contours.push_back(std::move(coords));
     }
+    // 只有读码、OCR 有：别的检测不写，运行记录不变大。
+    if (!d.text.empty()) j["text"] = d.text;
     return j;
 }
 

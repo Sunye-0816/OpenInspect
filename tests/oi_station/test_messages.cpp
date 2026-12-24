@@ -162,6 +162,19 @@ void testStructs() {
                                 "height": 18.0, "angle_deg": 0.0},
                         "mask": {"x": 280, "y": 211, "width": 40, "height": 18, "channels": 1, "depth": "u8"},
                         "contours": [[280,211,319,212,317.3,228,281,227.8], [290,215,296,215,294,220.1]]}]})"));
+    // 读码、OCR：只有这时才有 text。
+    oi::Detection code = det;
+    code.class_name = "QRCode";
+    code.box.kind = oi::Region::Kind::kRotatedRect;
+    code.box.angle_deg = 180.0;
+    code.contours = {{{320, 229}, {280, 229}, {280, 211}, {320, 211}}};
+    code.text = "批次 A\n\"1\"";
+    CHECK(sameJson(roundTrip(oi::Value(std::vector<oi::Detection>{code}))["value"][0],
+                   R"({"class_id": 2, "class_name": "QRCode", "confidence": 0.5,
+                       "box": {"kind": "rotated_rect", "cx": 300.0, "cy": 220.0, "width": 40.0,
+                               "height": 18.0, "angle_deg": 180.0}, "mask": null,
+                       "contours": [[320,229,280,229,280,211,320,211]],
+                       "text": "批次 A\n\"1\""})"));
     // float 转成 double 写，可能多出几位小数。
     det.confidence = 0.91f;
     const Json conf =
