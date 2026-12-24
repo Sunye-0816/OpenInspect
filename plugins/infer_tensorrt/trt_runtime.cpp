@@ -313,8 +313,8 @@ public:
         const std::unique_ptr<nv::IBuilder> builder(
             static_cast<nv::IBuilder*>(library_.create_builder(&log, NV_TENSORRT_VERSION)));
         if (!builder) return log.failure(StatusCode::kInternal, "cannot create the builder");
-        const std::unique_ptr<nv::INetworkDefinition> network(builder->createNetworkV2(
-            1u << static_cast<std::uint32_t>(nv::NetworkDefinitionCreationFlag::kSTRONGLY_TYPED)));
+        // 不用指定强类型（按模型里写的精度算），这一版总是这样。
+        const std::unique_ptr<nv::INetworkDefinition> network(builder->createNetworkV2(0));
         if (!network) return log.failure(StatusCode::kInternal, "cannot create the network");
         const std::unique_ptr<nvonnxparser::IParser> parser(static_cast<nvonnxparser::IParser*>(
             library_.create_parser(network.get(), &log, NV_TENSORRT_VERSION)));
