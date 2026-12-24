@@ -81,6 +81,7 @@ std::vector<WeightAsset> makeAssets() {
     WeightAsset sam3 =
         annotator("sam3", "sam3", "3c879f39826c281e95690f02c7821c4de09afae7", 3439938512,
                   "6d06f0a5f84e435071fe6603e61d0b4cc7b40e0d39d487cfd4d67d8cc11cc14a");
+    sam3.can_find = true;
     sam3.license = "LicenseRef-Meta-SAM";
     sam3.license_url = "https://github.com/facebookresearch/sam3/blob/main/LICENSE";
     return {

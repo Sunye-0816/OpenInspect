@@ -823,6 +823,11 @@ struct StationServer::Impl {
     void getJobLog(const Request& req, Response& res, const Identity& who);
     void postJobStop(const Request& req, Response& res, const Identity& who);
     void deleteJob(const Request& req, Response& res, const Identity& who);
+    void getAssistant(const Request& req, Response& res, const Identity& who);
+    void postAssistant(const Request& req, Response& res, const Identity& who);
+    void deleteAssistant(const Request& req, Response& res, const Identity& who);
+    // 问标注助手：路径的最后一段是要它做什么。
+    void askAssistant(const Request& req, Response& res, const Identity& who);
     // 找路径里的模型；找不到时写好错误返回，返回 false。
     bool lookupModel(const Request& req, Response& res, ModelInfo* model);
     // 各个工位的流程用到的文件；工位文件读不了时为空。
@@ -969,6 +974,13 @@ void StationServer::Impl::setup() {
     addRoute("DELETE", "/api/v1/training/jobs/:job", Access::kEngineer, &Impl::deleteJob);
     addRoute("GET", "/api/v1/training/jobs/:job/log", Access::kEngineer, &Impl::getJobLog);
     addRoute("POST", "/api/v1/training/jobs/:job/stop", Access::kEngineer, &Impl::postJobStop);
+    addRoute("GET", "/api/v1/training/assistant", Access::kEngineer, &Impl::getAssistant);
+    addRoute("POST", "/api/v1/training/assistant", Access::kEngineer, &Impl::postAssistant);
+    addRoute("DELETE", "/api/v1/training/assistant", Access::kEngineer, &Impl::deleteAssistant);
+    for (const char* method : {"segment", "find", "prepare"}) {
+        addRoute("POST", std::string("/api/v1/training/assistant/") + method, Access::kEngineer,
+                 &Impl::askAssistant);
+    }
     // WebSocket 在 hello 里查令牌（浏览器的 WebSocket 不能带 Authorization 头），握手本身不用登录。
     // 不升级的 GET 返回 400。
     addRoute("GET", kEventsPath, Access::kPublic, &Impl::getEvents);
@@ -1392,6 +1404,7 @@ Status StationServer::Impl::startRun(const Identity& who, bool auto_start, std::
             StatusCode::kFailedPrecondition,
             "a training job is running; wait for it or cancel it before starting the run");
     }
+    training.stopAssistant();
     stopReplay();
     // 3.11：开始运行时放掉试跑留着的流程，带模型的流程不用在内存里放两份。
     releaseTriedFlow();
@@ -3112,6 +3125,40 @@ void StationServer::Impl::postJob(const Request& req, Response& res, const Ident
     record.detail = job["request"];
     writeAudit(record);
     sendJson(res, 202, Json{{"job", std::move(job)}});
+}
+
+void StationServer::Impl::getAssistant(const Request&, Response& res, const Identity&) {
+    sendJson(res, 200, training.assistantJson());
+}
+
+void StationServer::Impl::postAssistant(const Request& req, Response& res, const Identity& who) {
+    const Json body = Json::parse(req.body, nullptr, false);
+    std::string reason;
+    // 拿着它，查完到开起来之间不会开始运行。
+    std::lock_guard<std::mutex> edit(edit_mutex);
+    const Status st =
+        training.startAssistant(body, who.user, run.state() != RunState::kStopped, &reason);
+    if (!st.ok()) return sendStatus(res, st, reason);
+    sendJson(res, 202, training.assistantJson());
+}
+
+void StationServer::Impl::deleteAssistant(const Request&, Response& res, const Identity&) {
+    training.stopAssistant();
+    res.status = 204;
+}
+
+void StationServer::Impl::askAssistant(const Request& req, Response& res, const Identity&) {
+    const std::string method = req.path.substr(req.path.rfind('/') + 1);
+    Json result;
+    std::string reason;
+    const Status st =
+        training.askAssistant(method, Json::parse(req.body, nullptr, false), &result, &reason);
+    if (!st.ok()) return sendStatus(res, st, reason);
+    if (method == "prepare") {
+        res.status = 204;
+        return;
+    }
+    sendJson(res, 200, result);
 }
 
 void StationServer::Impl::getJob(const Request& req, Response& res, const Identity&) {
