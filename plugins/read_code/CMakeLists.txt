@@ -24,3 +24,8 @@ set_target_properties(oi_code_reader PROPERTIES
   POSITION_INDEPENDENT_CODE ON
   CXX_VISIBILITY_PRESET hidden
   VISIBILITY_INLINES_HIDDEN ON)
+
+# read.code、read.code_fixtured（任务 036）。
+oi_add_plugin(read_code
+  SOURCES read_code_op.cpp
+  LIBS oi_code_reader oi::text_region)

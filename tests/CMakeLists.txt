@@ -434,6 +434,15 @@ if(TARGET oi_code_reader)
   add_test(NAME oi_code_reader_tests COMMAND oi_code_reader_tests)
 endif()
 
+if(TARGET oi_plugin_read_code)
+  add_executable(oi_read_code_tests opencv/test_read_code.cpp)
+  target_link_libraries(oi_read_code_tests PRIVATE oi::core oi::cv_bridge opencv_imgproc)
+  add_dependencies(oi_read_code_tests oi_plugin_read_code)
+  target_compile_definitions(oi_read_code_tests PRIVATE
+    OI_READ_CODE_PLUGIN_PATH="$<TARGET_FILE:oi_plugin_read_code>")
+  add_test(NAME oi_read_code_tests COMMAND oi_read_code_tests)
+endif()
+
 # oi_cli：PGM/PPM 读取和 bench 统计的单元测试，以及用示例插件跑 oi_cli run/bench（检查退出码和输出）。
 if(TARGET oi_cli_netpbm)
   add_executable(oi_netpbm_tests cli/test_netpbm.cpp)
