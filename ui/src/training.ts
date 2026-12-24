@@ -4,6 +4,7 @@
 // 训练任务用的纯函数：任务叫什么、做到哪一步、出错的原因怎么说（docs/api/service-api.md 3.22）。
 
 import type {
+    DatasetInfo,
     ModelInfo,
     TrainingEnvironment,
     TrainingJob,
@@ -124,6 +125,24 @@ export function trainProblem(request: TrainRequest): string | null {
     return wrong === null ? null : `名字${wrong}`;
 }
 
+// 单独选的验证数据集和训练的对不上的地方，对得上时为 null。
+export function valDatasetProblem(
+    task: TrainRequest["task"],
+    train: DatasetInfo,
+    val: DatasetInfo,
+): string | null {
+    const classes = (d: DatasetInfo) =>
+        (d.summary?.classes ?? []).filter((c) => c.objects > 0).map((c) => c.name);
+    const known = classes(train);
+    const unknown = classes(val).filter((name) => !known.includes(name));
+    if (unknown.length > 0) {
+        return `验证用的数据集里有“${unknown.join("”、“")}”，训练的数据集里没有这个类别。两边的类别名要一样`;
+    }
+    return task === "segment" && val.summary?.has_polygons !== true
+        ? "验证用的数据集只标了框，训练分割要标轮廓"
+        : null;
+}
+
 const STAGE_TEXT: Record<string, string> = {
     prepare: "正在准备",
     download: "正在下载",
@@ -152,7 +171,6 @@ const REASON_TEXT: Record<string, string> = {
     unsafe_checkpoint: "这个 .pth 里除了模型参数还有别的东西，为了安全不读",
     wrong_variant: "这个 .pth 是别的尺寸的模型，换成训练时用的那个尺寸",
     evaluation_only: "这是 RF-DETR 的官方权重，只能用来测试。确认只用来测试，要在转换时勾上那句话",
-    dataset_invalid: "数据集有问题，看数据集的检查结果",
     environment_broken: "训练环境用不了，要重新安装",
     crashed: "训练程序中途退出了，原因看日志",
 };
@@ -225,7 +243,12 @@ export function jobFailure(job: TrainingJob): string | null {
     if (job.kind === "prelabel" && reason === "out_of_memory") {
         return "显存或内存不够。关掉别的程序再试，还不行就换一台内存大的电脑";
     }
-    return REASON_TEXT[reason] ?? `没做成：${job.error?.message ?? "原因不明"}`;
+    const message = job.error?.message ?? "原因不明";
+    // 能开始训练的数据集都检查通过了，检查结果里看不到这里的问题。
+    if (reason === "dataset_invalid") {
+        return `数据集用不了：${message}。图片、标注改过的话，到“数据集”里重新检查一遍`;
+    }
+    return REASON_TEXT[reason] ?? `没做成：${message}`;
 }
 
 // 训练曲线上的点：第几轮（缺陷检测是第几步）和那时的值。没有值的跳过。

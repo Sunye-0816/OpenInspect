@@ -86,7 +86,7 @@ test.beforeEach(async () => {
     fake.flows.set("top", flowFile("top", FLOW));
     fake.tokens.set("tok-eng", { user: "eng", role: "engineer" });
     fake.models = [
-        model("孔检测-第3版", "detect", { suggested_threshold: 0.43 }),
+        model("孔检测-第3版", "detect", { suggested_threshold: 0.4300000071525574 }),
         model("划痕分割", "segment"),
         model("rf-detr-nano-coco", "detect", { evaluation_only: true }),
         model("拷坏了的", "detect", {
@@ -129,8 +129,10 @@ test("选模型写相对路径，建议阈值点一下填进去，能撤销", as
 
     await select.selectOption("孔检测-第3版");
     await expect(path).toHaveValue("../models/孔检测-第3版/model.onnx");
+    // 模型里存的是单精度数：显示四舍五入，填进去的不变。
+    await expect(panel.locator(".model-threshold")).toContainText(/^建议阈值 0\.43填进去$/);
     await panel.getByRole("button", { name: "填进去" }).click();
-    await expect(panel.getByLabel("置信度阈值")).toHaveValue("0.43");
+    await expect(panel.getByLabel("置信度阈值")).toHaveValue("0.4300000071525574");
     await expect(panel.getByRole("button", { name: "已填" })).toBeDisabled();
     await page.screenshot({ path: testInfo.outputPath("model-picker.png") });
 
