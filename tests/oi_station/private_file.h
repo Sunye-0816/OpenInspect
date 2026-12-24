@@ -10,6 +10,9 @@
 #include <string>
 
 #if defined(_WIN32)
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
 // 它自己包含 windows.h。直接包含 windows.h 会带进旧的 winsock.h，之后再包含 httplib.h 就重复定义。
 #include <winsock2.h>
 // 要在 windows.h 后面。
