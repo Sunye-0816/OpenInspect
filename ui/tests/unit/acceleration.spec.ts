@@ -18,6 +18,8 @@ function station(...backends: string[]): StationRun {
         id: "top",
         state: "running",
         camera_message: "",
+        trigger: "camera",
+        trigger_ready: null,
         total: {} as StationRun["total"],
         backends: backends.map((backend, i) => ({ node: `n${i + 1}`, backend })),
     };

@@ -4,7 +4,8 @@
 // 流程页：选工位，读工位文件（有哪些工位）、注册表和这个工位的流程，画成流程图（FlowEditor，在那里改）。
 // 流程和别的工位共用时写明；流程文件不在、不是合法的 JSON、工位文件有错时说明原因。流程文件不在时工程师
 // 可以新建：给一个空流程（输入按工位的相机），第一次保存时建文件。有没保存的改动时换工位先确认。别人改了
-// 工位文件或流程（config_changed）、自己保存过时重新读；正在改时先不读，改完再读。
+// 工位文件或流程（config_changed）、自己保存过时重新读；正在改时先不读，改完再读。工位的拍照方式也在这里选，
+// 存在工位文件里（CaptureDialog）。
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { api } from "../api/client";
@@ -13,7 +14,9 @@ import type { FlowFileInfo, LockInfo, OperatorInfo, RunStateName } from "../api/
 import { editProblems } from "../flow/edit";
 import { cameraInputs, newFlowContent, parseFlow, stationIds } from "../flow/flowFile";
 import { buildGraph } from "../flow/graph";
+import { CAPTURE_TEXT, captureOf } from "../captureMode";
 import { type MissingFlowMeta, missingFlowMeta } from "../flow/saveErrors";
+import { CaptureDialog } from "./CaptureDialog";
 import { ConfirmDialog } from "./ConfirmDialog";
 import { FlowEditor } from "./FlowEditor";
 
@@ -46,7 +49,7 @@ interface Props {
 type Stations =
     | { state: "loading" }
     | { state: "failed"; message: string }
-    | { state: "ready"; ids: string[]; problem: string | null; content: unknown };
+    | { state: "ready"; ids: string[]; problem: string | null; content: unknown; revision: string };
 
 type FlowLoad =
     | { state: "loading" }
@@ -79,6 +82,7 @@ export function FlowView(props: Props) {
     const [dirty, setDirty] = useState(false);
     // 有没保存的改动时要换去的工位，等确认。
     const [switchTo, setSwitchTo] = useState<string | null>(null);
+    const [captureOpen, setCaptureOpen] = useState(false);
     const reportDirty = useCallback(
         (d: boolean) => {
             setDirty(d);
@@ -151,6 +155,7 @@ export function FlowView(props: Props) {
                     ids: problem === null ? stationIds(f.content) : [],
                     problem,
                     content: f.content,
+                    revision: f.revision,
                 });
             },
             (e: unknown) => {
@@ -273,6 +278,8 @@ export function FlowView(props: Props) {
             </div>
         );
 
+    const capture = captureOf(stations.content, selected);
+    const captureText = `拍照方式：${capture === null ? "没选过" : CAPTURE_TEXT[capture.mode]}`;
     const problems = [
         ...new Set([
             ...(parsed?.ok === true ? parsed.flow.problems : []),
@@ -284,6 +291,19 @@ export function FlowView(props: Props) {
         <section className="flow-view">
             <div className="flow-bar">
                 {stationSelect}
+                {canEdit ? (
+                    <button
+                        type="button"
+                        disabled={editing || authPaused}
+                        title={editing ? "先点“完成”，不改流程了再换拍照方式" : undefined}
+                        onClick={() => setCaptureOpen(true)}
+                        data-testid="capture-mode"
+                    >
+                        {captureText}
+                    </button>
+                ) : (
+                    <span data-testid="capture-mode">{captureText}</span>
+                )}
                 {file !== null && (
                     <>
                         {parsed?.ok === true && parsed.flow.name !== "" && (
@@ -353,6 +373,20 @@ export function FlowView(props: Props) {
                     onNeedsReload={markStale}
                     onSharedWithChange={setLiveSharedWith}
                     creating={file === blank}
+                />
+            )}
+            {captureOpen && (
+                <CaptureDialog
+                    key={stations.revision}
+                    station={selected}
+                    content={stations.content}
+                    revision={stations.revision}
+                    runState={runState}
+                    onSaved={() => {
+                        setCaptureOpen(false);
+                        markStale();
+                    }}
+                    onCancel={() => setCaptureOpen(false)}
                 />
             )}
             {switchTo !== null && (

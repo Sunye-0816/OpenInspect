@@ -52,6 +52,7 @@ test("工程师只看得到状态，不去读设置", async ({ page }) => {
             config_error: null,
             opcua: { endpoint: "opc.tcp://0.0.0.0:4840", sessions: 2, error: null },
             mes: null,
+            plc: null,
         };
         await open(page, fake, "engineer");
         await expect(page.getByTestId("admin-only")).toBeVisible();
@@ -192,11 +193,16 @@ test("文件有错时说原因，重新填一份就好", async ({ page }) => {
             code: "InvalidArgument",
             message: "unknown key 'tokn'",
         };
-        fake.integration = { config_error: "unknown key 'tokn'", opcua: null, mes: null };
+        fake.integration = {
+            config_error: "unknown key 'tokn'",
+            opcua: null,
+            mes: null,
+            plc: null,
+        };
         await open(page, fake, "admin");
         await expect(page.getByTestId("config-error")).toContainText("unknown key 'tokn'");
         await page.getByLabel("设备名").fill("AOI-01");
-        fake.integration = { config_error: null, opcua: null, mes: null };
+        fake.integration = { config_error: null, opcua: null, mes: null, plc: null };
         await saveButton(page).click();
         await expect(page.getByTestId("config-error")).toHaveCount(0);
         expect(fake.integrationSaves[0]?.ifMatch).toBe('"bad"');
@@ -287,6 +293,7 @@ for (const viewport of [
                         message: "no reply: Could not establish connection",
                     },
                 },
+                plc: null,
             };
             await page.setViewportSize(viewport);
             await open(page, fake, "admin");

@@ -293,11 +293,15 @@ for (const viewport of VIEWPORTS) {
             const fake = await FakeStation.start(scenes.map((s) => s.id));
             try {
                 fake.tokens.set("tok-eng", { user: "eng", role: "engineer" });
-                fake.run.stations = scenes.map((s) => ({
+                // 工位多的那几张里第二个工位等 PLC 的信号拍照，看“拍一张”和没拍成的原因放不放得下。
+                const onCommand = (i: number) => count >= 4 && i === 1;
+                fake.run.stations = scenes.map((s, i) => ({
                     id: s.id,
                     state: s.state ?? "running",
                     camera_message: s.cameraMessage ?? "",
-                    total: stats(s.total),
+                    trigger: onCommand(i) ? "command" : "camera",
+                    trigger_ready: onCommand(i) ? true : null,
+                    total: stats({ ...s.total, missed_triggers: onCommand(i) ? 3 : 0 }),
                     backends: count >= 4 ? [{ node: "detect", backend: "infer.tensorrt" }] : [],
                 }));
                 // 工位多的那几张同时打开对接、带工件编号和“显卡”，看多出来的一行和字放不放得下。
@@ -319,6 +323,7 @@ for (const viewport of VIEWPORTS) {
                                 message: "no reply: Could not establish connection",
                             },
                         },
+                        plc: null,
                     };
                 }
                 await page.setViewportSize(viewport);
@@ -332,11 +337,11 @@ for (const viewport of VIEWPORTS) {
                 socket.sendJson({
                     type: "stats",
                     time: "2026-12-11T09:21:36.000+08:00",
-                    stations: scenes.map((s) => ({
+                    stations: scenes.map((s, i) => ({
                         id: s.id,
                         state: s.state ?? "running",
                         interval: stats(s.interval),
-                        total: stats(s.total),
+                        total: stats({ ...s.total, missed_triggers: onCommand(i) ? 3 : 0 }),
                     })),
                 });
                 scenes.forEach((s, i) => {
@@ -356,6 +361,16 @@ for (const viewport of VIEWPORTS) {
                     const { pixels, ...header } = image;
                     socket.sendBinary(encodeImage({ station: s.id, seq, ...header }, pixels));
                 });
+                if (linked) {
+                    socket.sendJson({
+                        type: "trigger_missed",
+                        time: "2026-12-11T09:21:36.120+08:00",
+                        station: scenes[1]!.id,
+                        trigger_id: null,
+                        reason: "busy",
+                    });
+                    await expect(page.getByTestId("trigger-missed")).toBeVisible();
+                }
                 for (const s of scenes) {
                     const canvas = page.getByTestId(`station-${s.id}`).getByTestId("preview");
                     const seq = (s.total.cycles ?? 0) + 1;

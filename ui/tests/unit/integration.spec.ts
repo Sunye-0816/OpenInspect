@@ -5,7 +5,7 @@ import { expect, test } from "@playwright/test";
 import type { IntegrationState } from "../../src/api/types";
 import { integrationItems } from "../../src/integration";
 
-const OFF: IntegrationState = { config_error: null, opcua: null, mes: null };
+const OFF: IntegrationState = { config_error: null, opcua: null, mes: null, plc: null };
 const MES: NonNullable<IntegrationState["mes"]> = {
     url: "http://mes/api",
     state: "idle",

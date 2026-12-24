@@ -4,7 +4,7 @@
 // 界面上的中文说法和数字的写法。
 
 import type { Me, Role, RunStateName, StationStateName } from "./api/types";
-import type { CycleMessage } from "./live/messages";
+import type { CycleMessage, TriggerMissedMessage } from "./live/messages";
 
 export const ROLE_TEXT: Record<Role, string> = {
     viewer: "操作工",
@@ -32,6 +32,14 @@ export const OUTCOME_TEXT: Record<CycleMessage["outcome"], string> = {
     fail: "NG",
     none: "无判定",
     error: "出错",
+};
+
+// 拍照信号没拍成的原因。
+export const MISSED_TEXT: Record<TriggerMissedMessage["reason"], string> = {
+    not_running: "没拍：没在运行",
+    not_ready: "没拍：相机没连上",
+    busy: "没拍：上一件还没做完",
+    no_image: "拍了，但是没收到图",
 };
 
 // 测量值、输出的数：整数照原样写（计数不能被四舍五入），小数最多 6 位有效数字；没有值时写“—”。

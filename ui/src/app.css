@@ -404,6 +404,14 @@ main {
     white-space: nowrap;
 }
 
+/* 按钮比判定高，上下各伸出去一点，不把这一行撑高：矮格子里输出和计数刚好放得下。 */
+.tile-head .shoot {
+    flex: none;
+    min-height: 36px;
+    margin: -2px 0;
+    padding: 0 12px;
+}
+
 .verdict {
     min-width: 4em;
     padding: 2px 14px;
@@ -566,14 +574,16 @@ main {
 
 .tile-note {
     margin: 0;
-    padding: 4px 10px;
+    padding: 3px 10px;
     overflow: hidden;
     font-size: 14px;
+    line-height: 1.3; /* 写死，原因同 .tile-side */
     text-overflow: ellipsis;
     white-space: nowrap;
 }
 
-.tile-note.cycle-error {
+.tile-note.cycle-error,
+.tile-note.trigger-missed {
     background: #ffedd5;
     color: var(--warn);
 }
@@ -1619,4 +1629,49 @@ main {
 .replay-pair .try-view {
     flex: none;
     height: 45vh;
+}
+
+/* 选拍照方式的对话框（流程页）。说明缩进到单选钮后面的字那里。 */
+.capture-choices {
+    display: flex;
+    flex-direction: column;
+    gap: 16px;
+    margin: 0;
+    padding: 0;
+    border: 0;
+}
+
+.form-dialog .capture-choice label {
+    flex-direction: row;
+    align-items: center;
+    gap: 10px;
+    font-weight: bold;
+    cursor: pointer;
+}
+
+.capture-choice input {
+    width: 20px;
+    height: 20px;
+    margin: 0;
+}
+
+.capture-about {
+    color: var(--muted);
+    font-size: 14px;
+}
+
+.capture-choice .capture-about,
+.capture-wire {
+    padding-left: 30px;
+}
+
+.capture-wire {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    margin-top: 12px;
+}
+
+.capture-wire select {
+    background: var(--panel);
 }

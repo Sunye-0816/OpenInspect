@@ -3,20 +3,31 @@
 //
 // 运行画面上一个工位的格子：工位名、工件编号、相机状态、这一件的判定，预览图，图旁边的输出和计数，
 // 最下面是流程出错和相机事件的原因。放不下的名字和原因用省略号截断，鼠标停上去看全文。
+// 等信号拍照的工位，工程师多一个“拍一张”按钮，最下面写最近一次没拍成的原因，不管信号从哪来。
 
-import { memo } from "react";
+import { memo, useEffect, useState } from "react";
 import { deviceLabel } from "../acceleration";
+import { api } from "../api/client";
+import { ApiError, describeError } from "../api/errors";
 import type { Acceleration, StationRun, StationStats } from "../api/types";
 import type { PreviewStore } from "../live/previewStore";
 import type { StationLive } from "../live/stationLive";
 import { limitText, oneLineText, type OutputItem, summarizeOutputs } from "../outputs";
-import { formatFixed, formatNumber, OUTCOME_TEXT, STATION_STATE_TEXT } from "../text";
+import {
+    formatFixed,
+    formatNumber,
+    MISSED_TEXT,
+    OUTCOME_TEXT,
+    STATION_STATE_TEXT,
+    timeText,
+} from "../text";
 import { PreviewCanvas } from "./PreviewCanvas";
 
 interface Props {
     station: StationRun;
     live: StationLive;
     running: boolean; // 整个运行在“运行中”：每秒的统计才有意义
+    canShoot: boolean; // 能给拍照信号：工程师、管理员
     previews: PreviewStore;
     maxOutputs: number;
     acceleration: Acceleration | null; // 没读到时为 null
@@ -81,6 +92,41 @@ function Counter({ label, value, testId }: { label: string; value: string; testI
     );
 }
 
+const isMissReason = (reason: string): reason is keyof typeof MISSED_TEXT => reason in MISSED_TEXT;
+
+// 给一次拍照信号。
+function ShootButton(props: {
+    station: string;
+    disabled: boolean;
+    onError(text: string | null): void;
+}) {
+    const [busy, setBusy] = useState(false);
+    async function shoot() {
+        setBusy(true);
+        props.onError(null);
+        try {
+            await api.trigger(props.station);
+        } catch (e) {
+            if (!(e instanceof ApiError)) props.onError(`没拍：${String(e)}`);
+            else if (isMissReason(e.reason)) props.onError(MISSED_TEXT[e.reason]);
+            else props.onError(`没拍：${describeError(e)}`);
+        } finally {
+            setBusy(false);
+        }
+    }
+    return (
+        <button
+            type="button"
+            className="shoot"
+            data-testid="shoot"
+            disabled={props.disabled || busy}
+            onClick={() => void shoot()}
+        >
+            拍一张
+        </button>
+    );
+}
+
 // 耗时的 p95：运行中看上一秒的，停下以后看整次运行的；没有成功的件时写“—”。
 function p95(stats: StationStats | null, key: "flow_ms" | "latency_ms"): string {
     if (stats === null || stats.timing_count === 0) return "—";
@@ -91,11 +137,16 @@ export const StationTile = memo(function StationTile({
     station,
     live,
     running,
+    canShoot,
     previews,
     maxOutputs,
     acceleration,
 }: Props) {
-    const { cycle } = live;
+    const { cycle, missed } = live;
+    const onCommand = station.trigger === "command";
+    // 点“拍一张”没拍成的原因，之后又有新的消息就清掉。
+    const [shootError, setShootError] = useState<string | null>(null);
+    useEffect(() => setShootError(null), [cycle?.seq, missed, running]);
     const interval = running ? live.interval : null;
     const total = station.total;
     const timing = running ? interval : total;
@@ -123,6 +174,13 @@ export const StationTile = memo(function StationTile({
                     >
                         {device.text}
                     </span>
+                )}
+                {onCommand && canShoot && (
+                    <ShootButton
+                        station={station.id}
+                        disabled={!running || station.state !== "running"}
+                        onError={setShootError}
+                    />
                 )}
                 <span className={`badge camera-${station.state}`} data-testid="camera-state">
                     {STATION_STATE_TEXT[station.state]}
@@ -158,11 +216,19 @@ export const StationTile = memo(function StationTile({
                             }
                             testId="rate"
                         />
-                        <Counter
-                            label="丢帧"
-                            value={String(total.dropped_frames)}
-                            testId="dropped"
-                        />
+                        {onCommand ? (
+                            <Counter
+                                label="没拍成"
+                                value={String(total.missed_triggers)}
+                                testId="missed-total"
+                            />
+                        ) : (
+                            <Counter
+                                label="丢帧"
+                                value={String(total.dropped_frames)}
+                                testId="dropped"
+                            />
+                        )}
                         <Counter
                             label="流程 p95"
                             value={p95(timing, "flow_ms")}
@@ -183,6 +249,14 @@ export const StationTile = memo(function StationTile({
                     title={cycleError.message}
                 >
                     流程出错：{cycleError.message}
+                </p>
+            )}
+            {/* 相机没连上时下面写着原因，这里不再多占一行 */}
+            {onCommand && station.camera_message === "" && (shootError ?? missed) !== null && (
+                <p className="tile-note trigger-missed" data-testid="trigger-missed">
+                    {shootError ??
+                        (missed !== null &&
+                            `${timeText(missed.time).slice(11)} ${MISSED_TEXT[missed.reason]}`)}
                 </p>
             )}
             {station.camera_message !== "" && (
