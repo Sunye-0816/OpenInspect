@@ -30,6 +30,7 @@ Windows：`cmake --preset windows-msvc`，其余见 [AGENTS.md](AGENTS.md) 第 8
 - [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)：核心框架说明
 - [docs/train-models.md](docs/train-models.md)：用自己的图片标注、训练检测、分割和缺陷检测模型
 - [docs/prepare-models.md](docs/prepare-models.md)：下载、转换权重，把模型放到工控机上用
+- [docs/read-text.md](docs/read-text.md)：读图上的批号、日期、序列号，教字模，判对不对
 - [docs/gpu-acceleration.md](docs/gpu-acceleration.md)：让模型在工控机的 NVIDIA 显卡上跑，装、检查、现场排查
 - [third_party/dependencies.json](third_party/dependencies.json)：第三方组件和许可证登记表
 
