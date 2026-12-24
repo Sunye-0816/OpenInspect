@@ -47,6 +47,13 @@ struct TrainingEnvironment {
 TrainingEnvironment readTrainingEnvironment(const std::string& data_dir,
                                             const TrainingTools& tools);
 
+// 服务里正占着显卡的事，这时不能开始训练，也不能开标注助手。
+enum class StationBusy {
+    kNo,
+    kRun,       // 检测正在运行，包括正在开始、正在停止
+    kGpuCheck,  // 正在做显卡检查（3.25）
+};
+
 struct TrainingServiceOptions {
     std::string data_dir;  // UTF-8 路径；空表示没有，训练用不了
     TrainingTools tools;  // 安装程序带的训练工具，没有时只能用已经装好的环境
@@ -79,8 +86,8 @@ public:
     Json environmentJson() const;
 
     // POST /training/env：装、更新训练环境，*job 是 install 任务；只检查时 *check 是结果，*job
-    // 不变。station_running 同 startJob。
-    Status installEnvironment(const Json& body, const std::string& user, bool station_running,
+    // 不变。busy 同 startJob。
+    Status installEnvironment(const Json& body, const std::string& user, StationBusy busy,
                               Json* job, Json* check, std::string* reason);
     // DELETE /training/env：删掉装好的环境，数据集、权重和任务记录都留着。
     Status removeEnvironment(bool* removed, std::string* reason);
@@ -105,9 +112,9 @@ public:
     Status deleteWeights(const std::string& id, std::string* reason);
 
     // 3.22 的
-    // POST：检查请求，开始任务。station_running：检测正在运行（包括正在开始、正在停止），这时
-    // 只能检查数据集和下载；调用者要保证返回以前这一点不变。
-    Status startJob(const Json& body, const std::string& user, bool station_running, Json* job,
+    // POST：检查请求，开始任务。busy 不是 kNo 时只能检查数据集和下载；调用者要保证返回以前这一点
+    // 不变。
+    Status startJob(const Json& body, const std::string& user, StationBusy busy, Json* job,
                     std::string* reason);
     // 正在跑的任务要占着 CPU 和显卡（训练、转换），不能开始运行。
     bool blocksRun() const;
@@ -116,9 +123,9 @@ public:
 
     // 3.24：标注助手。能不能开和 startJob 里的训练一样查。
     Json assistantJson() const { return Json{{"assistant", assistant_.json()}}; }
-    Status startAssistant(const Json& body, const std::string& user, bool station_running,
+    Status startAssistant(const Json& body, const std::string& user, StationBusy busy,
                           std::string* reason);
-    // 开始运行以前也要关掉它，让出显卡。
+    // 开始运行、开始显卡检查以前也要关掉它，让出显卡。
     void stopAssistant() { assistant_.stop(); }
     // method 是 "segment"、"find" 或 "prepare"，等它算完才返回。
     Status askAssistant(const std::string& method, const Json& body, Json* out,
@@ -152,6 +159,7 @@ private:
 
     // 查一种任务的数据集、权重、模型，填好 *start；*need_bytes 是大约要用多少磁盘。
     Status prepareCheck(DatasetStore& store, JobStart* start, std::string* reason);
+    Status prepareLabel(const TrainingEnvironment& env, JobStart* start, std::string* reason);
     Status prepareWeights(const TrainingEnvironment& env, JobStart* start,
                           std::uint64_t* need_bytes, std::string* reason);
     Status prepareConvert(const TrainingEnvironment& env, JobStart* start, std::string* reason);

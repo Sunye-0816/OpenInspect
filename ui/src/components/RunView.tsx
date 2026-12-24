@@ -4,6 +4,7 @@
 // 运行画面：每个工位一格，按工位数自动排，整屏放下不滚动。上面显示对接状态和开始运行失败的原因。
 
 import { useEffect, useSyncExternalStore } from "react";
+import { useAcceleration } from "../accelerationState";
 import type { RunState } from "../api/types";
 import { gridSize, outputLimit } from "../layout";
 import type { PreviewStore } from "../live/previewStore";
@@ -20,6 +21,7 @@ interface Props {
 
 export function RunView({ run, live, previews, integrationKey }: Props) {
     const snapshot = useSyncExternalStore(live.subscribe, live.getSnapshot);
+    const { acceleration } = useAcceleration();
     // 工位列表（换行隔开）；还没读到运行状态时为 null。
     const stationKey = run === null ? null : run.stations.map((s) => s.id).join("\n");
 
@@ -43,6 +45,11 @@ export function RunView({ run, live, previews, integrationKey }: Props) {
                     开始运行失败：{run.last_error.message}
                 </p>
             )}
+            {run.state === "starting" && acceleration?.state === "on" && (
+                <p className="run-note" role="status" data-testid="gpu-preparing">
+                    正在开始。换过模型、显卡或者驱动以后的第一次，要为这块显卡准备模型，可能要几分钟。
+                </p>
+            )}
             <ul
                 className="tiles"
                 style={{
@@ -58,6 +65,7 @@ export function RunView({ run, live, previews, integrationKey }: Props) {
                         running={running}
                         previews={previews}
                         maxOutputs={maxOutputs}
+                        acceleration={acceleration}
                     />
                 ))}
             </ul>

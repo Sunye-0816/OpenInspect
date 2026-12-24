@@ -76,15 +76,15 @@ void testOpen() {
     *g_fake = {};
     g_fake->version = 13010;
     g_fake->device_count = 2;
-    g_fake->architecture = 75;
+    g_fake->architecture = 61;
     CHECK(openFake(&driver, &reason).ok() && reason.empty());
     CHECK(driver->version() == "13.1");
     CHECK(driver->devices().size() == 2);
     CHECK(driver->devices()[1].index == 1 && driver->devices()[1].name == "Fake RTX 1");
-    CHECK(driver->devices()[1].architecture == 75 && !driver->devices()[1].supported);
+    CHECK(driver->devices()[1].architecture == 61 && !driver->devices()[1].supported);
 
     *g_fake = {};
-    g_fake->architecture = 86;
+    g_fake->architecture = 75;  // GTX 16、RTX 20 系列
     CHECK(openFake(&driver, &reason).ok());
     CHECK(driver->devices().size() == 1 && driver->devices()[0].supported);
 

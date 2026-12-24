@@ -4,7 +4,13 @@
 // 标注页的图片列表，和浏览器不认的 PGM、PPM。
 
 import { expect, test } from "@playwright/test";
-import { applySaved, filterImages, sortImages, stepImage } from "../../src/annotate/imageList";
+import {
+    applySaved,
+    filterImages,
+    type ImageFilter,
+    sortImages,
+    stepImage,
+} from "../../src/annotate/imageList";
 import { decodePnm } from "../../src/annotate/imageSource";
 import type { DatasetImages, LabelObject } from "../../src/api/types";
 
@@ -53,6 +59,32 @@ test("图片列表：按数字排，按状态翻图，存过一张以后只改�
         { objects: [], none: true },
     );
     expect(none.images[0]?.state).toBe("labeled");
+});
+
+test("自动标的：确认以前不算数，确认、不要了以后改对应的数", () => {
+    const listing: DatasetImages = {
+        revision: "r",
+        classes: [{ id: 1, name: "孔", objects: 5 }],
+        images: [
+            { path: "1.png", state: "unlabeled", objects: 0 },
+            { path: "2.png", state: "suggested", objects: 2 },
+            { path: "3.png", state: "missing", objects: 1 },
+        ],
+    };
+    const paths = (filter: ImageFilter) => filterImages(listing.images, filter).map((i) => i.path);
+    expect(paths("suggested")).toEqual(["2.png"]);
+    expect(paths("unlabeled")).toEqual(["1.png", "3.png"]);
+    expect(paths("labeled")).toEqual([]);
+
+    const objects = [box(1, 0, 0, 1, 1), box(1, 5, 5, 1, 1)];
+    const found = { objects, none: false, suggested: [0.9, 0.6] };
+    const confirmed = applySaved(listing, "2.png", found, { objects, none: false });
+    expect(confirmed.classes[0]?.objects).toBe(7);
+    expect(confirmed.images[1]).toEqual({ path: "2.png", state: "labeled", objects: 2 });
+    // 确认以后又撤销：回到没标。
+    const undone = applySaved(confirmed, "2.png", { objects, none: false }, found);
+    expect(undone.classes[0]?.objects).toBe(5);
+    expect(undone.images[1]).toEqual({ path: "2.png", state: "unlabeled", objects: 0 });
 });
 
 test("PGM、PPM：8 位、16 位，有注释；坏的不认", () => {

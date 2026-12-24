@@ -57,7 +57,7 @@ OpenInspect 是一套开源的机器视觉标准检测软件：C++17 核心框�
 | 分割 | RF-DETR-Seg（官方预训练权重只用于开发测试，不随产品发布） | | Apache-2.0 |
 | 缺陷 | Dinomaly2（预览版期间先用 anomalib 的 Dinomaly） | PatchCore | Apache-2.0 |
 | 测量与判定 | 自研规则引擎 | | 本仓库 |
-| 推理后端 | 有 NVIDIA 显卡用 TensorRT（插件还没做，暂不排期），否则 OpenVINO，兜底 ONNX Runtime | | 见 dependencies.json |
+| 推理后端 | 有 NVIDIA 显卡（RTX 30 系列以后）用 TensorRT for RTX，否则 OpenVINO，兜底 ONNX Runtime | | 见 dependencies.json |
 
 关键原则：
 
@@ -81,7 +81,7 @@ OpenInspect 是一套开源的机器视觉标准检测软件：C++17 核心框�
 | `core/src/license_policy.cpp` + `third_party/license_policy.json` | 许可证白名单（两处必须一致） |
 | `third_party/dependencies.json` | 第三方组件登记表 |
 | `python/oi_tools/model_meta.py` + `core/include/oi/model_meta.h` | `model.json` 格式，C++ 和 Python 共用（两处必须一致） |
-| `AGENTS.md`、`CLAUDE.md`、`.github/`、根 `CMakeLists.txt`、`vcpkg.json`、`cmake/OiOnnxRuntime.cmake`、`cmake/OiOpenVINO.cmake`、`cmake/OiAravis.cmake`、`cmake/OiInstall.cmake`、`cmake/OiTrainingTools.cmake`、`cmake/vcpkg-triplets/` | 协作规则、CI、构建和安装规则、ONNX Runtime、OpenVINO 和 uv 的版本和 SHA256、LGPL 库的链接方式 |
+| `AGENTS.md`、`CLAUDE.md`、`.github/`、根 `CMakeLists.txt`、`vcpkg.json`、`cmake/OiOnnxRuntime.cmake`、`cmake/OiOpenVINO.cmake`、`cmake/OiTensorRT.cmake`、`cmake/OiAravis.cmake`、`cmake/OiInstall.cmake`、`cmake/OiTrainingTools.cmake`、`cmake/vcpkg-triplets/` | 协作规则、CI、构建和安装规则、ONNX Runtime、OpenVINO、TensorRT for RTX 和 uv 的版本和 SHA256、LGPL 库的链接方式 |
 | `docs/api/service-api.md` | 检测服务 `oi_station` 的 HTTP 和 WebSocket 接口，服务和界面共用 |
 | `ui/package.json`、`ui/package-lock.json`、`ui/.npmrc` | 界面的 npm 依赖和版本（同 `vcpkg.json`：加依赖、升版本都单独提契约 PR） |
 
@@ -103,7 +103,7 @@ OpenInspect 是一套开源的机器视觉标准检测软件：C++17 核心框�
 | `tests/` | C++ 测试（零依赖的迷你框架，退出码 = 失败数） |
 | `third_party/` | 许可证策略、依赖登记表、需要直接带源码的第三方代码 |
 | `tools/` | 脚本：`check_licenses.py` 等 |
-| `cmake/` | 构建和安装规则：插件和第三方库的 CMake 函数、ONNX Runtime、OpenVINO、Aravis、训练工具的接入，vcpkg 三元组 |
+| `cmake/` | 构建和安装规则：插件和第三方库的 CMake 函数、ONNX Runtime、OpenVINO、TensorRT for RTX、Aravis、训练工具的接入，vcpkg 三元组 |
 | `packaging/` | 安装包。`windows/`：NSIS 安装程序、加账号脚本和示例工位 |
 | `docs/` | `ARCHITECTURE.md`、Windows 安装指南 `install-windows.md`、模型准备指南 `prepare-models.md`、对接说明 `io-modbus-tcp.md`、`io-opcua.md`（PLC）和 `io-mes-http.md`（MES）、决策记录 `adr/`、任务单 `tasks/`、检测服务接口 `api/` |
 | `models/` | 只放说明。模型文件不提交 |
@@ -244,6 +244,20 @@ Windows 上把 `VCPKG_ROOT` 设成 vcpkg 目录，用 `windows-msvc-opencv` 预�
   `-DOI_OPENVINO_ROOT=<目录>`。升级版本：改 `cmake/OiOpenVINO.cmake` 的版本号、下载地址和 SHA256，
   同时更新 `third_party/dependencies.json`，单独提契约 PR。
 
+**需要 TensorRT for RTX 的部分**：`infer.tensorrt` 插件和用真运行库的测试只在 `OI_WITH_TENSORRT=ON` 时编译
+（`cmake --preset dev -DOI_WITH_TENSORRT=ON`，只有 Windows x64、Linux x86_64，Mac 上编不了）。配置时 `cmake/OiTensorRT.cmake`
+从 NVIDIA 官网下载开发包（目前 1.8.2.18，约 83 MB），校验 SHA256 后取出头文件。插件里不碰显卡的部分（`oi_infer_tensorrt_impl`）
+不用开发包，各平台总是编译，用假的显卡接口测试。
+
+- 开发包和运行库是 NVIDIA 的，免费但不开源：不进仓库、不进安装包，CI 不缓存、不传成 artifact，头文件的内容不打进日志。打开这个选项
+  就表示接受它的协议。没有 NVIDIA 书面同意不能公布性能数据，所以测出来的速度不写进仓库和 PR。
+- 插件链接 `oi::tensorrt_headers`（只有头文件），**不链接**运行库。运行库由用户自己下载，在界面的“显卡加速”里装，插件按完整路径加载。
+  开发包里的运行库（`OI_TENSORRT_RUNTIME_DIR`）只给测试用，不复制、不安装。
+- 开源的 TensorRT 的头文件和它不一样，不能换着用。
+- 离线编译：把解压好的开发包（里面有 `include/`）传给 `-DOI_TENSORRT_ROOT=<目录>`。升级版本：改 `cmake/OiTensorRT.cmake` 的版本号、
+  文件名和 SHA256，`apps/oi_station/acceleration.cpp` 里运行库的版本和 SHA256 也要一起换，同时更新 `third_party/dependencies.json`，
+  单独提契约 PR。
+
 **需要相机（Aravis）的部分**：相机驱动插件和相关测试只在 `OI_WITH_ARAVIS=ON` 时编译。用带 `-camera` 的预设，
 它同时打开 OpenCV：
 
@@ -302,7 +316,7 @@ npm run e2e             # 端到端测试：起 build/dev 里的 oi_station，�
 规则在 `cmake/OiInstall.cmake`，说明见 `docs/ARCHITECTURE.md` 的“安装目录”。
 
 - 用 `oi_add_plugin` 编的插件自动装进 `bin/plugins/`。只属于某个可选组件的插件写 `COMPONENT camera`（或
-  `onnxruntime`、`openvino`），默认是 `core`。
+  `onnxruntime`、`openvino`、`tensorrt`），默认是 `core`。
 - 插件旁边要带的运行库和许可证（像 `onnxruntime/`、`openvino/`），在编进来的那个 `cmake/*.cmake` 里一起写 `install()`。
 - `third_party/<名称>/` 下的 `LICENSE*`、`LICENCE*`、`COPYING*`、`NOTICE*` 和 `LICENSES/` 自动装进 `licenses/<名称>/`。
 - vcpkg 的包只有在 `third_party/dependencies.json` 里登记为随程序带（`kind` 为 `cpp`，`use` 为 `link-static` 或

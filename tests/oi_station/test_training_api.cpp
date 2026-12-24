@@ -6,7 +6,8 @@
 // 1. 起服务调接口：检查数据集、下载权重、训练、转换、提前结束、取消；和检测运行互斥；WebSocket、
 //    审计日志；服务退出时正在跑的任务。
 // 2. 磁盘不够、训练环境要更新时不能开始。
-// 3. 标注助手（3.24）：开、关、问，开始训练和运行时让路。
+// 3. 一批图自动标（3.22 的 prelabel）。
+// 4. 标注助手（3.24）：开、关、问，开始训练和运行时让路。
 #include <httplib.h>
 
 #include <cstdint>
@@ -25,6 +26,7 @@ namespace {
 
 using namespace station_test;
 using oi::StatusCode;
+using oi::station::StationBusy;
 
 const std::string kOctet = "application/octet-stream";
 const std::string kTraining = "/api/v1/training";
@@ -402,17 +404,18 @@ void testDiskSpace() {
     {
         // 软件升级以后包清单变了，要先更新训练环境。
         oi::station::TrainingService service(options);
-        CHECK(!service.startJob(fetch, "", false, &job, &reason).ok() &&
+        CHECK(!service.startJob(fetch, "", StationBusy::kNo, &job, &reason).ok() &&
               reason == "training_unavailable");
     }
     options.tools.packages = "p2";
     oi::station::TrainingService service(options);
     free = (std::uint64_t{512} << 20) + 88249959;
-    CHECK(service.startJob(fetch, "", false, &job, &reason).code() ==
+    CHECK(service.startJob(fetch, "", StationBusy::kNo, &job, &reason).code() ==
               StatusCode::kFailedPrecondition &&
           reason == "disk_full");
     ++free;
-    CHECK(service.startJob(fetch, "", false, &job, &reason).ok() && !service.blocksRun());
+    CHECK(service.startJob(fetch, "", StationBusy::kNo, &job, &reason).ok() &&
+          !service.blocksRun());
 }
 
 void testAssistant() {
@@ -517,11 +520,65 @@ void testAssistant() {
     CHECK(assistant()["error"]["message"] == "bad weights");
 }
 
+void testPrelabel() {
+    Fixture f;
+    f.install();
+    httplib::Client& cli = *f.cli;
+    const std::string dataset = kTraining + "/datasets/a";
+    Json job = {{"kind", "prelabel"}, {"dataset", "a"}, {"threshold", 0.4}};
+    job["prompts"] = std::vector<Json>{{{"class_id", 1}, {"text", "screw hole"}}};
+    f.refused(job, 404, "NotFound", "dataset_not_found");
+    CHECK(cli.Post(kTraining + "/datasets", f.eng, R"({"name": "a", "kind": "labeled"})",
+                   "application/json")
+              ->status == 200);
+    f.refused(job, 400, "InvalidArgument", "");  // 还没有这个类别
+    httplib::Headers headers = f.eng;
+    const Json now = parseBody(cli.Get(dataset + "/images", f.eng));
+    headers.emplace("If-Match", "\"" + now["revision"].get<std::string>() + "\"");
+    CHECK(cli.Put(dataset + "/classes", headers, R"({"classes": [{"id": null, "name": "孔"}]})",
+                  "application/json")
+              ->status == 200);
+    f.refused(job, 409, "FailedPrecondition", "weights_missing");
+    fs::create_directories(f.training / "weights");
+    writeFile(f.training / "weights" / "sam3.safetensors", "weights");
+    f.refused(job, 409, "FailedPrecondition", "nothing_to_label");
+    CHECK(cli.Put(dataset + "/files?path=1.png", f.eng, "x", kOctet)->status == 204);
+
+    // 跑的时候不能开始检测、不能放文件，能接着标。
+    const Json found = {{"path", "1.png"},
+                        {"width", 100},
+                        {"height", 80},
+                        {"objects",
+                         {{{"class_id", 1},
+                           {"box", {10, 10, 20, 20}},
+                           {"polygons", Json::array()},
+                           {"score", 0.8}}}}};
+    Json text;
+    text["images"] = std::vector<Json>{found};
+    const std::int64_t id = f.start(job, Json::array({kWait}));
+    CHECK(f.workerFile(id)["images"] == Json({"1.png"}) &&
+          f.workerFile(id)["prompts"] == job["prompts"] && f.workerFile(id)["threshold"] == 0.4);
+    checkError(cli.Post("/api/v1/run/start", f.eng), 409, "FailedPrecondition", "job_running",
+               "run while labeling");
+    checkError(cli.Put(dataset + "/files?path=2.png", f.eng, "x", kOctet), 409,
+               "FailedPrecondition", "job_running", "put while labeling");
+    CHECK(cli.Get(dataset + "/labels?path=1.png", f.eng)->status == 200);
+    CHECK(cli.Delete(f.path(id), f.eng)->status == 204);
+    const Json done =
+        f.waitForEnd(f.start(job, Json::array({write("suggestions.json", text.dump()),
+                                               result({{"images", 1}, {"objects", 1}})})));
+    CHECK(done["state"] == "done" &&
+          done["result"] == Json({{"dataset", "a"}, {"images", 1}, {"objects", 1}}));
+    const Json labels = parseBody(cli.Get(dataset + "/labels?path=1.png", f.eng));
+    CHECK(labels["state"] == "suggested" && labels["objects"][0]["score"] == 0.8);
+}
+
 }  // namespace
 
 int main() {
     testServer();
     testDiskSpace();
+    testPrelabel();
     testAssistant();
     if (g_failures.load() == 0) std::cout << "all training API tests passed\n";
     return g_failures.load();

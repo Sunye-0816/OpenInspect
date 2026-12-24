@@ -37,7 +37,7 @@ constexpr double kMinDriver = 576.57;
 #else
 constexpr double kMinDriver = 575.51;
 #endif
-constexpr double kMinCompute = 8.6;  // RTX 30 系列
+constexpr double kMinCompute = 7.5;  // GTX 16、RTX 20 系列
 constexpr std::chrono::seconds kGpuMaxAge{10};
 // 解开以后大约是下载的几倍。
 constexpr std::uint64_t kDiskPerDownload = 3;
@@ -342,6 +342,68 @@ bool Acceleration::prepareRun() {
     refreshGpu(std::chrono::seconds(0));
     configurePlugin();
     return true;
+}
+
+std::string Acceleration::checkGpu(GpuInfo* gpu) {
+    refreshGpu(std::chrono::seconds(0));
+    std::lock_guard<std::mutex> lock(mutex_);
+    *gpu = gpu_;
+    return gpu_.name.empty() ? "no_gpu" : gpu_.problem;
+}
+
+Status Acceleration::checkRuntime(const std::string& cache_dir, std::string* version,
+                                  std::string* reason) {
+    const Json runtime = snapshot().settings["runtime"];
+    if (runtime.is_null() || runtime["version"] != options_.package.version) {
+        *reason = tensorrt::kRuntimeMissing;
+        return Status(StatusCode::kFailedPrecondition,
+                      "the runtime " + options_.package.version + " is not installed");
+    }
+    const Status st = verify(runtime);
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        damaged_ = st;
+    }
+    if (!st.ok()) {
+        *reason = tensorrt::kRuntimeBroken;
+        return st;
+    }
+    tensorrt::Settings settings;
+    settings.enabled = true;
+    settings.runtime_dir = runtimeDir(runtime);
+    settings.cache_dir = cache_dir;
+    options_.plugin.configure(settings);
+    tensorrt::Probe probe;
+    options_.plugin.probe(&probe);
+    *reason = probe.reason;
+    *version = probe.runtime_version;
+    return probe.reason.empty() ? st : Status(StatusCode::kUnavailable, probe.message);
+}
+
+void Acceleration::endCheck(bool passed, const std::string& cache_dir) {
+    std::error_code ec;
+    if (passed) {
+        const fs::path to = fs::u8path(cacheDir());
+        fs::create_directories(to, ec);
+        std::vector<fs::path> files;
+        for (fs::directory_iterator it(fs::u8path(cache_dir), ec), end; !ec && it != end;
+             it.increment(ec)) {
+            files.push_back(it->path());
+        }
+        for (const auto& file : files) renameWithRetry(file, to / file.filename(), ec);
+
+        Json settings = snapshot().settings;
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            settings["passed"] = {{"gpu", gpu_.name},
+                                  {"driver", gpu_.driver},
+                                  {"runtime", settings["runtime"]["version"]}};
+        }
+        const Status st = save(settings);
+        if (!st.ok()) logError("[acceleration] " + st.message());
+    }
+    fs::remove_all(fs::u8path(cache_dir), ec);
+    configurePlugin();
 }
 
 Status Acceleration::save(const Json& settings) {

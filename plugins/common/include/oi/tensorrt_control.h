@@ -27,7 +27,7 @@ struct Device {
     int index = 0;           // CUDA 的设备编号，ModelSpec::device 写成 "gpu:<index>"
     std::string name;        // 例如 "NVIDIA GeForce RTX 4060"
     int architecture = 0;    // CUDA 的计算能力，8.6 记为 86
-    bool supported = false;  // RTX 30 系列（86）以后的才支持
+    bool supported = false;  // GTX 16、RTX 20 系列（75）以后的才支持
 };
 
 // 用不了的原因，取值同 docs/api/service-api.md 3.25 里检查步骤的 reason。
@@ -35,7 +35,7 @@ constexpr char kRuntimeMissing[] = "runtime_missing";  // 目录里没有运行�
 constexpr char kRuntimeBroken[] = "runtime_broken";  // 有，但是加载不了，或者版本不对
 constexpr char kGpuNotAccessible[] = "gpu_not_accessible";  // 没有驱动，或者这个进程用不了显卡
 constexpr char kDriverTooOld[] = "driver_too_old";
-constexpr char kNotSupported[] = "not_supported";  // 有显卡，都比 RTX 30 系列早
+constexpr char kNotSupported[] = "not_supported";  // 有显卡，都比 GTX 16 系列早
 
 struct Probe {
     std::string reason;   // 能用时为空，否则是上面的一个

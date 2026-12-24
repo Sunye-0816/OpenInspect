@@ -22,6 +22,8 @@ constexpr char kAnnotator[] = "oi_tools.annotator";
 constexpr char kStateFile[] = "training.json";
 // 装环境时一起下载的权重：训练从它开始。
 constexpr char kInitialWeights[] = "dinov2-small";
+// 一批图自动标用的，只有它认得文字。
+constexpr char kLabelModel[] = "sam3";
 // uv 从这里取 Python，校验值写死在 uv 里。
 constexpr char kChinaPythonMirror[] =
     "https://registry.npmmirror.com/-/binary/python-build-standalone";
@@ -82,6 +84,17 @@ Status jobRunning(std::string* reason) {
     return Status(StatusCode::kFailedPrecondition, "a training job is using this");
 }
 
+// busy 不是 kNo 时用。
+Status gpuTaken(StationBusy busy, std::string* reason) {
+    if (busy == StationBusy::kGpuCheck) {
+        *reason = "check_running";
+        return Status(StatusCode::kFailedPrecondition,
+                      "a GPU check is running; wait for it or cancel it before starting this");
+    }
+    *reason = "running";
+    return Status(StatusCode::kFailedPrecondition, "stop the run before starting this");
+}
+
 JobRunnerOptions jobOptions(const TrainingServiceOptions& options) {
     JobRunnerOptions j;
     j.on_change = options.on_job;
@@ -96,7 +109,7 @@ bool isChecking(const Json& job, const std::string& dataset) {
 
 // 检测运行时不能跑的任务。
 bool isExclusive(const std::string& kind) {
-    return kind == "train" || kind == "convert" || kind == "install";
+    return kind == "train" || kind == "convert" || kind == "install" || kind == "prelabel";
 }
 
 }  // namespace
@@ -252,7 +265,7 @@ Status TrainingService::checkSetup(const Json& body, const TrainingEnvironment& 
 }
 
 Status TrainingService::installEnvironment(const Json& request, const std::string& user,
-                                           bool station_running, Json* job, Json* check,
+                                           StationBusy busy, Json* job, Json* check,
                                            std::string* reason) {
     reason->clear();
     std::unique_lock<std::shared_mutex> active(activity_);
@@ -264,10 +277,7 @@ Status TrainingService::installEnvironment(const Json& request, const std::strin
     const bool check_only = body["check_only"].get<bool>();
     if (!check_only) {
         if (!jobs_.current().is_null()) return jobRunning(reason);
-        if (station_running) {
-            *reason = "running";
-            return Status(StatusCode::kFailedPrecondition, "stop the run before starting this job");
-        }
+        if (busy != StationBusy::kNo) return gpuTaken(busy, reason);
     }
     st = checkSetup(body, env, check, reason);
     if (!st.ok() || check_only) return st;
@@ -508,7 +518,7 @@ Status TrainingService::deleteWeights(const std::string& id, std::string* reason
               : Status::Ok();
 }
 
-Status TrainingService::startJob(const Json& body, const std::string& user, bool station_running,
+Status TrainingService::startJob(const Json& body, const std::string& user, StationBusy busy,
                                  Json* job, std::string* reason) {
     JobStart start;
     Status st = parseJobRequest(body, &start.request, reason);
@@ -527,10 +537,7 @@ Status TrainingService::startJob(const Json& body, const std::string& user, bool
         *reason = "job_running";
         return Status(StatusCode::kFailedPrecondition, "another training job is running");
     }
-    if (station_running && isExclusive(kind)) {
-        *reason = "running";
-        return Status(StatusCode::kFailedPrecondition, "stop the run before starting this job");
-    }
+    if (busy != StationBusy::kNo && isExclusive(kind)) return gpuTaken(busy, reason);
     start.program = env.python;
     start.args = moduleArgs(kWorker);
     start.started_by = user;
@@ -543,6 +550,8 @@ Status TrainingService::startJob(const Json& body, const std::string& user, bool
     } else if (kind == "convert") {
         need_bytes = kConvertBytes;
         st = prepareConvert(env, &start, reason);
+    } else if (kind == "prelabel") {
+        st = prepareLabel(env, &start, reason);
     } else {
         st = prepareTrain(env, *store, &start, &need_bytes, reason);
     }
@@ -557,8 +566,8 @@ Status TrainingService::startJob(const Json& body, const std::string& user, bool
     return jobs_.start(std::move(start), job, reason);
 }
 
-Status TrainingService::startAssistant(const Json& body, const std::string& user,
-                                       bool station_running, std::string* reason) {
+Status TrainingService::startAssistant(const Json& body, const std::string& user, StationBusy busy,
+                                       std::string* reason) {
     reason->clear();
     const std::string id = body.is_object() ? stringOr(body, "model", "") : "";
     const WeightAsset* asset = findWeightAsset(id);
@@ -575,10 +584,7 @@ Status TrainingService::startAssistant(const Json& body, const std::string& user
         return Status(StatusCode::kFailedPrecondition, "the training environment is " + env.state);
     }
     if (blocksRun()) return jobRunning(reason);
-    if (station_running) {
-        *reason = "running";
-        return Status(StatusCode::kFailedPrecondition, "stop the run before starting this");
-    }
+    if (busy != StationBusy::kNo) return gpuTaken(busy, reason);
     if (!weightReady(env.dir, *asset)) {
         *reason = "weights_missing";
         return Status(StatusCode::kFailedPrecondition, "download " + asset->id + " first");
@@ -641,6 +647,43 @@ Status TrainingService::prepareCheck(DatasetStore& store, JobStart* start, std::
                                              (fs::u8path(out_dir) / "coco").u8string());
         *result = {{"dataset", name}};
         return st;
+    };
+    return Status::Ok();
+}
+
+Status TrainingService::prepareLabel(const TrainingEnvironment& env, JobStart* start,
+                                     std::string* reason) {
+    std::shared_ptr<LabelStore> store;
+    Status st = labels(&store, reason);
+    if (!st.ok()) return st;
+    const Json& request = start->request;
+    const std::string name = request["dataset"].get<std::string>();
+    std::vector<int> class_ids;
+    for (const Json& prompt : request["prompts"]) class_ids.push_back(prompt["class_id"]);
+    std::vector<std::string> images;
+    std::string files;
+    st = store->unlabeled(name, class_ids, &images, &files, reason);
+    if (!st.ok()) return st;
+    const WeightAsset& asset = *findWeightAsset(kLabelModel);
+    if (!weightReady(env.dir, asset)) {
+        *reason = "weights_missing";
+        return Status(StatusCode::kFailedPrecondition, "import " + asset.id + " first");
+    }
+    if (images.empty()) {
+        *reason = "nothing_to_label";
+        return Status(StatusCode::kFailedPrecondition, "every image of the dataset is labeled");
+    }
+    start->worker["model"] = asset.id;
+    start->worker["weights"] = weightPath(env.dir, asset).u8string();
+    start->worker["files"] = files;
+    start->worker["images"] = images;
+    start->worker["prompts"] = request["prompts"];
+    start->worker["threshold"] = request["threshold"];
+    start->publish = [name, store](const std::string& out_dir, Json* result, std::string*) {
+        std::string text;
+        const Status read =
+            readWholeFile(fs::u8path(out_dir) / DatasetStore::kSuggestionsFile, &text);
+        return read.ok() ? store->suggest(name, text, result) : read;
     };
     return Status::Ok();
 }

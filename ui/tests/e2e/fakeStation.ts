@@ -14,8 +14,10 @@ import { createServer, type IncomingMessage, type Server, type ServerResponse } 
 import type { AddressInfo, Socket } from "node:net";
 import path from "node:path";
 import type {
+    Acceleration,
     FlowFileInfo,
     FrameInfo,
+    GpuCheck,
     IntegrationState,
     LockInfo,
     ModelInfo,
@@ -431,6 +433,24 @@ export class FakeStation {
         body: { outcome: "accepted", elapsed_ms: 38, message: null },
     };
     readonly imageReads: string[] = [];
+    // 3.25 显卡加速，默认是没装这个组件的电脑。改了以后用 pushAcceleration、pushGpuCheck 推给页面。
+    acceleration: Acceleration = {
+        state: "unavailable",
+        error: null,
+        gpu: null,
+        runtime: null,
+        package: null,
+        check_needed: true,
+        cache_bytes: 0,
+    };
+    gpuCheck: GpuCheck | null = null;
+    // 收到的开关、装、删、检查的请求，例如 {method: "PUT", path: "", body: {enabled: true}}。回复由
+    // accelerationReply 给，没给时照原样返回现在的状态。
+    readonly accelerationRequests: { method: string; path: string; body: unknown }[] = [];
+    accelerationReply: (method: string, path: string, body: unknown) => FlowReply | null = () =>
+        null;
+    // 3.17 传的大文件：名字和字节数，编号是 up-1、up-2……
+    readonly fileUploads: { name: string; bytes: number }[] = [];
     // 认得的令牌（页面放在 sessionStorage 里的），别的令牌按服务重启过处理（401）。
     readonly tokens = new Map<string, { user: string; role: Role }>();
     // 可以用 POST /api/v1/auth/login 登录的账号。
@@ -454,6 +474,7 @@ export class FakeStation {
                 state: "running",
                 camera_message: "",
                 total: stats(),
+                backends: [],
             })),
         };
     }
@@ -577,6 +598,43 @@ export class FakeStation {
                 by,
             });
         }
+    }
+
+    pushAcceleration(change: Partial<Acceleration>, by: string | null = null): void {
+        this.acceleration = { ...this.acceleration, ...change };
+        for (const s of this.sockets) {
+            s.sendJson({
+                type: "acceleration",
+                time: TIME,
+                acceleration: this.acceleration,
+                by,
+            });
+        }
+    }
+
+    pushGpuCheck(check: GpuCheck): void {
+        this.gpuCheck = check;
+        for (const s of this.sockets) {
+            s.sendJson({ type: "acceleration_check", time: TIME, check });
+        }
+    }
+
+    private async onAcceleration(
+        req: IncomingMessage,
+        path: string,
+        json: (status: number, body: unknown) => void,
+    ): Promise<void> {
+        const method = req.method ?? "";
+        if (method !== "GET") {
+            const body = method === "DELETE" ? null : await readJson(req);
+            this.accelerationRequests.push({ method, path, body });
+            const reply = this.accelerationReply(method, path, body);
+            if (reply !== null) {
+                json(reply.status, reply.body);
+                return;
+            }
+        }
+        json(200, path === "/check" ? { check: this.gpuCheck } : this.acceleration);
     }
 
     // 别人改了对接设置：换成新内容和新版本，推 config_changed。
@@ -1196,6 +1254,22 @@ export class FakeStation {
                 case "/api/v1/integration/mes/test":
                     await this.onIntegration(req, url.pathname, who, json);
                     return;
+                case "/api/v1/acceleration":
+                case "/api/v1/acceleration/runtime":
+                case "/api/v1/acceleration/check":
+                    await this.onAcceleration(
+                        req,
+                        url.pathname.slice("/api/v1/acceleration".length),
+                        json,
+                    );
+                    return;
+                case "/api/v1/uploads": {
+                    let bytes = 0;
+                    for await (const chunk of req) bytes += (chunk as Buffer).length;
+                    this.fileUploads.push({ name: url.searchParams.get("name") ?? "", bytes });
+                    json(200, { upload: { id: `up-${this.fileUploads.length}` } });
+                    return;
+                }
                 case "/api/v1/registry":
                     json(200, this.registry);
                     return;

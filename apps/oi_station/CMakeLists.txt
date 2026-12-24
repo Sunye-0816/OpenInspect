@@ -49,6 +49,7 @@ oi_add_third_party_library(oi_open62541
 # 除 main.cpp 以外都编成静态库，测试（tests/oi_station）直接调用，或在进程内起服务。
 add_library(oi_station_server STATIC
   acceleration.cpp
+  acceleration_check.cpp
   account_cli.cpp
   annotation_assistant.cpp
   api_json.cpp
@@ -71,6 +72,7 @@ add_library(oi_station_server STATIC
   integration_config.cpp
   label_document.cpp
   label_store.cpp
+  label_suggestions.cpp
   lock_manager.cpp
   mes_client.cpp
   mes_sender.cpp
@@ -81,6 +83,7 @@ add_library(oi_station_server STATIC
   part_ids.cpp
   password_hash.cpp
   recorder.cpp
+  result_compare.cpp
   run_manager.cpp
   sample_store.cpp
   secure_random.cpp

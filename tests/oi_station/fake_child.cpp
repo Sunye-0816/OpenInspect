@@ -13,6 +13,7 @@
 //   owner <文件>   用 ChildProcess 起一个 beat，然后不收拾就没了，当成服务崩溃
 //   -I ... <任务文件>  和真的训练程序一样的参数，见 runScript；任务文件是标注助手的，见
 //   runAnnotator
+#include <algorithm>
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
@@ -83,8 +84,55 @@ void startBeatForever(const std::string& self, const std::string& file) {
     waitForFile(file);
 }
 
+// 假的标注助手找出的目标：点过的点（不要的不算）往外 20 像素、拖的框，合起来的方块。点在左上角 10
+// 像素里的当成没找到。
+oi::station::Json fakeOutline(const oi::station::Json& request) {
+    using oi::station::Json;
+    double left = 1e9;
+    double top = 1e9;
+    double right = -1e9;
+    double bottom = -1e9;
+    const auto add = [&](double x0, double y0, double x1, double y1) {
+        left = std::min(left, x0);
+        top = std::min(top, y0);
+        right = std::max(right, x1);
+        bottom = std::max(bottom, y1);
+    };
+    for (const Json& p : request["points"]) {
+        const double x = p[0].get<double>();
+        const double y = p[1].get<double>();
+        if (x < 10 && y < 10) return nullptr;
+        if (p[2] == 1) add(x - 20, y - 20, x + 20, y + 20);
+    }
+    const Json& b = request["box"];
+    if (!b.is_null()) {
+        const double x = b[0].get<double>();
+        const double y = b[1].get<double>();
+        add(x, y, x + b[2].get<double>(), y + b[3].get<double>());
+    }
+    return {{"box", {left, top, right - left, bottom - top}},
+            {"polygons", Json::array({{left, top, right, top, right, bottom, left, bottom}})},
+            {"score", 0.97}};
+}
+
+// 假的标注助手找出的相同的：框住的那个，和它右边一个比一个不像的三个。
+oi::station::Json fakeAlike(const oi::station::Json& request) {
+    using oi::station::Json;
+    Json objects = Json::array();
+    for (const Json& box : request["boxes"]) {
+        for (int i = 0; i < 4; ++i) {
+            Json moved = {{"points", Json::array()}, {"box", box}};
+            moved["box"][0] = box[0].get<double>() + 2 * i * box[2].get<double>();
+            Json object = fakeOutline(moved);
+            object["score"] = 0.95 - 0.2 * i;
+            objects.push_back(std::move(object));
+        }
+    }
+    return objects;
+}
+
 // 假的标注助手（python/oi_tools/annotator.py）。权重文件是空的就起不来。图片的路径里有这些字时：hold
-// 等 这个文件没了才回答，bad 打不开，crash 中途退出，别的把请求原样放在结果里。
+// 等 这个文件没了才回答，bad 打不开，crash 中途退出，别的把请求原样放在结果里，另带上找出的目标。
 int runAnnotator(const oi::station::Json& job) {
     using oi::station::Json;
     const auto say = [](const Json& message) { std::cout << message.dump() << std::endl; };
@@ -108,6 +156,8 @@ int runAnnotator(const oi::station::Json& job) {
             reply["error"] = {{"code", "Internal"}, {"reason", "bad_image"}, {"message", "bad"}};
         } else {
             reply["result"] = {{"request", request}};
+            if (request.contains("points")) reply["result"]["object"] = fakeOutline(request);
+            if (request.contains("boxes")) reply["result"]["objects"] = fakeAlike(request);
         }
         say(reply);
     }

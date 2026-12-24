@@ -193,6 +193,8 @@ public:
                   std::chrono::system_clock::time_point time) override;
 
     void onReplay(const Json& replay);
+    // 显卡检查有进度。
+    void accelerationCheck(const Json& check, std::chrono::system_clock::time_point time);
     // 显卡加速的状态变了。by 为空表示服务自己发现的（显卡不见了、又好了）。
     void accelerationChanged(const Json& acceleration, const std::string& by,
                              std::chrono::system_clock::time_point time);
