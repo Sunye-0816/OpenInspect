@@ -13,12 +13,16 @@
 // 相机 ID 是 pattern-1 ~ pattern-64，enumerate() 只列前 4 台。特性（值都是字符串）：
 //   Width、Height：16~4096，默认 640×480；
 //   PixelFormat：Mono8（默认）、Mono16（数值放在高 8 位，同真相机左移到高位的约定）、BGR8；
-//   AcquisitionFrameRate：每秒几帧，0.1~1000，默认 10。
+//   AcquisitionFrameRate：每秒几帧，0.1~1000，默认 10；
+//   TriggerSelector（只有 FrameStart）、TriggerMode（Off、On）、TriggerSource（Software、Line1）、
+//   ExposureTime（微秒，默认 5000）：TriggerMode 为 On 时不自己出图。TriggerSource 为 Software
+//   时每执行一次 TriggerSoftware 出一帧，过了曝光时间才到；为 Line1 时没有人给信号，一直不出图。
 // 采集中不能改宽高和像素格式。帧号从 1 起连续递增，不丢帧：取图跟不上帧率时下一帧马上给，
 // 之后从那一刻起重新按帧率算，不补发积压的帧（节拍由取图的一方决定，测试的结果才稳定）。
 #include <chrono>
 #include <cstdint>
 #include <cstring>
+#include <deque>
 #include <locale>
 #include <memory>
 #include <mutex>
@@ -49,6 +53,9 @@ constexpr int kGridSpacing = 64;
 constexpr std::uint8_t kGridLevel = 80;
 constexpr std::uint8_t kBlockLevel = 220;
 const char* const kIdPrefix = "pattern-";
+
+// 曝光时间的范围（微秒）。
+constexpr int kMaxExposureUs = 10000000;
 
 enum class Format { kMono8, kMono16, kBgr8 };
 
@@ -163,6 +170,20 @@ public:
                 // 改帧率从下一帧起算，已经出的帧号不变。
                 if (started_) rebase(Clock::now());
             }
+        } else if (name == "TriggerSelector") {
+            ok = value == "FrameStart";
+        } else if (name == "TriggerMode") {
+            ok = value == "On" || value == "Off";
+            if (ok) {
+                triggered_ = value == "On";
+                shots_.clear();
+                if (started_) rebase(Clock::now());
+            }
+        } else if (name == "TriggerSource") {
+            ok = value == "Software" || value == "Line1";
+            if (ok) software_ = value == "Software";
+        } else if (name == "ExposureTime") {
+            ok = parseInt(value, 1, kMaxExposureUs, &exposure_us_);
         } else {
             return {oi::StatusCode::kNotFound, "the test pattern camera has no feature " + name};
         }
@@ -181,6 +202,14 @@ public:
             *value = formatName(format_);
         } else if (name == "AcquisitionFrameRate") {
             *value = formatRate(rate_);
+        } else if (name == "TriggerSelector") {
+            *value = "FrameStart";
+        } else if (name == "TriggerMode") {
+            *value = triggered_ ? "On" : "Off";
+        } else if (name == "TriggerSource") {
+            *value = software_ ? "Software" : "Line1";
+        } else if (name == "ExposureTime") {
+            *value = std::to_string(exposure_us_);
         } else {
             return {oi::StatusCode::kNotFound, "the test pattern camera has no feature " + name};
         }
@@ -188,7 +217,14 @@ public:
     }
 
     oi::Status executeCommand(const std::string& name) override {
-        return {oi::StatusCode::kNotFound, "the test pattern camera has no command " + name};
+        if (name != "TriggerSoftware") {
+            return {oi::StatusCode::kNotFound, "the test pattern camera has no command " + name};
+        }
+        // 没在采集或者没设成软件触发时，真相机也是收下命令、不出图。
+        if (started_ && triggered_ && software_) {
+            shots_.push_back(Clock::now() + std::chrono::microseconds(exposure_us_));
+        }
+        return oi::Status::Ok();
     }
 
     oi::Status start() override {
@@ -196,6 +232,7 @@ public:
         makeBackground();
         started_ = true;
         frames_ = 0;
+        shots_.clear();
         epoch_ = Clock::now();  // 相机时间戳从这里算起
         rebase(epoch_);
         return oi::Status::Ok();
@@ -211,9 +248,16 @@ public:
         if (out == nullptr) return {oi::StatusCode::kInvalidArgument, "out is null"};
         const std::uint64_t next = frames_ + 1;
         const Clock::time_point now = Clock::now();
-        Clock::time_point due = dueTime(next);
-        if (due > now) {
-            const std::chrono::milliseconds timeout(timeout_ms < 0 ? 0 : timeout_ms);
+        const std::chrono::milliseconds timeout(timeout_ms < 0 ? 0 : timeout_ms);
+        Clock::time_point due = triggered_ && !shots_.empty() ? shots_.front() : dueTime(next);
+        if (triggered_) {
+            if (shots_.empty() || due - now > timeout) {
+                std::this_thread::sleep_for(timeout);
+                return {oi::StatusCode::kDeadlineExceeded, "no trigger within the timeout"};
+            }
+            std::this_thread::sleep_until(due);
+            shots_.pop_front();
+        } else if (due > now) {
             if (due - now > timeout) {
                 std::this_thread::sleep_for(timeout);
                 return {oi::StatusCode::kDeadlineExceeded, "no frame within the timeout"};
@@ -315,6 +359,10 @@ private:
     int height_ = 480;
     Format format_ = Format::kMono8;
     double rate_ = 10.0;
+    bool triggered_ = false;  // TriggerMode
+    bool software_ = true;    // TriggerSource
+    int exposure_us_ = 5000;
+    std::deque<Clock::time_point> shots_;  // 触发过、还没取走的帧各什么时候到
     bool started_ = false;
     std::uint64_t frames_ = 0;  // 已经交出的最后一帧的帧号
     std::uint64_t base_index_ = 1;

@@ -905,6 +905,17 @@ if(TARGET oi_station_server)
     add_test(NAME oi_station_part_ids_tests COMMAND oi_station_part_ids_tests)
     set_tests_properties(oi_station_part_ids_tests PROPERTIES TIMEOUT 300)
 
+    # 拍照信号（任务 034）：接口、WebSocket 消息、运行状态里的字段，用测试相机。
+    add_executable(oi_station_trigger_tests oi_station/test_trigger.cpp)
+    target_link_libraries(oi_station_trigger_tests PRIVATE oi_station_server)
+    add_dependencies(oi_station_trigger_tests oi_test_plugins)
+    target_compile_definitions(oi_station_trigger_tests PRIVATE
+      OI_TEST_PATTERN_PLUGIN_PATH="$<TARGET_FILE:oi_plugin_test_pattern>"
+      OI_TEST_PLUGIN_PATH="$<TARGET_FILE:oi_plugin_example_threshold>"
+      OI_CLI_TEST_DATA_DIR="${CMAKE_CURRENT_SOURCE_DIR}/data/cli")
+    add_test(NAME oi_station_trigger_tests COMMAND oi_station_trigger_tests)
+    set_tests_properties(oi_station_trigger_tests PROPERTIES TIMEOUT 120)
+
     # 推给 MES（任务 029）：配置文件、断线补发、各种应答，用假的 MES。
     add_executable(oi_station_mes_tests oi_station/test_mes.cpp)
     target_link_libraries(oi_station_mes_tests PRIVATE oi_station_server)

@@ -226,7 +226,7 @@ struct EventHub::Connection {
 };
 
 struct EventHub::Event {
-    enum class Kind { kRegister, kRunState, kCamera, kCycle, kLock, kBroadcast };
+    enum class Kind { kRegister, kRunState, kCamera, kCycle, kTriggerMissed, kLock, kBroadcast };
     Kind kind = Kind::kRunState;
     std::chrono::system_clock::time_point time;
     // kRegister：新连接和它的 welcome（连接线程写好 type、api_version、user、role，分发线程补上
@@ -244,6 +244,8 @@ struct EventHub::Event {
     std::string station_state;
     // kCycle：没有连接要预览图时不带图像。
     cli::CycleResult cycle;
+    // kTriggerMissed
+    cli::TriggerEvent trigger;
     // kLock：哪个文件（lock 的 target、path、stations），解开时 has_lock 为 false。
     LockInfo lock;
     bool has_lock = false;
@@ -447,6 +449,16 @@ void EventHub::onCamera(const cli::CameraEvent& event, const std::string& statio
     push(std::move(e));
 }
 
+void EventHub::onTrigger(const cli::TriggerEvent& event,
+                         std::chrono::system_clock::time_point time) {
+    if (event.kind != cli::TriggerEventKind::kMissed || connection_count_.load() == 0) return;
+    Event e;
+    e.kind = Event::Kind::kTriggerMissed;
+    e.time = time;
+    e.trigger = event;
+    push(std::move(e));
+}
+
 void EventHub::dispatchLoop() {
     std::vector<std::shared_ptr<Connection>> connections;
     std::vector<Event> events;
@@ -539,6 +551,28 @@ void EventHub::dispatch(Event& event, std::vector<std::shared_ptr<Connection>>& 
         case Event::Kind::kCycle:
             dispatchCycle(event, connections);
             return;
+        case Event::Kind::kTriggerMissed: {
+            const cli::TriggerEvent& t = event.trigger;
+            Json j;
+            j["type"] = "trigger_missed";
+            j["time"] = formatLocalTime(event.time);
+            j["station"] = t.station_id;
+            j["trigger_id"] = t.trigger_id == 0 ? Json(nullptr) : Json(t.trigger_id);
+            j["reason"] = triggerMissName(t.miss);
+            OutgoingMessage m;
+            m.kind = OutgoingMessage::Kind::kCycle;
+            m.station = t.station_id;
+            m.data = textOf(j);
+            for (const auto& c : connections) {
+                bool wanted = false;
+                {
+                    std::lock_guard<std::mutex> lock(c->mutex);
+                    wanted = c->subscription.results && c->subscription.wantsStation(t.station_id);
+                }
+                if (wanted) c->queue.push(m);
+            }
+            return;
+        }
         case Event::Kind::kLock: {
             Json j;
             j["type"] = "lock";
@@ -582,6 +616,7 @@ void EventHub::dispatchCycle(const Event& event,
                 Json j;
                 j["type"] = "cycle";
                 j.update(cycleFields(r, event.time));
+                j["trigger_id"] = r.trigger_id == 0 ? Json(nullptr) : Json(r.trigger_id);
                 j["outputs"] = outputsToJson(r.outputs);
                 cycle_text = textOf(j);
             }

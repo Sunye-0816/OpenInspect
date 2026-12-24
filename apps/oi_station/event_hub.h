@@ -38,13 +38,13 @@ namespace station {
 struct Subscription {
     bool all_stations = true;           // 没写 stations：全部工位
     std::vector<std::string> stations;  // all_stations 为 false 时
-    bool results = true;                // 要不要 cycle 消息
+    bool results = true;                // 要不要 cycle、trigger_missed 消息
     bool stats = true;                  // 要不要 stats 消息
     // 预览图的长边最多多少像素（0 表示不要预览图），每个工位每秒最多几张。
     int preview_max_side = 0;
     double preview_max_fps = 10.0;
 
-    // 订阅了这个工位的 cycle、camera 消息和预览图。
+    // 订阅了这个工位的 cycle、trigger_missed、camera 消息和预览图。
     bool wantsStation(const std::string& station) const;
 };
 
@@ -56,7 +56,7 @@ bool parseSubscription(const Json& j, Subscription* out, std::string* error);
 struct OutgoingMessage {
     enum class Kind {
         kOther,    // 不能丢
-        kCycle,    // 队列满了可以丢（计入 dropped.cycles）
+        kCycle,    // 也用于 trigger_missed，队列满了可以丢（计入 dropped.cycles）
         kPreview,  // 每个工位最多排一张，队列满了先丢（计入 dropped.previews）
     };
     Kind kind = Kind::kOther;
@@ -191,6 +191,9 @@ public:
                  std::chrono::system_clock::time_point time) override;
     void onCamera(const cli::CameraEvent& event, const std::string& station_state,
                   std::chrono::system_clock::time_point time) override;
+    // 只推没拍成的（trigger_missed）。
+    void onTrigger(const cli::TriggerEvent& event,
+                   std::chrono::system_clock::time_point time) override;
 
     void onReplay(const Json& replay);
     // 显卡检查有进度。

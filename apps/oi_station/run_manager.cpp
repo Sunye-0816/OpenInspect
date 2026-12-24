@@ -47,15 +47,21 @@ const char* stationStateFor(cli::CameraEventKind kind) {
 }
 
 Json stationJson(const std::string& id, const std::string& state, const std::string& camera_message,
-                 const std::string& next_part_id, const Json& total) {
+                 const std::string& next_part_id, bool on_command, const Json& total) {
     Json j;
     j["id"] = id;
     j["state"] = state;
     j["camera_message"] = camera_message;
     j["next_part_id"] = next_part_id.empty() ? Json(nullptr) : Json(next_part_id);
+    j["trigger"] = on_command ? "command" : "camera";
+    j["trigger_ready"] = on_command ? Json(false) : Json(nullptr);
     j["backends"] = Json::array();
     j["total"] = total;
     return j;
+}
+
+bool waitsForCommand(const StationConfig& cfg) {
+    return !cfg.cameras.empty() && cfg.cameras[0].trigger == CameraTrigger::kCommand;
 }
 
 // 流程里用深度学习模型的节点各用哪个推理后端：参数里有 backend 的算子按 backend、device 选，和
@@ -122,6 +128,20 @@ const char* cameraEventName(cli::CameraEventKind kind) {
     return "disconnected";
 }
 
+const char* triggerMissName(cli::TriggerMiss miss) {
+    switch (miss) {
+        case cli::TriggerMiss::kNotRunning:
+            return "not_running";
+        case cli::TriggerMiss::kNotReady:
+            return "not_ready";
+        case cli::TriggerMiss::kBusy:
+            return "busy";
+        case cli::TriggerMiss::kNoImage:
+            return "no_image";
+    }
+    return "not_ready";
+}
+
 const char* cycleOutcomeName(cli::CycleOutcome outcome) {
     switch (outcome) {
         case cli::CycleOutcome::kPass:
@@ -169,6 +189,7 @@ Json stationStatsJson(const cli::StationStatsSnapshot& stats, const cli::SaveCou
     j["dropped_frames"] = stats.dropped_frames;
     j["reconnect_count"] = stats.reconnect_count;
     j["camera_error_count"] = stats.camera_error_count;
+    j["missed_triggers"] = stats.missed_triggers;
     j["timing_count"] = stats.timing_count;
     j["flow_ms"] = timingJson(stats.flow_ms);
     j["latency_ms"] = timingJson(stats.latency_ms);
@@ -185,6 +206,7 @@ Json stationStatsJson(const cli::StationStatsSnapshot& stats, const cli::SaveCou
 struct RunManager::Session {
     struct Station {
         std::string id;
+        bool on_command = false;  // 等信号拍照，建好以后只读
         std::string state = "stopped";
         bool has_camera_event = false;  // 收到过相机事件
         std::string camera_message;
@@ -299,6 +321,7 @@ Status RunManager::startSession(Session* session, const std::string& by) {
     for (std::size_t i = 0; i < station_file.stations.size(); ++i) {
         Session::Station station;
         station.id = station_file.stations[i].id;
+        station.on_command = waitsForCommand(station_file.stations[i]);
         session->stations.push_back(std::move(station));
         session->index[station_file.stations[i].id] = i;
     }
@@ -333,11 +356,15 @@ Status RunManager::startSession(Session* session, const std::string& by) {
         }
         if (options_.listener != nullptr) options_.listener->onCamera(event, station_state, now());
     };
+    callbacks.on_trigger_event = [this](const cli::TriggerEvent& event) {
+        if (options_.listener != nullptr) options_.listener->onTrigger(event, now());
+    };
     cli::LiveRunOptions run_options;
     run_options.collect_outputs = true;
-    run_options.take_part_id = [this](const std::string& station_id, std::int64_t frame_time_ns) {
-        return part_ids_.take(station_id, frame_time_ns);
+    run_options.take_part_id = [this](const std::string& station_id, std::int64_t time_ns) {
+        return part_ids_.take(station_id, time_ns);
     };
+    run_options.trigger_ids = &trigger_ids_;
     auto runner = std::make_shared<cli::LiveRunner>();
     st = runner->init(station_file, registry_, std::move(callbacks), run_options);
     if (st.ok()) {
@@ -452,6 +479,48 @@ Status RunManager::stop(const std::string& by, bool* stopped_here) {
     return Status::Ok();
 }
 
+cli::TriggerReply RunManager::trigger(const std::string& station, std::uint64_t* trigger_id) {
+    std::shared_ptr<cli::LiveRunner> runner;
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (state_ == RunState::kRunning) {
+            std::lock_guard<std::mutex> session_lock(session_->mutex);
+            runner = session_->runner;
+        }
+    }
+    cli::TriggerReply reply = cli::TriggerReply::kNoStation;
+    if (runner) reply = runner->trigger(station, trigger_id);
+    if (reply == cli::TriggerReply::kNoStation) {
+        // 没在运行：工位文件里有这个工位才算“没在运行”。
+        StationFile file;
+        const bool known = !loadStationFile(options_.station_file, &file).ok() ||
+                           std::any_of(file.stations.begin(), file.stations.end(),
+                                       [&station](const auto& cfg) { return cfg.id == station; });
+        if (known) reply = cli::TriggerReply::kNotRunning;
+    }
+
+    cli::TriggerEvent missed;
+    missed.station_id = station;
+    missed.kind = cli::TriggerEventKind::kMissed;
+    switch (reply) {
+        case cli::TriggerReply::kAccepted:
+        case cli::TriggerReply::kNoStation:
+        case cli::TriggerReply::kNotCommand:
+            return reply;
+        case cli::TriggerReply::kNotRunning:
+            missed.miss = cli::TriggerMiss::kNotRunning;
+            break;
+        case cli::TriggerReply::kNotReady:
+            missed.miss = cli::TriggerMiss::kNotReady;
+            break;
+        case cli::TriggerReply::kBusy:
+            missed.miss = cli::TriggerMiss::kBusy;
+            break;
+    }
+    if (options_.listener != nullptr) options_.listener->onTrigger(missed, now());
+    return reply;
+}
+
 bool RunManager::takeStats(Json* stations) {
     std::shared_ptr<Session> session;
     {
@@ -513,7 +582,8 @@ Json RunManager::idleStationsJson() const {
     if (!loadStationFile(options_.station_file, &station_file).ok()) return stations;
     const Json zero = stationStatsJson(cli::StationStatsSnapshot{}, cli::SaveCounts{});
     for (const auto& cfg : station_file.stations) {
-        stations.push_back(stationJson(cfg.id, "stopped", "", part_ids_.next(cfg.id), zero));
+        stations.push_back(
+            stationJson(cfg.id, "stopped", "", part_ids_.next(cfg.id), waitsForCommand(cfg), zero));
     }
     return stations;
 }
@@ -557,7 +627,7 @@ Json RunManager::toJson() const {
         std::lock_guard<std::mutex> lock(session->mutex);
         for (const auto& station : session->stations) {
             rows.push_back(stationJson(station.id, station.state, station.camera_message,
-                                       part_ids_.next(station.id), nullptr));
+                                       part_ids_.next(station.id), station.on_command, nullptr));
             rows.back()["backends"] = station.backends;
         }
         if (session->finished) {
@@ -566,6 +636,13 @@ Json RunManager::toJson() const {
         } else {
             runner = session->runner;
             saver = session->saver;
+        }
+    }
+    if (runner && run_state == RunState::kRunning) {
+        for (std::size_t i = 0; i < rows.size(); ++i) {
+            if (rows[i]["trigger_ready"].is_boolean()) {
+                rows[i]["trigger_ready"] = runner->triggerReady(i);
+            }
         }
     }
     // 统计在锁外取：要复制和排序耗时样本。
