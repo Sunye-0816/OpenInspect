@@ -305,6 +305,18 @@ Windows 的 Winsock 和 macOS、Linux 的 socket 写法不同，按 AGENTS.md �
   - **精度与编译属性**：`"fp32"` 编译时显式设置 `INFERENCE_PRECISION_HINT=f32`（避免在支持 BF16 等低精度的硬件上默认降精度导致输出偏差）；`"fp16"` 先查询设备的 `OPTIMIZATION_CAPABILITIES`，仅在列出 `FP16` 时设为 `f16`，否则返回 `kInvalidArgument`；`"int8"` 及其他值返回 `kInvalidArgument`。编译时固定设置 `PERFORMANCE_HINT=LATENCY`。
   - **专用选项**：`openvino.num_threads`（非负整数，对应 `INFERENCE_NUM_THREADS`，0 表示使用 OpenVINO 默认值）和 `openvino.cache_dir`（模型编译缓存目录，对应 `CACHE_DIR`，空字符串表示不缓存，适合 GPU 加速重复启动）。
   - **元素类型与加载方式**：支持的元素类型与 `infer.onnxruntime` 相同（`float`、`double`、`int8`、`uint8`、`int16`、`uint16`、`int32`、`int64`、`bool`，`float` 输入零拷贝，输出统一转成 `float`）。插件不链接 OpenVINO，仅通过 C 接口（`openvino/c/openvino.h`）按完整路径加载插件旁 `openvino/` 目录里的 C 运行库；每个进程只加载一次、创建一个共享 `ov_core_t`（进程退出时不释放也不调用 `ov_shutdown`）。
+- **`infer.tensorrt`**（`plugins/infer_tensorrt/`，任务 033，优先级 300）：NVIDIA 显卡（RTX 30 系列以后）上的推理后端，用 TensorRT for
+  RTX。**还没编成插件**：不碰显卡的部分写好了，总是编译，用假的显卡接口测试；真正调用 TensorRT 的部分（`gpu_runtime.h` 的实现）
+  要等头文件的来源定下来。
+  - **运行库不随软件分发**，由用户在界面里装到数据目录。所以插件除了 `plugin_api.h` 规定的两个函数，还导出
+    `oi_infer_tensorrt_configure`、`oi_infer_tensorrt_probe`（`oi/tensorrt_control.h`）：程序用它们告诉插件运行库在哪、开没开，
+    问现在能不能用。`available()` 在开着、运行库能加载、有能用的显卡时才为真，不满足时 `"auto"` 照旧用 OpenVINO。
+  - **参数**：`device` 支持 `"auto"`、`"gpu"`、`"gpu:<n>"`，`"cuda"` 等同 `"gpu"`；`precision` 只支持 `"fp32"`；专用选项只有
+    `tensorrt.cache_dir`（编译好的模型存在哪，不写时用程序给的目录）。
+  - **编译结果存两份**（`engine_cache.h`）：引擎由模型内容和运行库版本决定，对支持的显卡通用；第一次推理时为这块显卡临时编译的
+    程序还跟显卡和驱动有关。文件带校验值，坏了、对不上就重新编译，不报错；总共超过 4 GB 时从最久没用的删起。
+  - **加载时先空跑一次**，第一张真图不会特别慢。几个工位用同一个模型时排队编译，后面的直接读前面存下的。
+  - 显存不够时错误消息以 `out of GPU memory` 开头，服务靠它认出来。
 - **Mac M2 CPU 双后端实测对比**（Release 构建，ONNX Runtime 1.32.0 vs OpenVINO 2026.5.0，`device="auto"`、`precision="fp32"`，`oi_cli bench --warmup 5 --repeat 100`，仅代表 Mac M2 ARM CPU；x86 CPU 与 Intel 核显速度待 Windows 工控机实测）：
 
   | 模型（输入尺寸） | `infer.onnxruntime` 均值 / p95 | `infer.openvino` 均值 / p95 | 同一批图输出最大偏差（OpenVINO vs ORT） |
@@ -965,6 +977,21 @@ oi_station D:/line1/station.json --plugins plugins --ui-dir ui --listen 0.0.0.0 
 - 请求正文的上限按资源先查 `Content-Length`：上传样图 64 MiB，别的 8 MiB，超过的不收正文就返回 413。分块传输
   （`Transfer-Encoding`）的正文不收，返回 411：收下来才知道有多大。浏览器发的请求都带 `Content-Length`。
 
+**显卡加速**（接口文档 3.25，`acceleration.h`、`acceleration_check.h`，任务 033）：
+
+- 服务从插件目录里找 `infer.tensorrt` 导出的两个函数，找不到就是 `unavailable`，界面不显示这一块。
+- 运行库是用户传上来的 NVIDIA 的 wheel。它要加载进服务自己的进程，所以只收 SHA256 和代码里写死的一样的，只取出两个动态库和许可证，
+  放在数据目录的 `acceleration/<版本>/`。重装时换一个目录（`<版本>-2`……）：Windows 上加载过的动态库在服务退出以前删不掉，旧目录下次启动时再清。
+- 设置记在 `acceleration.json`：开没开、谁装的、每个文件的 SHA256、上次检查通过时的显卡、驱动和运行库版本。开着时，服务启动会把文件
+  重新核对一遍，对不上就是 `broken`，不加载。
+- 显卡由 `nvidia-smi` 查。每次开始运行以前再看一眼，显卡不见了就改用 CPU，设置不变，好了自动恢复。
+- 显卡检查和检测运行、试跑、批量重跑、开关互斥，在单独的线程里跑。它给检查单独用一个编译缓存目录，这样“第一次编译要多久”是真的；通过了
+  把编译结果留下来给运行用，没通过就删掉。
+- 比较结果的规则在 `result_compare.h`：类别一样、框的位置和分数最接近的配成一对。分数离阈值 0.01 以内的不算：可能一边刚好够、另一边
+  刚好不够。
+- 检查结果存在 `acceleration_check.json`，里面没有图片。界面上能下载成一个文件。
+- 编译好的模型在数据目录的 `cache/tensorrt/`，删运行库时一起删。
+
 **起停训练程序**（`apps/oi_station/child_process.h`，任务 030）：训练是单独的 Python 进程，服务里不嵌 Python。
 
 - 直接起程序，不经过命令行解释器。标准输出一行一条消息交给服务；标准错误直接写进日志文件，不经过服务；标准输入用来发
@@ -1072,6 +1099,9 @@ React + TypeScript 写的网页（任务 023 起），用 Vite 编译成 `ui/dis
   一遍（`trainProblem`），和服务的一样。没下 DINOv2 时就地能下。检测正在运行时按钮变成“停止运行并开始训练”，确认以后先停再开始，
   训练完不自动恢复运行。训练记录的列表只放 `train` 任务；正在跑的那个以推送为准。
   训练这几页的端到端测试把 `training.json` 里的 Python 指到假的训练程序 `oi_fake_child`，不联网。
+- 显卡加速（任务 033）：“模型”页的“显卡加速”分页，工程师和管理员看得到，服务说 `unavailable` 时不显示。安装的对话框给出文件的官方和
+  国内镜像地址，在哪台电脑上下都行；先传文件（3.17）再装（3.25），装以前要勾选同意 NVIDIA 的协议。检查没通过时按 `reason` 写怎么办
+  （`acceleration.ts`），英文原文收在下面。运行画面每一格写着用的是“显卡”还是“CPU”。NVIDIA 不许公开性能数据，所以测速度的结果旁边有一句提醒。
 - 流程图（任务 024）：流程文件宽松地读，认不出的地方（节点没有 `id`、ID 重复、输入不是字符串等）列出来，能画的
   照画。流程输入画成节点（`Image` 类型的叫“相机图像”）；注册表里没有的算子（插件没加载）照样画、标红，输出端口
   按别处的引用推出来。节点的位置存在节点的 `ui` 里（`{"x": ..., "y": ...}`），流程输入的位置存在顶层的
