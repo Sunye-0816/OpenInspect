@@ -81,6 +81,7 @@ add_library(oi_station_server STATIC
   sample_store.cpp
   secure_random.cpp
   self_check.cpp
+  sha256.cpp
   station_log.cpp
   station_server.cpp
   time_text.cpp
@@ -92,7 +93,8 @@ add_library(oi_station_server STATIC
   upload_store.cpp
   users_file.cpp
   utf8_text.cpp
-  windows_service.cpp)
+  windows_service.cpp
+  zip_file.cpp)
 target_include_directories(oi_station_server PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 # 工位的运行和存图用 oi_cli live 的 LiveRunner、LiveImageSaver，样图的 PGM、PPM 用 oi_cli 读
 # PGM、PPM 的代码（都在 apps/oi_cli）。
