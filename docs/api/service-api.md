@@ -53,9 +53,9 @@
 
 | 角色 | 谁 | 能做什么 |
 |---|---|---|
-| `viewer` | 操作工 | 只看：服务信息、注册表、相机、工位文件、流程、运行状态、结果、预览图、原图局部、锁、模型库、训练任务 |
-| `engineer` | 工程师 | `viewer` 能做的，加上开始和停止运行、锁定和替换工位文件和流程、给下一件的工件编号、导入和删除模型、管数据集、标注、转换和训练、看审计日志 |
-| `admin` | 管理员 | `engineer` 能做的，加上解开别人的锁、看和改对接设置、装和删训练环境。版本 1 的账号用命令行管（任务 022），管账号的接口以后加 |
+| `viewer` | 操作工 | 只看：服务信息、注册表、相机、工位文件、流程、运行状态、结果、预览图、原图局部、锁、模型库、训练任务、显卡加速 |
+| `engineer` | 工程师 | `viewer` 能做的，加上开始和停止运行、锁定和替换工位文件和流程、给下一件的工件编号、导入和删除模型、管数据集、标注、转换和训练、做显卡检查、看审计日志 |
+| `admin` | 管理员 | `engineer` 能做的，加上解开别人的锁、看和改对接设置、装和删训练环境、开关显卡加速和装它的运行库。版本 1 的账号用命令行管（任务 022），管账号的接口以后加 |
 
 角色不够返回 403 `PermissionDenied`。
 
@@ -148,6 +148,9 @@
 | `training.dataset_create`、`training.dataset_delete` | 新建、删除数据集（3.20） | 数据集名 |
 | `training.classes_replace` | 改数据集的类别（3.23） | 数据集名；`detail` 里有加了、改了名、删了哪些，删掉几个目标 |
 | `training.job_start`、`training.job_stop`、`training.job_cancel` | 开始、提前结束、取消训练任务（3.22） | 任务编号；`detail` 里有 `kind` 和参数 |
+| `acceleration.enable`、`acceleration.disable` | 打开、关掉显卡加速（3.25） | 显卡的名字 |
+| `acceleration.runtime_install`、`acceleration.runtime_remove` | 装（同时同意 NVIDIA 的许可协议）、删运行库 | 运行库的版本 |
+| `acceleration.check` | 显卡检查做完、失败或取消 | 模型名，没选模型时为空字符串；`detail` 里有 `state` |
 | `user.add`、`user.remove`、`user.set_password`、`user.set_role` | 用命令行改账号 | 名字 |
 
 - `user`、`role`：谁做的；本机没登录、服务自己（启动、退出）、命令行时为 `null`。
@@ -210,6 +213,9 @@
 | `GET`、`POST /api/v1/training/jobs` | `viewer`、`engineer` | 列出、开始训练任务（3.22） |
 | `GET`、`DELETE /api/v1/training/jobs/{n}` | `viewer`、`engineer` | 任务的进度和结果、取消 |
 | `GET /api/v1/training/jobs/{n}/log`、`POST /api/v1/training/jobs/{n}/stop` | `engineer` | 任务的日志、提前结束训练 |
+| `GET`、`PUT /api/v1/acceleration` | `viewer`、`admin` | 显卡加速的状态、打开和关掉（3.25） |
+| `POST`、`DELETE /api/v1/acceleration/runtime` | `admin` | 装、删显卡加速用的运行库 |
+| `GET`、`POST`、`DELETE /api/v1/acceleration/check` | `viewer`、`engineer`、`engineer` | 显卡检查的进度和结果、开始、取消 |
 | `GET /api/v1/audit` | `engineer` | 审计日志（第 2 节） |
 | `GET /api/v1/events` | `viewer` | WebSocket（第 4 节） |
 
@@ -413,6 +419,7 @@
       "state": "running",
       "camera_message": "",
       "next_part_id": null,
+      "backends": [{"node": "detect", "backend": "infer.openvino"}],
       "total": {
         "elapsed_sec": 3600.0,
         "cycles": 36012, "pass_count": 35890, "fail_count": 110, "none_count": 0, "error_count": 12,
@@ -434,6 +441,8 @@
   （`kConnected`）、`reconnecting`（运行中断开或重连设参失败，`kDisconnected`、`kReconnectError`）；
   没在运行时为 `stopped`。`camera_message` 是最近一次相机事件的原因，没有时为空字符串。
 - `next_part_id`：最后写进来、还没用掉的工件编号（3.15），没有时为 `null`。
+- `backends`：流程里每个用深度学习模型的节点，这次运行实际用的推理后端（`auto` 已经换成选中的那个），`infer.tensorrt` 是在显卡上
+  跑。没在运行时为空数组。
 - `total` 是 `StationStatsSnapshot` 的全程统计，字段名和 `apps/oi_cli/live_runner.h` 里的一样；`saved_images`、
   `save_dropped` 是存图线程存下和丢掉的张数（存图按工位文件的 `save_images`，同 `oi_cli live`）；`recorded`、
   `record_dropped` 是记录线程记下和丢掉的条数（3.13），记录库打不开时每件都算丢掉。
@@ -445,7 +454,7 @@
   请求一直等到这些做完才返回，带模型的流程可能要几秒到几十秒；期间 `state` 为 `starting`，WebSocket 推 `run_state`。
 - 成功返回 200，正文同 `GET /api/v1/run`。相机打不开不算失败，那个工位进入 `waiting_camera`。
 - 不是 `stopped` 时返回 409，`reason` 为 `running`。正在训练、转换或者装训练环境时也返回 409，`reason` 为
-  `job_running`（3.22）。
+  `job_running`（3.22）。正在做显卡检查时返回 409，`reason` 为 `check_running`（3.25）。
 - 工位文件、流程或设参数出错时返回那个错误码（多为 400 `InvalidArgument`），`message` 带工位 ID，同时记进
   `last_error`，状态回到 `stopped`。
 
@@ -1291,6 +1300,138 @@ model.json”），可以另有训练时写的 `train_report.json` 和 `checkpoi
 三个请求都要助手是 `ready`，否则返回 409，`reason` 为 `assistant_off`；等的时候助手被关掉也一样。图打不开返回 400，`reason` 为
 `bad_image`。排队的太多返回 503，`reason` 为 `assistant_busy`；两分钟没算完返回 504。
 
+### 3.25 显卡加速 `/api/v1/acceleration`
+
+有 NVIDIA 显卡的工控机上，让检测、分割、缺陷检测的模型在显卡上跑（推理后端 `infer.tensorrt`，任务 033）。用的运行库是 NVIDIA 的
+TensorRT for RTX，许可证不同于本软件，安装包不带，由用户自己下载，在界面里装。装好以后默认是关的，“显卡检查”通过才能打开。
+
+`GET /api/v1/acceleration`（`viewer`）：
+
+```json
+{
+  "state": "off",
+  "error": null,
+  "gpu": {"name": "NVIDIA GeForce RTX 4060", "driver": "591.44", "problem": null},
+  "runtime": {"version": "1.8.2.18", "installed_by": "admin", "installed_at": "2026-12-24T10:00:00.000+08:00"},
+  "package": {
+    "version": "1.8.2.18",
+    "file": "tensorrt_rtx_cu12_libs-1.8.2.18-py3-none-win_amd64.whl",
+    "size_bytes": 76448160,
+    "sha256": "c067bbc1b64a94e67e28d249e6c37055cf7e98a4868cbd87005ff54a9d75022a",
+    "urls": [{"source": "official", "url": "https://files.pythonhosted.org/<路径>"}, {"source": "china", "url": "https://<国内镜像>/<路径>"}],
+    "license": {"name": "NVIDIA TensorRT for RTX License Agreement (2025-04-21)", "url": "https://developer.download.nvidia.com/licenses/<文件>"}
+  },
+  "check_needed": true,
+  "cache_bytes": 0
+}
+```
+
+- `state`：
+
+  | 取值 | 含义 |
+  |---|---|
+  | `unavailable` | 安装时没勾“NVIDIA 显卡推理”，或者这个系统不支持。界面不显示这一块 |
+  | `no_gpu` | 没有能用的显卡，原因看 `gpu` |
+  | `not_installed` | 有能用的显卡，还没装运行库 |
+  | `outdated` | 软件升级过，要的运行库版本变了，要装新的 |
+  | `broken` | 运行库的文件缺了或者变了，原因在 `error`（`{"code", "message"}`），要重新装 |
+  | `off` | 装好了，没打开，模型照旧在 CPU 上跑 |
+  | `on` | 打开了。流程里 `backend` 是 `auto` 的模型用显卡跑，流程不用改 |
+
+- `gpu`：没找到 NVIDIA 显卡、没装驱动时为 `null`。`problem` 是用不了的原因，同 3.19 的 `gpus`：`driver_too_old`、`not_supported`
+  （比 RTX 30 系列早）；能用时为 `null`。有几块时给第一块能用的。
+- `runtime`：现在装着的，没装时为 `null`。`package`：该装哪个文件，跟着软件走，界面拿它显示下载地址；`unavailable` 时为 `null`。
+- `check_needed`：打开以前要不要先检查：没有通过过，或者通过以后换了显卡、驱动或运行库。
+- `cache_bytes`：编译好的模型占多少磁盘。每个模型第一次用时要为这块显卡编译一次，存在数据目录的 `cache/` 里。
+- 打开以后显卡找不到了（拔了、驱动坏了），`state` 变成 `no_gpu`，下一次开始运行时改用 CPU；显卡好了又变回 `on`。
+
+`PUT /api/v1/acceleration`（`admin`）：`{"enabled": true}`，打开、关掉，返回 200，正文同 `GET`。下一次开始运行时生效，不用重启服务。
+
+- 正在运行时返回 409 `running`；正在试跑、批量重跑或者检查时返回 409 `busy`。下面装、删运行库也一样。
+- 打开时，`state` 不是 `off`、`on` 返回 409，`reason` 为 `acceleration_unavailable`；`check_needed` 为 `true` 返回 409，`reason` 为
+  `check_needed`。
+
+`POST /api/v1/acceleration/runtime`（`admin`）：装运行库。文件先按 3.17 传好，所以工控机不用上网：
+
+```json
+{"upload": "8c1f4be27a905d36", "accept_license": true}
+```
+
+- `accept_license` 必须为 `true`，表示用户在界面上看过并同意了 NVIDIA 的许可协议，否则返回 400，`reason` 为 `license_not_accepted`。
+  写进审计日志。
+- 文件的 SHA256 要和 `package` 里的一样，不一样返回 400，`reason` 为 `bad_runtime`。磁盘不够返回 409 `disk_full`。
+- 没有显卡时也能先装；`unavailable` 时返回 409 `acceleration_unavailable`。
+- 返回 200，正文同 `GET`。装好、换了版本以后是关着的。
+
+`DELETE /api/v1/acceleration/runtime`（`admin`）：关掉，删掉运行库和编译好的模型，返回 204；本来就没装也返回 204。
+
+`POST /api/v1/acceleration/check`（`engineer`）：开始一次显卡检查，在服务自己的进程里跑，所以通过了就说明服务能用显卡。返回 202 和检查对象：
+
+```json
+{"model": "零件A-第3版", "images": {"samples": [3, 4], "records": [1024]}, "runs": 100}
+```
+
+- `model`：模型库里的名字（3.18）。不写时只做前三步，用来先看显卡能不能用；这样的检查通过了也不能打开。
+- `images`：可选，用哪些样图（3.12）、运行记录的原图（3.13）来比较，加起来最多 50 张。不写时用服务自己生成的图。
+- `runs`：测速度跑多少次，10~1000，默认 100。也可以改写 `"minutes": 30`，连续跑这么多分钟看稳不稳（1~120），两个只能写一个。
+- `unavailable` 时返回 409 `acceleration_unavailable`。正在运行 409 `running`，正在试跑、批量重跑或者检查 409 `busy`，有训练任务在跑
+  409 `job_running`。模型、样图、记录不在了，返回的 404 同 3.18、3.12、3.13。
+- 检查在跑时，开始运行（3.6）返回 409，`reason` 为 `check_running`；试跑和批量重跑返回 409 `busy`。
+
+检查对象：
+
+```json
+{
+  "check": {
+    "id": 3,
+    "state": "passed",
+    "request": {"model": "零件A-第3版", "images": {"samples": [3, 4], "records": [1024]}, "runs": 100},
+    "started_by": "zhang",
+    "started_at": "2026-12-24T10:05:00.000+08:00",
+    "finished_at": "2026-12-24T10:06:10.000+08:00",
+    "progress": {"fraction": 1.0, "remaining_sec": 0},
+    "steps": [
+      {"id": "gpu", "state": "ok", "error": null},
+      {"id": "runtime", "state": "ok", "error": null},
+      {"id": "compute", "state": "ok", "error": null},
+      {"id": "load", "state": "ok", "error": null},
+      {"id": "compare", "state": "ok", "error": null},
+      {"id": "speed", "state": "ok", "error": null}
+    ],
+    "environment": {"service_version": "0.1.0", "os": "Windows 11 (26100)", "gpu": "NVIDIA GeForce RTX 4060", "driver": "591.44", "runtime": "1.8.2.18"},
+    "load": {"compile_ms": 5200.0, "cached_ms": 640.0},
+    "compare": {"reference": "infer.openvino", "images": 3, "generated": false, "targets": 14, "unmatched": 0, "max_box_diff_px": 0.03, "max_score_diff": 0.0004, "max_map_diff": null},
+    "speed": {"runs": 100, "gpu_ms": {"mean": 0.0, "p50": 0.0, "p95": 0.0, "max": 0.0}, "cpu_ms": {"mean": 0.0, "p50": 0.0, "p95": 0.0, "max": 0.0}}
+  }
+}
+```
+
+- `state`：`running`、`passed`、`failed`（看第一个 `failed` 的步骤）、`cancelled`。`id` 从 1 开始递增，服务重启后接着编。
+- `steps` 按顺序做，前一步不行后面就不做。`state`：`pending`、`running`、`ok`、`failed`、`skipped`。
+
+  | `id` | 做什么 |
+  |---|---|
+  | `gpu` | 找显卡、看驱动版本 |
+  | `runtime` | 核对运行库的文件，加载进服务 |
+  | `compute` | 在显卡上算一个很小的模型，和已知的答案比 |
+  | `load` | 为这块显卡编译选的模型，再从存下的结果加载一次 |
+  | `compare` | 同样的图在显卡和 CPU 上各跑一遍，比较结果 |
+  | `speed` | 反复跑，记下每次的用时 |
+
+- 步骤的 `error`：`{"code", "reason", "message"}`。`reason` 取 `no_gpu`、`driver_too_old`、`not_supported`、`runtime_missing`、
+  `runtime_broken`、`gpu_not_accessible`（找到了显卡，但是服务用不了它）、`out_of_memory`、`model_not_supported`、`mismatch`（结果和 CPU 差得
+  太多）、`gpu_failed`（跑到一半显卡出错）；别的原因不写。界面按 `reason` 写怎么办。
+- `compare`：`reference` 是在 CPU 上跑的推理后端。检测、分割：分数离阈值 0.01 以内的目标不算，其余要一一对应，对不上的计入 `unmatched`；框的
+  四条边最多差 0.5 像素，分数最多差 0.01。缺陷检测：图像分数最多差 0.001，热力图最多差 0.01，`targets`、`unmatched`、`max_box_diff_px`
+  为 `null`；检测、分割的 `max_map_diff` 为 `null`。`generated`：用的是不是服务自己生成的图。
+- `speed`：流程里这一个节点从图到结果的用时，毫秒，不含加载。`environment`、`load`、`compare`、`speed` 还没做到时为 `null`。
+- 上面的用时只是示例。NVIDIA 的协议不许不经它书面同意就公开性能数据，界面要提醒结果只自己用。
+
+`GET /api/v1/acceleration/check`（`viewer`）：`{"check": { ... }}`，最近一次检查，服务重启后还在；没有检查过为 `{"check": null}`。
+`DELETE /api/v1/acceleration/check`（`engineer`）：取消正在跑的，等它停下返回 204；没有在跑也返回 204。
+
+状态变了，WebSocket 推 `acceleration`；检查有进度，推 `acceleration_check`（4.3）。
+
 ## 4. WebSocket `GET /api/v1/events`
 
 - 地址 `ws://<主机>:<端口>/api/v1/events`。同时最多 8 个连接，再多的在握手前返回 503，`reason` 为 `too_many_connections`。
@@ -1426,6 +1567,18 @@ model.json”），可以另有训练时写的 `train_report.json` 和 `checkpoi
 
 ```json
 {"type": "training_job", "time": "2026-12-24T10:52:00.000+08:00", "job": {"id": 12, "kind": "train", "state": "running", "...": "同 3.22"}, "epoch_result": {"epoch": 37, "loss": 3.8, "val_ap50": 0.88}}
+```
+
+`acceleration`：显卡加速（3.25）的状态变了，`acceleration` 同 `GET /api/v1/acceleration`。
+
+```json
+{"type": "acceleration", "time": "2026-12-24T10:10:00.000+08:00", "acceleration": {"state": "on", "...": "同 3.25"}, "by": "admin"}
+```
+
+`acceleration_check`：显卡检查（3.25）的进度，`check` 同检查对象。每个连接每秒最多一条，换步骤、做完一定推一条。
+
+```json
+{"type": "acceleration_check", "time": "2026-12-24T10:05:30.000+08:00", "check": {"id": 3, "state": "running", "...": "同 3.25"}}
 ```
 
 `dropped`：这个连接有消息被丢掉了，最多每秒一条，数字是上一条 `dropped` 以后丢掉的条数。
@@ -1583,6 +1736,8 @@ WebSocket 的预览图和 HTTP 的 `.../image`、`.../region` 用同一种格式
 - 训练和标注助手（3.19~3.24）在单独的进程里跑，和服务用同一个系统账号，所以：训练环境的目录只有系统和管理员能写；接口只收名字、编号和
   规定好的参数，不收命令行，除了管理员装训练环境时选目录，也不收路径；传上来的 `.pth` 只按张量读，里面夹带别的对象就报错，
   不会执行。
+- 显卡加速（3.25）的运行库加载进服务自己的进程，所以只收和软件里写死的 SHA256 完全一样的文件，放在只有系统和管理员能写的目录里，
+  加载以前再核对一遍。
 
 ## 8. 以后加的（只加资源或字段，不升版本）
 
