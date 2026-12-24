@@ -53,6 +53,9 @@ public:
     const std::vector<PortDef>& inputs() const;
     // 流程输出的键（"<节点ID>.<端口名>"）。JSON 里没写 outputs 时为全部节点的全部输出端口。
     const std::vector<std::string>& outputs() const;
+    // 工件编号取自哪个输出（"<节点ID>.<端口名>"，类型是 std::string），没写时为空。
+    // 流程自己不用它，给连续运行的程序用，见 docs/ARCHITECTURE.md 的“流程 JSON”。
+    const std::string& partIdFrom() const;
     // 节点 ID，按执行顺序排列。
     const std::vector<std::string>& executionOrder() const;
 

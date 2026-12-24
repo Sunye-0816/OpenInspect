@@ -230,6 +230,7 @@ struct FlowData {
     std::string name;
     std::vector<PortDef> inputs;
     std::vector<std::string> outputs;
+    std::string part_id_from;
     std::vector<std::string> order;
     std::vector<Node> nodes;  // 按执行顺序
 };
@@ -237,9 +238,10 @@ struct FlowData {
 Status buildFlow(const json::Value& root, const Registry& registry, const std::string& base_dir,
                  FlowData* impl) {
     if (!root.isObject()) return invalid(root, "a flow must be a JSON object");
-    Status st = checkKeys(
-        root, {"format", "version", "name", "description", "inputs", "nodes", "outputs", "ui"},
-        "the flow");
+    Status st = checkKeys(root,
+                          {"format", "version", "name", "description", "inputs", "nodes", "outputs",
+                           "part_id_from", "ui"},
+                          "the flow");
     if (!st.ok()) return st;
 
     const json::Value* format = root.find("format");
@@ -406,6 +408,22 @@ Status buildFlow(const json::Value& root, const Registry& registry, const std::s
         }
     }
 
+    st = optionalString(root, "part_id_from", "flow", &impl->part_id_from);
+    if (!st.ok()) return st;
+    if (!impl->part_id_from.empty()) {
+        const json::Value& at = *root.find("part_id_from");
+        const auto type_it = source_types.find(impl->part_id_from);
+        if (type_it == source_types.end() ||
+            impl->part_id_from.rfind(std::string(kInputNodeId) + ".", 0) == 0) {
+            return invalid(at, "unknown \"part_id_from\" output \"" + impl->part_id_from +
+                                   "\" (expected \"<node id>.<output port>\")");
+        }
+        if (type_it->second != "std::string") {
+            return invalid(at, "\"part_id_from\" expects std::string but \"" + impl->part_id_from +
+                                   "\" is " + type_it->second);
+        }
+    }
+
     // 按执行顺序初始化算子。
     for (std::size_t i : order) {
         Node& node = declared[i];
@@ -478,6 +496,7 @@ Status Flow::fromFile(const std::string& utf8_path, const Registry& registry,
 const std::string& Flow::name() const { return impl_->data.name; }
 const std::vector<PortDef>& Flow::inputs() const { return impl_->data.inputs; }
 const std::vector<std::string>& Flow::outputs() const { return impl_->data.outputs; }
+const std::string& Flow::partIdFrom() const { return impl_->data.part_id_from; }
 const std::vector<std::string>& Flow::executionOrder() const { return impl_->data.order; }
 
 Status Flow::run(Context& ctx, FlowRunReport* report) {

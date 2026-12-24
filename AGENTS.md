@@ -56,6 +56,7 @@ OpenInspect 是一套开源的机器视觉标准检测软件：C++17 核心框�
 | 检测 | RF-DETR-L（小设备用 S/N；官方预训练权重只用于开发测试，不随产品发布） | D-FINE（COCO 权重） | Apache-2.0 |
 | 分割 | RF-DETR-Seg（官方预训练权重只用于开发测试，不随产品发布） | | Apache-2.0 |
 | 缺陷 | Dinomaly2（预览版期间先用 anomalib 的 Dinomaly） | PatchCore | Apache-2.0 |
+| 读码（一维码、二维码） | ZXing-C++，外面加找斜条码、点阵码的步骤 | | Apache-2.0 AND BSD-3-Clause |
 | 测量与判定 | 自研规则引擎 | | 本仓库 |
 | 推理后端 | 有 NVIDIA 显卡（GTX 16、RTX 20 系列以后）用 TensorRT for RTX，否则 OpenVINO，兜底 ONNX Runtime | | 见 dependencies.json |
 
@@ -96,7 +97,7 @@ OpenInspect 是一套开源的机器视觉标准检测软件：C++17 核心框�
 |---|---|
 | `core/` | 核心框架：数据结构、算子接口、注册表、插件加载、许可证闸门。共享库 `oi_core` |
 | `plugins/<名称>/` | 每个插件一个目录，编译成 `oi_plugin_<名称>.dll/.dylib/.so`。`example_threshold` 是模板 |
-| `plugins/common/` | 插件共用的代码（不是插件）。`oi/cv_bridge.h`：`oi::Image` 与 `cv::Mat` 零拷贝互转，CMake 目标 `oi::cv_bridge`；`oi/cv_imgio.h`：按 UTF-8 路径读写图片，目标 `oi::cv_imgio`；`oi/model_input.h`：按 `model.json` 把 `oi::Image` 预处理成模型输入张量（深度学习算子共用），目标 `oi::model_input`；Eigen 用 `oi::eigen` |
+| `plugins/common/` | 插件共用的代码（不是插件）。`oi/cv_bridge.h`：`oi::Image` 与 `cv::Mat` 零拷贝互转，CMake 目标 `oi::cv_bridge`；`oi/cv_imgio.h`：按 UTF-8 路径读写图片，目标 `oi::cv_imgio`；`oi/model_input.h`：按 `model.json` 把 `oi::Image` 预处理成模型输入张量（深度学习算子共用），目标 `oi::model_input`；`oi/text_region.h`：读码、OCR 共用的搜索区域和结果排序，目标 `oi::text_region`；Eigen 用 `oi::eigen` |
 | `apps/` | 可执行程序。`oi_cli`：列出算子，跑流程（`run`）、测耗时（`bench`），标定（`calibrate`），相机列表和取图（`cameras`、`grab`），按工位文件连续运行（`live`）。`oi_station`：检测服务，按工位文件连续检测，同时提供界面用的 HTTP 和 WebSocket 接口（`docs/api/service-api.md`），也用命令行管登录账号，按数据目录的 `integration.json` 开 OPC UA 服务器、把结果推给 MES；用法见 ARCHITECTURE.md 的“检测服务 oi_station” |
 | `ui/` | 界面：React + TypeScript 写的网页，Vite 编译成静态文件，由 `oi_station --ui-dir` 给出，浏览器打开（任务 023 起）。只通过 `docs/api/service-api.md` 的接口连服务 |
 | `python/oi_tools/` | 训练、导出、`model.json`。依赖写在 `python/pyproject.toml` 的可选依赖里 |
@@ -109,7 +110,7 @@ OpenInspect 是一套开源的机器视觉标准检测软件：C++17 核心框�
 | `models/` | 只放说明。模型文件不提交 |
 
 插件命名：`<层>.<算法>`，如 `acquire.aravis`、`locate.shape_match`、`detect.rf_detr`、`segment.rf_detr`、
-`anomaly.dinomaly`、`judge.detections`、`infer.openvino`、`io.modbus_tcp`。目录名用下划线：`plugins/locate_shape_match/`。
+`anomaly.dinomaly`、`read.code`、`judge.detections`、`judge.text`、`infer.openvino`、`io.modbus_tcp`。目录名用下划线：`plugins/locate_shape_match/`。
 
 ## 5. 任务怎么分
 
