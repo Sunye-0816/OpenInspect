@@ -16,15 +16,22 @@ namespace fs = std::filesystem;
 
 fs::path filesDir(const DatasetInfo& info) { return fs::u8path(info.dir) / "files"; }
 
-// 界面里标过以后，标注只在一个文件里，看它就够了，不用每次把几万张图数一遍。
-std::string labelsStamp(const DatasetInfo& info) {
-    const fs::path path = filesDir(info) / DatasetStore::kLabelsFile;
+std::string fileStamp(const fs::path& path) {
     std::error_code ec;
     const std::uintmax_t size = fs::file_size(path, ec);
     if (ec) return "none";
     const auto time =
         static_cast<std::int64_t>(fs::last_write_time(path, ec).time_since_epoch().count());
     return std::to_string(size) + "-" + std::to_string(time);
+}
+
+// 界面里标过以后，标注只在一个文件里，看它就够了，不用每次把几万张图数一遍。
+std::string labelsStamp(const DatasetInfo& info) {
+    return fileStamp(filesDir(info) / DatasetStore::kLabelsFile);
+}
+
+fs::path suggestionsFile(const DatasetInfo& info) {
+    return fs::u8path(info.dir) / DatasetStore::kSuggestionsFile;
 }
 
 bool hasImage(const DatasetInfo& info, const std::string& path) {
@@ -76,6 +83,21 @@ Status LabelStore::read(const DatasetInfo& info, LabelDocument* out, std::string
                     reason);
 }
 
+std::string LabelStore::suggestionsStamp(const DatasetInfo& info, const LabelDocument& document) {
+    return fileStamp(suggestionsFile(info)) + " " + document.classesRevision();
+}
+
+void LabelStore::readSuggestions(const DatasetInfo& info, Entry* entry) {
+    const std::string stamp = suggestionsStamp(info, entry->document);
+    if (entry->suggestions_stamp == stamp) return;
+    entry->suggestions_stamp = stamp;
+    entry->suggestions = LabelSuggestions();
+    std::string text;
+    if (readWholeFile(suggestionsFile(info), &text).ok()) {
+        LabelSuggestions::fromJson(text, entry->document, &entry->suggestions);
+    }
+}
+
 Status LabelStore::load(const std::string& dataset, DatasetInfo* info, std::string* reason) {
     reason->clear();
     if (!datasets_->peek(dataset, info)) {
@@ -94,15 +116,17 @@ Status LabelStore::load(const std::string& dataset, DatasetInfo* info, std::stri
                            [&](const Entry& entry) { return entry.dataset == dataset; });
     if (it != cache_.end() && it->stamp == stamp) {
         cache_.splice(cache_.begin(), cache_, it);
+        readSuggestions(*info, &cache_.front());
         return Status::Ok();
     }
     if (it != cache_.end()) cache_.erase(it);
     if (labeled_here) datasets_->find(dataset, info);
-    Entry entry{dataset, stamp, {}};
+    Entry entry{dataset, stamp, {}, "", {}};
     const Status st = read(*info, &entry.document, reason);
     if (!st.ok()) return st;
     cache_.push_front(std::move(entry));
     if (cache_.size() > kMaxCached) cache_.pop_back();
+    readSuggestions(*info, &cache_.front());
     return st;
 }
 
@@ -115,6 +139,16 @@ Status LabelStore::save() {
     } else {
         cache_.pop_front();
     }
+    return st;
+}
+
+Status LabelStore::saveSuggestions(const DatasetInfo& info) {
+    Entry& entry = cache_.front();
+    // 人标好了的不用再留着。
+    for (const auto& image : entry.document.images()) entry.suggestions.clear(image.first);
+    const Status st = datasets_->saveSuggestions(entry.dataset, entry.suggestions.toJson());
+    // 没存成时下次重新读。
+    entry.suggestions_stamp = st.ok() ? suggestionsStamp(info, entry.document) : "";
     return st;
 }
 
@@ -143,7 +177,9 @@ Status LabelStore::images(const std::string& dataset, Json* out, std::string* re
             add(path, "labeled", labeled->second.labels.objects.size());
             ++labeled;
         } else {
-            add(path, "unlabeled", 0);
+            const LabelSuggestions::Image* found = cache_.front().suggestions.find(path);
+            const std::size_t count = found == nullptr ? 0 : found->labels.objects.size();
+            add(path, count > 0 ? "suggested" : "unlabeled", count);
         }
     }
     addMissing(nullptr);
@@ -162,14 +198,23 @@ Status LabelStore::labels(const std::string& dataset, const std::string& path, J
     if (!hasImage(info, path)) return noImage(path, reason);
     const LabelDocument& document = cache_.front().document;
     const LabelDocument::Image* image = document.find(path);
+    const LabelSuggestions::Image* found =
+        image != nullptr ? nullptr : cache_.front().suggestions.find(path);
+    const ImageLabels* labels = image != nullptr   ? &image->labels
+                                : found != nullptr ? &found->labels
+                                                   : nullptr;
     Json j;
     j["path"] = path;
-    j["state"] = image != nullptr ? "labeled" : "unlabeled";
+    j["state"] = image != nullptr ? "labeled" : found != nullptr ? "suggested" : "unlabeled";
     j["revision"] = document.revision(path);
-    j["width"] = image != nullptr ? Json(image->labels.width) : Json();
-    j["height"] = image != nullptr ? Json(image->labels.height) : Json();
-    j["objects"] = image != nullptr ? objectsJson(image->labels) : Json::array();
-    for (Json& object : j["objects"]) object["score"] = nullptr;
+    j["width"] = labels != nullptr ? Json(labels->width) : Json();
+    j["height"] = labels != nullptr ? Json(labels->height) : Json();
+    if (found != nullptr) {
+        j["objects"] = suggestedObjectsJson(*found);
+    } else {
+        j["objects"] = image != nullptr ? objectsJson(image->labels) : Json::array();
+        for (Json& object : j["objects"]) object["score"] = nullptr;
+    }
     *out = std::move(j);
     return st;
 }
@@ -202,10 +247,59 @@ Status LabelStore::clearLabels(const std::string& dataset, const std::string& pa
                                std::string* reason) {
     std::lock_guard<std::mutex> lock(mutex_);
     DatasetInfo info;
-    const Status st = load(dataset, &info, reason);
+    Status st = load(dataset, &info, reason);
+    if (st.ok() && cache_.front().suggestions.find(path) != nullptr) {
+        cache_.front().suggestions.clear(path);
+        st = saveSuggestions(info);
+    }
     if (!st.ok() || cache_.front().document.find(path) == nullptr) return st;
     cache_.front().document.clear(path);
     return save();
+}
+
+Status LabelStore::unlabeled(const std::string& dataset, const std::vector<int>& class_ids,
+                             std::vector<std::string>* paths, std::string* files,
+                             std::string* reason) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    DatasetInfo info;
+    const Status st = load(dataset, &info, reason);
+    if (!st.ok()) return st;
+    const LabelDocument& document = cache_.front().document;
+    const std::vector<LabelClass>& classes = document.classes();
+    for (const int id : class_ids) {
+        if (std::none_of(classes.begin(), classes.end(),
+                         [&](const LabelClass& c) { return c.id == id; })) {
+            return Status(StatusCode::kInvalidArgument, "unknown class_id " + std::to_string(id));
+        }
+    }
+    paths->clear();
+    for (std::string& path : datasets_->images(info)) {
+        if (document.find(path) == nullptr) paths->push_back(std::move(path));
+    }
+    *files = filesDir(info).u8string();
+    return st;
+}
+
+Status LabelStore::suggest(const std::string& dataset, const std::string& text, Json* out) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    DatasetInfo info;
+    std::string reason;
+    Status st = load(dataset, &info, &reason);
+    if (!st.ok()) return st;
+    Entry& entry = cache_.front();
+    LabelSuggestions fresh;
+    st = LabelSuggestions::fromJson(text, entry.document, &fresh);
+    if (!st.ok()) return st;
+    std::size_t images = 0, objects = 0;
+    for (const auto& image : fresh.images()) {
+        if (entry.document.find(image.first) != nullptr) continue;
+        const std::size_t count = image.second.labels.objects.size();
+        images += count > 0 ? 1 : 0;
+        objects += count;
+        entry.suggestions.set(image.first, image.second);
+    }
+    *out = {{"dataset", dataset}, {"images", images}, {"objects", objects}};
+    return saveSuggestions(info);
 }
 
 Status LabelStore::putClasses(const std::string& dataset, const std::string& revision,
