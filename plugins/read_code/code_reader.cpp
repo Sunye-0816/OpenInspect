@@ -13,6 +13,7 @@
 #include <utility>
 
 #include "ReadBarcode.h"
+#include "ean_check.h"
 #include "stripes.h"
 
 namespace oi {
@@ -39,8 +40,8 @@ constexpr SymbologyDef kSymbologies[] = {
 // 标准档里放大后超过这么多像素的块不放大：一次要几百毫秒，留给尽力档。
 constexpr double kMaxEnlarged = 8e6;
 
-constexpr int kItfId = 6;
-static_assert(kItf == 1u << kItfId, "kItfId must match kItf");
+constexpr int kEanUpcId = 4;
+static_assert(kEanUpc == 1u << kEanUpcId, "kEanUpcId must match kEanUpc");
 
 std::string symbologyName(BarcodeFormat format) {
     switch (format) {
@@ -240,19 +241,24 @@ private:
             r.text = barcode.text();
             r.quality = qualityOf(barcode);
             const auto& pos = barcode.position();
+            cv::Point2d corners[4];
             for (int i = 0; i < 4; ++i) {
-                r.corners[i] = apply(
-                    to_source, {static_cast<double>(pos[i].x), static_cast<double>(pos[i].y)});
+                corners[i] = {static_cast<double>(pos[i].x), static_cast<double>(pos[i].y)};
+                r.corners[i] = apply(to_source, corners[i]);
+            }
+            if (r.class_id == kEanUpcId) {
+                const bool upce = barcode.format() == BarcodeFormat::UPCE;
+                const std::string digits = upce ? barcode.extra(ZXing::BarcodeExtra::UPCE)
+                                                : barcode.text(ZXing::TextMode::Plain);
+                if (!looksLikeEan(image, corners, digits, upce)) continue;
             }
             const unsigned bit = 1u << r.class_id;
             // ITF 没有校验，条纹、纹理上常能读出两位、四位的假码。实际用的（箱码等）都在六位以上。
             if (r.text.empty() || (bit == kItf && r.text.size() < 6)) continue;
-            if ((bit & kLinear) != 0 && !alignToStripes(r, bit == kItf, stripes)) continue;
-            // ZXing 不查 EAN-13 的护线是不是比数字窄，正好 30 条等宽的条纹（散热片、格栅）会当成
-            // EAN-13。
-            if (barcode.format() == BarcodeFormat::EAN13 && isEvenStripes(gray_, r.corners, 30)) {
-                continue;
-            }
+            // ITF 没有校验；EAN-8 和 UPC-E 很短，斜着扫过长码的一段，偶尔也能凑出来。
+            const bool may_be_part = bit == kItf || barcode.format() == BarcodeFormat::EAN8 ||
+                                     barcode.format() == BarcodeFormat::UPCE;
+            if ((bit & kLinear) != 0 && !alignToStripes(r, may_be_part, stripes)) continue;
             results.push_back(std::move(r));
         }
         return results;
@@ -290,8 +296,8 @@ private:
     }
 
     // 扫描线只给出左右两端，而且可能是斜着穿过去的：四个角按条纹的方向和高度定。
-    // 返回 false 表示这个结果不能要。
-    bool alignToStripes(Result& r, bool is_itf, const Stripes* known) {
+    // may_be_part 表示这种码可能是从别的码中间读出来的。返回 false 表示这个结果不能要。
+    bool alignToStripes(Result& r, bool may_be_part, const Stripes* known) {
         Stripes found;
         const Stripes* hit = known;
         if (hit == nullptr) {
@@ -299,7 +305,9 @@ private:
             double best = 0.0;
             for (const Stripes& s : stripes()) {
                 if (!s.contains(center(r.corners))) continue;
-                const double width = std::abs((r.corners[1] - r.corners[0]).dot(s.u()));
+                const cv::Point2d scan = r.corners[1] - r.corners[0];
+                const double width = std::abs(scan.dot(s.u()));
+                if (width < 0.5 * cv::norm(scan)) continue;  // 几乎顺着条走，读的不是这一块
                 const double match = std::min(width, s.length) / std::max(width, s.length);
                 if (match <= best) continue;
                 best = match;
@@ -307,12 +315,13 @@ private:
             }
             if (best > 0.0) hit = &found;
         }
-        // ITF 没有校验，扫描线只穿过一段也能读出“对”的短码：找不到条纹、外面还有条的都不要。
-        if (hit == nullptr) return !is_itf;
+        // 扫描线只穿过一段也能读出“对”的短码：找不到条纹、外面还有条的都不要。
+        if (hit == nullptr) return !may_be_part;
         const cv::Point2d u = hit->u(), v = hit->v();
         const double left = 0.5 * (r.corners[0] + r.corners[3]).dot(u);
         const double right = 0.5 * (r.corners[1] + r.corners[2]).dot(u);
-        if (is_itf && hasBarsOutside(gray_, *hit, std::min(left, right), std::max(left, right))) {
+        if (may_be_part &&
+            hasBarsOutside(gray_, *hit, std::min(left, right), std::max(left, right))) {
             return false;
         }
         const Stripes s = refineHeight(gray_, *hit, center(r.corners));

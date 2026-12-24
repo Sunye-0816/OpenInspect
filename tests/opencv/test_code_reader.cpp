@@ -14,6 +14,7 @@
 
 #include "code_images.h"
 #include "code_reader.h"
+#include "ean_check.h"
 
 namespace {
 
@@ -57,6 +58,8 @@ const Sample kSamples[] = {
     {"code128", &kCode128, "Code128", "OI-128-36"},
     {"code39", &kCode39, "Code39", "OI-39"},
     {"ean13", &kEan13, "EAN13", "6901234567892"},
+    {"ean8", &kEan8, "EAN8", "96385074"},
+    {"upce", &kUpcE, "UPCE", "0012345000065"},
     {"itf", &kItf, "ITF", "12345678901231"},
 };
 
@@ -241,6 +244,101 @@ void testEvenLookingEan13() {
                             digits + std::string(" at ") + std::to_string(angle)));
         }
     }
+}
+
+// EAN 的校验位只有一位，拍糊、有噪声时 1 和 7、2 和 8
+// 容易弄混；大的码斜着时，扫描线穿过的一段还会凑出 一个
+// UPC-E。这几张图以前都读错过：可以读不到，不能读错。
+void testNoWrongEan13() {
+    std::cout << "-- testNoWrongEan13\n";
+    struct Case {
+        const char* digits;
+        double module, angle, contrast, quiet, bar_modules, blur, noise;
+        std::uint64_t seed;
+    };
+    const Case cases[] = {
+        {"9554501889448", 2.9906, -91.703, 46.325, -1.0, 26.05, 1.7360, 1.565, 1068},
+        {"2717121711118", 1.7711, 0.0, 91.298, 10.089, 36.58, 0.6601, 1.646, 1396},
+        {"7721777211729", 2.1092, 0.0, 124.038, 10.604, 16.85, 0.5080, 4.176, 2512},
+        {"7271172777776", 5.8489, 110.882, 62.846, 3.291, 22.67, 2.0071, 1.718, 2375},
+    };
+    int read = 0;
+    for (const Case& c : cases) {
+        Drawing d;
+        d.module = c.module;
+        d.angle_deg = c.angle;
+        d.contrast = c.contrast;
+        d.quiet = c.quiet;
+        d.bar_modules = c.bar_modules;
+        cv::Mat scene = background(800, 600, false, c.seed);
+        drawCode({ean13Modules(c.digits)}, d, &scene);
+        for (const Result& r : readCodes(shoot(scene, c.blur, c.noise, c.seed), options())) {
+            if (r.text != c.digits) {
+                std::cerr << "  " << c.digits << " read as " << r.symbology << " " << r.text
+                          << "\n";
+            }
+            CHECK(r.text == c.digits);
+            ++read;
+        }
+    }
+    std::cout << "  read " << read << " of " << std::size(cases) << "\n";
+}
+
+// 把一行条码画到图上，和各种内容比。
+void testLooksLikeEan() {
+    std::cout << "-- testLooksLikeEan\n";
+    using oi::code::looksLikeEan;
+    struct Case {
+        std::string modules, digits;
+        bool upce;
+        std::vector<std::string> wrong;
+    };
+    const Case cases[] = {
+        {ean13Modules("9554501889448"), "9554501889448", false, {"9554501229442", "6901234567892"}},
+        {ean13Modules("7121717722177"), "7121717722177", false, {"8178225727124"}},
+        {kEan8[0], "96385074", false, {"96325074", "12345670"}},
+        {kUpcE[0], "01234565", true, {"07234565", "01834565"}},
+    };
+    for (const Case& c : cases) {
+        for (const double blur : {0.1, 0.3, 0.5}) {
+            const double module = 4.0;
+            const int cols = static_cast<int>(c.modules.size() * 4) + 80;
+            cv::Mat image(30, cols, CV_8UC1, cv::Scalar(180));
+            for (std::size_t i = 0; i < c.modules.size(); ++i) {
+                if (c.modules[i] != '#') continue;
+                image.colRange(40 + static_cast<int>(i) * 4, 44 + static_cast<int>(i) * 4)
+                    .setTo(cv::Scalar(90));
+            }
+            image = shoot(image, blur * module, 3.0, 21);
+            const double right = cols - 41.0;
+            const cv::Point2d corners[4] = {{40, 10}, {right, 10}, {right, 20}, {40, 20}};
+            CHECK(looksLikeEan(image, corners, c.digits, c.upce));
+            for (const std::string& digits : c.wrong) {
+                CHECK(!looksLikeEan(image, corners, digits, c.upce));
+            }
+            // 贴在圆柱面上：两头窄，中间宽。
+            cv::Mat from_x(image.size(), CV_32F), from_y(image.size(), CV_32F), curved;
+            const double middle = 0.5 * (cols - 1), half = 0.5 * (right - 40.0);
+            for (int y = 0; y < image.rows; ++y) {
+                for (int x = 0; x < cols; ++x) {
+                    const double t = std::clamp((x - middle) / half * std::sin(0.7), -1.0, 1.0);
+                    from_x.at<float>(y, x) = static_cast<float>(middle + half * std::asin(t) / 0.7);
+                    from_y.at<float>(y, x) = static_cast<float>(y);
+                }
+            }
+            cv::remap(image, curved, from_x, from_y, cv::INTER_LINEAR);
+            CHECK(looksLikeEan(curved, corners, c.digits, c.upce));
+            for (const std::string& digits : c.wrong) {
+                CHECK(!looksLikeEan(curved, corners, digits, c.upce));
+            }
+        }
+    }
+    const cv::Point2d corners[4] = {{10, 5}, {90, 5}, {90, 15}, {10, 15}};
+    const cv::Mat blank(20, 100, CV_8UC1, cv::Scalar(128));
+    CHECK(!looksLikeEan(blank, corners, "6901234567892", false));
+    CHECK(!looksLikeEan(blank, corners, "", false));
+    CHECK(!looksLikeEan(blank, corners, "69012345", false));
+    CHECK(!looksLikeEan(blank, corners, "690123456789x", false));
 }
 
 // ITF 没有校验：扫描线斜着只穿过一段，也不能读出短的来。条很矮，斜着时没有一条横线能穿过整个码。
@@ -520,6 +618,8 @@ int main(int argc, char** argv) {
     testNoCode();
     testEvenStripes();
     testEvenLookingEan13();
+    testNoWrongEan13();
+    testLooksLikeEan();
     testNoPartialItf();
     testSeveralCodes();
     testStackedBars();
