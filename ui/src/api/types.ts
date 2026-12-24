@@ -166,6 +166,8 @@ export interface StationRun {
     state: StationStateName;
     camera_message: string;
     total: StationStats;
+    // 用模型的节点这次运行实际用的推理后端；没在运行时为空。
+    backends: { node: string; backend: string }[];
 }
 
 export interface RunError {
@@ -325,6 +327,76 @@ export interface TrainingSetupCheck {
     needed_bytes: number;
     network: "ok" | "failed";
     network_error: string | null;
+}
+
+// 3.25 显卡加速。
+export interface Acceleration {
+    state: "unavailable" | "no_gpu" | "not_installed" | "outdated" | "broken" | "off" | "on";
+    error: { code: string; message: string } | null;
+    gpu: {
+        name: string;
+        driver: string;
+        problem: "driver_too_old" | "not_supported" | null;
+    } | null;
+    runtime: { version: string; installed_by: string; installed_at: string } | null;
+    package: {
+        version: string;
+        file: string;
+        size_bytes: number;
+        sha256: string;
+        urls: { source: DownloadSource; url: string }[];
+        license: { name: string; url: string };
+    } | null;
+    check_needed: boolean;
+    cache_bytes: number;
+}
+
+export interface GpuCheckRequest {
+    model?: string; // 不写时只看显卡能不能用
+    images?: { samples?: number[]; records?: number[] };
+    runs?: number;
+    minutes?: number;
+}
+export interface GpuCheckStep {
+    id: "gpu" | "runtime" | "compute" | "load" | "compare" | "speed";
+    state: "pending" | "running" | "ok" | "failed" | "skipped";
+    error: { code: string; reason?: string; message: string } | null;
+}
+export interface GpuCheckTiming {
+    mean: number;
+    p50: number;
+    p95: number;
+    max: number;
+}
+export interface GpuCheck {
+    id: number;
+    state: "running" | "passed" | "failed" | "cancelled";
+    request: GpuCheckRequest;
+    started_by: string;
+    started_at: string;
+    finished_at: string | null;
+    progress: { fraction: number; remaining_sec: number | null };
+    steps: GpuCheckStep[];
+    environment: {
+        service_version: string;
+        os: string;
+        gpu: string | null;
+        driver: string | null;
+        runtime: string | null;
+    } | null;
+    load: { compile_ms: number; cached_ms: number } | null;
+    // 检测、分割没有 max_map_diff；缺陷检测只有它和 max_score_diff。
+    compare: {
+        reference: string;
+        images: number;
+        generated: boolean;
+        targets: number | null;
+        unmatched: number | null;
+        max_box_diff_px: number | null;
+        max_score_diff: number | null;
+        max_map_diff: number | null;
+    } | null;
+    speed: { runs: number; gpu_ms: GpuCheckTiming; cpu_ms: GpuCheckTiming } | null;
 }
 
 // 3.20 数据集：标好的训练图片，或者良品图加可选的缺陷图。

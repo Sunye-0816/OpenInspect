@@ -9,12 +9,15 @@
 import { type DecodedImage, decodeImage } from "../live/oiim";
 import { ApiError, isTokenRejected, toApiError } from "./errors";
 import type {
+    Acceleration,
     DatasetImages,
     DatasetInfo,
     DatasetKind,
     FlowFileInfo,
     FlowSaved,
     FrameInfo,
+    GpuCheck,
+    GpuCheckRequest,
     ImageLabels,
     IntegrationConfig,
     IntegrationState,
@@ -373,6 +376,19 @@ export const api = {
     // 数据集里的一张图，文件原样。
     datasetFile: (name: string, path: string) =>
         requestFile(datasetUrl(name, "files", path), "image/*, application/octet-stream"),
+
+    // 3.25：显卡加速。开关、装运行库要管理员，检查要工程师；没装这个组件的电脑上 state 是 unavailable。
+    acceleration: () => request<Acceleration>("GET", "/acceleration"),
+    setAcceleration: (enabled: boolean) =>
+        request<Acceleration>("PUT", "/acceleration", { enabled }),
+    // 先把 NVIDIA 的文件传上去；用户在界面上同意了许可协议才能调用。
+    installRuntime: (upload: string) =>
+        request<Acceleration>("POST", "/acceleration/runtime", { upload, accept_license: true }),
+    removeRuntime: () => request<null>("DELETE", "/acceleration/runtime"),
+    gpuCheck: () => request<{ check: GpuCheck | null }>("GET", "/acceleration/check"),
+    startGpuCheck: (body: GpuCheckRequest) =>
+        request<{ check: GpuCheck }>("POST", "/acceleration/check", body),
+    cancelGpuCheck: () => request<null>("DELETE", "/acceleration/check"),
 
     // 3.23：标注。存的时候带读到的版本，别人改过时 412 revision_mismatch。传上来的标注要先检查通过，
     // 否则 409 dataset_not_ready。

@@ -1,0 +1,162 @@
+/* Copyright 2026 The OpenInspect Authors
+ * SPDX-License-Identifier: Apache-2.0 */
+.acceleration-view {
+    display: flex;
+    flex: 1;
+    flex-direction: column;
+    gap: 12px;
+    min-height: 0;
+    overflow: auto;
+}
+.acceleration-view > section {
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+    padding: 16px;
+    border: 1px solid var(--line);
+    border-radius: 8px;
+    background: var(--panel);
+}
+.acceleration-view p,
+.acceleration-view h3,
+.acceleration-view h4,
+.acceleration-view dl,
+.acceleration-view dd {
+    margin: 0;
+}
+.acceleration-view .facts {
+    display: grid;
+    grid-template-columns: max-content 1fr;
+    gap: 6px 16px;
+}
+.acceleration-view .facts dt {
+    color: var(--muted);
+}
+.acceleration-view .actions {
+    display: flex;
+    gap: 8px;
+}
+.acceleration-note {
+    padding: 8px 12px;
+    border-left: 4px solid var(--muted);
+    background: var(--bg);
+    font-weight: 600;
+}
+.acceleration-note.ok {
+    border-color: var(--ok);
+}
+.acceleration-note.warn {
+    border-color: var(--warn);
+}
+.gpu-check form {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: end;
+    gap: 12px;
+}
+.gpu-check form label {
+    display: flex;
+    flex: 1 1 200px;
+    flex-direction: column;
+    gap: 4px;
+    max-width: 360px;
+}
+.gpu-check select {
+    min-height: 44px;
+    padding: 0 10px;
+    border: 1px solid var(--line);
+    border-radius: 6px;
+    background: var(--panel);
+    font: inherit;
+}
+.check-running {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 12px;
+}
+.check-running progress {
+    flex: 0 1 320px;
+}
+.check-result {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    padding-top: 12px;
+    border-top: 1px solid var(--line);
+}
+.check-result h4 span {
+    margin-left: 8px;
+    padding: 2px 8px;
+    border-radius: 4px;
+    background: var(--muted);
+    color: #fff;
+}
+.check-result h4 .check-passed {
+    background: var(--ok);
+}
+.check-result h4 .check-failed {
+    background: var(--ng);
+}
+.check-body {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 12px 32px;
+}
+.check-details {
+    display: flex;
+    flex: 1 1 480px;
+    flex-direction: column;
+    align-items: start;
+    gap: 8px;
+}
+.check-steps {
+    display: grid;
+    flex: 0 1 360px;
+    align-content: start;
+    gap: 4px;
+    margin: 0;
+    padding-left: 1.4em;
+}
+.check-steps span {
+    float: right;
+    color: var(--muted);
+}
+.check-steps .step-ok span {
+    color: var(--ok);
+}
+.check-steps .step-failed span {
+    color: var(--ng);
+    font-weight: 600;
+}
+.check-steps .step-running span {
+    color: var(--accent);
+}
+.models-page .check-result table {
+    width: auto;
+}
+.models-page .check-result td,
+.models-page .check-result thead th:not(:first-child) {
+    padding-left: 24px;
+    text-align: right;
+}
+.save-check {
+    align-self: start;
+}
+.runtime-links {
+    display: flex;
+    gap: 16px;
+}
+.runtime-file {
+    overflow-wrap: anywhere;
+}
+.form-dialog label.accept-license {
+    flex-direction: row;
+    align-items: center;
+    gap: 8px;
+}
+.accept-license input {
+    flex: none;
+    width: 20px;
+    height: 20px;
+}
