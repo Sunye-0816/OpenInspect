@@ -283,8 +283,8 @@ Windows 上用 `windows-msvc-camera` 预设。
   （插件自己、Aravis、GLib、libintl、libiconv、libusb、libxml2、libffi、pcre2、zlib），用到 OpenCV 再加上它的许可证。
 - 发行版要带上这些动态库和它们的许可证文本（`vcpkg_installed/<三元组>/share/<库名>/copyright`），让用户能
   换掉这些库。
-- Linux 上 vcpkg 编译 GLib 前要先装 bison（`sudo apt-get install bison`）：它要先编译 gettext 的命令行工具
-  （GPL，只在编译机上运行，不链接、不分发）。
+- Linux 上要先装 `sudo apt-get install bison autoconf autoconf-archive automake libtool`：vcpkg 编译 GLib 时要先编译 gettext 的
+  命令行工具，它需要 bison；libusb 的配置脚本用后面几个生成。这些工具是 GPL，只在编译机上运行，不链接、不分发。
 
 **界面（`ui/`）**：需要 Node.js 22.12 以上（CI 用 26 LTS）。界面是网页，和平台无关，CI 只在 Linux 上编译和测试。
 
