@@ -492,7 +492,7 @@ Section "OpenVINO" SecOpenVino
   File /r "${STAGE}\openvino\*"
 SectionEnd
 
-; 默认不勾：装了 NVIDIA 显卡（RTX 30 系列以后）的电脑才要。NVIDIA 的运行库不在安装包里，由用户在界面里装。
+; 默认不勾：装了 NVIDIA 显卡（GTX 16、RTX 20 系列以后）的电脑才要。NVIDIA 的运行库不在安装包里，由用户在界面里装。
 Section /o "NVIDIA 显卡推理" SecTensorRt
   DetailPrint "正在安装 NVIDIA 显卡推理后端..."
   SetOutPath "$INSTDIR"
@@ -511,7 +511,7 @@ SectionEnd
   !insertmacro MUI_DESCRIPTION_TEXT ${SecCamera} "Aravis GigE Vision 相机驱动插件（acquire.aravis）及其运行库，含模拟相机 Fake_1。"
   !insertmacro MUI_DESCRIPTION_TEXT ${SecOnnxRuntime} "ONNX Runtime 推理后端插件（infer.onnxruntime）及官方运行库。"
   !insertmacro MUI_DESCRIPTION_TEXT ${SecOpenVino} "OpenVINO 推理后端插件（infer.openvino）及 Intel CPU/GPU 运行库。"
-  !insertmacro MUI_DESCRIPTION_TEXT ${SecTensorRt} "让模型在 NVIDIA 显卡（RTX 30 系列或更新）上跑。装好以后，管理员在界面的“模型”页装 NVIDIA 的运行库（另外下载，约 76 MB），再打开“显卡加速”。没有这种显卡的电脑不用勾。"
+  !insertmacro MUI_DESCRIPTION_TEXT ${SecTensorRt} "让模型在 NVIDIA 显卡（GTX 16、RTX 20 系列或更新）上跑。装好以后，管理员在界面的“模型”页装 NVIDIA 的运行库（另外下载，约 76 MB），再打开“显卡加速”。没有这种显卡的电脑不用勾。"
   !insertmacro MUI_DESCRIPTION_TEXT ${SecTraining} "在这台电脑上训练模型、转换权重。装好以后，管理员在界面的“模型”页点“安装训练环境”（联网下载 PyTorch 等，几 GB）。产线上的工控机不用勾。"
 !insertmacro MUI_FUNCTION_DESCRIPTION_END
 

@@ -21,7 +21,7 @@
 
 > 下面表格里的参考耗时基于 Mac M2 CPU（仅算推理，不含采图和后处理），仅作尺寸大小和速度量级参考；工控机 x86 CPU 或 Intel 显卡的实际耗时请以第 5 节的 `oi_cli bench` 实测为准。
 >
-> **显卡加速说明**：**NVIDIA 显卡**（RTX 30 系列或更新）在“模型”页的“显卡加速”里打开，流程不用改，见 [用 NVIDIA 显卡加速](gpu-acceleration.md)。**Intel 显卡**通过 OpenVINO 后端，将设备参数 `device` 设为 `gpu`。ONNX Runtime 后端仅使用 CPU。
+> **显卡加速说明**：**NVIDIA 显卡**（GTX 16、RTX 20 系列或更新）在“模型”页的“显卡加速”里打开，流程不用改，见 [用 NVIDIA 显卡加速](gpu-acceleration.md)。**Intel 显卡**通过 OpenVINO 后端，将设备参数 `device` 设为 `gpu`。ONNX Runtime 后端仅使用 CPU。
 
 ### 目标检测尺寸
 
