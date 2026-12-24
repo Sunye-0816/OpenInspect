@@ -687,7 +687,7 @@ while (running) {
 | `id` | 是 | | 工位 ID：字母、数字、下划线，不以数字开头，文件内唯一 |
 | `flow` | 是 | | 流程文件路径，相对路径按工位文件所在的目录解析 |
 | `cameras` | 是 | | 相机数组。版本 1 每个工位正好一台；几台相机拍同一个工件、配对后一起检测以后再加 |
-| `grab_timeout_ms` | 否 | 1000 | 每次 `grab()` 最多等多少毫秒（10~60000）。等不到帧不算出错，这个值只决定停止运行时多快退出 |
+| `grab_timeout_ms` | 否 | 1000 | 每次 `grab()` 最多等多少毫秒（10~60000）。等不到帧不算出错，这个值只决定停止运行时多快退出。相机的 `trigger` 为 `"command"` 时，也是给了信号以后最多等多久的图，要比曝光加传图的时间长 |
 | `reconnect_interval_ms` | 否 | 2000 | 相机打不开（启动时还没上电，或者运行中断开）时，每隔多少毫秒再试一次（100~600000） |
 | `save_images` | 否 | 不存 | 存图，见下表 |
 | `description`、`ui` | 否 | | 程序不读 |
@@ -702,7 +702,8 @@ while (running) {
 | `buffer_count` | 否 | 0 | 驱动的帧缓冲区个数（0~1024），0 表示用驱动的默认值 |
 | `options` | 否 | | 驱动专用的选项，值都是字符串，规则同 `CameraOpenSpec::options` |
 | `features` | 否 | | 打开相机后、开始采集前按顺序设置的参数，每项 `{"name": 特性名, "value": 字符串}` |
-| `software_trigger_interval_ms` | 否 | 0 | 大于 0 时，每隔这么多毫秒对相机执行一次 `TriggerSoftware`（0~3600000），用于测试和演示，相机要先在 `features` 里设成软件触发；0 表示不发 |
+| `trigger` | 否 | `"camera"` | 什么时候拍。`"camera"`：程序不管，相机连续出图，或者由接到相机上的线触发（在 `features` 里设），来一帧检测一帧。`"command"`：等信号，PLC、OPC UA、HTTP 接口或者界面给一次信号才拍一张，见下面的“等信号拍照” |
+| `software_trigger_interval_ms` | 否 | 0 | 大于 0 时，每隔这么多毫秒对相机执行一次 `TriggerSoftware`（0~3600000），用于测试和演示，相机要先在 `features` 里设成软件触发；0 表示不发。`trigger` 为 `"command"` 时必须是 0 |
 | `description` | 否 | | 程序不读 |
 
 `save_images` 的键：
@@ -743,6 +744,13 @@ while (running) {
 - `grab()` 返回 `kUnavailable` 或其它错误时，关掉相机，每隔 `reconnect_interval_ms` 重新打开、重新设置参数、
   开始采集，直到成功或者停止运行。重连时设置参数失败只记一次错误，关掉相机等下一次。
 - 流程出错只记一次错误，工位接着运行。这一件的结果写不进 PLC，PLC 按看门狗超时处理（见 [io-modbus-tcp.md](io-modbus-tcp.md)）。
+- 等信号拍照（`trigger` 为 `"command"`，任务 034），只有 `oi_station` 能收信号，`oi_cli live` 启动时报错：
+  - 设完 `features` 以后，程序把相机设成软件触发（`TriggerMode` 为 `On`、`TriggerSource` 为 `Software`，`features` 里写的
+    被盖掉；写了 `TriggerSelector` 时用写的那个）。
+  - 相机连着、上一件做完了，才能收下一个信号；这以外来的信号当场拒绝，不排队。没有信号时相机送来的帧丢掉，不检测。
+  - 收到信号后先丢掉没人要的旧帧，执行一次 `TriggerSoftware`，取到的第一帧就是这一件。等了 `grab_timeout_ms` 还没有，这个信号
+    就算没拍成，停止再重新开始采集，迟到的帧不会算到下一件上。
+  - 每个收下的信号最后都有一个答复：检测完了，或者没拍成和原因（没有图、相机断开、停止运行）。
 - 总判定和 `oi_cli run` 相同：流程输出的测量里有一项 FAIL 就是 FAIL，否则有 PASS 就是 PASS，都没有时为无判定。
 - 存图放在单独的线程里，不拖慢检测；来不及存时丢掉这一张并计数。`ok_every` 抽样按工位计数，`oi_cli live` 和
   `oi_station` 都照做（两个程序用同一个存图线程）。

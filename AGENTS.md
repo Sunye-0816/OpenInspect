@@ -97,8 +97,8 @@ OpenInspect 是一套开源的机器视觉标准检测软件：C++17 核心框�
 |---|---|
 | `core/` | 核心框架：数据结构、算子接口、注册表、插件加载、许可证闸门。共享库 `oi_core` |
 | `plugins/<名称>/` | 每个插件一个目录，编译成 `oi_plugin_<名称>.dll/.dylib/.so`。`example_threshold` 是模板 |
-| `plugins/common/` | 插件共用的代码（不是插件）。`oi/cv_bridge.h`：`oi::Image` 与 `cv::Mat` 零拷贝互转，CMake 目标 `oi::cv_bridge`；`oi/cv_imgio.h`：按 UTF-8 路径读写图片，目标 `oi::cv_imgio`；`oi/model_input.h`：按 `model.json` 把 `oi::Image` 预处理成模型输入张量（深度学习算子共用），目标 `oi::model_input`；`oi/text_region.h`：读码、OCR 共用的搜索区域和结果排序，目标 `oi::text_region`；Eigen 用 `oi::eigen` |
-| `apps/` | 可执行程序。`oi_cli`：列出算子，跑流程（`run`）、测耗时（`bench`），标定（`calibrate`），相机列表和取图（`cameras`、`grab`），按工位文件连续运行（`live`）。`oi_station`：检测服务，按工位文件连续检测，同时提供界面用的 HTTP 和 WebSocket 接口（`docs/api/service-api.md`），也用命令行管登录账号，按数据目录的 `integration.json` 开 OPC UA 服务器、把结果推给 MES；用法见 ARCHITECTURE.md 的“检测服务 oi_station” |
+| `plugins/common/` | 插件共用的代码（不是插件）。`oi/cv_bridge.h`：`oi::Image` 与 `cv::Mat` 零拷贝互转，CMake 目标 `oi::cv_bridge`；`oi/cv_imgio.h`：按 UTF-8 路径读写图片，目标 `oi::cv_imgio`；`oi/model_input.h`：按 `model.json` 把 `oi::Image` 预处理成模型输入张量（深度学习算子共用），目标 `oi::model_input`；`oi/text_region.h`：读码、OCR 共用的搜索区域和结果排序，目标 `oi::text_region`；`oi/modbus_tcp.h`：Modbus TCP 客户端（`io.modbus_tcp` 和 `oi_station` 共用），目标 `oi::modbus_tcp`；Eigen 用 `oi::eigen` |
+| `apps/` | 可执行程序。`oi_cli`：列出算子，跑流程（`run`）、测耗时（`bench`），标定（`calibrate`），相机列表和取图（`cameras`、`grab`），按工位文件连续运行（`live`）。`oi_station`：检测服务，按工位文件连续检测，同时提供界面用的 HTTP 和 WebSocket 接口（`docs/api/service-api.md`），也用命令行管登录账号，按数据目录的 `integration.json` 开 OPC UA 服务器、把结果推给 MES、从 PLC 收拍照信号；用法见 ARCHITECTURE.md 的“检测服务 oi_station” |
 | `ui/` | 界面：React + TypeScript 写的网页，Vite 编译成静态文件，由 `oi_station --ui-dir` 给出，浏览器打开（任务 023 起）。只通过 `docs/api/service-api.md` 的接口连服务 |
 | `python/oi_tools/` | 训练、导出、`model.json`。依赖写在 `python/pyproject.toml` 的可选依赖里 |
 | `tests/` | C++ 测试（零依赖的迷你框架，退出码 = 失败数） |
@@ -106,7 +106,7 @@ OpenInspect 是一套开源的机器视觉标准检测软件：C++17 核心框�
 | `tools/` | 脚本：`check_licenses.py` 等 |
 | `cmake/` | 构建和安装规则：插件和第三方库的 CMake 函数、ONNX Runtime、OpenVINO、TensorRT for RTX、Aravis、训练工具的接入，vcpkg 三元组 |
 | `packaging/` | 安装包。`windows/`：NSIS 安装程序、加账号脚本和示例工位 |
-| `docs/` | `ARCHITECTURE.md`、Windows 安装指南 `install-windows.md`、模型准备指南 `prepare-models.md`、对接说明 `io-modbus-tcp.md`、`io-opcua.md`（PLC）和 `io-mes-http.md`（MES）、决策记录 `adr/`、任务单 `tasks/`、检测服务接口 `api/` |
+| `docs/` | `ARCHITECTURE.md`、Windows 安装指南 `install-windows.md`、模型准备指南 `prepare-models.md`、对接说明 `io-modbus-tcp.md`、`io-plc-trigger.md`、`io-opcua.md`（PLC）和 `io-mes-http.md`（MES）、决策记录 `adr/`、任务单 `tasks/`、检测服务接口 `api/` |
 | `models/` | 只放说明。模型文件不提交 |
 
 插件命名：`<层>.<算法>`，如 `acquire.aravis`、`locate.shape_match`、`detect.rf_detr`、`segment.rf_detr`、

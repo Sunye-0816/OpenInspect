@@ -22,6 +22,16 @@ struct StationFeature {
     std::string value;
 };
 
+// 什么时候拍一张。
+enum class CameraTrigger {
+    // 程序不管：相机自由运行，或者由接到相机上的线触发（在 features 里设）。来一帧检测一帧。
+    kCamera,
+    // 程序收到一次拍照信号（PLC、OPC UA、HTTP）才拍一张：features 设完以后，程序把相机设成
+    // 软件触发，每个信号执行一次 TriggerSoftware，没有信号时来的帧丢掉。
+    // 只有检测服务 oi_station 能收信号。
+    kCommand,
+};
+
 // 工位上的一台相机。
 struct StationCamera {
     // 取到的图放进流程的哪个输入，Context 里的键名是 "input.<input>"；流程里这个输入的类型必须是
@@ -33,8 +43,10 @@ struct StationCamera {
     CameraOpenSpec open;
     // 打开相机以后、start() 之前按顺序设置；断线重新打开以后再按顺序设置一遍。
     std::vector<StationFeature> features;
+    CameraTrigger trigger = CameraTrigger::kCamera;
     // 大于 0 时，运行时每隔这么多毫秒对这台相机执行一次 TriggerSoftware，用于测试和演示
     // （要先在 features 里把相机设成软件触发）。0 表示不发，相机自由运行或者由外部硬件触发。
+    // trigger 为 kCommand 时必须是 0。
     int software_trigger_interval_ms = 0;
 };
 
@@ -54,7 +66,8 @@ struct StationConfig {
     // 格式版本 1 每个工位正好一台相机。同一个工件几个视角一起检测（几台相机配对）以后再加。
     std::vector<StationCamera> cameras;
     // 每次 grab() 最多等多少毫秒。等不到帧不算出错（触发模式下没有触发就是这样），
-    // 这个值只决定停止运行时多快退出。
+    // 这个值只决定停止运行时多快退出。相机的 trigger 为 kCommand 时，
+    // 也是给了信号以后最多等多久的图，要比曝光加传图的时间长。
     int grab_timeout_ms = 1000;
     // 相机打不开（启动时还没上电，或者运行中断开）时，每隔多少毫秒再试一次。
     int reconnect_interval_ms = 2000;
@@ -89,8 +102,8 @@ struct StationFile {
 };
 
 // 解析工位文件的 JSON 文本，检查格式和取值：未知的键、缺少的键、类型和范围、重复的工位 ID、
-// 同一台相机写在两个工位里、不是 ng 却写了 ok_every。不检查相机在不在、流程文件能不能加载，
-// 这些在运行开始时检查。
+// 同一台相机写在两个工位里、不是 ng 却写了 ok_every、等信号拍照却又定时触发。
+// 不检查相机在不在、流程文件能不能加载，这些在运行开始时检查。
 // base_dir 用来把相对路径（flow、save_images 的
 // dir）解析成绝对路径，为空时保持原样（按当前工作目录）。 失败时 *out 保持不变，返回
 // kInvalidArgument，消息带行号和列号。

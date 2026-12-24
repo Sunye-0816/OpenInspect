@@ -99,6 +99,7 @@ void testMinimalDefaults() {
     CHECK(c.open.buffer_count == 0);
     CHECK(c.open.options.empty());
     CHECK(c.features.empty());
+    CHECK(c.trigger == oi::CameraTrigger::kCamera);
     CHECK(c.software_trigger_interval_ms == 0);
 }
 
@@ -135,6 +136,7 @@ void testFullFile() {
             {"name": "ExposureTime", "value": "5000"},
             {"name": "DeviceUserID", "value": ""}
           ],
+          "trigger": "command",
           "software_trigger_interval_ms": 0
         }
       ],
@@ -147,7 +149,7 @@ void testFullFile() {
       "flow": ")" +
         abs_flow +
         u8R"(",
-      "cameras": [{"driver": "acquire.aravis", "id": "Fake_1", "software_trigger_interval_ms": 200}],
+      "cameras": [{"driver": "acquire.aravis", "id": "Fake_1", "trigger": "camera", "software_trigger_interval_ms": 200}],
       "save_images": {"when": "all", "dir": ")" +
         abs_dir +
         u8R"("}
@@ -201,6 +203,7 @@ void testFullFile() {
             CHECK(c.features[3].name == "ExposureTime" && c.features[3].value == "5000");
             CHECK(c.features[4].name == "DeviceUserID" && c.features[4].value.empty());
         }
+        CHECK(c.trigger == oi::CameraTrigger::kCommand);
     }
 
     const oi::StationConfig& side = file.stations[1];
@@ -211,6 +214,7 @@ void testFullFile() {
     CHECK(side.save_max_files == 1000);
     CHECK(side.save_ok_every == 0);
     CHECK(side.cameras.size() == 1 && side.cameras[0].software_trigger_interval_ms == 200);
+    CHECK(side.cameras.size() == 1 && side.cameras[0].trigger == oi::CameraTrigger::kCamera);
 
     // 不同驱动下相同的 ID 不算同一台相机。
     const oi::StationConfig& third = file.stations[2];
@@ -327,6 +331,14 @@ void testCameraErrors() {
         withCamera(
             R"({"driver": "acquire.aravis", "id": "a", "software_trigger_interval_ms": -1})"),
         "[0, 3600000]");
+    EXPECT_ERROR(withCamera(R"({"driver": "acquire.aravis", "id": "a", "trigger": "software"})"),
+                 "\"trigger\" must be \"camera\" or \"command\"");
+    EXPECT_ERROR(withCamera(R"({"driver": "acquire.aravis", "id": "a", "trigger": true})"),
+                 "\"trigger\" must be \"camera\" or \"command\"");
+    // 等信号拍照时不能再定时触发。
+    EXPECT_ERROR(withCamera(R"({"driver": "acquire.aravis", "id": "a", "trigger": "command",
+                                "software_trigger_interval_ms": 200})"),
+                 "cannot be used with \"trigger\": \"command\"");
 }
 
 void testFeatureErrors() {
