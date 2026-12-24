@@ -100,7 +100,7 @@ def _finite(value: Any) -> Any:
     return value
 
 
-def _take_stdio() -> tuple[int, int]:
+def take_stdio() -> tuple[int, int]:
     """把标准输入、输出换成只有这里知道的两个文件描述符，返回它们。
 
     之后别的代码（包括 C 库和读图的子进程）往标准输出写的都进日志，读标准输入读到空的。Windows 上还
@@ -130,7 +130,7 @@ def _listen(fd: int, stop: threading.Event) -> None:
             stop.set()
 
 
-def _write_all(fd: int, data: bytes) -> None:
+def write_all(fd: int, data: bytes) -> None:
     while data:
         data = data[os.write(fd, data) :]
 
@@ -440,6 +440,33 @@ def _train_detection(job: Mapping[str, Any], out: Path, channel: Channel) -> Non
     train_on(split, args, _DetectionProgress(channel))
 
 
+def prelabel(job: Mapping[str, Any], out: Path, channel: Channel) -> dict[str, Any]:
+    # annotator.py 用这个文件里的东西，所以到用的时候才导入。
+    from oi_tools import prelabel as prelabeling
+    from oi_tools.sam_models import load_model
+
+    channel.progress("prepare")
+    model = load_model(job["model"], Path(job["weights"]), "auto")
+    start = time.monotonic()
+    channel.progress("label", fraction=0.0)
+
+    def on_image(done: int, total: int) -> None:
+        elapsed = time.monotonic() - start
+        channel.frequent_progress(
+            "label", fraction=done / total, remaining_sec=elapsed * (total - done) / done
+        )
+
+    return prelabeling.prelabel(
+        model,
+        files=Path(job["files"]),
+        images=job["images"],
+        prompts=job["prompts"],
+        threshold=job["threshold"],
+        out=out,
+        on_image=on_image,
+    )
+
+
 Task = Callable[[Mapping[str, Any], Path, Channel], dict[str, Any]]
 TASKS: dict[str, Task] = {
     "check_dataset": check_dataset,
@@ -447,6 +474,7 @@ TASKS: dict[str, Task] = {
     "install": install,
     "convert": convert,
     "train": train,
+    "prelabel": prelabel,
 }
 
 
@@ -482,8 +510,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         print("usage: python -m oi_tools.worker <job file>", file=sys.stderr)
         return 2
     os.environ["TERM"] = "dumb"  # rfdetr 打印的表格不要带颜色代码，日志是给人看的
-    stdin, stdout = _take_stdio()
-    channel = Channel(lambda data: _write_all(stdout, data))
+    stdin, stdout = take_stdio()
+    channel = Channel(lambda data: write_all(stdout, data))
     threading.Thread(target=_listen, args=(stdin, channel.stop), daemon=True).start()
     return run(Path(arguments[0]), channel)
 

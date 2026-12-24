@@ -16,11 +16,13 @@ namespace station {
 
 struct WeightAsset {
     std::string id;
-    std::string use;                 // "init" 或 "convert"
+    std::string use;                 // "init"、"convert" 或 "annotate"
     std::vector<std::string> tasks;  // "detect"、"segment"、"anomaly"
     std::string variant;             // 模型尺寸，不分尺寸的为空
     std::string license;
     bool evaluation_only = false;  // 只能用来开发测试
+    // 不为空时要用户自己向发布方申请、下载，再从文件导入；导入前要看过并同意的许可证在这个网址。
+    std::string license_url;
     std::string page;              // 给人看的网页
     std::string url;               // 从哪下载
     std::string file;              // 存成什么名字

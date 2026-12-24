@@ -25,7 +25,10 @@ void testWeights() {
         files.insert(a.file);
         CHECK(a.digest.size() == (a.algorithm == "sha256" ? 64u : 32u) &&
               a.digest.find_first_not_of("0123456789abcdef") == std::string::npos);
-        CHECK(a.url.compare(0, 8, "https://") == 0 && a.license == "Apache-2.0");
+        CHECK(a.url.compare(0, 8, "https://") == 0);
+        // 只有 SAM 3 不是 Apache-2.0，要自己申请，只能用来标注。
+        const bool own_license = a.license != "Apache-2.0";
+        CHECK(own_license == (a.id == "sam3") && own_license == !a.license_url.empty());
         // 能用来训练的都能交付，官方权重都只能测试。
         CHECK(a.evaluation_only == (a.use == "convert"));
         if (a.use == "convert") variants.insert(a.variant);
@@ -63,6 +66,20 @@ void testRequests() {
     fetch["accept_evaluation_only"] = "true";
     CHECK(bad(fetch));
     CHECK(bad({{"kind", "fetch_weights"}, {"weights", "nope"}}));
+
+    // SAM 3：不能下载，导入前要同意许可证，记在任务里。
+    fetch = {{"kind", "fetch_weights"}, {"weights", "sam3"}, {"accept_license", true}};
+    CHECK(bad(fetch, "gated"));
+    fetch["upload"] = "4be27a9058c1f05d";
+    CHECK(ok(fetch) && out["accept_license"] == true);
+    fetch["accept_license"] = false;
+    CHECK(bad(fetch, "license_not_accepted"));
+    fetch.erase("accept_license");
+    CHECK(bad(fetch, "license_not_accepted"));
+    fetch["accept_license"] = 1;
+    CHECK(bad(fetch));
+    CHECK(ok({{"kind", "fetch_weights"}, {"weights", "sam2.1-tiny"}}) &&
+          !out.contains("accept_license"));
 
     Json convert = {
         {"kind", "convert"}, {"model", "a"}, {"variant", "nano"}, {"weights", "rf-detr-nano-coco"}};

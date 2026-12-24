@@ -248,6 +248,26 @@ void testMessage() {
     CHECK(state["last_sent_at"].is_string());
 }
 
+// 别的连接占着写锁，比等锁的 3 秒还久：放开以后接着写，不丢记录，也不当成库坏了。
+void testLockedDatabase() {
+    Records records;
+    sqlite3* other = nullptr;
+    CHECK(sqlite3_open(records.file().u8string().c_str(), &other) == SQLITE_OK);
+    CHECK(sqlite3_exec(other, "BEGIN IMMEDIATE", nullptr, nullptr, nullptr) == SQLITE_OK);
+    oi::StationFile config;
+    config.records.keep_days = 0;
+    config.stations.resize(1);
+    config.stations[0].id = "top";
+    Recorder recorder(*records.store, config, {}, {});
+    recorder.enqueue(0, cycle(1, "SN1"), system_clock::now());
+    std::this_thread::sleep_for(milliseconds(3500));
+    CHECK(records.store->available() && recorder.counts(false)[0].dropped == 0);
+    CHECK(sqlite3_exec(other, "COMMIT", nullptr, nullptr, nullptr) == SQLITE_OK);
+    sqlite3_close(other);
+    CHECK(waitUntil([&] { return recorder.counts(false)[0].saved == 1; }));
+    CHECK(records.store->available() && RecordStore::lastId(records.file()) == 1);
+}
+
 // MES 停了再开、连不上、回 503：都从断的地方接着发，一条不少，顺序不乱。
 void testOutage() {
     Records records;
@@ -517,6 +537,7 @@ void testServer() {
 int main() {
     RUN_TEST(testConfig);
     RUN_TEST(testMessage);
+    RUN_TEST(testLockedDatabase);
     RUN_TEST(testOutage);
     RUN_TEST(testRestart);
     RUN_TEST(testReplies);

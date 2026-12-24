@@ -228,6 +228,23 @@ void checkWeights(const Json& request, const std::string& use, Reader* reader) {
     }
 }
 
+// 要自己申请的权重：服务不能替用户下载，导入前要用户同意许可证。同意了的记在任务里。
+void checkGatedWeights(Json* fetch, Reader* reader) {
+    if (!reader->status().ok()) return;
+    const WeightAsset& asset = *findWeightAsset((*fetch)["weights"].get<std::string>());
+    if (asset.license_url.empty()) return;
+    const bool accepted = reader->flag("accept_license");
+    if (!fetch->contains("upload")) {
+        reader->fail(
+            "request the weights " + asset.id + " at " + asset.page + " and import the file",
+            "gated");
+    } else if (!accepted) {
+        reader->fail("accept the license of " + asset.id + " first: " + asset.license_url,
+                     "license_not_accepted");
+    }
+    (*fetch)["accept_license"] = accepted;
+}
+
 }  // namespace
 
 Status parseJobRequest(const Json& body, Json* out, std::string* reason) {
@@ -246,6 +263,7 @@ Status parseJobRequest(const Json& body, Json* out, std::string* reason) {
         if (reader.has("upload")) fields["upload"] = reader.text("upload", true);
         fields["accept_evaluation_only"] = reader.flag("accept_evaluation_only");
         checkWeights(fields, "", &reader);
+        checkGatedWeights(&fields, &reader);
     } else if (kind == "convert") {
         fields = parseConvert(&reader);
         checkWeights(fields, "convert", &reader);

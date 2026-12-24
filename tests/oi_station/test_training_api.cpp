@@ -194,11 +194,15 @@ void testServer() {
           j["weights"]["algorithm"] == "sha256" && j["upload"].is_string());
     CHECK(fs::is_empty(f.data_dir / "uploads"));
     j = parseBody(cli.Get(kTraining + "/weights", f.eng))["weights"];
-    CHECK(j.size() == 14 && j[0]["id"] == "dinov2-small" && j[0]["state"] == "ready" &&
+    CHECK(j.size() == 17 && j[0]["id"] == "dinov2-small" && j[0]["state"] == "ready" &&
           j[0]["variant"].is_null() && j[1]["id"] == "dinov2-reg-small" &&
           j[1]["tasks"] == Json({"anomaly"}) && j[4]["state"] == "missing" &&
           j[4]["size_bytes"].is_null() && j[4]["evaluation_only"] == true &&
-          j[4]["download_url"].get<std::string>().rfind("https://", 0) == 0);
+          j[4]["download_url"].get<std::string>().rfind("https://", 0) == 0 &&
+          !j[4].contains("gated"));
+    CHECK(j[14]["id"] == "sam2.1-tiny" && j[14]["use"] == "annotate" && !j[14].contains("gated"));
+    CHECK(j[16]["id"] == "sam3" && j[16]["gated"] == true &&
+          j[16]["license"] == "LicenseRef-Meta-SAM" && j[16]["license_url"].is_string());
 
     // 训练：任务不合适的数据集、别的模型的起点。
     Json changed = train;

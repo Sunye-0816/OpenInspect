@@ -167,8 +167,8 @@ void testServer() {
     checkError(cli.Post(uploads + "?name=%FF", eng, "x", kOctet), 400, "InvalidArgument", "",
                "bad name");
     const auto never_sent = [](std::size_t, std::size_t, httplib::DataSink&) { return false; };
-    checkError(cli.Post(uploads, eng, (std::size_t{2} << 30) + 1, never_sent, kOctet), 413,
-               "InvalidArgument", "", "over 2 GiB");
+    checkError(cli.Post(uploads, eng, (std::size_t{4} << 30) + 1, never_sent, kOctet), 413,
+               "InvalidArgument", "", "over 4 GiB");
     auto res = cli.Post(uploads + "?name=model.onnx", eng, "x", kOctet);
     Json j = parseBody(res)["upload"];
     CHECK(res && res->status == 200 && j["name"] == "model.onnx" && j["size_bytes"] == 1 &&

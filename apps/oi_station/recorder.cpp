@@ -372,6 +372,9 @@ std::int64_t RecordStore::lastId(const fs::path& path) {
 
 RecordCursor::RecordCursor(const fs::path& path, std::string name, system_clock::time_point since)
     : db_(openDb(path, SQLITE_OPEN_READWRITE)), name_(std::move(name)) {
+    // 同写记录的连接。默认每记一次位置都要等落盘，磁盘慢时一直占着写锁，记录就写不进去了。
+    // 断电最多丢掉最后几次的位置，那几条会再处理一遍。
+    exec(db_.get(), "PRAGMA synchronous=NORMAL");
     exec(db_.get(), "CREATE TABLE IF NOT EXISTS cursors(name TEXT PRIMARY KEY,id INTEGER)");
     std::int64_t start = 0;
     {
@@ -469,6 +472,20 @@ void Recorder::loop() {
                 ++(interval_[job.index].*field);
             }
     };
+    // 写锁被别的连接占着（推给 MES 时要记位置，磁盘慢就占得久）不是库坏了：接着等，不丢记录。
+    // 要停了才放弃。
+    const auto whenUnlocked = [&](const auto& work) {
+        for (bool logged = false;; logged = true) {
+            try {
+                return work();
+            } catch (const Error& e) {
+                sqlite3_exec(db, "ROLLBACK", nullptr, nullptr, nullptr);
+                std::lock_guard<std::mutex> lock(mutex_);
+                if (e.code != SQLITE_BUSY || stopping_) throw;
+            }
+            if (!logged) logError("[records] the database is locked, waiting");
+        }
+    };
     try {
         // 每次运行的序号从 1 重新开始，迟到的存图通知不能改上次的记录。
         auto floor = to_string(scalar(db, "SELECT max(id) FROM records"));
@@ -477,13 +494,17 @@ void Recorder::loop() {
             bool more = false;
             if (now >= next) {
                 auto expire = [&](Prune kind, int days) {
-                    return days && prune(db, kind, millis(now) - days * 86400000LL, options_);
+                    if (days == 0) return false;
+                    return whenUnlocked(
+                        [&] { return prune(db, kind, millis(now) - days * 86400000LL, options_); });
                 };
                 more = expire(Prune::kRecords, cfg.keep_days) ||
                        expire(Prune::kImages, cfg.image_keep_days);
                 if (!more) next = now + minutes(3);
             }
-            if (!more && limit) more = prune(db, Prune::kSize, limit, options_);
+            if (!more && limit) {
+                more = whenUnlocked([&] { return prune(db, Prune::kSize, limit, options_); });
+            }
             {
                 std::unique_lock<std::mutex> lock(mutex_);
                 if (!more)
@@ -495,32 +516,35 @@ void Recorder::loop() {
                 batch.swap(queue_);
             }
             if (options_.before_write) options_.before_write();
-            exec(db, "BEGIN");
-            for (auto& job : batch) {
-                auto& r = job.cycle;
-                if (job.path.empty()) {
-                    Query(db,
-                          "INSERT INTO records"
-                          "(time_ms,station,seq,outcome,summary,outputs,image,part_id)"
-                          " VALUES(?,?,?,?,?,?,?,nullif(?,''))",
-                          {to_string(millis(job.time)), r.station_id, to_string(r.seq),
-                           cycleOutcomeName(r.outcome), dumpJson(cycleFields(r, job.time)),
-                           dumpJson(outputsToJson(r.outputs)), dumpJson(imageSizeJson(r.image)),
-                           r.part_id})
-                        .next();
-                } else if (r.seq) {
-                    Query(db,
-                          "UPDATE records SET path=?,bytes=? WHERE station=? AND seq=? AND id>?",
-                          {fs::absolute(fs::u8path(job.path)).u8string(), to_string(job.bytes),
-                           config_.stations[job.index].id, to_string(r.seq), floor})
-                        .next();
-                } else {
-                    Query(db, "UPDATE records SET path=NULL,bytes=0 WHERE path=?",
-                          {fs::absolute(fs::u8path(job.path)).u8string()})
-                        .next();
+            whenUnlocked([&] {
+                exec(db, "BEGIN");
+                for (auto& job : batch) {
+                    auto& r = job.cycle;
+                    if (job.path.empty()) {
+                        Query(db,
+                              "INSERT INTO records"
+                              "(time_ms,station,seq,outcome,summary,outputs,image,part_id)"
+                              " VALUES(?,?,?,?,?,?,?,nullif(?,''))",
+                              {to_string(millis(job.time)), r.station_id, to_string(r.seq),
+                               cycleOutcomeName(r.outcome), dumpJson(cycleFields(r, job.time)),
+                               dumpJson(outputsToJson(r.outputs)), dumpJson(imageSizeJson(r.image)),
+                               r.part_id})
+                            .next();
+                    } else if (r.seq) {
+                        Query(
+                            db,
+                            "UPDATE records SET path=?,bytes=? WHERE station=? AND seq=? AND id>?",
+                            {fs::absolute(fs::u8path(job.path)).u8string(), to_string(job.bytes),
+                             config_.stations[job.index].id, to_string(r.seq), floor})
+                            .next();
+                    } else {
+                        Query(db, "UPDATE records SET path=NULL,bytes=0 WHERE path=?",
+                              {fs::absolute(fs::u8path(job.path)).u8string()})
+                            .next();
+                    }
                 }
-            }
-            exec(db, "COMMIT");
+                exec(db, "COMMIT");
+            });
             {
                 std::lock_guard<std::mutex> lock(mutex_);
                 count(batch, &cli::SaveCounts::saved);
