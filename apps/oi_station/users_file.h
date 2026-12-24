@@ -4,7 +4,8 @@
 // 账号文件（docs/api/service-api.md 第 2 节“账号文件”）：
 //   {"format": "openinspect.users", "version": 1,
 //    "users": [{"name": "zhang", "role": "engineer", "password": "$argon2id$v=19$..."}]}
-// 只存 Argon2id 哈希，不存明文。由命令行写（oi_station --add-user 等），服务只读。
+// 只存 Argon2id 哈希，不存明文。服务（接口文档 3.26）和命令行（oi_station --add-user 等）都会写，
+// 所以都是读最新的、改一处、马上存回去。
 #pragma once
 
 #include <string>
@@ -49,11 +50,12 @@ Status parseUsersFile(const std::string& json_text, UsersFile* out);
 // 写成带缩进的 JSON 文本（以换行结尾）。
 std::string serializeUsersFile(const UsersFile& file);
 
-// 按 UTF-8 路径读取账号文件。文件不存在返回 kNotFound。
+// 按 UTF-8 路径读取账号文件。文件不存在返回 kNotFound，在但是读不了（没有权限）返回 kInternal，
+// 格式不对、太大返回 kInvalidArgument。
 Status loadUsersFile(const std::string& utf8_path, UsersFile* out);
 
-// 先写同目录下的临时文件再改名替换，中途出错不会留下写了一半的账号文件。macOS、Linux 上
-// 文件权限设为只有自己能读写。
+// 先写同目录下的临时文件再改名替换，中途出错、断电不会留下写了一半的账号文件。
+// 只有系统、管理员和写它的账号能读写。
 Status saveUsersFile(const std::string& utf8_path, const UsersFile& file);
 
 }  // namespace station

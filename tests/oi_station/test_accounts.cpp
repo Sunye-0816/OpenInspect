@@ -481,6 +481,17 @@ void testUsersFileSaveLoad() {
     CHECK((perms & fs::perms::owner_read) != fs::perms::none);
 #endif
 
+    // 在但是读不了（这里拿目录代替没有权限）：不能当成没有，否则加账号会把它盖掉。
+    CHECK(oi::station::loadUsersFile(path.parent_path().u8string(), &back).code() ==
+          StatusCode::kInternal);
+
+    // 太大的不存：存了以后就读不了，谁也登录不了。
+    oi::station::UsersFile many = file;
+    while (many.users.size() < 10000) many.users.push_back({"zhao", Role::kViewer, h1});
+    CHECK(oi::station::saveUsersFile(path.u8string(), many).code() ==
+          StatusCode::kFailedPrecondition);
+    CHECK(oi::station::loadUsersFile(path.u8string(), &back).ok() && back.users.size() == 2);
+
     // 坏文件：报文件名和原因。
     const fs::path broken = dir.path / "broken.json";
     writeFile(broken, usersJson(userJson("zhang", "engineer", "plain-text-password")));
@@ -727,6 +738,43 @@ void testAccountCommands() {
 }
 
 // 改了账号文件的命令给出审计日志的一条，没改的不给。
+// 等人输密码的时候，服务也改了账号文件（在界面上管账号）：两边的都在。
+void testChangedWhileTyping() {
+    using oi::station::AccountAction;
+    TempDir dir;
+    const fs::path users = dir.path / "users.json";
+    const auto run = [&](AccountAction action, const std::string& name, const char* password,
+                         const std::function<void()>& meanwhile) {
+        oi::station::AccountCommandOptions options;
+        options.hash_params = cheapParams();
+        options.read_password = [&](const std::string&, std::string* out) {
+            meanwhile();
+            *out = password;
+            return oi::Status::Ok();
+        };
+        std::ostringstream out;
+        return oi::station::runAccountCommand(command(action, users, name, Role::kEngineer),
+                                              options, out);
+    };
+    const auto add = [&](const std::string& name) {
+        CHECK(run(AccountAction::kAdd, name, "pass-word-1", [] {}).ok());
+    };
+    CHECK(run(AccountAction::kAdd, "zhang", "pass-word-1", [&] { add("li"); }).ok());
+    CHECK(run(AccountAction::kSetPassword, "zhang", "pass-word-2", [&] { add("wang"); }).ok());
+    oi::station::UsersFile file;
+    CHECK(oi::station::loadUsersFile(users.u8string(), &file).ok());
+    CHECK(file.users.size() == 3 && file.find("li") != nullptr && file.find("wang") != nullptr);
+    CHECK(file.find("zhang") != nullptr &&
+          oi::station::verifyPassword("pass-word-2", file.find("zhang")->password_hash));
+    // 这时候别人已经加了同名的，或者删掉了要改的。
+    CHECK(run(AccountAction::kAdd, "zhao", "pass-word-1", [&] { add("zhao"); }).code() ==
+          StatusCode::kAlreadyExists);
+    CHECK(run(AccountAction::kSetPassword, "zhao", "pass-word-2", [&] {
+              CHECK(run(AccountAction::kRemove, "zhao", "", [] {}).ok());
+          }).code() == StatusCode::kNotFound);
+    CHECK(findUser(users, "zhao", &file) == nullptr && file.users.size() == 3);
+}
+
 void testAccountChangeRecords() {
     using oi::station::AccountAction;
     TempDir dir;
@@ -831,6 +879,7 @@ int main() {
     testUsersFileSaveLoad();
     testReplaceWhileOpen();
     testAccountCommands();
+    testChangedWhileTyping();
     testAccountChangeRecords();
     if (g_failures == 0) std::cout << "all tests passed (0 failures)\n";
     return g_failures;

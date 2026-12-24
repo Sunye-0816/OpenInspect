@@ -14,6 +14,7 @@
 #include <cmath>
 #include <limits>
 #include <map>
+#include <optional>
 #include <string>
 #include <thread>
 #include <vector>
@@ -83,7 +84,8 @@ public:
     UA_NodeId node(const std::string& id) const {
         return UA_NODEID_STRING(ns_, const_cast<char*>(id.c_str()));
     }
-    // 一次请求读几个变量，换成 JSON：时间是整数，读不到的是 {"status": "Bad..."}。
+    // 一次请求读几个变量，换成 JSON：时间是整数，读不到的是 {"status":
+    // "Bad..."}，会话被关掉了也是。
     std::vector<Json> read(const std::vector<std::string>& ids) {
         std::vector<UA_ReadValueId> items(ids.size());
         for (std::size_t i = 0; i < ids.size(); ++i) {
@@ -97,9 +99,15 @@ public:
         request.nodesToReadSize = items.size();
         UA_ReadResponse response = UA_Client_Service_read(client_, request);
         std::vector<Json> out(ids.size());
-        CHECK(response.resultsSize == ids.size());
-        for (std::size_t i = 0; i < response.resultsSize && i < out.size(); ++i)
-            out[i] = toJson(response.results[i]);
+        const UA_StatusCode code = response.responseHeader.serviceResult;
+        CHECK(code != UA_STATUSCODE_GOOD || response.resultsSize == ids.size());
+        for (std::size_t i = 0; i < out.size(); ++i) {
+            if (i < response.resultsSize) {
+                out[i] = toJson(response.results[i]);
+            } else {
+                out[i]["status"] = UA_StatusCode_name(code);
+            }
+        }
         UA_ReadResponse_clear(&response);
         return out;
     }
@@ -174,6 +182,7 @@ struct Fixture {
     int port = freePort();
     std::mutex mutex;
     std::vector<std::string> stations{"top", "a/b 侧面"};
+    std::map<std::string, Role> roles{{"wang", Role::kViewer}, {"zhang", Role::kEngineer}};
     PartIds part_ids;
     std::unique_ptr<OpcUaServer> server;
 
@@ -189,9 +198,15 @@ struct Fixture {
             std::lock_guard<std::mutex> lock(mutex);
             return stations;
         };
-        o.login = [](const std::string& user, const std::string& password, Role* role) {
-            *role = user == "wang" ? Role::kViewer : Role::kEngineer;
+        o.login = [](const std::string& user, const std::string& password, UserAccount* account) {
+            account->name = user;
             return password == "12345678" && (user == "wang" || user == "zhang");
+        };
+        o.current_role = [this](const UserAccount& account) -> std::optional<Role> {
+            std::lock_guard<std::mutex> lock(mutex);
+            const auto it = roles.find(account.name);
+            if (it == roles.end()) return std::nullopt;
+            return it->second;
         };
         o.next_part_id = [this](const std::string& id) { return part_ids.next(id); };
         o.set_part_id = [this](const std::string& id, const std::string& part_id) {
@@ -389,6 +404,47 @@ void testSubscription() {
     CHECK(ordered);
 }
 
+// 订阅着的时候账号删了：会话关掉，不再收到结果。别的客户端照常。
+void testSubscriptionAfterRemove() {
+    Fixture f;
+    Client c;
+    CHECK(c.login(f.port, "wang", "12345678"));
+    UA_CreateSubscriptionRequest request = UA_CreateSubscriptionRequest_default();
+    request.requestedPublishingInterval = 20;
+    const UA_CreateSubscriptionResponse sub =
+        UA_Client_Subscriptions_create(c.raw(), request, nullptr, nullptr, nullptr);
+    std::string id = kResult + "PartId";
+    UA_MonitoredItemCreateRequest item = UA_MonitoredItemCreateRequest_default(c.node(id));
+    item.requestedParameters.samplingInterval = 0;
+    item.requestedParameters.queueSize = 100;
+    std::vector<Json> values;
+    const UA_MonitoredItemCreateResult created = UA_Client_MonitoredItems_createDataChange(
+        c.raw(), sub.subscriptionId, UA_TIMESTAMPSTORETURN_BOTH, item, &values,
+        [](UA_Client*, UA_UInt32, void*, UA_UInt32, void* context, UA_DataValue* value) {
+            static_cast<std::vector<Json>*>(context)->push_back(Client::toJson(*value));
+        },
+        nullptr);
+    CHECK(created.statusCode == UA_STATUSCODE_GOOD);
+    Client other;
+    CHECK(other.login(f.port, "zhang", "12345678"));
+    f.server->onCycle(cycle("top", 1), system_clock::now());
+    CHECK(waitUntil([&] {
+        UA_Client_run_iterate(c.raw(), 5);
+        return !values.empty() && values.back() == "SN1";
+    }));
+    CHECK(f.server->toJson()["sessions"] == 2);
+    values.clear();
+    {
+        std::lock_guard<std::mutex> lock(f.mutex);
+        f.roles.erase("wang");
+    }
+    f.server->onCycle(cycle("top", 2), system_clock::now());
+    CHECK(waitUntil([&] { return other.read(id) == "SN2"; }));
+    CHECK(waitUntil([&] { return f.server->toJson()["sessions"] == 1; }));
+    for (int i = 0; i < 20; ++i) UA_Client_run_iterate(c.raw(), 5);
+    CHECK(values.empty());
+}
+
 void testAccess() {
     const std::string part = kTop + "NextPartId";
     {
@@ -414,6 +470,17 @@ void testAccess() {
         CHECK(engineer.write(part, std::string(129, 'x')) == "BadOutOfRange");
         CHECK(engineer.write(part, "a\nb") == "BadOutOfRange");
         CHECK(reader.read(part) == "工件-1");
+        // 连着的时候改了角色、删了账号，马上按新的算（任务 035）。
+        const auto set_roles = [&f](std::map<std::string, Role> roles) {
+            std::lock_guard<std::mutex> lock(f.mutex);
+            f.roles = std::move(roles);
+        };
+        set_roles({{"wang", Role::kEngineer}, {"zhang", Role::kViewer}});
+        CHECK(engineer.write(part, "C") == "BadUserAccessDenied");
+        CHECK(viewer.write(part, "工件-2") == "Good" && engineer.read(part) == "工件-2");
+        set_roles({{"zhang", Role::kEngineer}});
+        CHECK(viewer.write(part, "D") != "Good" && viewer.read(part).is_object());
+        CHECK(engineer.write(part, "工件-1") == "Good" && reader.read(part) == "工件-1");
         UA_Int32 number = 5;
         UA_Variant v;
         UA_Variant_setScalar(&v, &number, &UA_TYPES[UA_TYPES_INT32]);
@@ -426,7 +493,7 @@ void testAccess() {
         CHECK(reader.read(part) == "");
         // 别的变量谁都不能写。
         CHECK(engineer.write(kResult + "PartId", "x") == "BadNotWritable");
-        CHECK(waitUntil([&] { return f.server->toJson()["sessions"] == 3; }));
+        CHECK(waitUntil([&] { return f.server->toJson()["sessions"] == 2; }));  // viewer 的关掉了
     }
     {
         Fixture f(Anonymous::kWrite);
@@ -545,7 +612,7 @@ void testService() {
           parseBody(http.Get("/api/v1/run", who))["stations"][0]["total"]["cycles"]);
 
     CHECK(!Client().login(port, "zhang", "wrong password"));
-    server.stop();
+
     int ok = 0;
     int denied = 0;
     for (const auto& entry : readAuditFile(dir.path / "audit.jsonl")) {
@@ -554,6 +621,20 @@ void testService() {
         ++(entry["result"] == "ok" ? ok : denied);
     }
     CHECK(ok >= 1 && denied == 1);
+
+    // 在界面上改了密码、删了账号（任务 035）：连着的 PLC 马上读写不了，要重新登录。
+    const auto admin = bearer(loginToken(http, "li"));
+    auto res = http.Put("/api/v1/users?name=zhang", admin, R"({"password": "zhang-password-2"})",
+                        "application/json");
+    CHECK(res && res->status == 200);
+    CHECK(plc.write(kTop + "NextPartId", "PLC-9") != "Good" && plc.read("RunState").is_object());
+    Client again;
+    CHECK(again.login(port, "zhang", "zhang-password-2"));
+    CHECK(again.write(kTop + "NextPartId", "PLC-9") == "Good");
+    res = http.Delete("/api/v1/users?name=zhang", admin);
+    CHECK(res && res->status == 204);
+    CHECK(again.write(kTop + "NextPartId", "PLC-10") != "Good");
+    server.stop();
 }
 
 // 打开时已经在运行（任务 031）：状态和计数从现在的接着，还在队列里的那几件不数两遍。
@@ -663,6 +744,7 @@ int main() {
     RUN_TEST(testNodes);
     RUN_TEST(testConsistentRead);
     RUN_TEST(testSubscription);
+    RUN_TEST(testSubscriptionAfterRemove);
     RUN_TEST(testAccess);
     RUN_TEST(testStationChange);
     RUN_TEST(testPortInUse);

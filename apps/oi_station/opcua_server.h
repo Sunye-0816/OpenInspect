@@ -10,6 +10,7 @@
 #include <chrono>
 #include <functional>
 #include <memory>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -27,8 +28,12 @@ struct OpcUaServerOptions {
     std::string version;  // OpenInspect 的版本
     // 工位 ID，同 GET /api/v1/run 的 stations。
     std::function<std::vector<std::string>()> stations;
-    // 核对名字和密码，成功时给出角色。
-    std::function<bool(const std::string& user, const std::string& password, Role* role)> login;
+    // 核对名字和密码，成功时给出这个账号。
+    std::function<bool(const std::string& user, const std::string& password, UserAccount* account)>
+        login;
+    // 登录时给出的账号现在的角色，每次读写都问。账号删了、改了密码时为空，这个客户端的会话关掉，
+    // 要重新登录。
+    std::function<std::optional<Role>(const UserAccount& account)> current_role;
     // 下一件的工件编号（3.15）。写之前已经检查过合不合法，空表示清掉。
     std::function<std::string(const std::string& station)> next_part_id;
     std::function<void(const std::string& station, const std::string& part_id)> set_part_id;

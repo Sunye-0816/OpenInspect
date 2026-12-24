@@ -14,16 +14,10 @@
 #include "fake_mes.h"
 #include "file_write.h"
 #include "integration_config.h"
+#include "private_file.h"
 #include "run_test_support.h"
 #include "station_log.h"
 #include "station_server.h"
-
-#if defined(_WIN32)
-#include <windows.h>
-// 要在 windows.h 后面。
-#include <aclapi.h>
-#include <sddl.h>
-#endif
 
 namespace {
 
@@ -83,30 +77,6 @@ void testParts() {
         hideHeaderValues(&content);
         CHECK(fillHeaderValues(Json(), &content).ok() && content == parseText(text));
     }
-}
-
-// 只有系统、管理员和文件的所有者能读写。
-bool isPrivate(const fs::path& path) {
-#if defined(_WIN32)
-    PSECURITY_DESCRIPTOR descriptor = nullptr;
-    if (GetNamedSecurityInfoW(path.c_str(), SE_FILE_OBJECT, DACL_SECURITY_INFORMATION, nullptr,
-                              nullptr, nullptr, nullptr, &descriptor) != ERROR_SUCCESS)
-        return false;
-    wchar_t* text = nullptr;
-    const bool ok =
-        ConvertSecurityDescriptorToStringSecurityDescriptorW(
-            descriptor, SDDL_REVISION_1, DACL_SECURITY_INFORMATION, &text, nullptr) != 0;
-    const std::wstring dacl = ok ? text : L"";
-    LocalFree(text);
-    LocalFree(descriptor);
-    // P 是不继承目录的权限。
-    return dacl.find(L"D:P") == 0 && std::count(dacl.begin(), dacl.end(), L'(') == 3 &&
-           dacl.find(L";;;SY)") != std::wstring::npos &&
-           dacl.find(L";;;BA)") != std::wstring::npos && dacl.find(L";;;OW)") != std::wstring::npos;
-#else
-    return (fs::status(path).permissions() & fs::perms::mask) ==
-           (fs::perms::owner_read | fs::perms::owner_write);
-#endif
 }
 
 void testPrivateFile() {

@@ -10,6 +10,7 @@
 #include <functional>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <string>
 
 #include "api_json.h"
@@ -28,8 +29,10 @@ struct IntegrationOptions {
     std::string version;   // OpenInspect 的版本
     // GET /api/v1/run 的正文。
     std::function<Json()> run_status;
-    // OPC UA 的登录：核对名字和密码，成功时给出角色。
-    std::function<bool(const std::string& user, const std::string& password, Role* role)> login;
+    // OPC UA 的登录，见 OpcUaServerOptions。
+    std::function<bool(const std::string& user, const std::string& password, UserAccount* account)>
+        login;
+    std::function<std::optional<Role>(const UserAccount& account)> current_role;
     // 工位下一件的工件编号（3.15）。
     std::function<PartIds&()> part_ids;
     std::function<std::chrono::system_clock::time_point()> clock;  // 空时用系统时钟

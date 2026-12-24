@@ -43,7 +43,8 @@ struct AccountCommandOptions {
 };
 
 // 执行一条命令。成功时往 out 写一行结果（kList 写每个账号一行“名字 角色”）。
-// 失败的情况：账号文件格式不对（kInvalidArgument）；加的名字已经有了（kAlreadyExists）；
+// 失败的情况：账号文件格式不对（kInvalidArgument）、读不了（kInternal）；加的名字已经有了
+// （kAlreadyExists）；
 // 要改、要删的名字没有，或者账号文件不存在（kNotFound，只有 kAdd 会新建账号文件）；
 // 名字、密码不合规定或两遍不一样（kInvalidArgument）。失败时账号文件不变。
 // change 不为空时，账号文件改了就在 *change 里给出要写进审计日志的一条：action 为 user.add、
