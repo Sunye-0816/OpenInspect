@@ -394,10 +394,15 @@ Status openTrtRuntime(const std::string& dir, const std::vector<std::string>& dr
         library.create_parser == nullptr || version == nullptr) {
         return {StatusCode::kUnavailable, "the TensorRT libraries do not match"};
     }
-    library.version = version();
-    if (library.version != NV_TENSORRT_VERSION_STRING) {
-        return {StatusCode::kUnavailable, "TensorRT " + library.version + " found, " +
-                                              NV_TENSORRT_VERSION_STRING + " is needed"};
+    const std::string found = version();
+    const std::string wanted = std::to_string(NV_TENSORRT_MAJOR) + "." +
+                               std::to_string(NV_TENSORRT_MINOR) + "." +
+                               std::to_string(NV_TENSORRT_PATCH);
+    library.version = wanted + "." + std::to_string(NV_TENSORRT_BUILD);
+    // 不管运行库报的版本带不带最后的编译号都认。
+    if (found != wanted && found != library.version) {
+        return {StatusCode::kUnavailable,
+                "TensorRT " + found + " found, " + library.version + " is needed"};
     }
     reason->clear();
     *runtime = std::make_shared<TrtRuntime>(std::move(library));
