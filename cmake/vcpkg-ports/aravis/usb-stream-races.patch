@@ -1,0 +1,111 @@
+Fix two races between the USB event thread and the stream thread in the asynchronous USB3 Vision stream.
+
+- The trailer callback clears ctx->buffer after it has put the buffer in the output queue. When the application gives
+  the buffer back quickly, the stream thread submits it again in between, and the callback then clears the new
+  ctx->buffer: the buffer never comes out again. When all the buffers are lost this way, no frame is delivered any more.
+- When the stream stops, the stream thread frees ctx as soon as num_submitted is 0, but the callback still uses ctx
+  after having decremented it.
+
+Aravis 0.9.3 and the main branch (2026-12) have the same code. Same license as Aravis (LGPL-2.1-or-later for this file).
+
+diff --git a/src/arvuvstream.c b/src/arvuvstream.c
+--- a/src/arvuvstream.c
++++ b/src/arvuvstream.c
+@@ -154,11 +154,18 @@ arv_uv_stream_buffer_context_wait_transf
+ }
+ 
+ static void
+-arv_uv_stream_buffer_context_notify_transfer_completed (ArvUvStreamBufferContext* ctx)
++arv_uv_stream_buffer_context_notify_transfer_completed (ArvUvStreamBufferContext* ctx, int length)
+ {
+-	g_mutex_lock( ctx->transfer_completed_mtx );
+-	g_cond_broadcast( ctx->transfer_completed_event );
+-	g_mutex_unlock( ctx->transfer_completed_mtx );
++	GMutex *mutex = ctx->transfer_completed_mtx;
++
++	g_atomic_int_add (ctx->total_submitted_bytes, -length);
++	ctx->statistics->n_transferred_bytes += length;
++
++	/* The stream thread may free ctx once num_submitted is 0 and the mutex is released, don't use it afterwards. */
++	g_mutex_lock (mutex);
++	g_atomic_int_dec_and_test (&ctx->num_submitted);
++	g_cond_broadcast (ctx->transfer_completed_event);
++	g_mutex_unlock (mutex);
+ }
+ 
+ static
+@@ -213,10 +220,7 @@ void LIBUSB_CALL arv_uv_stream_leader_cb
+                 }
+         }
+ 
+-	g_atomic_int_dec_and_test (&ctx->num_submitted);
+-	g_atomic_int_add (ctx->total_submitted_bytes, -transfer->length);
+-	ctx->statistics->n_transferred_bytes += transfer->length;
+-	arv_uv_stream_buffer_context_notify_transfer_completed (ctx);
++	arv_uv_stream_buffer_context_notify_transfer_completed (ctx, transfer->length);
+ }
+ 
+ static
+@@ -277,10 +281,7 @@ void LIBUSB_CALL arv_uv_stream_payload_c
+                 }
+         }
+ 
+-	g_atomic_int_dec_and_test( &ctx->num_submitted );
+-	g_atomic_int_add (ctx->total_submitted_bytes, -transfer->length);
+-	ctx->statistics->n_transferred_bytes += transfer->length;
+-	arv_uv_stream_buffer_context_notify_transfer_completed (ctx);
++	arv_uv_stream_buffer_context_notify_transfer_completed (ctx, transfer->length);
+ }
+ 
+ static
+@@ -288,6 +289,7 @@ void LIBUSB_CALL arv_uv_stream_trailer_c
+ {
+ 	ArvUvStreamBufferContext *ctx = transfer->user_data;
+ 	ArvUvspPacket *packet = (ArvUvspPacket*)transfer->buffer;
++	ArvBuffer *buffer;
+ 
+         if (ctx->buffer != NULL) {
+                 if (ctx->is_aborting) {
+@@ -334,19 +336,19 @@ void LIBUSB_CALL arv_uv_stream_trailer_c
+                         }
+                 }
+ 
+-                arv_stream_push_output_buffer (ctx->stream, ctx->buffer);
++                /* Once in the output queue, the buffer may come back and be submitted again by the stream thread at any
++                 * time, which sets ctx->buffer. Clear it before. */
++                buffer = ctx->buffer;
++                ctx->buffer = NULL;
++                g_atomic_int_dec_and_test(ctx->n_buffer_in_use);
++                arv_stream_push_output_buffer (ctx->stream, buffer);
+                 if (ctx->callback != NULL)
+                         ctx->callback (ctx->callback_data,
+                                        ARV_STREAM_CALLBACK_TYPE_BUFFER_DONE,
+-                                       ctx->buffer);
+-                g_atomic_int_dec_and_test(ctx->n_buffer_in_use);
+-                ctx->buffer = NULL;
++                                       buffer);
+         }
+ 
+-	g_atomic_int_dec_and_test( &ctx->num_submitted );
+-	g_atomic_int_add (ctx->total_submitted_bytes, -transfer->length);
+-	ctx->statistics->n_transferred_bytes += transfer->length;
+-	arv_uv_stream_buffer_context_notify_transfer_completed (ctx);
++	arv_uv_stream_buffer_context_notify_transfer_completed (ctx, transfer->length);
+ }
+ 
+ static ArvUvStreamBufferContext*
+@@ -514,10 +516,10 @@ arv_uv_stream_buffer_context_cancel (gpo
+ 
+ 	libusb_cancel_transfer (ctx->trailer_transfer);
+ 
+-	while (ctx->num_submitted > 0)
+-	{
+-		arv_uv_stream_buffer_context_wait_transfer_completed (ctx, ARV_UV_STREAM_TRANSFER_WAIT_TIMEOUT_MS);
+-	}
++	g_mutex_lock (ctx->transfer_completed_mtx);
++	while (g_atomic_int_get (&ctx->num_submitted) > 0)
++		g_cond_wait (ctx->transfer_completed_event, ctx->transfer_completed_mtx);
++	g_mutex_unlock (ctx->transfer_completed_mtx);
+ }
+ 
+ static void *

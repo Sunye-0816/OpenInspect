@@ -275,7 +275,8 @@ Windows 上用 `windows-msvc-camera` 预设。
   （USB3 用 libusb；macOS 上不带 USB3，因为没有 Homebrew 的 Mac 编不了 libusb）。LGPL 只能动态链接：Windows 上本来就是 DLL；
   macOS、Linux 上由 `cmake/vcpkg-triplets` 里的三元组把 Aravis、GLib、libintl、libiconv、libusb 编成动态库，其余库照旧静态链接。配置时 `cmake/OiAravis.cmake`
   会检查，`oi_aravis_runtime_tests` 运行时再查一次。
-- Aravis 用 `cmake/vcpkg-ports/aravis` 里的 port：和 vcpkg 自带的一样，只多一个补丁，修 USB 设备读不到描述符时崩溃的问题。
+- Aravis 用 `cmake/vcpkg-ports/aravis` 里的 port：和 vcpkg 自带的一样，只多两个补丁，修 USB 设备读不到描述符时崩溃、
+  电脑很忙时 USB 相机取着取着就没有图的问题。
   升级 vcpkg 的 `builtin-baseline` 时要和新的 port 对一遍，做法写在它的 `portfile.cmake` 开头。
 - 插件链接 `oi::aravis`（`#include <arv.h>`；带 USB3 时还有 `<libusb.h>`），不要自己用 pkg-config 或 `find_library` 找 Aravis、libusb。
 - 链接了 Aravis 的插件声明的许可证至少要有

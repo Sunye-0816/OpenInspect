@@ -2,9 +2,12 @@
 # SPDX-License-Identifier: MIT
 #
 # 从 vcpkg.json 的 builtin-baseline 里的 ports/aravis 复制来（vcpkg 是 MIT 许可），改了两处：libusb 不带 udev
-# （Linux 上不用再装 libudev，插拔用内核的 netlink 通知），多打一个补丁 usb-return-checks.patch。Aravis 0.8.36 不检查 libusb 的返回值：Windows 上读不到描述符的 USB 设备（例如休眠的
-# 摄像头）会让查找相机的程序崩溃，相机报的图像大小是 0 时会除以 0。补丁照 Aravis 0.9.3 的修法。
-# 升级 vcpkg 的 builtin-baseline 时把这个目录和新的 ports/aravis 对一遍；上游的 0.8 带了这些修正以后删掉这个目录，
+# （Linux 上不用再装 libudev，插拔用内核的 netlink 通知），多打两个补丁：
+# - usb-return-checks.patch：Aravis 0.8.36 不检查 libusb 的返回值，Windows 上读不到描述符的 USB 设备（例如休眠的摄像头）会让
+#   查找相机的程序崩溃，相机报的图像大小是 0 时会除以 0。照 Aravis 0.9.3 的修法。
+# - usb-stream-races.patch：USB 取图的两个线程之间有竞争，电脑很忙时缓冲区会一个个丢掉，丢光以后再也没有图，要重新开始
+#   采集才恢复；停止采集时可能用到已经释放的内存。上游的 0.9.3 和 main 分支还没修。
+# 升级 vcpkg 的 builtin-baseline 时把这个目录和新的 ports/aravis 对一遍；上游带了这些修正以后删掉这个目录，
 # 连同 CMakePresets.json 里的 VCPKG_OVERLAY_PORTS。
 vcpkg_from_github(
     OUT_SOURCE_PATH SOURCE_PATH
@@ -14,6 +17,7 @@ vcpkg_from_github(
     HEAD_REF main
     PATCHES
         usb-return-checks.patch
+        usb-stream-races.patch
 )
 
 set(OPTIONS "")
