@@ -305,6 +305,21 @@ Windows 的 Winsock 和 macOS、Linux 的 socket 写法不同，按 AGENTS.md �
   - **精度与编译属性**：`"fp32"` 编译时显式设置 `INFERENCE_PRECISION_HINT=f32`（避免在支持 BF16 等低精度的硬件上默认降精度导致输出偏差）；`"fp16"` 先查询设备的 `OPTIMIZATION_CAPABILITIES`，仅在列出 `FP16` 时设为 `f16`，否则返回 `kInvalidArgument`；`"int8"` 及其他值返回 `kInvalidArgument`。编译时固定设置 `PERFORMANCE_HINT=LATENCY`。
   - **专用选项**：`openvino.num_threads`（非负整数，对应 `INFERENCE_NUM_THREADS`，0 表示使用 OpenVINO 默认值）和 `openvino.cache_dir`（模型编译缓存目录，对应 `CACHE_DIR`，空字符串表示不缓存，适合 GPU 加速重复启动）。
   - **元素类型与加载方式**：支持的元素类型与 `infer.onnxruntime` 相同（`float`、`double`、`int8`、`uint8`、`int16`、`uint16`、`int32`、`int64`、`bool`，`float` 输入零拷贝，输出统一转成 `float`）。插件不链接 OpenVINO，仅通过 C 接口（`openvino/c/openvino.h`）按完整路径加载插件旁 `openvino/` 目录里的 C 运行库；每个进程只加载一次、创建一个共享 `ov_core_t`（进程退出时不释放也不调用 `ov_shutdown`）。
+- **`infer.tensorrt`**（`plugins/infer_tensorrt/`，任务 033，优先级 300）：NVIDIA 显卡（RTX 30 系列以后）上的推理后端，用 TensorRT for
+  RTX。不碰 TensorRT 的部分总是编译，用假的显卡接口和假的驱动测试；真正调用 TensorRT 的部分（`trt_runtime.cpp`，
+  `gpu_runtime.h` 的实现）和插件只在 `OI_WITH_TENSORRT=ON` 时编译，头文件来自 NVIDIA 的开发包（见 AGENTS.md 第 8 节），测试用真的
+  运行库加假的驱动。**还没在真的显卡上跑过**，留到现场用界面里的显卡检查来验证（`docs/gpu-acceleration.md`）。
+  - **和显卡驱动打交道**（`cuda_driver.h`）：显存、传数据、同步只用显卡驱动自带的 CUDA 接口，按名字从系统的驱动库里取函数，声明是自己写的，
+    编译不用装 CUDA，也不带 CUDA 的运行库。没装驱动时加载失败，后端就是不可用，不影响别的。
+  - **运行库不随软件分发**，由用户在界面里装到数据目录。所以插件除了 `plugin_api.h` 规定的两个函数，还导出
+    `oi_infer_tensorrt_configure`、`oi_infer_tensorrt_probe`（`oi/tensorrt_control.h`）：程序用它们告诉插件运行库在哪、开没开，
+    问现在能不能用。`available()` 在开着、运行库能加载、有能用的显卡时才为真，不满足时 `"auto"` 照旧用 OpenVINO。
+  - **参数**：`device` 支持 `"auto"`、`"gpu"`、`"gpu:<n>"`，`"cuda"` 等同 `"gpu"`；`precision` 只支持 `"fp32"`；专用选项只有
+    `tensorrt.cache_dir`（编译好的模型存在哪，不写时用程序给的目录）。
+  - **编译结果存两份**（`engine_cache.h`）：引擎由模型内容和运行库版本决定，对支持的显卡通用；第一次推理时为这块显卡临时编译的
+    程序还跟显卡和驱动有关。文件带校验值，坏了、对不上就重新编译，不报错；总共超过 4 GB 时从最久没用的删起。
+  - **加载时先空跑一次**，第一张真图不会特别慢。几个工位用同一个模型时排队编译，后面的直接读前面存下的。
+  - 显存不够时错误消息以 `out of GPU memory` 开头，服务靠它认出来。
 - **Mac M2 CPU 双后端实测对比**（Release 构建，ONNX Runtime 1.32.0 vs OpenVINO 2026.5.0，`device="auto"`、`precision="fp32"`，`oi_cli bench --warmup 5 --repeat 100`，仅代表 Mac M2 ARM CPU；x86 CPU 与 Intel 核显速度待 Windows 工控机实测）：
 
   | 模型（输入尺寸） | `infer.onnxruntime` 均值 / p95 | `infer.openvino` 均值 / p95 | 同一批图输出最大偏差（OpenVINO vs ORT） |
