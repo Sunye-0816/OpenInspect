@@ -30,6 +30,15 @@ bool PartIds::isValid(const std::string& part_id) {
     return true;
 }
 
+std::string PartIds::fromText(const std::string& text) {
+    static constexpr const char* kSpaces = " \t\r\n\v\f";
+    const std::size_t begin = text.find_first_not_of(kSpaces);
+    if (begin == std::string::npos) return {};
+    std::string line = text.substr(begin, text.find('\n', begin) - begin);
+    line.erase(line.find_last_not_of(kSpaces) + 1);
+    return isValid(line) ? line : std::string();
+}
+
 void PartIds::set(const std::string& station, const std::string& part_id, std::int64_t time_ns) {
     std::lock_guard<std::mutex> lock(mutex_);
     auto& entries = pending_[station];

@@ -862,6 +862,12 @@ void LiveRunner::runStation(StationRuntime& rt) {
             error_code = flow_st.code();
             error_msg = flow_st.message();
         }
+        const std::string& part_id_from = rt.flow->partIdFrom();
+        if (part_id.empty() && !part_id_from.empty() && options_.part_id_from_text) {
+            if (const auto* text = ctx.get<std::string>(part_id_from)) {
+                part_id = options_.part_id_from_text(*text);
+            }
+        }
         // 要的话先把流程输出取出来（图像只多一份引用，不拷贝像素）。
         std::vector<std::pair<std::string, Value>> outputs;
         if (options_.collect_outputs && callbacks_.on_cycle) {

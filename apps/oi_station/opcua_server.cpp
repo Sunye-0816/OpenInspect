@@ -41,6 +41,7 @@ constexpr std::uint32_t kMaxMessageBytes = 4 * 1024 * 1024;
 struct Piece {
     cli::CycleResult cycle;
     std::vector<Measurement> measurements;
+    Json texts = Json::array();  // textJson
 };
 
 struct Event {
@@ -794,13 +795,13 @@ void OpcUaServer::Impl::forEachResult(
     std::string json;
     if (s.last)
         json = dumpJson(pieceMessage(options.device, nullptr, cycleFields(r, s.last_time),
-                                     measurementsJson(piece.measurements)));
+                                     measurementsJson(piece.measurements), piece.texts));
     const UA_String json_view = view(json);
 
     f("Sequence", "服务启动以来的第几件，变了就是有新结果，0 表示还没有",
       scalar(s.sequence, UA_TYPES_UINT32));
     f("Time", "检测完成的时间（UTC）", scalar(time, UA_TYPES_DATETIME));
-    f("PartId", "工件编号，没给时为空", scalar(part_id, UA_TYPES_STRING));
+    f("PartId", "工件编号，外面没给、图上也没读到时为空", scalar(part_id, UA_TYPES_STRING));
     f("RunSeq", "这次运行里的第几件", scalar(run_seq, UA_TYPES_UINT32));
     f("Outcome", "总判定：0 没有判定，1 OK，2 NG，3 流程出错", scalar(outcome, UA_TYPES_INT32));
     f("Error", "流程出错的原因", scalar(message, UA_TYPES_STRING));
@@ -886,6 +887,8 @@ void OpcUaServer::onCycle(const cli::CycleResult& r, std::chrono::system_clock::
     for (const auto& output : r.outputs) {
         if (const auto* list = std::get_if<std::vector<Measurement>>(&output.second))
             e.piece.measurements.insert(e.piece.measurements.end(), list->begin(), list->end());
+        else if (const auto* text = std::get_if<std::string>(&output.second))
+            e.piece.texts.push_back(textJson(output.first, *text));
     }
     impl_->push(std::move(e));
 }

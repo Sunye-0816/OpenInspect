@@ -365,6 +365,7 @@ Status RunManager::startSession(Session* session, const std::string& by) {
         return part_ids_.take(station_id, time_ns);
     };
     run_options.trigger_ids = &trigger_ids_;
+    run_options.part_id_from_text = PartIds::fromText;
     auto runner = std::make_shared<cli::LiveRunner>();
     st = runner->init(station_file, registry_, std::move(callbacks), run_options);
     if (st.ok()) {

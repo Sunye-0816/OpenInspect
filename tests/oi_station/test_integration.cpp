@@ -328,7 +328,8 @@ void testMesTest() {
     CHECK(message["device"] == "AOI-01" && message["record"] == 0 && message["seq"] == 0);
     CHECK(message["station"] == "test" && message["part_id"] == "TEST");
     CHECK(message["outcome"] == "none" && message["error"].is_null());
-    CHECK(message["time"].is_string() && message["measurements"] == Json::array());
+    CHECK(message["time"].is_string() && message["measurements"] == Json::array() &&
+          message["texts"] == Json::array());
 
     // 存过的口令不用再填。
     s.replace(config);

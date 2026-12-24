@@ -146,6 +146,7 @@ oi::cli::CycleResult cycle(std::uint64_t seq, const std::string& part_id) {
     width.verdict = oi::Verdict::kPass;
     r.outputs.emplace_back("gauge.measurements", oi::Value(std::vector<oi::Measurement>{width}));
     r.outputs.emplace_back("gauge.count", oi::Value(std::int64_t{3}));
+    r.outputs.emplace_back("read.text", oi::Value(std::string("SN-1\n批号 2")));
     r.outputs.emplace_back("rule.measurements", oi::Value(std::vector<oi::Measurement>{width}));
     return r;
 }
@@ -236,7 +237,8 @@ void testMessage() {
         "station": "top", "part_id": "SN4", "seq": 4, "outcome": "pass", "error": null,
         "measurements": [
           {"name": "宽度", "value": 12.5, "unit": "mm", "lower": 12.0, "upper": null, "verdict": "pass"},
-          {"name": "宽度", "value": 12.5, "unit": "mm", "lower": 12.0, "upper": null, "verdict": "pass"}]})");
+          {"name": "宽度", "value": 12.5, "unit": "mm", "lower": 12.0, "upper": null, "verdict": "pass"}],
+        "texts": [{"name": "read.text", "value": "SN-1\n批号 2"}]})");
     expected["time"] = message["time"];
     CHECK(message == expected);
     const httplib::Request request = mes.last();

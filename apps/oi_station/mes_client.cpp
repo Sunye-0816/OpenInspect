@@ -160,7 +160,7 @@ std::string MesClient::excerpt(const std::string& body) const {
 Json mesTestMessage(const std::string& device, const std::string& time) {
     const Json fields = {{"time", time}, {"station", "test"}, {"part_id", "TEST"},
                          {"seq", 0},     {"outcome", "none"}, {"error", nullptr}};
-    return pieceMessage(device, 0, fields, Json::array());
+    return pieceMessage(device, 0, fields, Json::array(), Json::array());
 }
 
 }  // namespace station
