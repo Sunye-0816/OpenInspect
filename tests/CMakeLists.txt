@@ -1005,8 +1005,9 @@ if(TARGET oi_station_server)
     # OPC UA 服务器（任务 029）：用 open62541 自带的客户端。
     add_executable(oi_station_opcua_tests oi_station/test_opcua.cpp)
     target_link_libraries(oi_station_opcua_tests PRIVATE oi_station_server oi_open62541)
-    add_dependencies(oi_station_opcua_tests oi_plugin_example_threshold)
+    add_dependencies(oi_station_opcua_tests oi_plugin_example_threshold oi_plugin_test_pattern)
     target_compile_definitions(oi_station_opcua_tests PRIVATE
+      OI_TEST_PATTERN_PLUGIN_PATH="$<TARGET_FILE:oi_plugin_test_pattern>"
       OI_TEST_PLUGIN_PATH="$<TARGET_FILE:oi_plugin_example_threshold>"
       OI_CLI_TEST_DATA_DIR="${CMAKE_CURRENT_SOURCE_DIR}/data/cli")
     add_test(NAME oi_station_opcua_tests COMMAND oi_station_opcua_tests)

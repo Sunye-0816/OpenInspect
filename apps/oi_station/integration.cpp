@@ -76,6 +76,7 @@ void Integration::restartOpcUa(const IntegrationConfig& config) {
     o.set_part_id = [this](const std::string& station, const std::string& part_id) {
         options_.part_ids().set(station, part_id);
     };
+    o.trigger = options_.trigger;
     auto server = std::make_shared<OpcUaServer>(std::move(o));
     {
         std::lock_guard<std::mutex> lock(mutex_);
@@ -237,6 +238,7 @@ void Integration::onCamera(const cli::CameraEvent& event, const std::string& sta
 void Integration::onTrigger(const cli::TriggerEvent& event,
                             std::chrono::system_clock::time_point time) {
     if (const auto link = plc()) link->onTrigger(event, time);
+    if (const auto server = opcua()) server->onTrigger(event, time);
 }
 
 }  // namespace station

@@ -24,6 +24,7 @@
 #include "oi/net.h"
 #include "output_json.h"
 #include "part_ids.h"
+#include "plc_link.h"
 #include "station_log.h"
 
 namespace oi {
@@ -45,11 +46,12 @@ struct Piece {
 };
 
 struct Event {
-    enum class Kind { kRunState, kStationState, kPiece } kind = Kind::kRunState;
+    enum class Kind { kRunState, kStationState, kPiece, kTrigger } kind = Kind::kRunState;
     RunState run_state = RunState::kStopped;
     std::string station;  // kStationState
     std::string text;     // kStationState：工位的状态
     Piece piece;
+    cli::TriggerEvent trigger;
     std::chrono::system_clock::time_point time;
 };
 
@@ -87,6 +89,14 @@ struct Station {
     std::uint64_t counted = 0;  // 打开时计数里已经有这次运行的前几件，它们还可能在队列里
     std::optional<Piece> last;
     std::chrono::system_clock::time_point last_time;
+
+    // 拍照信号。只有等信号拍照的工位有 can_shoot：现在能不能给信号。
+    std::optional<bool> can_shoot;
+    std::uint32_t number = 0;      // 客户端最近写的触发号
+    std::uint64_t trigger_id = 0;  // 正在做的信号，0 表示没有
+    std::uint32_t captured = 0;    // 图已经收到的触发号
+    std::uint32_t done = 0;        // 做完的触发号
+    PlcResult result = PlcResult::kNone;
 };
 
 UA_String view(const std::string& s) {
@@ -211,7 +221,9 @@ struct OpcUaServer::Impl {
     void addVariable(const std::string& parent, const std::string& id, const std::string& name,
                      const char* description, const UA_Variant& value);
     void addStation(Station* s);
-    void addPartId(Station* s);
+    // 客户端能写的变量，值从 source 读、写给 source。
+    void addWritable(Station* s, const char* name, const char* description, int type,
+                     const UA_DataSource& source);
     void removeStation(const Station& s);
 
     // 写变量，time 是来源时间。
@@ -219,6 +231,9 @@ struct OpcUaServer::Impl {
                std::chrono::system_clock::time_point time);
     void writeStatus(const Station& s, std::chrono::system_clock::time_point time);
     void writeResult(const Station& s);
+    void writeTriggerState(const Station& s, std::chrono::system_clock::time_point time);
+    void finishTrigger(Station* s, PlcResult result);
+    UA_StatusCode shoot(Station* s, std::uint32_t number);
     // 工位的 Result 里的全部变量：变量名、说明、值。
     void forEachResult(const Station& s,
                        const std::function<void(const char*, const char*, const UA_Variant&)>& f);
@@ -251,6 +266,12 @@ struct OpcUaServer::Impl {
     static UA_StatusCode writePartId(UA_Server* server, const UA_NodeId*, void*, const UA_NodeId*,
                                      void* node, const UA_NumericRange* range,
                                      const UA_DataValue* value);
+    static UA_StatusCode readTrigger(UA_Server* server, const UA_NodeId*, void*, const UA_NodeId*,
+                                     void* node, UA_Boolean, const UA_NumericRange* range,
+                                     UA_DataValue* value);
+    static UA_StatusCode writeTrigger(UA_Server* server, const UA_NodeId*, void*, const UA_NodeId*,
+                                      void* node, const UA_NumericRange* range,
+                                      const UA_DataValue* value);
     static Impl* from(UA_Server* server) {
         return static_cast<Impl*>(UA_Server_getConfig(server)->context);
     }
@@ -286,6 +307,8 @@ void OpcUaServer::Impl::restore(const Json& run) {
     for (const auto& item : run.at("stations")) {
         Station& s = station(item.at("id").get<std::string>());
         s.state = item.at("state").get<std::string>();
+        const Json& can_shoot = item.at("trigger_ready");
+        if (can_shoot.is_boolean()) s.can_shoot = can_shoot.get<bool>();
         const Json& total = item.at("total");
         if (!total.is_object()) continue;
         s.counted = total.at("cycles").get<std::uint64_t>();
@@ -562,13 +585,32 @@ void OpcUaServer::Impl::addStation(Station* s) {
     const UA_String state = view(s->state);
     const UA_Boolean ready = false;
     const UA_UInt32 zero = 0;
+    const UA_Int32 no_result = 0;
     addFolder("Stations", top, s->id);
     addVariable(top, top + "/State", "State",
                 "工位的状态：stopped、waiting_camera、running、reconnecting",
                 scalar(state, UA_TYPES_STRING));
-    addVariable(top, top + "/Ready", "Ready", "正在运行，而且相机连着：可以触发拍照",
+    addVariable(top, top + "/Ready", "Ready",
+                "可以触发拍照：正在运行，相机连着；等信号拍照的工位还要上一件做完了",
                 scalar(ready, UA_TYPES_BOOLEAN));
-    addPartId(s);
+    UA_DataSource part_id;
+    part_id.read = &Impl::readPartId;
+    part_id.write = &Impl::writePartId;
+    addWritable(s, "NextPartId", "下一件的工件编号，触发拍照之前写，用过以后变空", UA_TYPES_STRING,
+                part_id);
+    UA_DataSource trigger;
+    trigger.read = &Impl::readTrigger;
+    trigger.write = &Impl::writeTrigger;
+    addWritable(s, "Trigger", "触发号：写一个不是 0 的数就拍一张，只用于等信号拍照的工位",
+                UA_TYPES_UINT32, trigger);
+    addVariable(top, top + "/TriggerCaptured", "TriggerCaptured",
+                "拍完的触发号：图已经收到，工件可以动了", scalar(zero, UA_TYPES_UINT32));
+    addVariable(top, top + "/TriggerDone", "TriggerDone",
+                "做完的触发号：等于写进去的触发号时，结果就是这一件的",
+                scalar(zero, UA_TYPES_UINT32));
+    addVariable(top, top + "/TriggerResult", "TriggerResult",
+                "0 没有判定，1 OK，2 NG，3 流程出错，4 没拍，5 没拍（上一件还没做完），6 没收到图",
+                scalar(no_result, UA_TYPES_INT32));
     addFolder(top, counters, "Counters");
     const std::pair<const char*, const char*> kCounters[] = {{"Total", "这次运行检测了几件"},
                                                              {"Pass", "合格的件数"},
@@ -582,29 +624,27 @@ void OpcUaServer::Impl::addStation(Station* s) {
     forEachResult(*s, [&](const char* name, const char* description, const UA_Variant& value) {
         addVariable(result, result + "/" + name, name, description, value);
     });
-    writeStatus(*s, std::chrono::system_clock::now());
+    const auto now = std::chrono::system_clock::now();
+    writeStatus(*s, now);
+    writeTriggerState(*s, now);
 }
 
-void OpcUaServer::Impl::addPartId(Station* s) {
+void OpcUaServer::Impl::addWritable(Station* s, const char* name, const char* description, int type,
+                                    const UA_DataSource& source) {
     const std::string folder = stationNode(s->id);
-    const std::string id = folder + "/NextPartId";
+    const std::string id = folder + "/" + name;
     UA_VariableAttributes attributes = UA_VariableAttributes_default;
-    attributes.displayName =
-        UA_LOCALIZEDTEXT(const_cast<char*>(""), const_cast<char*>("NextPartId"));
+    attributes.displayName = UA_LOCALIZEDTEXT(const_cast<char*>(""), const_cast<char*>(name));
     attributes.description =
-        UA_LOCALIZEDTEXT(const_cast<char*>("zh-CN"),
-                         const_cast<char*>("下一件的工件编号，触发拍照之前写，用过以后变空"));
-    attributes.dataType = UA_TYPES[UA_TYPES_STRING].typeId;
+        UA_LOCALIZEDTEXT(const_cast<char*>("zh-CN"), const_cast<char*>(description));
+    attributes.dataType = UA_TYPES[type].typeId;
     attributes.valueRank = UA_VALUERANK_SCALAR;
     // 有的客户端写值时带上状态和时间，不允许的话整个写都会失败。
     attributes.accessLevel = UA_ACCESSLEVELMASK_READ | UA_ACCESSLEVELMASK_WRITE |
                              UA_ACCESSLEVELMASK_STATUSWRITE | UA_ACCESSLEVELMASK_TIMESTAMPWRITE;
-    UA_DataSource source;
-    source.read = &Impl::readPartId;
-    source.write = &Impl::writePartId;
     const UA_StatusCode code = UA_Server_addDataSourceVariableNode(
         server, node(id), node(folder), UA_NODEID_NUMERIC(0, UA_NS0ID_HASCOMPONENT),
-        UA_QUALIFIEDNAME(ns, const_cast<char*>("NextPartId")),
+        UA_QUALIFIEDNAME(ns, const_cast<char*>(name)),
         UA_NODEID_NUMERIC(0, UA_NS0ID_BASEDATAVARIABLETYPE), attributes, source, s, nullptr);
     if (code != UA_STATUSCODE_GOOD)
         logError("[opcua] cannot add node " + id + ": " + UA_StatusCode_name(code));
@@ -641,6 +681,70 @@ UA_StatusCode OpcUaServer::Impl::writePartId(UA_Server* server, const UA_NodeId*
     if (!part_id.empty() && !PartIds::isValid(part_id)) return UA_STATUSCODE_BADOUTOFRANGE;
     from(server)->options.set_part_id(static_cast<const Station*>(node)->id, part_id);
     return UA_STATUSCODE_GOOD;
+}
+
+UA_StatusCode OpcUaServer::Impl::readTrigger(UA_Server*, const UA_NodeId*, void*, const UA_NodeId*,
+                                             void* node, UA_Boolean include_time,
+                                             const UA_NumericRange* range, UA_DataValue* value) {
+    if (range != nullptr) {
+        value->hasStatus = true;
+        value->status = UA_STATUSCODE_BADINDEXRANGEINVALID;
+        return UA_STATUSCODE_GOOD;
+    }
+    const UA_StatusCode code = UA_Variant_setScalarCopy(
+        &value->value, &static_cast<const Station*>(node)->number, &UA_TYPES[UA_TYPES_UINT32]);
+    if (code != UA_STATUSCODE_GOOD) return code;
+    value->hasValue = true;
+    value->hasSourceTimestamp = include_time;
+    value->sourceTimestamp = UA_DateTime_now();
+    return UA_STATUSCODE_GOOD;
+}
+
+UA_StatusCode OpcUaServer::Impl::writeTrigger(UA_Server* server, const UA_NodeId*, void*,
+                                              const UA_NodeId*, void* node,
+                                              const UA_NumericRange* range,
+                                              const UA_DataValue* value) {
+    if (range != nullptr) return UA_STATUSCODE_BADINDEXRANGEINVALID;
+    if (!value->hasValue || !UA_Variant_hasScalarType(&value->value, &UA_TYPES[UA_TYPES_UINT32]))
+        return UA_STATUSCODE_BADTYPEMISMATCH;
+    return from(server)->shoot(static_cast<Station*>(node),
+                               *static_cast<const UA_UInt32*>(value->value.data));
+}
+
+// 规则同 plc_link.h，只有两样不同：每写一次就是一个信号，不看数变没变；没拍时写请求也返回错误。
+UA_StatusCode OpcUaServer::Impl::shoot(Station* s, std::uint32_t number) {
+    const auto now = std::chrono::system_clock::now();
+    if (number != 0 && number == s->number && s->trigger_id != 0) {
+        // 客户端没等到应答又写了一遍：正在做的那一件照常答复，这一次不算。
+        return UA_STATUSCODE_BADINVALIDSTATE;
+    }
+    s->number = number;
+    s->trigger_id = 0;
+    if (number == 0 || s->done == number) {
+        s->captured = 0;
+        s->done = 0;
+        s->result = PlcResult::kNone;
+    }
+    UA_StatusCode code = UA_STATUSCODE_GOOD;
+    if (number != 0) {
+        const cli::TriggerReply reply = options.trigger(s->id, &s->trigger_id);
+        if (reply == cli::TriggerReply::kAccepted) {
+            s->can_shoot = false;  // 队列里的 kNotReady 过一会儿才处理，先写上
+        } else {
+            finishTrigger(
+                s, reply == cli::TriggerReply::kBusy ? PlcResult::kBusy : PlcResult::kNotShot);
+            code = UA_STATUSCODE_BADINVALIDSTATE;
+        }
+    }
+    writeStatus(*s, now);
+    writeTriggerState(*s, now);
+    return code;
+}
+
+void OpcUaServer::Impl::finishTrigger(Station* s, PlcResult result) {
+    s->trigger_id = 0;
+    s->result = result;
+    s->done = s->number;
 }
 
 void OpcUaServer::Impl::removeStation(const Station& s) {
@@ -703,6 +807,7 @@ void OpcUaServer::Impl::apply(Event event) {
                 if (run_state == RunState::kStarting) {
                     item.second.counters = Counters();
                     item.second.counted = 0;
+                    item.second.can_shoot.reset();  // 拍照方式可能改过
                 }
                 if (run_state == RunState::kStarting || run_state == RunState::kStopped)
                     item.second.state = "stopped";
@@ -720,10 +825,36 @@ void OpcUaServer::Impl::apply(Event event) {
             Station& s = station(event.piece.cycle.station_id);
             ++s.sequence;
             if (event.piece.cycle.seq > s.counted) s.counters.add(event.piece.cycle.outcome);
+            // 别的地方（界面、Modbus TCP）给的信号，不关这几个变量的事。
+            if (s.trigger_id != 0 && event.piece.cycle.trigger_id == s.trigger_id)
+                finishTrigger(&s, plcResult(event.piece.cycle.outcome));
             s.last = std::move(event.piece);
             s.last_time = event.time;
             writeStatus(s, event.time);
             writeResult(s);
+            writeTriggerState(s, event.time);
+            break;
+        }
+        case Event::Kind::kTrigger: {
+            const cli::TriggerEvent& t = event.trigger;
+            Station& s = station(t.station_id);
+            const bool mine = s.trigger_id != 0 && t.trigger_id == s.trigger_id;
+            switch (t.kind) {
+                case cli::TriggerEventKind::kReady:
+                    s.can_shoot = true;
+                    break;
+                case cli::TriggerEventKind::kNotReady:
+                    s.can_shoot = false;
+                    break;
+                case cli::TriggerEventKind::kCaptured:
+                    if (mine) s.captured = s.number;
+                    break;
+                case cli::TriggerEventKind::kMissed:
+                    if (mine) finishTrigger(&s, plcResult(t.miss));
+                    break;
+            }
+            writeStatus(s, event.time);
+            writeTriggerState(s, event.time);
             break;
         }
     }
@@ -744,7 +875,8 @@ void OpcUaServer::Impl::write(const std::string& id, const UA_Variant& value,
 void OpcUaServer::Impl::writeStatus(const Station& s, std::chrono::system_clock::time_point time) {
     const std::string prefix = stationNode(s.id) + "/";
     const UA_String state = view(s.state);
-    const UA_Boolean ready = run_state == RunState::kRunning && s.state == "running";
+    const UA_Boolean ready =
+        run_state == RunState::kRunning && s.state == "running" && s.can_shoot.value_or(true);
     write(prefix + "State", scalar(state, UA_TYPES_STRING), time);
     write(prefix + "Ready", scalar(ready, UA_TYPES_BOOLEAN), time);
     const std::pair<const char*, const std::uint32_t*> kCounters[] = {{"Total", &s.counters.total},
@@ -754,6 +886,15 @@ void OpcUaServer::Impl::writeStatus(const Station& s, std::chrono::system_clock:
                                                                       {"Error", &s.counters.error}};
     for (const auto& item : kCounters)
         write(prefix + "Counters/" + item.first, scalar(*item.second, UA_TYPES_UINT32), time);
+}
+
+void OpcUaServer::Impl::writeTriggerState(const Station& s,
+                                          std::chrono::system_clock::time_point time) {
+    const std::string prefix = stationNode(s.id) + "/";
+    const auto result = static_cast<UA_Int32>(s.result);
+    write(prefix + "TriggerCaptured", scalar(s.captured, UA_TYPES_UINT32), time);
+    write(prefix + "TriggerResult", scalar(result, UA_TYPES_INT32), time);
+    write(prefix + "TriggerDone", scalar(s.done, UA_TYPES_UINT32), time);
 }
 
 void OpcUaServer::Impl::writeResult(const Station& s) {
@@ -879,6 +1020,7 @@ void OpcUaServer::onCycle(const cli::CycleResult& r, std::chrono::system_clock::
     c.seq = r.seq;
     c.frame_id = r.frame_id;
     c.part_id = r.part_id;
+    c.trigger_id = r.trigger_id;
     c.outcome = r.outcome;
     c.error_code = r.error_code;
     c.error_message = r.error_message;
@@ -890,6 +1032,16 @@ void OpcUaServer::onCycle(const cli::CycleResult& r, std::chrono::system_clock::
         else if (const auto* text = std::get_if<std::string>(&output.second))
             e.piece.texts.push_back(textJson(output.first, *text));
     }
+    impl_->push(std::move(e));
+}
+
+void OpcUaServer::onTrigger(const cli::TriggerEvent& event,
+                            std::chrono::system_clock::time_point time) {
+    Event e;
+    e.kind = Event::Kind::kTrigger;
+    e.station = event.station_id;
+    e.trigger = event;
+    e.time = time;
     impl_->push(std::move(e));
 }
 

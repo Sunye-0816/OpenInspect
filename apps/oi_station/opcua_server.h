@@ -2,12 +2,13 @@
 // SPDX-License-Identifier: Apache-2.0
 //
 // OPC UA 服务器（节点和用法见 docs/io-opcua.md，任务 029）：把每个工位的状态和最近一件的结果给
-// PLC、SCADA 读，PLC 可以写下一件的工件编号。OPC UA
-// 库只在自己的线程里用；运行中的事放进队列，工位线程不等它。
+// PLC、SCADA 读，PLC 可以写下一件的工件编号，也可以给拍照信号（任务 034）。
+// OPC UA 库只在自己的线程里用；运行中的事放进队列，工位线程不等它。
 // 一件的全部变量在一次回调里换完，所以一次读请求读到的一定是同一件。
 #pragma once
 
 #include <chrono>
+#include <cstdint>
 #include <functional>
 #include <memory>
 #include <optional>
@@ -37,6 +38,8 @@ struct OpcUaServerOptions {
     // 下一件的工件编号（3.15）。写之前已经检查过合不合法，空表示清掉。
     std::function<std::string(const std::string& station)> next_part_id;
     std::function<void(const std::string& station, const std::string& part_id)> set_part_id;
+    // 给一个拍照信号，同 RunManager::trigger。
+    std::function<cli::TriggerReply(const std::string& station, std::uint64_t* trigger_id)> trigger;
     // 没启动起来（端口被占用、网卡还没好）时隔多久再试。只有测试会改。
     std::chrono::milliseconds retry{5000};
 };
@@ -66,6 +69,8 @@ public:
                  std::chrono::system_clock::time_point time) override;
     void onCamera(const cli::CameraEvent& event, const std::string& station_state,
                   std::chrono::system_clock::time_point time) override;
+    void onTrigger(const cli::TriggerEvent& event,
+                   std::chrono::system_clock::time_point time) override;
 
 private:
     struct Impl;
