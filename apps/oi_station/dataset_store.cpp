@@ -428,8 +428,9 @@ Status DatasetStore::saveLabels(const std::string& name, const std::string& text
     if (!st.ok()) return st;
     std::error_code ec;
     for (const std::string& path : originals) {
-        if (path == kLabelsFile) continue;
         const fs::path file = files / fs::u8path(path);
+        // 刚写好的那个。Windows、macOS 不分大小写，原来叫 Annotations.json 的也是它。
+        if (fs::equivalent(file, files / kLabelsFile, ec)) continue;
         fs::remove(file, ec);
         if (ec) return internalError("cannot delete " + file.u8string(), ec);
         // 空了的目录（labels/）也删，不空的删不掉，不用管。
