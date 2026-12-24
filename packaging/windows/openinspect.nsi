@@ -88,6 +88,7 @@ Var DataDir
 Var EdgePath
 Var OptLan
 Var OptPort
+Var OptTraining
 Var EffectiveLan
 Var HasAnyUsers
 Var NetworkDialog
@@ -457,6 +458,7 @@ Section "-StopOldVersion"
     RMDir /r "$INSTDIR\ui"
     RMDir /r "$INSTDIR\licenses"
     RMDir /r "$INSTDIR\examples"
+    RMDir /r "$INSTDIR\training"
   ${EndIf}
 SectionEnd
 
@@ -489,11 +491,19 @@ Section "OpenVINO" SecOpenVino
   File /r "${STAGE}\openvino\*"
 SectionEnd
 
+; 默认不勾：只有训练用的电脑要装，工控机不装。
+Section /o "模型训练" SecTraining
+  DetailPrint "正在安装模型训练工具..."
+  SetOutPath "$INSTDIR"
+  File /r "${STAGE}\training\*"
+SectionEnd
+
 !insertmacro MUI_FUNCTION_DESCRIPTION_BEGIN
   !insertmacro MUI_DESCRIPTION_TEXT ${SecCore} "OpenInspect 检测服务（oi_station）、命令行工具（oi_cli）、核心库、网页界面、基础插件与许可证文件（必装）。"
   !insertmacro MUI_DESCRIPTION_TEXT ${SecCamera} "Aravis GigE Vision 相机驱动插件（acquire.aravis）及其运行库，含模拟相机 Fake_1。"
   !insertmacro MUI_DESCRIPTION_TEXT ${SecOnnxRuntime} "ONNX Runtime 推理后端插件（infer.onnxruntime）及官方运行库。"
   !insertmacro MUI_DESCRIPTION_TEXT ${SecOpenVino} "OpenVINO 推理后端插件（infer.openvino）及 Intel CPU/GPU 运行库。"
+  !insertmacro MUI_DESCRIPTION_TEXT ${SecTraining} "在这台电脑上训练模型、转换权重。装好以后，管理员在界面的“模型”页点“安装训练环境”（联网下载 PyTorch 等，几 GB）。产线上的工控机不用勾。"
 !insertmacro MUI_FUNCTION_DESCRIPTION_END
 
 ; ---------------------------------------------------------------------------
@@ -571,6 +581,10 @@ Section "-Finalize"
     StrCpy $R5 "$R5 --port $OptPort"
   ${EndIf}
 
+  ${If} ${SectionIsSelected} ${SecTraining}
+    StrCpy $R5 '$R5 --training-tools "$INSTDIR\training"'
+  ${EndIf}
+
   DetailPrint "正在注册 Windows 服务 ${SERVICE_NAME}..."
   !insertmacro EXEC_OR_ABORT '"$INSTDIR\bin\oi_station.exe" --install-service "$DataDir\station.json" --plugins "$INSTDIR\bin\plugins" --ui-dir "$INSTDIR\ui" --users "$DataDir\users.json" --data-dir "$DataDir\data" --log-file "$DataDir\logs\oi_station.log"$R5 --auto-start' "注册 OpenInspect Windows 服务失败"
 
@@ -621,6 +635,13 @@ Section "-Finalize"
       StrCpy $R6 "$R6,openvino"
     ${Else}
       StrCpy $R6 "openvino"
+    ${EndIf}
+  ${EndIf}
+  ${If} ${SectionIsSelected} ${SecTraining}
+    ${If} $R6 != ""
+      StrCpy $R6 "$R6,training"
+    ${Else}
+      StrCpy $R6 "training"
     ${EndIf}
   ${EndIf}
 
@@ -745,9 +766,19 @@ Function .onInit
     ${Else}
       !insertmacro UnselectSection ${SecOpenVino}
     ${EndIf}
+
+    Push ",$1,"
+    Push ",training,"
+    Call StrContains
+    Pop $2
+    ${If} $2 == 1
+      !insertmacro SelectSection ${SecTraining}
+    ${Else}
+      !insertmacro UnselectSection ${SecTraining}
+    ${EndIf}
   ${EndIf}
 
-  ; 命令行覆盖：/LAN=0|1、/PORT=<1024..65535>
+  ; 命令行覆盖：/LAN=0|1、/PORT=<1024..65535>、/TRAINING=0|1（装不装“模型训练”）
   ${GetParameters} $R0
   ClearErrors
   ${GetOptions} $R0 "/LAN=" $0
@@ -757,6 +788,20 @@ Function .onInit
       StrCpy $OptLan $0
     ${Else}
       MessageBox MB_OK|MB_ICONSTOP "命令行参数 /LAN= 只接受 0 或 1。" /SD IDOK
+      SetErrorLevel 2
+      Abort
+    ${EndIf}
+  ${EndIf}
+
+  ClearErrors
+  ${GetOptions} $R0 "/TRAINING=" $OptTraining
+  ${IfNot} ${Errors}
+    ${If} $OptTraining == "1"
+      !insertmacro SelectSection ${SecTraining}
+    ${ElseIf} $OptTraining == "0"
+      !insertmacro UnselectSection ${SecTraining}
+    ${Else}
+      MessageBox MB_OK|MB_ICONSTOP "命令行参数 /TRAINING= 只接受 0 或 1。" /SD IDOK
       SetErrorLevel 2
       Abort
     ${EndIf}
@@ -954,13 +999,14 @@ Section "Uninstall"
   RMDir /r "$INSTDIR\ui"
   RMDir /r "$INSTDIR\licenses"
   RMDir /r "$INSTDIR\examples"
+  RMDir /r "$INSTDIR\training"
   Delete "$INSTDIR\uninstall.exe"
   RMDir "$INSTDIR"
 
   ; 7. 数据目录：静默卸载一律保留；交互卸载询问，默认否
   StrCpy $0 "$APPDATA\${APP_NAME}"
   ${If} ${FileExists} "$0\*.*"
-    MessageBox MB_YESNO|MB_ICONQUESTION|MB_DEFBUTTON2 "也删除数据目录 $0 吗？里面有工位文件、流程、模型、账号和运行记录，删了不能恢复。" /SD IDNO IDYES un_del_data
+    MessageBox MB_YESNO|MB_ICONQUESTION|MB_DEFBUTTON2 "也删除数据目录 $0 吗？里面有工位文件、流程、模型、账号和运行记录（训练环境、数据集默认也在这里），删了不能恢复。" /SD IDNO IDYES un_del_data
     Goto un_keep_data
     un_del_data:
       DetailPrint "正在删除数据目录：$0"

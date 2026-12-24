@@ -1200,6 +1200,7 @@ start msedge --kiosk http://127.0.0.1:8640/ --edge-kiosk-type=fullscreen
 | `bin/` | `oi_cli`、`oi_station`、`oi_core`；Windows 上还有它们要用的 vcpkg 的 DLL | `core` |
 | `bin/plugins/` | 插件；Windows 上还有插件要用的 vcpkg 的 DLL | 插件的 `COMPONENT`，默认 `core` |
 | `bin/plugins/onnxruntime/`、`bin/plugins/openvino/` | 推理运行库和它们的许可证，和编译目录里一样 | `onnxruntime`、`openvino` |
+| `training/` | 训练工具 `oi_tools/` 和 uv，给 `oi_station --training-tools`；打开 `OI_WITH_TRAINING_TOOLS` 才有 | `training` |
 | `ui/` | 界面：`OI_INSTALL_UI_DIR`（默认 `ui/dist`）里的文件，没编译界面时不装 | `core` |
 | `licenses/` | 许可证全文，每个组件一个子目录（见下） | 跟着各自的文件 |
 
@@ -1207,7 +1208,7 @@ start msedge --kiosk http://127.0.0.1:8640/ --edge-kiosk-type=fullscreen
   文件都在，测试程序、`bin/test_plugins/` 和导入库没装进去，装好的 `oi_cli` 能加载装好的全部插件（推理后端是
   available），装好的 `oi_station --help` 能运行。
 - 组件：`core` 是核心、两个程序、其余插件、界面和许可证；`camera` 是 `acquire.aravis` 和 Aravis、GLib 等 DLL；
-  `onnxruntime`、`openvino` 是推理后端插件和运行库。安装包按组件取（`cmake --install ... --component camera`）。
+  `onnxruntime`、`openvino` 是推理后端插件和运行库；`training` 是训练工具，只装在训练电脑上。安装包按组件取（`cmake --install ... --component camera`）。
   同一个 DLL 可能几个组件都有（例如 OpenCV 和 zlib 的 DLL，用它们的插件分在不同组件里），装的是同一个文件。
   Windows 的导入库（`.lib`）在组件 `devel`，默认不装。
 - Windows：vcpkg 的 DLL 由 vcpkg 的 `x_vcpkg_install_local_dependencies` 按每个程序、插件实际用到的找齐，装在它旁边，
@@ -1216,13 +1217,13 @@ start msedge --kiosk http://127.0.0.1:8640/ --edge-kiosk-type=fullscreen
 - macOS、Linux：RPATH 是相对的（`@loader_path`、`$ORIGIN`；插件另加上一级目录），整个目录挪走也能用。只有相机插件
   还按绝对路径找编译目录里 vcpkg 编成动态库的 Aravis、GLib；出 macOS、Linux 的发行版时再把它们带上。
 - `licenses/` 下：`OpenInspect/`（本仓库的 LICENSE、NOTICE）；`third_party/` 下每个带源码的组件一个目录；
-  `vcpkg/<包>/copyright`；`onnxruntime/`、`openvino/`；`ui/licenses.txt`（界面打包进去的 npm 包）。
+  `vcpkg/<包>/copyright`；`onnxruntime/`、`openvino/`、`uv/`；`ui/licenses.txt`（界面打包进去的 npm 包）。
   `vcpkg/` 只收 `third_party/dependencies.json` 里登记为随程序带的包（`kind` 为 `cpp`，`use` 为 `link-static` 或
   `link-dynamic`，`name` 就是 vcpkg 的包名）。只在编译机上用的包不收，例如 pkgconf、GLib 编译时用的 gettext
   命令行工具、vcpkg-cmake：Windows 上它们和要带的包装在 vcpkg 的同一个目录里。
 - 安装包的版本就是根 `CMakeLists.txt` 里 `project()` 的版本（现在 0.1.0）。
 - 打包工作流 `.github/workflows/package.yml`：手动触发、打 `v*` 标签、PR 改了 `packaging/` 等打包文件时，在
-  windows-latest 上编 Release（相机、ONNX Runtime、OpenVINO 都打开），先装一遍整套目录检查（装好的 `oi_cli` 加载全部
+  windows-latest 上编 Release（相机、ONNX Runtime、OpenVINO、训练工具都打开），先装一遍整套目录检查（装好的 `oi_cli` 加载全部
   插件、两个推理后端 available、用模拟相机 `Fake_1` 跑 3 件），再调 `packaging/windows/build_installer.ps1` 打安装包，
   用 `.github/scripts/test_installer.ps1` 在这台机器上静默安装、覆盖安装、卸载、装到带空格和中文的目录再卸载，
   逐项检查服务、接口、防火墙、开始菜单、数据目录权限。安装包上传为 artifact；打标签时附到一个草稿 Release 上。
@@ -1231,7 +1232,7 @@ start msedge --kiosk http://127.0.0.1:8640/ --edge-kiosk-type=fullscreen
 ## Windows 安装包
 
 Windows 10/11（64 位）工控机上的安装、程序目录与数据目录分工、登录账号管理、端口与局域网访问配置、升级卸载、
-静默安装参数（`/S`、`/D=`、`/LAN=`、`/PORT=`）、SmartScreen 提示与排障日志位置，见 `docs/install-windows.md`。
+静默安装参数（`/S`、`/D=`、`/LAN=`、`/PORT=`、`/TRAINING=`）、SmartScreen 提示与排障日志位置，见 `docs/install-windows.md`。
 
 ## 待定（后续任务单）
 
