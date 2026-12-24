@@ -64,6 +64,10 @@ oi_add_third_party_library(oi_open62541
   INCLUDE_DIRS ${PROJECT_SOURCE_DIR}/third_party/open62541
   LIBS ${oi_open62541_libs}
   DEFINITIONS ${oi_open62541_definitions})
+if(NOT MSVC)
+  # 它的平衡树按不同的指针类型读写同一处，GCC -O3 会因此优化错：定时的函数不再被叫到，结果送不出去。
+  target_compile_options(oi_open62541 PRIVATE -fno-strict-aliasing)
+endif()
 
 # 除 main.cpp 以外都编成静态库，测试（tests/oi_station）直接调用，或在进程内起服务。
 add_library(oi_station_server STATIC
@@ -99,6 +103,7 @@ add_library(oi_station_server STATIC
   mes_sender.cpp
   model_library.cpp
   named_dirs.cpp
+  opcua_security.cpp
   opcua_server.cpp
   output_json.cpp
   part_ids.cpp
@@ -116,6 +121,7 @@ add_library(oi_station_server STATIC
   station_server.cpp
   time_text.cpp
   tls_certificate.cpp
+  tls_client.cpp
   training_jobs.cpp
   training_requests.cpp
   training_service.cpp
@@ -140,8 +146,8 @@ target_link_libraries(oi_station_server
 target_compile_definitions(oi_station_server PUBLIC OI_STATION_VERSION="${PROJECT_VERSION}")
 if(WIN32)
   # 系统随机数 BCryptGenRandom（secure_random.cpp）、Windows 服务管理器（windows_service.cpp）、
-  # 列出网卡地址 GetAdaptersAddresses（local_host_names.cpp）。
-  target_link_libraries(oi_station_server PRIVATE bcrypt advapi32 iphlpapi)
+  # 列出网卡地址 GetAdaptersAddresses（local_host_names.cpp）、检查 MES 的证书（tls_client.cpp）。
+  target_link_libraries(oi_station_server PRIVATE bcrypt advapi32 crypt32 iphlpapi)
 endif()
 if(TARGET oi::cv_imgio)
   # 带 OpenCV 编译时能存图（image_file.cpp），同 oi_cli live；样图认 PNG、JPEG、BMP（image_decode.cpp）。

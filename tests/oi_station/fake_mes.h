@@ -9,6 +9,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <functional>
+#include <memory>
 #include <mutex>
 #include <string>
 #include <thread>
@@ -24,7 +25,10 @@ class FakeMes {
 public:
     using Reply = std::function<void(const Json& message, httplib::Response& res)>;
 
-    explicit FakeMes(int port = 0) {
+    // server 是 https 的服务器，不给时用 http。
+    explicit FakeMes(int port = 0, std::unique_ptr<httplib::Server> server = nullptr)
+        : owned_(server ? std::move(server) : std::make_unique<httplib::Server>()),
+          server_(*owned_) {
         server_.Post("/api", [this](const httplib::Request& req, httplib::Response& res) {
             const Json message = parseText(req.body);
             Reply reply;
@@ -73,7 +77,8 @@ public:
     }
 
 private:
-    httplib::Server server_;
+    const std::unique_ptr<httplib::Server> owned_;
+    httplib::Server& server_;
     mutable std::mutex mutex_;
     std::vector<Json> messages_;
     httplib::Request last_;

@@ -20,6 +20,7 @@
 #include "run_test_support.h"
 #include "station_log.h"
 #include "station_server.h"
+#include "tls_certificate.h"
 
 namespace {
 
@@ -58,10 +59,24 @@ void testConfig() {
     CHECK(url("http://[fe80::1]:81?x=1").ok());
     CHECK(config.mes->host == "fe80::1" && config.mes->port == 81 && config.mes->target == "/?x=1");
     for (const char* bad :
-         {"", "mes", "https://mes/", "ftp://mes/", "http://", "http://:80/", "http://mes:0/",
+         {"", "mes", "https://", "ftp://mes/", "http://", "http://:80/", "http://mes:0/",
           "http://mes:65536/", "http://mes:/", "http://mes:8x/", "http://a b/", "http://mes/检测",
           "http://mes/#a", "http://[::1", "http://[::1]x/", "http://m$s/"}) {
         CHECK(url(bad).code() == oi::StatusCode::kInvalidArgument);
+    }
+
+    // 加密的设置：不带加密的版本里写了就是错的，不能悄悄不加密（带加密的在 test_encryption.cpp）。
+    CHECK(url("https://mes/").ok() == tlsSupported());
+    for (const char* text : {R"({"mes": {"url": "http://mes", "certificate": null}})",
+                             R"({"opcua": {"security": "none", "trust_any_client": false}})"}) {
+        Json j = baseConfig();
+        j.update(Json::parse(text));
+        CHECK(parseIntegrationConfig(j.dump(), &config).ok());
+    }
+    for (const char* security : {"optional", "required"}) {
+        Json j = baseConfig();
+        j["opcua"] = {{"security", security}};
+        CHECK(parseIntegrationConfig(j.dump(), &config).ok() == tlsSupported());
     }
 
     // OPC UA 可以单独开，每一项都有默认值。
@@ -73,6 +88,8 @@ void testConfig() {
     CHECK(config.opcua->listen == "127.0.0.1" && config.opcua->port == 4840);
     CHECK(config.opcua->anonymous == OpcUaConfig::Anonymous::kRead);
     CHECK(config.opcua->max_measurements == 32);
+    CHECK(config.opcua->security == OpcUaConfig::Security::kNone);
+    CHECK(!config.opcua->trust_any_client);
     opcua["opcua"] = {
         {"listen", "0.0.0.0"}, {"port", 48010}, {"anonymous", "write"}, {"max_measurements", 1000}};
     CHECK(parseIntegrationConfig(opcua.dump(), &config).ok() && config.opcua);
@@ -127,6 +144,11 @@ void testConfig() {
     bad("/opcua/anonymous", "all", "opcua.anonymous");
     bad("/opcua/max_measurements", 0, "max_measurements");
     bad("/opcua/max_measurements", 1001, "max_measurements");
+    bad("/opcua/security", true, "opcua.security");
+    bad("/opcua/security", "sign", "opcua.security");
+    bad("/opcua/trust_any_client", 1, "trust_any_client");
+    bad("/mes/certificate", "h-secret", "mes.certificate");
+    bad("/mes/certificate", 1, "mes.certificate");
     const oi::Status st = parseIntegrationConfig("{\n  \"device\": h-secret}", &config);
     CHECK(st.message() == "line 2, column 13: not valid JSON");
 }
@@ -226,6 +248,8 @@ void testMessage() {
     MesSenderOptions options = senderOptions(records, mes.port());
     options.config.headers = {{"Authorization", "Bearer abc"}, {"content-type", "text/json"}};
     options.config.target = "/api?line=%E4%B8%80&x=a+b";
+    // 还没看过库里有没有要发的，不能说全发完了。
+    CHECK(MesSender(options).toJson()["state"] == "sending");
     Sending sending(records, options);
     CHECK(sending.reaches("state", "idle"));
     records.add(1);

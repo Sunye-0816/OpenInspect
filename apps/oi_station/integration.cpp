@@ -13,7 +13,8 @@
 namespace oi {
 namespace station {
 
-Integration::Integration(IntegrationOptions options) : options_(std::move(options)) {}
+Integration::Integration(IntegrationOptions options)
+    : options_(std::move(options)), opcua_security_(options_.data_dir, options_.clock) {}
 
 Integration::~Integration() { stop(); }
 
@@ -37,7 +38,7 @@ void Integration::apply(const IntegrationConfig& next) {
         error_.clear();
     }
     const bool renamed = next.device != config_.device;
-    if (renamed || next.opcua != config_.opcua) restartOpcUa(next);
+    if (renamed || next.opcua != config_.opcua) openOpcUa(next);
     if (renamed || next.mes != config_.mes) restartMes(next);
     if (next.plc != config_.plc) restartPlc(next);
     config_ = next;
@@ -45,7 +46,12 @@ void Integration::apply(const IntegrationConfig& next) {
 
 void Integration::stop() { apply(IntegrationConfig()); }
 
-void Integration::restartOpcUa(const IntegrationConfig& config) {
+void Integration::restartOpcUa() {
+    std::lock_guard<std::mutex> applying(apply_mutex_);
+    if (config_.opcua) openOpcUa(config_);
+}
+
+void Integration::openOpcUa(const IntegrationConfig& config) {
     std::shared_ptr<OpcUaServer> old;
     {
         std::lock_guard<std::mutex> lock(mutex_);
@@ -77,6 +83,7 @@ void Integration::restartOpcUa(const IntegrationConfig& config) {
         options_.part_ids().set(station, part_id);
     };
     o.trigger = options_.trigger;
+    o.security = &opcua_security_;
     auto server = std::make_shared<OpcUaServer>(std::move(o));
     {
         std::lock_guard<std::mutex> lock(mutex_);

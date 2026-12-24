@@ -56,6 +56,7 @@
 #include "secure_web.h"
 #include "station_log.h"
 #include "time_text.h"
+#include "tls_client.h"
 #include "training_service.h"
 #include "upload_store.h"
 #include "utf8_text.h"
@@ -191,6 +192,11 @@ std::string ifMatchRevision(const Request& req) {
     if (v.size() >= 2 && v.front() == '"' && v.back() == '"') v = v.substr(1, v.size() - 2);
     return v;
 }
+
+const ApiError kNoEncryption = {409, "FailedPrecondition", "not_supported",
+                                "this build has no encryption"};
+const ApiError kNoOpcUaCertificate = {404, "NotFound", "no_certificate",
+                                      "OPC UA encryption has never been turned on"};
 
 const ApiError kNoIfMatch = {428, "FailedPrecondition", "revision_required",
                              "send If-Match with the revision you read (GET returns it in ETag)"};
@@ -882,6 +888,12 @@ struct StationServer::Impl {
     void getIntegrationConfig(const Request& req, Response& res, const Identity& who);
     void putIntegrationConfig(const Request& req, Response& res, const Identity& who);
     void postIntegrationMesTest(const Request& req, Response& res, const Identity& who);
+    void postMesCertificate(const Request& req, Response& res, const Identity& who);
+    void getOpcUaCertificate(const Request& req, Response& res, const Identity& who);
+    void postOpcUaCertificate(const Request& req, Response& res, const Identity& who);
+    void getOpcUaClients(const Request& req, Response& res, const Identity& who);
+    void postOpcUaClient(const Request& req, Response& res, const Identity& who);
+    void deleteOpcUaClient(const Request& req, Response& res, const Identity& who);
     bool queryRecords(Response&, const RecordFilter*, std::int64_t, Json*,
                       std::string* file = nullptr);
     bool recordImage(Response&, std::int64_t, Json*, Image*);
@@ -1050,6 +1062,16 @@ void StationServer::Impl::setup() {
     addRoute("GET", "/api/v1/integration/config", Access::kAdmin, &Impl::getIntegrationConfig);
     addRoute("PUT", "/api/v1/integration/config", Access::kAdmin, &Impl::putIntegrationConfig);
     addRoute("POST", "/api/v1/integration/mes/test", Access::kAdmin, &Impl::postIntegrationMesTest);
+    addRoute("POST", "/api/v1/integration/mes/certificate", Access::kAdmin,
+             &Impl::postMesCertificate);
+    addRoute("GET", "/api/v1/integration/opcua/certificate", Access::kAdmin,
+             &Impl::getOpcUaCertificate);
+    addRoute("POST", "/api/v1/integration/opcua/certificate", Access::kAdmin,
+             &Impl::postOpcUaCertificate);
+    addRoute("GET", "/api/v1/integration/opcua/clients", Access::kAdmin, &Impl::getOpcUaClients);
+    addRoute("POST", "/api/v1/integration/opcua/clients", Access::kAdmin, &Impl::postOpcUaClient);
+    addRoute("DELETE", "/api/v1/integration/opcua/clients/:sha256", Access::kAdmin,
+             &Impl::deleteOpcUaClient);
     addRoute("GET", "/api/v1/locks", Access::kViewer, &Impl::getLocks);
     addRoute("GET", "/api/v1/stations/:id/frames", Access::kViewer, &Impl::getFrames);
     addRoute("GET", "/api/v1/stations/:id/frames/:seq/image", Access::kViewer,
@@ -4082,14 +4104,128 @@ void StationServer::Impl::postIntegrationMesTest(const Request& req, Response& r
     sendJson(res, 200, result);
 }
 
+void StationServer::Impl::postMesCertificate(const Request& req, Response& res, const Identity&) {
+    if (!tlsSupported()) {
+        sendError(res, kNoEncryption);
+        return;
+    }
+    const Json body = Json::parse(req.body, nullptr, false);
+    MesConfig mes;
+    Status st(StatusCode::kInvalidArgument, "the body must be {\"url\": \"https://...\"}");
+    if (body.is_object() && body.contains("url") && body["url"].is_string())
+        st = parseMesUrl(body["url"].get<std::string>(), &mes);
+    if (st.ok() && !mes.tls)
+        st = Status(StatusCode::kInvalidArgument, "'url' must start with https://");
+    if (!st.ok()) {
+        sendStatus(res, st);
+        return;
+    }
+    ServerCertificate found;
+    st = readServerCertificate(mes.host, mes.port, std::chrono::seconds(5), &found);
+    if (!st.ok()) {
+        sendStatus(res, st, "mes_unreachable");
+        return;
+    }
+    Json j;
+    j["certificate"] = certificateJson(found.info);
+    j["trusted_by_system"] = found.problem.empty();
+    j["problem"] = found.problem.empty() ? Json(nullptr) : Json(found.problem);
+    sendJson(res, 200, j);
+}
+
+void StationServer::Impl::getOpcUaCertificate(const Request&, Response& res, const Identity&) {
+    const auto certificate = integration.opcuaSecurity().certificateJson();
+    if (certificate) {
+        sendJson(res, 200, *certificate);
+    } else {
+        sendError(res, kNoOpcUaCertificate);
+    }
+}
+
+void StationServer::Impl::postOpcUaCertificate(const Request&, Response& res, const Identity& who) {
+    std::lock_guard<std::mutex> edit(integration_mutex);
+    OpcUaSecurity& security = integration.opcuaSecurity();
+    const Status st = security.renew();
+    if (st.code() == StatusCode::kNotFound) {
+        sendError(res, kNoOpcUaCertificate);
+        return;
+    }
+    AuditRecord record = auditRecord(who, "integration.opcua_certificate", "");
+    if (!st.ok()) {
+        failReplace(res, errorFor(st), &record);
+        return;
+    }
+    integration.restartOpcUa();
+    const Json certificate = *security.certificateJson();
+    record.target = certificate["sha256"].get<std::string>();
+    writeAudit(record);
+    sendJson(res, 200, certificate);
+}
+
+void StationServer::Impl::getOpcUaClients(const Request&, Response& res, const Identity&) {
+    sendJson(res, 200, integration.opcuaSecurity().clientsJson());
+}
+
+void StationServer::Impl::postOpcUaClient(const Request& req, Response& res, const Identity& who) {
+    if (!tlsSupported()) {
+        sendError(res, kNoEncryption);
+        return;
+    }
+    if (options.data_dir.empty()) {
+        sendError(res, kNoDataDir);
+        return;
+    }
+    const Json body = Json::parse(req.body, nullptr, false);
+    const auto given = [&body](const char* key) {
+        return body.is_object() && body.contains(key) && body[key].is_string();
+    };
+    if (given("sha256") == given("certificate")) {
+        sendError(res, {400, "InvalidArgument", "",
+                        "the body must have either 'sha256' or 'certificate' as text"});
+        return;
+    }
+    OpcUaSecurity& security = integration.opcuaSecurity();
+    Json client;
+    const Status st =
+        given("sha256")
+            ? security.trustRejected(body["sha256"].get<std::string>(), &client)
+            : security.trustCertificate(body["certificate"].get<std::string>(), &client);
+    if (!st.ok()) {
+        sendStatus(res, st,
+                   st.code() == StatusCode::kNotFound          ? "client_not_found"
+                   : st.code() == StatusCode::kInvalidArgument ? "bad_certificate"
+                                                               : "");
+        return;
+    }
+    AuditRecord record = auditRecord(who, "integration.opcua_trust",
+                                     client["certificate"]["sha256"].get<std::string>());
+    record.detail["subject"] = client["certificate"]["subject"];
+    record.detail["application_uri"] = client["application_uri"];
+    writeAudit(record);
+    sendJson(res, 200, client);
+}
+
+void StationServer::Impl::deleteOpcUaClient(const Request& req, Response& res,
+                                            const Identity& who) {
+    std::lock_guard<std::mutex> edit(integration_mutex);
+    const std::string& sha256 = req.path_params.at("sha256");
+    const Status st = integration.opcuaSecurity().forget(sha256);
+    if (!st.ok()) {
+        sendStatus(res, st, st.code() == StatusCode::kNotFound ? "client_not_found" : "");
+        return;
+    }
+    integration.restartOpcUa();
+    writeAudit(auditRecord(who, "integration.opcua_untrust", sha256));
+    res.status = 204;
+}
+
 void StationServer::Impl::getHttps(const Request&, Response& res, const Identity&) {
     sendJson(res, 200, secure_web.toJson());
 }
 
 bool StationServer::Impl::parseHttpsBody(const Request& req, Response& res, Json* body) {
     if (!tlsSupported()) {
-        sendError(res,
-                  {409, "FailedPrecondition", "not_supported", "this build has no encryption"});
+        sendError(res, kNoEncryption);
         return false;
     }
     if (options.data_dir.empty()) {

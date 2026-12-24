@@ -39,9 +39,7 @@ BioPtr memoryBio(const std::string& text);
 // PEM 文本里的全部证书，按顺序。有一张看不懂就返回空。
 std::vector<X509Ptr> readCertificates(const std::string& pem);
 
-// 证书（DER）的 PEM 文本；看不懂时返回空字符串。
-std::string pemFromDer(const unsigned char* data, std::size_t size);
-std::string derFromPem(const std::string& pem);
+std::string pemFromX509(X509* certificate);
 
 // 最近一个 OpenSSL 错误的说明，然后清掉错误队列。
 std::string opensslError();

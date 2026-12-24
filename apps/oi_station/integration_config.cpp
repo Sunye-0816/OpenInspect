@@ -11,6 +11,7 @@
 
 #include "config_files.h"
 #include "part_ids.h"
+#include "tls_certificate.h"
 
 namespace oi {
 namespace station {
@@ -52,59 +53,9 @@ bool isAlnum(char c) {
     return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z');
 }
 
-// http://主机[:端口][/路径][?查询]
-Status parseUrl(const std::string& url, MesConfig* out) {
-    constexpr const char* kScheme = "http://";
-    if (url.compare(0, 8, "https://") == 0)
-        return invalid("'mes.url': https is not supported yet, use http");
-    if (url.compare(0, 7, kScheme) != 0) return invalid("'mes.url' must start with http://");
-    for (char c : url) {
-        if (c <= 0x20 || c >= 0x7F || c == '#')
-            return invalid(
-                "'mes.url' must be ASCII without spaces and '#'; "
-                "write other characters percent-encoded");
-    }
-    const std::size_t authority_end = std::min(url.find_first_of("/?", 7), url.size());
-    std::string authority = url.substr(7, authority_end - 7);
-    if (authority.find('@') != std::string::npos)
-        return invalid(
-            "'mes.url' must not contain a user name or password; "
-            "use an Authorization header in 'mes.headers'");
-    std::string host;
-    std::string port;
-    bool ok = true;
-    if (!authority.empty() && authority[0] == '[') {
-        const std::size_t close = authority.find(']');
-        ok = close != std::string::npos;
-        if (ok) {
-            host = authority.substr(1, close - 1);
-            port = authority.substr(close + 1);
-            ok = !host.empty() && std::all_of(host.begin(), host.end(), [](char c) {
-                return isAlnum(c) || c == ':' || c == '.' || c == '%';
-            });
-        }
-    } else {
-        const std::size_t colon = std::min(authority.find(':'), authority.size());
-        host = authority.substr(0, colon);
-        port = authority.substr(colon);
-        ok = !host.empty() && std::all_of(host.begin(), host.end(), [](char c) {
-            return isAlnum(c) || c == '-' || c == '.' || c == '_';
-        });
-    }
-    int port_number = 80;
-    if (ok && !port.empty()) {
-        const char* end = port.data() + port.size();
-        const auto r = std::from_chars(port.data() + 1, end, port_number);
-        ok = port[0] == ':' && r.ec == std::errc() && r.ptr == end && port_number >= 1 &&
-             port_number <= 65535;
-    }
-    if (!ok) return invalid("'mes.url' must be http://<host>[:<port>][/<path>][?<query>]");
-    out->host = host;
-    out->port = port_number;
-    out->target = url.substr(authority_end);
-    if (out->target.empty() || out->target[0] != '/') out->target.insert(0, "/");
-    out->display_url = url.substr(0, url.find('?'));
-    return Status::Ok();
+// 这个版本不带加密时，写了要加密的设置。
+Status noEncryption(const std::string& what) {
+    return invalid("'" + what + "': this build has no encryption");
 }
 
 Status parseHeaders(const Json& headers, MesConfig* out) {
@@ -145,11 +96,12 @@ Status parseEnabled(const Json& section, const std::string& name, bool* out) {
 }
 
 Status parseMes(const Json& j, MesConfig* out) {
-    Status st = checkKeys(j, {"enabled", "url", "headers", "timeout_ms", "success"}, "mes.");
+    Status st =
+        checkKeys(j, {"enabled", "url", "headers", "timeout_ms", "success", "certificate"}, "mes.");
     if (!st.ok()) return st;
     if (!j.contains("url") || !j["url"].is_string())
         return invalid("'mes.url' must be given as a string");
-    st = parseUrl(j["url"].get<std::string>(), out);
+    st = parseMesUrl(j["url"].get<std::string>(), out);
     if (!st.ok()) return st;
     if (j.contains("headers")) {
         st = parseHeaders(j["headers"], out);
@@ -182,12 +134,22 @@ Status parseMes(const Json& j, MesConfig* out) {
         }
         out->success = std::move(success);
     }
+    if (j.contains("certificate") && !j["certificate"].is_null()) {
+        const Json& value = j["certificate"];
+        CertificateInfo info;
+        if (!tlsSupported()) return noEncryption("mes.certificate");
+        if (!value.is_string() || !describeCertificate(value.get<std::string>(), &info).ok())
+            return invalid("'mes.certificate' must be a certificate in PEM format or null");
+        if (out->tls) out->certificate = value.get<std::string>();
+    }
     return Status::Ok();
 }
 
 Status parseOpcUa(const Json& j, OpcUaConfig* out) {
-    Status st =
-        checkKeys(j, {"enabled", "listen", "port", "anonymous", "max_measurements"}, "opcua.");
+    Status st = checkKeys(j,
+                          {"enabled", "listen", "port", "anonymous", "max_measurements", "security",
+                           "trust_any_client"},
+                          "opcua.");
     if (!st.ok()) return st;
     if (j.contains("listen")) {
         const Json& value = j["listen"];
@@ -220,6 +182,24 @@ Status parseOpcUa(const Json& j, OpcUaConfig* out) {
             return invalid("'opcua.max_measurements' must be an integer from 1 to " +
                            std::to_string(kMaxMeasurements));
         out->max_measurements = value.get<int>();
+    }
+    if (j.contains("security")) {
+        const Json& value = j["security"];
+        if (value == "none")
+            out->security = OpcUaConfig::Security::kNone;
+        else if (value == "optional")
+            out->security = OpcUaConfig::Security::kOptional;
+        else if (value == "required")
+            out->security = OpcUaConfig::Security::kRequired;
+        else
+            return invalid("'opcua.security' must be \"none\", \"optional\" or \"required\"");
+        if (out->security != OpcUaConfig::Security::kNone && !tlsSupported())
+            return noEncryption("opcua.security");
+    }
+    if (j.contains("trust_any_client")) {
+        const Json& value = j["trust_any_client"];
+        if (!value.is_boolean()) return invalid("'opcua.trust_any_client' must be true or false");
+        out->trust_any_client = value.get<bool>();
     }
     return Status::Ok();
 }
@@ -320,19 +300,78 @@ const Json* findHeaders(const Json& content) {
 
 }  // namespace
 
+// http(s)://主机[:端口][/路径][?查询]
+Status parseMesUrl(const std::string& url, MesConfig* out) {
+    const bool tls = url.compare(0, 8, "https://") == 0;
+    if (!tls && url.compare(0, 7, "http://") != 0)
+        return invalid("'mes.url' must start with http:// or https://");
+    if (tls && !tlsSupported()) return noEncryption("mes.url");
+    const std::size_t begin = tls ? 8 : 7;
+    for (char c : url) {
+        if (c <= 0x20 || c >= 0x7F || c == '#')
+            return invalid(
+                "'mes.url' must be ASCII without spaces and '#'; "
+                "write other characters percent-encoded");
+    }
+    const std::size_t authority_end = std::min(url.find_first_of("/?", begin), url.size());
+    std::string authority = url.substr(begin, authority_end - begin);
+    if (authority.find('@') != std::string::npos)
+        return invalid(
+            "'mes.url' must not contain a user name or password; "
+            "use an Authorization header in 'mes.headers'");
+    std::string host;
+    std::string port;
+    bool ok = true;
+    if (!authority.empty() && authority[0] == '[') {
+        const std::size_t close = authority.find(']');
+        ok = close != std::string::npos;
+        if (ok) {
+            host = authority.substr(1, close - 1);
+            port = authority.substr(close + 1);
+            ok = !host.empty() && std::all_of(host.begin(), host.end(), [](char c) {
+                return isAlnum(c) || c == ':' || c == '.' || c == '%';
+            });
+        }
+    } else {
+        const std::size_t colon = std::min(authority.find(':'), authority.size());
+        host = authority.substr(0, colon);
+        port = authority.substr(colon);
+        ok = !host.empty() && std::all_of(host.begin(), host.end(), [](char c) {
+            return isAlnum(c) || c == '-' || c == '.' || c == '_';
+        });
+    }
+    int port_number = tls ? 443 : 80;
+    if (ok && !port.empty()) {
+        const char* end = port.data() + port.size();
+        const auto r = std::from_chars(port.data() + 1, end, port_number);
+        ok = port[0] == ':' && r.ec == std::errc() && r.ptr == end && port_number >= 1 &&
+             port_number <= 65535;
+    }
+    if (!ok) return invalid("'mes.url' must be http(s)://<host>[:<port>][/<path>][?<query>]");
+    out->tls = tls;
+    out->host = host;
+    out->port = port_number;
+    out->target = url.substr(authority_end);
+    if (out->target.empty() || out->target[0] != '/') out->target.insert(0, "/");
+    out->display_url = url.substr(0, url.find('?'));
+    return Status::Ok();
+}
+
 bool operator==(const MesConfig& a, const MesConfig& b) {
     const auto same_success = [&] {
         if (a.success.has_value() != b.success.has_value()) return false;
         return !a.success ||
                (a.success->pointer == b.success->pointer && a.success->equals == b.success->equals);
     };
-    return a.host == b.host && a.port == b.port && a.target == b.target && a.headers == b.headers &&
-           a.timeout == b.timeout && same_success();
+    return a.tls == b.tls && a.host == b.host && a.port == b.port && a.target == b.target &&
+           a.headers == b.headers && a.timeout == b.timeout && a.certificate == b.certificate &&
+           same_success();
 }
 
 bool operator==(const OpcUaConfig& a, const OpcUaConfig& b) {
     return a.listen == b.listen && a.port == b.port && a.anonymous == b.anonymous &&
-           a.max_measurements == b.max_measurements;
+           a.max_measurements == b.max_measurements && a.security == b.security &&
+           a.trust_any_client == b.trust_any_client;
 }
 
 bool operator==(const PlcConfig& a, const PlcConfig& b) {

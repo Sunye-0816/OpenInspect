@@ -72,8 +72,8 @@ private:
     bool stopping_ = false;
     bool woken_ = false;
     bool finished_ = true;
-    State state_ = State::kIdle;
-    std::int64_t position_ = -1;  // 处理到哪一条，-1 表示还没打开过库
+    State state_ = State::kSending;  // 看过一遍库、都发完了才是 kIdle
+    std::int64_t position_ = -1;     // 处理到哪一条，-1 表示还没打开过库
     std::int64_t sent_ = 0;
     std::int64_t rejected_ = 0;
     std::string last_sent_at_;

@@ -1038,6 +1038,21 @@ if(TARGET oi_station_server)
     add_test(NAME oi_station_https_tests COMMAND oi_station_https_tests)
     set_tests_properties(oi_station_https_tests PROPERTIES TIMEOUT 300)
 
+    if(TARGET oi::openssl)
+      # 对接的加密（任务 039）：发给 https 的 MES、检查它的证书，加密的 OPC UA 客户端和信任名单。
+      add_executable(oi_station_encryption_tests oi_station/test_encryption.cpp)
+      target_link_libraries(oi_station_encryption_tests PRIVATE oi_station_server oi_open62541)
+      if(WIN32)
+        target_link_libraries(oi_station_encryption_tests PRIVATE advapi32)
+      endif()
+      add_dependencies(oi_station_encryption_tests oi_plugin_example_threshold)
+      target_compile_definitions(oi_station_encryption_tests PRIVATE
+        OI_TEST_PLUGIN_PATH="$<TARGET_FILE:oi_plugin_example_threshold>"
+        OI_CLI_TEST_DATA_DIR="${CMAKE_CURRENT_SOURCE_DIR}/data/cli")
+      add_test(NAME oi_station_encryption_tests COMMAND oi_station_encryption_tests)
+      set_tests_properties(oi_station_encryption_tests PROPERTIES TIMEOUT 300)
+    endif()
+
     # OPC UA 服务器（任务 029）：用 open62541 自带的客户端。
     add_executable(oi_station_opcua_tests oi_station/test_opcua.cpp)
     target_link_libraries(oi_station_opcua_tests PRIVATE oi_station_server oi_open62541)

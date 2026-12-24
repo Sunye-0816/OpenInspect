@@ -7,6 +7,7 @@
 #pragma once
 
 #include <chrono>
+#include <cstddef>
 #include <string>
 #include <vector>
 
@@ -42,6 +43,11 @@ struct CertificateAndKey {
 
 // 读 PEM 文本里的第一张证书。看不懂时返回 kInvalidArgument。
 Status describeCertificate(const std::string& pem, CertificateInfo* out);
+
+// 第一张证书在 PEM 和 DER（OPC UA 用的二进制写法）之间互换。看不懂时返回空字符串。DER
+// 后面可以跟着别的。
+std::string pemFromDer(const unsigned char* data, std::size_t size);
+std::string derFromPem(const std::string& pem);
 
 // 3.29 的 certificate 对象，不带 source。
 Json certificateJson(const CertificateInfo& info);
