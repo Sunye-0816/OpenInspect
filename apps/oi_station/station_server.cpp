@@ -3693,6 +3693,7 @@ Status StationServer::startRun() {
     if (!impl_->started || impl_->stopped) {
         return Status(StatusCode::kFailedPrecondition, "the service is not running");
     }
+    impl_->acceleration.waitForGpu(impl_->options.gpu_boot_wait);
     std::string conflict;
     return impl_->startRun(Identity{}, true, &conflict);
 }

@@ -50,6 +50,7 @@ struct StationServerOptions {
 
     // 下面几项只有测试会改。
     std::function<std::vector<GpuInfo>(const std::string& work_dir)> find_gpus;
+    std::chrono::milliseconds gpu_boot_wait{30000};  // 自动开始运行以前最多等显卡这么久
     RuntimePackage runtime_package = defaultRuntimePackage();
     std::function<Status(const std::string& source, const std::string& proxy)> check_sites;
     std::function<std::chrono::system_clock::time_point()> clock;  // 空时用系统时钟
@@ -80,7 +81,8 @@ public:
     int port() const;
 
     // 启动后自动开始运行（--auto-start）：同 POST /api/v1/run/start，算服务自己开始的（审计日志里
-    // user 为 null）。start() 成功以后调用，开始做完才返回。
+    // user 为 null）。显卡加速开着，但是驱动还没准备好（刚开机）时，先等一会儿。start() 成功以后
+    // 调用，开始做完才返回。
     Status startRun();
 
     // 不再接受新连接，断开 WebSocket 连接（1001），等后台线程退出（正在处理的请求做完），停止运行

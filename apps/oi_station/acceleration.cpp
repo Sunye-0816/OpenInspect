@@ -8,6 +8,7 @@
 #include <filesystem>
 #include <memory>
 #include <system_error>
+#include <thread>
 #include <utility>
 
 #include "config_files.h"
@@ -346,6 +347,29 @@ bool Acceleration::prepareRun() {
     refreshGpu(std::chrono::seconds(0));
     configurePlugin();
     return true;
+}
+
+void Acceleration::waitForGpu(std::chrono::milliseconds timeout) {
+    const auto deadline = std::chrono::steady_clock::now() + timeout;
+    for (bool waited = false;; waited = true) {
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            if (settings_["enabled"] != true) return;
+        }
+        refreshGpu(std::chrono::seconds(0));
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            if (!gpu_.name.empty()) return;
+        }
+        if (!waited) logInfo("[acceleration] no NVIDIA GPU yet, waiting for the driver");
+        const auto left = deadline - std::chrono::steady_clock::now();
+        if (left <= left.zero()) {
+            logError("[acceleration] no NVIDIA GPU found, running on the CPU");
+            return;
+        }
+        std::this_thread::sleep_for(
+            std::min<std::chrono::steady_clock::duration>(left, std::chrono::seconds(1)));
+    }
 }
 
 std::string Acceleration::checkGpu(GpuInfo* gpu) {
