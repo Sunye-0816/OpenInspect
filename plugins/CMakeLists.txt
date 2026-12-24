@@ -18,6 +18,7 @@ if(OI_WITH_OPENCV)
   add_subdirectory(anomaly_dinomaly)
   add_subdirectory(read_ocr)
   add_subdirectory(read_code)
+  add_subdirectory(read_ocr_font)
 endif()
 
 # 依赖 ONNX Runtime 的部分只在 OI_WITH_ONNXRUNTIME=ON 时编译。
