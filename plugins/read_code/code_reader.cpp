@@ -148,6 +148,10 @@ const std::vector<Step> kThoroughSteps = {
     {2.0, 1.4, Step::kSharpen, 6.0},
 };
 
+// 二维码在哪几块里（findBusy）：最多找几轮；后几轮里，灰度变化要有底纹（中位数）的这么多倍。
+constexpr int kBusyRounds = 3;
+constexpr double kOverTexture = 6.0;
+
 class Reader {
 public:
     Reader(const cv::Mat& gray, const Options& options)
@@ -449,7 +453,8 @@ private:
     }
 
     // 灰度变化多的地方，二维码只会在这里面。只处理这些地方，比处理整张图快，也更容易找到。
-    // 变化有最厉害处的三分之一就算，标准差超过 max_deviation 的总算。
+    // 变化有最厉害处的三分之一就算，标准差超过 max_deviation 的总算。白标签、工件的边、印的字变化比
+    // 点阵码厉害得多，所以找到一批就去掉，在剩下的里面再找：剩下的要明显比这张图的底纹厉害才算。
     std::vector<cv::Rect> findBusy(double max_deviation) const {
         const cv::Rect whole(0, 0, gray_.cols, gray_.rows);
         const int cell = std::clamp(std::max(gray_.cols, gray_.rows) / 64, 4, 32);
@@ -461,25 +466,38 @@ private:
         cv::multiply(f, f, square);
         cv::resize(square, mean2, grid, 0, 0, cv::INTER_AREA);
         cv::blur(mean2 - mean.mul(mean), dev, {3, 3});
-        double top = 0.0;
-        cv::minMaxLoc(dev, nullptr, &top);
-        cv::Mat mask, labels, stats, centroids;
-        const double limit = std::clamp(0.12 * top, 4.0, max_deviation * max_deviation);
-        cv::dilate(dev > limit, mask, cv::Mat::ones(3, 3, CV_8U));
-        const int n = cv::connectedComponentsWithStats(mask, labels, stats, centroids);
+        std::vector<float> sorted(dev.begin<float>(), dev.end<float>());
+        const auto middle = sorted.begin() + static_cast<std::ptrdiff_t>(sorted.size() / 2);
+        std::nth_element(sorted.begin(), middle, sorted.end());
+        const double texture = *middle;
+
         std::vector<cv::Rect> found;
-        for (int i = 1; i < n; ++i) {
-            const cv::Rect box(
-                stats.at<int>(i, cv::CC_STAT_LEFT), stats.at<int>(i, cv::CC_STAT_TOP),
-                stats.at<int>(i, cv::CC_STAT_WIDTH), stats.at<int>(i, cv::CC_STAT_HEIGHT));
-            if (box.width < 3 || box.height < 3) continue;
-            const cv::Rect grown((box.x - 1) * cell, (box.y - 1) * cell, (box.width + 2) * cell,
-                                 (box.height + 2) * cell);
-            found.push_back(grown & whole);
+        for (int round = 0; round < kBusyRounds; ++round) {
+            double top = 0.0;
+            cv::minMaxLoc(dev, nullptr, &top);
+            if (round > 0 && top < kOverTexture * texture) break;
+            const double floor = round == 0 ? 4.0 : std::max(4.0, 0.5 * kOverTexture * texture);
+            const double limit =
+                std::min(std::max(0.12 * top, floor), max_deviation * max_deviation);
+            cv::Mat mask, labels, stats, centroids;
+            cv::dilate(dev > limit, mask, cv::Mat::ones(3, 3, CV_8U));
+            const int n = cv::connectedComponentsWithStats(mask, labels, stats, centroids);
+            std::vector<cv::Rect> some;
+            for (int i = 1; i < n; ++i) {
+                const cv::Rect box(
+                    stats.at<int>(i, cv::CC_STAT_LEFT), stats.at<int>(i, cv::CC_STAT_TOP),
+                    stats.at<int>(i, cv::CC_STAT_WIDTH), stats.at<int>(i, cv::CC_STAT_HEIGHT));
+                if (box.width < 3 || box.height < 3) continue;
+                const cv::Rect grown((box.x - 1) * cell, (box.y - 1) * cell, (box.width + 2) * cell,
+                                     (box.height + 2) * cell);
+                some.push_back(grown & whole);
+            }
+            std::sort(some.begin(), some.end(),
+                      [](const cv::Rect& a, const cv::Rect& b) { return a.area() > b.area(); });
+            if (some.size() > 12) some.resize(12);
+            found.insert(found.end(), some.begin(), some.end());
+            dev.setTo(0.0, mask);
         }
-        std::sort(found.begin(), found.end(),
-                  [](const cv::Rect& a, const cv::Rect& b) { return a.area() > b.area(); });
-        if (found.size() > 12) found.resize(12);
         return found;
     }
 
