@@ -1,0 +1,216 @@
+/* Copyright 2026 The OpenInspect Authors
+ * SPDX-License-Identifier: Apache-2.0 */
+.annotate {
+    width: 100vw;
+    max-width: none;
+    height: 100vh;
+    max-height: none;
+    margin: 0;
+    padding: 0;
+    border: none;
+    background: var(--bg);
+}
+.annotate[open] {
+    display: flex;
+    flex-direction: column;
+}
+.annotate-bar {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px;
+    padding: 8px 12px;
+    border-bottom: 1px solid var(--line);
+    background: var(--panel);
+}
+.annotate-bar > strong {
+    max-width: 16em;
+    overflow: hidden;
+    margin-right: 8px;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+.annotate-bar > div,
+.annotate-filter {
+    display: flex;
+    gap: 4px;
+}
+.annotate button[aria-pressed="true"],
+.annotate-list button[aria-current="true"] {
+    border-color: var(--accent);
+    background: rgb(37 99 235 / 12%);
+}
+.annotate-saved {
+    margin-left: auto;
+    color: var(--muted);
+}
+.annotate-saved.conflict,
+.annotate-saved.offline,
+.annotate-saved.failed {
+    color: var(--ng);
+}
+.annotate-notice {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    margin: 0;
+    padding: 6px 12px;
+    background: #fef2f2;
+    color: var(--ng);
+}
+.annotate-body {
+    display: grid;
+    grid-template-columns: 260px minmax(0, 1fr) 280px;
+    grid-template-rows: minmax(0, 1fr);
+    flex: 1;
+    min-height: 0;
+}
+.annotate-images,
+.annotate-side {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    min-height: 0;
+    padding: 12px;
+    background: var(--panel);
+}
+.annotate-images > p {
+    margin: 0;
+}
+.annotate-filter button {
+    flex: 1;
+    min-height: 36px;
+    padding: 0;
+}
+.annotate-list {
+    flex: 1;
+    min-height: 0;
+    overflow: auto;
+}
+.annotate ul {
+    margin: 0;
+    padding: 0;
+    list-style: none;
+}
+.annotate-list ul {
+    position: relative;
+}
+.annotate-list li {
+    position: absolute;
+    right: 0;
+    left: 0;
+}
+.annotate-list button {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    width: 100%;
+    height: 100%;
+    min-height: 0;
+    padding: 0 8px;
+    border-color: transparent;
+    font-size: 14px;
+}
+/* 文件名太长时省掉前面的，后面的编号才认得出是哪张。 */
+.annotate-path {
+    flex: 1;
+    overflow: hidden;
+    direction: rtl;
+    text-align: left;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    unicode-bidi: plaintext;
+}
+.annotate-state {
+    color: var(--muted);
+    white-space: nowrap;
+}
+.annotate-state.labeled {
+    color: var(--ok);
+}
+.annotate-state.missing {
+    color: var(--ng);
+}
+.annotate-canvas {
+    position: relative;
+    overflow: hidden;
+    outline: none;
+    background: #111827;
+    cursor: default;
+    touch-action: none;
+    user-select: none;
+}
+.annotate-canvas.drawing {
+    cursor: crosshair;
+}
+.annotate-canvas.dragging:not(.drawing) {
+    cursor: grabbing;
+}
+.annotate-canvas canvas {
+    position: absolute;
+    inset: 0;
+    display: block;
+    width: 100%;
+    height: 100%;
+}
+.annotate-side h3 {
+    margin: 0 0 8px;
+    font-size: 16px;
+}
+.annotate-classes {
+    max-height: 60%;
+    overflow: auto;
+}
+.annotate-objects {
+    flex: 1;
+    min-height: 0;
+    overflow: auto;
+}
+.annotate-side li,
+.annotate-side form {
+    display: flex;
+    gap: 4px;
+    margin-bottom: 4px;
+}
+.annotate-side button {
+    min-height: 36px;
+    padding: 0 8px;
+}
+.annotate-side input {
+    flex: 1;
+    min-width: 0;
+    padding: 0 8px;
+    border: 1px solid var(--line);
+    border-radius: 6px;
+    font: inherit;
+}
+.annotate-class {
+    display: flex;
+    flex: 1;
+    align-items: center;
+    gap: 8px;
+    min-width: 0;
+    text-align: left;
+}
+.annotate-class i {
+    flex: none;
+    width: 14px;
+    height: 14px;
+    border-radius: 3px;
+}
+.annotate-class span {
+    flex: 1;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+.annotate-class small {
+    color: var(--muted);
+}
+.annotate-hint {
+    padding: 6px 12px;
+    border-top: 1px solid var(--line);
+    background: var(--panel);
+    color: var(--muted);
+    font-size: 14px;
+}
