@@ -338,6 +338,8 @@ export interface DatasetProblem {
 export interface DatasetInfo {
     name: string;
     kind: DatasetKind;
+    // 在界面里标过，标注以服务存的为准，只能再放图片。
+    labeled_here: boolean;
     // unchecked：还没检查，或者检查以后文件又变了。
     state: "unchecked" | "checking" | "ready" | "invalid";
     size_bytes: number;
@@ -354,6 +356,35 @@ export interface DatasetInfo {
     problem_count: number;
     // 只有单个数据集才带，最多 100 条。
     problems?: DatasetProblem[];
+}
+
+// 3.23 标注。坐标是原图（按 EXIF 转正以后）的像素。
+export interface LabelObject {
+    class_id: number;
+    // 左、上、宽、高。
+    box: [number, number, number, number];
+    // 每个是 x1, y1, x2, y2, …；只画了框的是空数组。
+    polygons: number[][];
+}
+export interface LabelClass {
+    id: number;
+    name: string;
+    objects: number;
+}
+// suggested：自动标过，等人确认；missing：标过，但是图不在了。
+export type LabelImageState = "labeled" | "unlabeled" | "suggested" | "missing";
+export interface DatasetImages {
+    revision: string; // 类别的版本
+    classes: LabelClass[];
+    images: { path: string; state: LabelImageState; objects: number }[];
+}
+export interface ImageLabels {
+    path: string;
+    state: LabelImageState;
+    revision: string;
+    width: number | null;
+    height: number | null;
+    objects: LabelObject[];
 }
 
 // 3.21 训练和转换能用的公开权重。
