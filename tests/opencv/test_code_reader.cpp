@@ -5,6 +5,7 @@
 // 传入 --bench 时量 2448×2048 的图各档的耗时，不检查结果。
 #include <algorithm>
 #include <chrono>
+#include <cmath>
 #include <cstring>
 #include <iomanip>
 #include <iostream>
@@ -187,6 +188,59 @@ void testNoCode() {
     CHECK(readCodes(cv::Mat(), options()).empty());
     CHECK(readCodes(cv::Mat(5, 5, CV_8UC1, cv::Scalar(128)), options()).empty());
     CHECK(readCodes(cv::Mat(1, 400, CV_8UC1, cv::Scalar(128)), options()).empty());
+}
+
+// 30 条等宽的条纹（散热片、格栅），pitch 是间距，bar 是条占的比例。
+cv::Mat evenStripes(double pitch, double bar, double angle_deg) {
+    cv::Mat scene = background(800, 600, false, 11);
+    const double c = std::cos(angle_deg * CV_PI / 180.0), s = std::sin(angle_deg * CV_PI / 180.0);
+    for (int y = 0; y < scene.rows; ++y) {
+        for (int x = 0; x < scene.cols; ++x) {
+            const double u = (x - 400) * c + (y - 300) * s + 15.0 * pitch;
+            const double v = (y - 300) * c - (x - 400) * s;
+            if (u < 0.0 || u >= 30.0 * pitch || std::abs(v) > 60.0) continue;
+            if (std::fmod(u, pitch) < bar * pitch) scene.at<std::uint8_t>(y, x) -= 80;
+        }
+    }
+    return scene;
+}
+
+// 条数和 EAN-13 一样多，不能当成 EAN-13。不查这一条时，这些图里约四分之一会误读。
+void testEvenStripes() {
+    std::cout << "-- testEvenStripes\n";
+    for (const double pitch : {7.0, 10.7, 11.3}) {
+        for (const double bar : {0.35, 0.5}) {
+            for (const double angle : {34.0, -56.0}) {
+                const cv::Mat scene = evenStripes(pitch, bar, angle);
+                for (std::uint64_t seed = 100; seed < 102; ++seed) {
+                    const auto results = readCodes(shoot(scene, 0.7, 3.0, seed), options());
+                    for (const Result& r : results) {
+                        std::cerr << "  pitch " << pitch << " bar " << bar << " angle " << angle
+                                  << " read " << r.symbology << " " << r.text << "\n";
+                    }
+                    CHECK(results.empty());
+                }
+            }
+        }
+    }
+}
+
+// 条宽变化最少的 EAN-13（几乎全是 1、全是 2）不能当成等宽的条纹丢掉。
+void testEvenLookingEan13() {
+    std::cout << "-- testEvenLookingEan13\n";
+    for (const char* digits :
+         {"0111111111117", "9111111111118", "0222222222224", "7121212121215"}) {
+        for (const double angle : {0.0, 34.0}) {
+            Drawing d;
+            d.angle_deg = angle;
+            d.module = 3.0;
+            cv::Mat scene = background(800, 600, false, 12);
+            drawCode({ean13Modules(digits)}, d, &scene);
+            const Sample s{"ean13", nullptr, "EAN13", digits};
+            CHECK(readsOnly(readCodes(shoot(scene, 0.7, 3.0, 13), options()), s,
+                            digits + std::string(" at ") + std::to_string(angle)));
+        }
+    }
 }
 
 // ITF 没有校验：扫描线斜着只穿过一段，也不能读出短的来。条很矮，斜着时没有一条横线能穿过整个码。
@@ -464,6 +518,8 @@ int main(int argc, char** argv) {
     testHardPrints();
     testDotPeened();
     testNoCode();
+    testEvenStripes();
+    testEvenLookingEan13();
     testNoPartialItf();
     testSeveralCodes();
     testStackedBars();

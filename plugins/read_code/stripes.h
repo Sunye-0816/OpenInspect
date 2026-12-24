@@ -45,5 +45,8 @@ cv::Mat stretchStripes(const cv::Mat& upright, double margin);
 // 在 u 方向的 [from, to]（以原图坐标投影到 u）以外，还有没有别的条：读出来的只是条码的一段。
 bool hasBarsOutside(const cv::Mat& gray, const Stripes& s, double from, double to);
 
+// corners 围着的是不是 bars 条等宽、等距的条纹。真的一维码有宽有窄。
+bool isEvenStripes(const cv::Mat& gray, const cv::Point2d (&corners)[4], int bars);
+
 }  // namespace code
 }  // namespace oi
