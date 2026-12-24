@@ -38,8 +38,16 @@ public:
     // 解析并校验 JSON 文本，为每个节点创建算子并调用一次 init()。
     // base_dir 用于解析名字以 "_path" 结尾的字符串参数里的相对路径，为空时按当前工作目录。
     // 失败时 *out 保持不变，返回的 Status 写明出错位置（JSON 的行号列号，或节点 ID）。
+    //
+    // previous 不为空时在它的基础上加载，运行中改参数用：ID、算子和写出的参数都没变的节点直接共用
+    // previous 里的算子实例，不新建、不再 init()；别的节点照常新建，ID 和算子没变的把原来的实例交给
+    // 新实例（HostServices::previous）。
+    // - 加载期间 previous 可以正在别的线程里 run()，加载不改它，失败时它照旧能用。
+    // - 加载成功以后两条流程共用实例，同一时间只能跑其中一条：调用方在两次 run() 之间换成新的，
+    //   以后不再跑 previous。析构 previous 不影响新的。
     static Status fromJson(const std::string& json_text, const Registry& registry,
-                           std::unique_ptr<Flow>* out, const std::string& base_dir = {});
+                           std::unique_ptr<Flow>* out, const std::string& base_dir = {},
+                           const Flow* previous = nullptr);
     // 按 UTF-8 路径读取流程文件，再同 fromJson；相对路径参数按流程文件所在目录解析。
     static Status fromFile(const std::string& utf8_path, const Registry& registry,
                            std::unique_ptr<Flow>* out);
