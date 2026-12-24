@@ -1342,7 +1342,7 @@ TensorRT for RTX，许可证不同于本软件，安装包不带，由用户自�
   | `on` | 打开了。流程里 `backend` 是 `auto` 的模型用显卡跑，流程不用改 |
 
 - `gpu`：没找到 NVIDIA 显卡、没装驱动时为 `null`。`problem` 是用不了的原因，同 3.19 的 `gpus`：`driver_too_old`、`not_supported`
-  （比 RTX 30 系列早）；能用时为 `null`。有几块时给第一块能用的。
+  （比 GTX 16 系列早）；能用时为 `null`。有几块时给第一块能用的。
 - `runtime`：现在装着的，没装时为 `null`。`package`：该装哪个文件，跟着软件走，界面拿它显示下载地址；`unavailable` 时为 `null`。
 - `check_needed`：打开以前要不要先检查：没有通过过，或者通过以后换了显卡、驱动或运行库。
 - `cache_bytes`：编译好的模型占多少磁盘。每个模型第一次用时要为这块显卡编译一次，存在数据目录的 `cache/` 里。

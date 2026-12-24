@@ -57,7 +57,7 @@ OpenInspect 是一套开源的机器视觉标准检测软件：C++17 核心框�
 | 分割 | RF-DETR-Seg（官方预训练权重只用于开发测试，不随产品发布） | | Apache-2.0 |
 | 缺陷 | Dinomaly2（预览版期间先用 anomalib 的 Dinomaly） | PatchCore | Apache-2.0 |
 | 测量与判定 | 自研规则引擎 | | 本仓库 |
-| 推理后端 | 有 NVIDIA 显卡（RTX 30 系列以后）用 TensorRT for RTX，否则 OpenVINO，兜底 ONNX Runtime | | 见 dependencies.json |
+| 推理后端 | 有 NVIDIA 显卡（GTX 16、RTX 20 系列以后）用 TensorRT for RTX，否则 OpenVINO，兜底 ONNX Runtime | | 见 dependencies.json |
 
 关键原则：
 
