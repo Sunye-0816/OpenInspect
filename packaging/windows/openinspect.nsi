@@ -90,6 +90,7 @@ Var OptLan
 Var OptPort
 Var OptTraining
 Var OptGpu
+Var OptOcr
 Var EffectiveLan
 Var HasAnyUsers
 Var NetworkDialog
@@ -492,6 +493,13 @@ Section "OpenVINO" SecOpenVino
   File /r "${STAGE}\openvino\*"
 SectionEnd
 
+; 默认勾上：装好就能读字，不用联网。
+Section "文字识别（OCR）" SecOcr
+  DetailPrint "正在安装文字识别的模型..."
+  SetOutPath "$INSTDIR"
+  File /r "${STAGE}\ocr\*"
+SectionEnd
+
 ; 默认不勾：装了 NVIDIA 显卡（GTX 16、RTX 20 系列以后）的电脑才要。NVIDIA 的运行库不在安装包里，由用户在界面里装。
 Section /o "NVIDIA 显卡推理" SecTensorRt
   DetailPrint "正在安装 NVIDIA 显卡推理后端..."
@@ -511,6 +519,7 @@ SectionEnd
   !insertmacro MUI_DESCRIPTION_TEXT ${SecCamera} "Aravis GigE Vision 相机驱动插件（acquire.aravis）及其运行库，含模拟相机 Fake_1。"
   !insertmacro MUI_DESCRIPTION_TEXT ${SecOnnxRuntime} "ONNX Runtime 推理后端插件（infer.onnxruntime）及官方运行库。"
   !insertmacro MUI_DESCRIPTION_TEXT ${SecOpenVino} "OpenVINO 推理后端插件（infer.openvino）及 Intel CPU/GPU 运行库。"
+  !insertmacro MUI_DESCRIPTION_TEXT ${SecOcr} "“读文字（深度学习）”用的模型 PP-OCRv6（微型、小、中三种，约 176 MB），能读中文、英文和数字。不读文字的电脑可以不勾。"
   !insertmacro MUI_DESCRIPTION_TEXT ${SecTensorRt} "让模型在 NVIDIA 显卡（GTX 16、RTX 20 系列或更新）上跑。装好以后，管理员在界面的“模型”页装 NVIDIA 的运行库（另外下载，约 76 MB），再打开“显卡加速”。没有这种显卡的电脑不用勾。"
   !insertmacro MUI_DESCRIPTION_TEXT ${SecTraining} "在这台电脑上训练模型、转换权重。装好以后，管理员在界面的“模型”页点“安装训练环境”（联网下载 PyTorch 等，几 GB）。产线上的工控机不用勾。"
 !insertmacro MUI_FUNCTION_DESCRIPTION_END
@@ -646,6 +655,13 @@ Section "-Finalize"
       StrCpy $R6 "openvino"
     ${EndIf}
   ${EndIf}
+  ${If} ${SectionIsSelected} ${SecOcr}
+    ${If} $R6 != ""
+      StrCpy $R6 "$R6,ocr"
+    ${Else}
+      StrCpy $R6 "ocr"
+    ${EndIf}
+  ${EndIf}
   ${If} ${SectionIsSelected} ${SecTensorRt}
     ${If} $R6 != ""
       StrCpy $R6 "$R6,tensorrt"
@@ -680,6 +696,7 @@ Section "-Finalize"
   WriteRegDWORD HKLM "${REG_APP_KEY}" "Lan" $EffectiveLan
   WriteRegDWORD HKLM "${REG_APP_KEY}" "Port" $OptPort
   WriteRegStr HKLM "${REG_APP_KEY}" "Components" "$R6"
+  WriteRegDWORD HKLM "${REG_APP_KEY}" "OcrOffered" 1
   DetailPrint "安装完成。"
 SectionEnd
 
@@ -783,6 +800,21 @@ Function .onInit
       !insertmacro UnselectSection ${SecOpenVino}
     ${EndIf}
 
+    ; 上次装的版本还没有这个组件（没有 OcrOffered）时，不能当成用户不要它，照默认的勾上。
+    ClearErrors
+    ReadRegDWORD $3 HKLM "${REG_APP_KEY}" "OcrOffered"
+    ${IfNot} ${Errors}
+      Push ",$1,"
+      Push ",ocr,"
+      Call StrContains
+      Pop $2
+      ${If} $2 == 1
+        !insertmacro SelectSection ${SecOcr}
+      ${Else}
+        !insertmacro UnselectSection ${SecOcr}
+      ${EndIf}
+    ${EndIf}
+
     Push ",$1,"
     Push ",tensorrt,"
     Call StrContains
@@ -805,7 +837,7 @@ Function .onInit
   ${EndIf}
 
   ; 命令行覆盖：/LAN=0|1、/PORT=<1024..65535>、/TRAINING=0|1（装不装“模型训练”）、
-  ; /GPU=0|1（装不装“NVIDIA 显卡推理”）
+  ; /GPU=0|1（装不装“NVIDIA 显卡推理”）、/OCR=0|1（装不装“文字识别（OCR）”）
   ${GetParameters} $R0
   ClearErrors
   ${GetOptions} $R0 "/LAN=" $0
@@ -843,6 +875,20 @@ Function .onInit
       !insertmacro UnselectSection ${SecTensorRt}
     ${Else}
       MessageBox MB_OK|MB_ICONSTOP "命令行参数 /GPU= 只接受 0 或 1。" /SD IDOK
+      SetErrorLevel 2
+      Abort
+    ${EndIf}
+  ${EndIf}
+
+  ClearErrors
+  ${GetOptions} $R0 "/OCR=" $OptOcr
+  ${IfNot} ${Errors}
+    ${If} $OptOcr == "1"
+      !insertmacro SelectSection ${SecOcr}
+    ${ElseIf} $OptOcr == "0"
+      !insertmacro UnselectSection ${SecOcr}
+    ${Else}
+      MessageBox MB_OK|MB_ICONSTOP "命令行参数 /OCR= 只接受 0 或 1。" /SD IDOK
       SetErrorLevel 2
       Abort
     ${EndIf}
