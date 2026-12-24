@@ -416,6 +416,20 @@ export class FakeStation {
     // 3.16 对接状态，默认都没打开。
     integration: IntegrationState = { config_error: null, opcua: null, mes: null };
     integrationReads = 0;
+    // 3.16 对接设置：content 是文件里的原文（带口令），给出去时换成 null。没有文件时 revision 为 null。
+    integrationConfig: { revision: string | null; content: Record<string, unknown> | null } = {
+        revision: null,
+        content: null,
+    };
+    integrationProblem: RunError | null = null;
+    // 收到的 PUT 和测试消息；下一次 PUT 的回复由测试放进来，用一个少一个。
+    readonly integrationSaves: { content: unknown; ifMatch?: string; ifNoneMatch?: string }[] = [];
+    readonly integrationReplies: FlowReply[] = [];
+    readonly mesTests: unknown[] = [];
+    mesTestReply: FlowReply = {
+        status: 200,
+        body: { outcome: "accepted", elapsed_ms: 38, message: null },
+    };
     readonly imageReads: string[] = [];
     // 认得的令牌（页面放在 sessionStorage 里的），别的令牌按服务重启过处理（401）。
     readonly tokens = new Map<string, { user: string; role: Role }>();
@@ -563,6 +577,72 @@ export class FakeStation {
                 by,
             });
         }
+    }
+
+    // 别人改了对接设置：换成新内容和新版本，推 config_changed。
+    changeIntegration(content: Record<string, unknown>, by = "li"): string {
+        const revision = `cfg-${++this.saveCount}`;
+        this.integrationConfig = { revision, content };
+        for (const s of this.sockets) {
+            s.sendJson({
+                type: "config_changed",
+                time: TIME,
+                what: "integration",
+                stations: [],
+                revision,
+                by,
+            });
+        }
+        return revision;
+    }
+
+    private async onIntegration(
+        req: IncomingMessage,
+        pathname: string,
+        who: { user: string | null; role: Role },
+        json: (status: number, body: unknown) => void,
+    ): Promise<void> {
+        if (who.role !== "admin") {
+            json(403, errorBody("PermissionDenied", "", "this needs the admin role"));
+            return;
+        }
+        const { revision, content } = this.integrationConfig;
+        if (req.method === "GET") {
+            const shown = structuredClone(content) as { mes?: { headers?: object } } | null;
+            if (shown?.mes?.headers !== undefined) {
+                shown.mes.headers = Object.fromEntries(
+                    Object.keys(shown.mes.headers).map((name) => [name, null]),
+                );
+            }
+            json(200, {
+                path: "C:/ProgramData/OpenInspect/data/integration.json",
+                revision,
+                content: this.integrationProblem === null ? shown : null,
+                problem: this.integrationProblem,
+            });
+            return;
+        }
+        const body = (await readJson(req)) as { content: Record<string, unknown> };
+        if (pathname.endsWith("/test")) {
+            this.mesTests.push(body.content);
+            json(this.mesTestReply.status, this.mesTestReply.body);
+            return;
+        }
+        const ifMatch = req.headers["if-match"];
+        const ifNoneMatch = req.headers["if-none-match"];
+        this.integrationSaves.push({ content: body.content, ifMatch, ifNoneMatch });
+        const reply = this.integrationReplies.shift();
+        if (reply !== undefined) {
+            json(reply.status, reply.body);
+            return;
+        }
+        if (revision === null ? ifNoneMatch !== "*" : ifMatch !== `"${revision}"`) {
+            json(412, errorBody("FailedPrecondition", "revision_mismatch", "changed since"));
+            return;
+        }
+        this.integrationProblem = null;
+        // 真服务也是先推 config_changed，再回复。
+        json(200, { revision: this.changeIntegration(body.content, who.user ?? ""), backup: null });
     }
 
     // 3.5 保存（替换、新建）流程：按真服务的顺序查运行中、锁、版本，不加载流程。保存好了换掉 flows 里的内容，
@@ -1111,6 +1191,10 @@ export class FakeStation {
                 case "/api/v1/integration":
                     this.integrationReads++;
                     json(200, this.integration);
+                    return;
+                case "/api/v1/integration/config":
+                case "/api/v1/integration/mes/test":
+                    await this.onIntegration(req, url.pathname, who, json);
                     return;
                 case "/api/v1/registry":
                     json(200, this.registry);

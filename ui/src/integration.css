@@ -1,0 +1,201 @@
+/* Copyright 2026 The OpenInspect Authors
+ * SPDX-License-Identifier: Apache-2.0 */
+
+/* “对接”页。 */
+.link-view {
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+    max-width: 1280px;
+    margin: 0 auto;
+}
+
+.link-view h2,
+.link-view h3,
+.link-view p {
+    margin: 0;
+}
+
+.link-view h3 {
+    font-size: 18px;
+}
+
+/* 往下翻时保存按钮留在最上面；上移的距离是 main 的内边距。 */
+.link-bar {
+    position: sticky;
+    top: -12px;
+    z-index: 1;
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    padding: 8px 0;
+    background: var(--bg);
+}
+
+.link-saved {
+    margin-left: auto;
+}
+
+.link-hint,
+.link-note,
+.link-detail {
+    color: var(--muted);
+    font-size: 14px;
+    overflow-wrap: anywhere;
+}
+
+.link-stale {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 12px;
+}
+
+.link-cards {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(420px, 1fr));
+    align-items: start;
+    gap: 12px;
+}
+
+.link-card,
+.link-device {
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+    padding: 16px;
+    border: 1px solid var(--line);
+    border-radius: 8px;
+    background: var(--panel);
+}
+
+.link-status {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+}
+
+.link-state {
+    color: var(--muted);
+    font-weight: bold;
+}
+
+.link-state.integration-ok,
+.link-result.integration-ok,
+.link-saved .integration-ok {
+    color: var(--ok);
+}
+
+.link-state.integration-warn {
+    color: var(--warn);
+}
+
+.link-state.integration-error {
+    color: var(--ng);
+}
+
+.link-fields {
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+    min-width: 0;
+    margin: 0;
+    padding: 12px 0 0;
+    border: 0;
+    border-top: 1px solid var(--line);
+}
+
+/* 名字在左、格子在右，说明在格子下面。 */
+.link-field {
+    display: grid;
+    grid-template-columns: 11em minmax(0, 1fr);
+    align-items: center;
+    gap: 4px 12px;
+}
+
+.link-field .link-note {
+    grid-column: 2;
+}
+
+.link-view input[type="text"],
+.link-view select {
+    width: 100%;
+    min-height: 40px;
+    padding: 0 10px;
+    border: 1px solid var(--line);
+    border-radius: 6px;
+    background: var(--panel);
+    font: inherit;
+}
+
+.link-view input[aria-invalid="true"] {
+    border-color: var(--ng);
+    background: #fef2f2;
+}
+
+.link-field.problem .link-note,
+.link-header .link-note {
+    color: var(--ng);
+}
+
+.link-switch {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    min-height: 32px;
+    cursor: pointer;
+}
+
+.link-switch input {
+    width: 22px;
+    height: 22px;
+}
+
+.link-headers {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    min-width: 0;
+    margin: 0;
+    padding: 0;
+    border: 0;
+}
+
+.link-headers legend {
+    margin-bottom: 4px;
+    padding: 0;
+}
+
+.link-headers > button {
+    align-self: flex-start;
+}
+
+.link-header {
+    display: grid;
+    grid-template-columns: minmax(0, 2fr) minmax(0, 3fr) auto;
+    gap: 4px 8px;
+}
+
+.link-header .link-note {
+    grid-column: 1 / -1;
+}
+
+.link-success {
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+    padding-left: 30px;
+}
+
+.link-test {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 12px;
+}
+
+.link-result {
+    flex: 1;
+    min-width: 200px;
+    overflow-wrap: anywhere;
+}

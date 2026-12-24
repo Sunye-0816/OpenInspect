@@ -14,6 +14,7 @@ import type {
     FlowFileInfo,
     FlowSaved,
     FrameInfo,
+    IntegrationConfig,
     IntegrationState,
     RecordDetail,
     RecordSummary,
@@ -21,6 +22,7 @@ import type {
     LockInfo,
     LoginResult,
     Me,
+    MesTestResult,
     ModelDetail,
     ModelInfo,
     Registry,
@@ -207,6 +209,19 @@ export const api = {
     registry: () => request<Registry>("GET", "/registry"),
     run: () => request<RunState>("GET", "/run"),
     integration: () => request<IntegrationState>("GET", "/integration"),
+    // 3.16 对接设置，要 admin。revision 是读到的版本，还没有文件时为 null；别人改过时 412。存了马上生效。
+    // 请求头的值写 null 表示沿用存着的。
+    integrationConfig: () => request<IntegrationConfig>("GET", "/integration/config"),
+    saveIntegrationConfig: (content: unknown, revision: string | null) =>
+        request<{ revision: string; backup: string | null }>(
+            "PUT",
+            "/integration/config",
+            { content },
+            revision === null ? { "If-None-Match": "*" } : { "If-Match": `"${revision}"` },
+        ),
+    // 真的给 MES 发一条测试消息，等到有结果才返回（最多等 content 里的 timeout_ms）。
+    testMes: (content: unknown) =>
+        request<MesTestResult>("POST", "/integration/mes/test", { content }),
     stationFile: () => request<StationFileInfo>("GET", "/station-file"),
     // 流程文件不在时是 404 file_not_found，ApiError 的 body 里有 path 和 shared_with。
     flow: (station: string) =>

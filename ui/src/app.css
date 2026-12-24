@@ -136,6 +136,21 @@ button.primary {
     border-color: var(--bar-text);
 }
 
+/* 窄的屏幕上靠紧一些，六个页面加上按钮还是一行，不占下面的地方。 */
+@media (max-width: 1439px) {
+    .top-bar {
+        gap: 12px 16px;
+    }
+
+    .top-bar .views {
+        gap: 4px;
+    }
+
+    .top-bar .views button {
+        padding: 0 10px;
+    }
+}
+
 .badge {
     padding: 4px 10px;
     border-radius: 999px;

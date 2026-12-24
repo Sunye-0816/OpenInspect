@@ -239,6 +239,21 @@ export interface IntegrationState {
     } | null;
 }
 
+// 对接设置。content 里请求头的值都是 null；还没有文件时 revision、content 为 null，文件有错时只有 content 为 null。
+export interface IntegrationConfig {
+    path: string;
+    revision: string | null;
+    content: unknown;
+    problem: RunError | null;
+}
+
+// 测试消息的结果。message：没收下的原因，收下时为 null。
+export interface MesTestResult {
+    outcome: "accepted" | "rejected" | "failed";
+    elapsed_ms: number;
+    message: string | null;
+}
+
 // 3.18 模型库里的一个模型。
 export interface ModelMeta {
     name: string;

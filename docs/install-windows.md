@@ -75,7 +75,7 @@
 Restart-Service OpenInspect
 ```
 
-要和 PLC 或 MES 对接时，在 `C:\ProgramData\OpenInspect\data\` 里写一个 `integration.json` 再重启服务，写法见 [OPC UA 对接说明](io-opcua.md) 和 [MES 对接说明](io-mes-http.md)。
+要和 PLC 或 MES 对接时，用管理员账号登录界面，在“对接”页里配，保存马上生效，见 [OPC UA 对接说明](io-opcua.md) 和 [MES 对接说明](io-mes-http.md)。
 
 ## 5. 升级与卸载
 
