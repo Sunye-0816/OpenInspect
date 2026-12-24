@@ -4,11 +4,14 @@
 // 显卡加速（docs/api/service-api.md 3.25）的测试：装、删运行库，打开、关掉，运行时用哪个推理后端。
 // 用假的显卡、假的插件和一个假的运行库文件，不需要显卡，也不碰 NVIDIA 的东西。退出码 =
 // 失败的检查数。
+#include <atomic>
+#include <chrono>
 #include <cstdint>
 #include <filesystem>
 #include <iostream>
 #include <memory>
 #include <string>
+#include <thread>
 #include <utility>
 #include <vector>
 
@@ -149,6 +152,42 @@ void testRun() {
           std::vector<std::string>({kRtx4060.name + " FailedPrecondition", kRtx4060.name + " ok"}));
 }
 
+// 开机时服务比显卡驱动先起来：自动开始运行以前等一会儿，不要一整天都用 CPU。
+void testDriverLateAtBoot() {
+    Fixture f;
+    f.start();
+    CHECK(f.install(f.upload(kWheel))->status == 200);
+    f.passCheck();
+    CHECK(f.enable(true)->status == 200);
+    const auto backendsAtBoot = [&f] {
+        f.start();
+        CHECK(f.server->startRun().ok());
+        const Json run = parseBody(f.cli->Get("/api/v1/run"));
+        CHECK(f.cli->Post("/api/v1/run/stop", f.eng)->status == 200);
+        return run["stations"][0]["backends"];
+    };
+    const auto ready = std::make_shared<std::atomic<bool>>(false);
+    f.options.find_gpus = [ready](const std::string&) {
+        return *ready ? g_gpus : std::vector<GpuInfo>{};
+    };
+    std::thread driver([ready] {
+        std::this_thread::sleep_for(std::chrono::milliseconds(1500));
+        *ready = true;
+    });
+    CHECK(backendsAtBoot() == backends("infer.tensorrt"));
+    driver.join();
+
+    // 显卡真的坏了或者拔了：等不到就用 CPU 开始。手动开始时不等，没打开时也不等。
+    *ready = false;
+    f.options.gpu_boot_wait = std::chrono::milliseconds(100);
+    CHECK(backendsAtBoot() == backends("infer.cpu"));
+    f.options.gpu_boot_wait = std::chrono::hours(1);
+    f.start();
+    CHECK(f.backendsOfRun() == backends("infer.cpu"));
+    CHECK(f.enable(false)->status == 200);
+    CHECK(backendsAtBoot() == backends("infer.cpu"));
+}
+
 void testDamaged() {
     Fixture f;
     f.start();
@@ -242,6 +281,7 @@ int main() {
     RUN_TEST(testGpus);
     RUN_TEST(testInstall);
     RUN_TEST(testRun);
+    RUN_TEST(testDriverLateAtBoot);
     RUN_TEST(testDamaged);
     RUN_TEST(testDiskFull);
     RUN_TEST(testPlugin);

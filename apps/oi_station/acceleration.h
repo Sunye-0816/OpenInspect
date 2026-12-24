@@ -84,6 +84,10 @@ public:
     // 开始运行以前调用：重新看一眼显卡，它不见了就改用 CPU。没打开时什么都不做，返回 false。
     bool prepareRun();
 
+    // 给开机后自动开始运行用：服务可能比显卡驱动先起来，不等的话会一直用 CPU 跑到下一次开始运行。
+    // 开着加速却找不到显卡时每秒再看一次，找到了，或者等够了 timeout 才返回。
+    void waitForGpu(std::chrono::milliseconds timeout);
+
     // 下面三个给显卡检查（acceleration_check.h）用，按顺序调用，检查时不会有别的改动。
     // 重新看一眼显卡，返回用不了的原因：no_gpu、driver_too_old、not_supported，能用时为空。
     std::string checkGpu(GpuInfo* gpu);

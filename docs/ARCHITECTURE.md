@@ -892,7 +892,7 @@ while (running) {
 | `--allow-origin <来源>` | 另外允许连 WebSocket 的页面来源，例如开发时跑在别的端口上的界面 `http://localhost:5173`，可以写多次 |
 | `--keep-frames <帧数>` | 每个工位留着最近几帧给界面放大看原图（接口文档 3.8），默认 4，0~64。留着的帧占内存；相机驱动直接交出自己的缓冲区（不是拷贝出来）时，相机的 `buffer_count` 要比它大 |
 | `--log-file <路径>` | 日志写进这个文件（UTF-8 路径，每行开头带精确到毫秒的本地时间），超过 10 MiB 改名轮转（`oi_station.log` → `oi_station.1.log` → …），最多留 10 个文件；不给时照旧写标准错误和标准输出 |
-| `--auto-start` | 服务启动以后马上开始运行；开始失败时服务照常运行，改好以后可以从接口再开始 |
+| `--auto-start` | 服务启动以后马上开始运行；显卡加速开着却还找不到显卡时（刚开机，驱动没准备好）最多先等 30 秒，等不到就用 CPU；开始失败时服务照常运行，改好以后可以从接口再开始 |
 | `--check` | 启动以后自己按 HTTP 请求一次服务信息，打印出来就停止，不开始运行。给测试（`oi_station_check`）和装好以后的检查用 |
 | `--service` | Windows 服务模式（由 Windows 服务管理器启动，`StartServiceCtrlDispatcherW`）。收到停止或关机通知时与 `Ctrl+C` 一样先停止运行、写完存图队列再退出；启动失败时返回非 0 服务退出码触发自动重启。非 Windows 平台报错退出 |
 | `--install-service` | 在 Windows 上用 `CreateServiceW` 注册（或更新已有）同名服务（默认 `OpenInspect`，显示名“OpenInspect 检测服务”，自动启动、LocalSystem、失败 5s/5s/60s 自动重启、一天清零计数），其余启动参数原样写进服务命令行并在末尾加上 `--service`；需要管理员权限 |
