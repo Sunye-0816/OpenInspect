@@ -254,6 +254,32 @@ void testImportedLabels() {
     again.images("dataset_not_ready");
 }
 
+// 传上来的叫 Annotations.json：Windows、macOS 不分大小写，它就是要写的 annotations.json，不能当成
+// 旧的删掉。分大小写的系统上是两个文件，旧的照样删掉。
+void testUploadedLabelsDifferOnlyInCase() {
+    TempDir dir;
+    Labeler part(dir.path, "coco");
+    createDataset(*part.datasets, "coco", "labeled");
+    const fs::path files = dir.path / "coco" / "files";
+    fs::create_directories(files);
+    writeFile(files / "1.png", "x");
+    writeFile(files / "Annotations.json", R"({"images": []})");
+    const fs::path coco = dir.path / ".tmp-coco";
+    fs::create_directories(coco);
+    writeFile(coco / "annotations.json", R"({
+      "images": [{"id": 1, "file_name": "1.png", "width": 100, "height": 80}],
+      "annotations": [], "categories": [{"id": 1, "name": "hole"}]})");
+    DatasetInfo info;
+    CHECK(part.datasets->find("coco", &info));
+    CHECK(part.datasets->saveCheck("coco", info.fingerprint, true, Json::object(), coco.u8string())
+              .ok());
+    part.put("1.png", {boxObject(1, {0, 0, 9, 9})});
+    CHECK(Labeler(dir.path, "coco").states() == Strings({"1.png labeled 1"}));
+    CHECK(fileText(dir.path / "coco" / "original-labels" / "Annotations.json") ==
+          R"({"images": []})");
+    CHECK(part.datasets->find("coco", &info) && info.file_count == 2);
+}
+
 // 几个线程一起标，一张都不丢。
 void testConcurrentSaves() {
     TempDir dir;
@@ -470,6 +496,7 @@ void testServer() {
 int main() {
     RUN_TEST(testFreshDataset);
     RUN_TEST(testImportedLabels);
+    RUN_TEST(testUploadedLabelsDifferOnlyInCase);
     RUN_TEST(testConcurrentSaves);
     RUN_TEST(testSuggestions);
     RUN_TEST(testServer);

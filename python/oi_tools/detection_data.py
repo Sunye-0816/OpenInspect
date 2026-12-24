@@ -8,9 +8,10 @@ from __future__ import annotations
 
 import json
 import math
+import os
 import random
 from collections import Counter
-from collections.abc import Callable, Iterable, Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, NoReturn
@@ -146,14 +147,15 @@ def _coco_polygons(
     return tuple(polygons)
 
 
-def _find_coco_image(file_name: str, roots: Iterable[Path]) -> Path | None:
-    relative = Path(file_name.replace("\\", "/"))
-    for root in roots:
-        for folder in _COCO_IMAGE_DIRS:
-            for candidate in (relative, Path(relative.name)):
-                path = root / folder / candidate
-                if path.is_file():
-                    return path
+def _find_coco_image(file_name: str, root: Path) -> Path | None:
+    """在 root 里找标注写的图。写的是绝对路径、指到外面的，只按文件名找，不用外面的图。"""
+    relative = Path(os.path.normpath(file_name.replace("\\", "/")))
+    inside = relative.anchor == "" and relative.parts[:1] != ("..",)
+    for folder in _COCO_IMAGE_DIRS:
+        for candidate in (relative, Path(relative.name)) if inside else (Path(relative.name),):
+            path = root / folder / candidate
+            if path.is_file():
+                return path
     return None
 
 
@@ -217,9 +219,10 @@ def load_coco(
     classes = _clean_classes([cat.get("name") for cat in categories], json_path)
     class_of_id = {cat.get("id"): index for index, cat in enumerate(categories)}
 
-    roots = [image_root if image_root is not None else json_path.parent]
+    root = image_root if image_root is not None else json_path.parent
     sizes: dict[Any, tuple[int, int]] = {}
     paths: dict[Any, Path] = {}
+    used: set[Path] = set()
     skipped: set[Any] = set()  # 已经说过不对的图，它的标注不用再说一遍
     for entry in data["images"]:
         image_id, name = entry.get("id"), entry.get("file_name")
@@ -231,13 +234,18 @@ def load_coco(
                 raise bad_file(f"image {image_id!r} has no file_name")
             if not isinstance(width, int) or not isinstance(height, int) or min(width, height) <= 0:
                 raise bad_file(f"image {name!r} needs a positive integer width and height")
-            path = _find_coco_image(name, roots)
+            path = _find_coco_image(name, root)
             if path is None:
                 raise LabelError(
                     "missing_image",
-                    f"{where}: image file not found: {name} (under {roots[0]})",
+                    f"{where}: image file not found: {name} (under {root})",
                     name,
                 )
+            if path in used:
+                raise bad_file(
+                    f"two entries are for the same image {path.relative_to(root).as_posix()}"
+                )
+            used.add(path)
         except LabelError as exc:
             on_error(exc)
             skipped.add(image_id)

@@ -147,9 +147,16 @@ def _images_of_class(dataset: DetectionDataset) -> list[int]:
 def _write_coco(
     dataset: DetectionDataset, sizes: list[tuple[int, int]], root: Path, out_dir: Path
 ) -> None:
+    # Windows 不分大小写，标注里的名字可能和文件的不一样；标注页按名字认图，要写成真的文件名。
+    on_disk = [path.relative_to(root).as_posix() for path in image_files(root)]
+    real_names = {name.casefold(): name for name in on_disk} | {name: name for name in on_disk}
+
+    def file_name(image: LabeledImage) -> str:
+        name = image.path.relative_to(root).as_posix()
+        return real_names.get(name) or real_names.get(name.casefold(), name)
+
     entries: list[tuple[str, int, int, LabeledImage]] = [
-        (image.path.relative_to(root).as_posix(), *size, image)
-        for image, size in zip(dataset.images, sizes, strict=True)
+        (file_name(image), *size, image) for image, size in zip(dataset.images, sizes, strict=True)
     ]
     out_dir.mkdir(parents=True)
     (out_dir / COCO_FILE).write_text(
