@@ -131,6 +131,8 @@ const REASON_TEXT: Record<string, string> = {
     cannot_continue: "这个模型不能接着训练：任务和尺寸要一样，还要带着检查点",
     cannot_stop: "现在不能提前结束：还没跑完一轮，或者已经在转换了",
     weights_missing: "权重还没下好",
+    gated: "这个权重要自己申请、下载，再从文件导入",
+    license_not_accepted: "要先同意许可证",
     header_value_missing: "有请求头没填值",
     test_running: "上一条测试消息还没有结果",
 };

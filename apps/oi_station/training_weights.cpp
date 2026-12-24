@@ -46,6 +46,24 @@ WeightAsset anomalyEncoder(const std::string& variant, const std::string& revisi
     return a;
 }
 
+// 标注助手的模型，登记在 third_party/dependencies.json。只用来标注，不训练、不转换。
+WeightAsset annotator(const std::string& id, const std::string& repository,
+                      const std::string& revision, std::uint64_t size_bytes,
+                      const std::string& sha256) {
+    WeightAsset a;
+    a.id = id;
+    a.use = "annotate";
+    a.tasks = {"detect", "segment"};
+    a.license = "Apache-2.0";
+    a.page = "https://huggingface.co/facebook/" + repository;
+    a.url = a.page + "/resolve/" + revision + "/model.safetensors";
+    a.file = id + ".safetensors";
+    a.size_bytes = size_bytes;
+    a.algorithm = "sha256";
+    a.digest = sha256;
+    return a;
+}
+
 std::vector<WeightAsset> makeAssets() {
     // 版本和 SHA256 同 python/oi_tools/rfdetr_init.py。
     WeightAsset dinov2;
@@ -60,6 +78,11 @@ std::vector<WeightAsset> makeAssets() {
     dinov2.size_bytes = 88249960;
     dinov2.algorithm = "sha256";
     dinov2.digest = "ae1e99fcefd534ed978cdeb8326f08030c96e28b7a81ffcbc98a857c84d14be1";
+    WeightAsset sam3 =
+        annotator("sam3", "sam3", "3c879f39826c281e95690f02c7821c4de09afae7", 3439938512,
+                  "6d06f0a5f84e435071fe6603e61d0b4cc7b40e0d39d487cfd4d67d8cc11cc14a");
+    sam3.license = "LicenseRef-Meta-SAM";
+    sam3.license_url = "https://github.com/facebookresearch/sam3/blob/main/LICENSE";
     return {
         dinov2,
         anomalyEncoder("small", "c04b5193082a8d5b0c4856c7937384a48136c5de", 88245200,
@@ -88,6 +111,12 @@ std::vector<WeightAsset> makeAssets() {
                  "3693b35d0eea86ebb3e0444f4a611fba"),
         official("segment", "seg-2xlarge", "rf-detr-seg-2xl-ft.pth", "rf-detr-seg-xxlarge.pt",
                  "040bc3412af840fa8a47e0ff69b552ba"),
+        annotator("sam2.1-tiny", "sam2.1-hiera-tiny", "de431c4043854a71d8101e17995dfe596bf101a5",
+                  155908064, "48c14467e5cf9e51870511feb72c89688e82dd74523142c0538b663e193ac2a7"),
+        annotator("sam2.1-base-plus", "sam2.1-hiera-base-plus",
+                  "b7320756a13354e7530a63935656d35b2f91a290", 323476296,
+                  "2012733a0de5d03efd1bba550a2847c4551be9ef2e0d497c83074df66189f780"),
+        sam3,
     };
 }
 
@@ -133,6 +162,10 @@ Json weightJson(const WeightAsset& asset, bool ready) {
     j["variant"] = asset.variant.empty() ? Json(nullptr) : Json(asset.variant);
     j["license"] = asset.license;
     j["evaluation_only"] = asset.evaluation_only;
+    if (!asset.license_url.empty()) {
+        j["gated"] = true;
+        j["license_url"] = asset.license_url;
+    }
     j["url"] = asset.page;
     j["download_url"] = asset.url;
     j["size_bytes"] = asset.size_bytes == 0 ? Json(nullptr) : Json(asset.size_bytes);

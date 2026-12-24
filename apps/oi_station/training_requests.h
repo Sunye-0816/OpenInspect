@@ -15,7 +15,7 @@ namespace station {
 
 // kind 是 check_dataset、fetch_weights、convert、train（安装训练环境走 /training/env）。*out
 // 是整理好的 请求，也是任务对象里的 request。出错都是 kInvalidArgument，*reason 为 "bad_name"、
-// "evaluation_only" 或空。
+// "evaluation_only"、"gated"、"license_not_accepted" 或空。
 Status parseJobRequest(const Json& body, Json* out, std::string* reason);
 
 // 装训练环境的请求（3.19）：*out 里有 check_only、dir、source、proxy。没写 dir 时用 default_dir。

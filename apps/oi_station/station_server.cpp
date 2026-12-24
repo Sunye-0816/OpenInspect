@@ -74,8 +74,8 @@ constexpr std::size_t kMaxBodyBytes = std::size_t{8} * 1024 * 1024;  // 第 1 �
 constexpr std::size_t kMaxSampleBodyBytes = std::size_t{64} * 1024 * 1024;
 constexpr std::size_t kMaxSampleImageBytes = std::size_t{256} * 1024 * 1024;
 constexpr std::size_t kMaxSampleNameBytes = 255;
-// 3.17：上传的大文件最大 2 GiB。
-constexpr std::size_t kMaxUploadBytes = std::size_t{2} * 1024 * 1024 * 1024;
+// 3.17：上传的大文件最大 4 GiB。
+constexpr std::size_t kMaxUploadBytes = std::size_t{4} * 1024 * 1024 * 1024;
 // 审计日志里登录用的名字最多记这么多字节：合规的名字（最多 32 个字符）都放得下，乱填的长名字截断。
 constexpr std::size_t kMaxAuditNameBytes = 128;
 // 审计日志 GET /api/v1/audit 的 limit（第 2 节）。
@@ -488,7 +488,7 @@ struct StationServer::Impl {
     // 请求的正文是什么、最多多大：
     // kJson    JSON，8 MiB。
     // kImage   图片文件（application/octet-stream），64 MiB（3.12、3.20）。
-    // kUpload  大文件（application/octet-stream），2 GiB，边收边写盘（3.17）。
+    // kUpload  大文件（application/octet-stream），4 GiB，边收边写盘（3.17）。
     enum class Body { kJson, kImage, kUpload };
 
     struct Route {
