@@ -11,6 +11,7 @@
 #include <variant>
 
 #include "oi/license_policy.h"
+#include "oi/select_backend.h"
 
 namespace fs = std::filesystem;
 
@@ -231,7 +232,7 @@ oi::Status createAndLoadBackend(const oi::Registry* registry, const char* op_nam
     }
 
     std::unique_ptr<oi::IInferenceBackend> backend;
-    oi::Status st = registry->createBackend(params.backend_name, &backend);
+    oi::Status st = oi::selectBackend(*registry, params.backend_name, params.device, &backend);
     if (!st.ok()) return st;
 
     oi::ModelSpec spec;
