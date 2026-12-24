@@ -1225,8 +1225,8 @@ start msedge --kiosk http://127.0.0.1:8640/ --edge-kiosk-type=fullscreen
 - 打包工作流 `.github/workflows/package.yml`：手动触发、打 `v*` 标签、PR 改了 `packaging/` 等打包文件时，在
   windows-latest 上编 Release（相机、ONNX Runtime、OpenVINO、训练工具都打开），先装一遍整套目录检查（装好的 `oi_cli` 加载全部
   插件、两个推理后端 available、用模拟相机 `Fake_1` 跑 3 件），再调 `packaging/windows/build_installer.ps1` 打安装包，
-  用 `.github/scripts/test_installer.ps1` 在这台机器上静默安装、覆盖安装、卸载、装到带空格和中文的目录再卸载，
-  逐项检查服务、接口、防火墙、开始菜单、数据目录权限。安装包上传为 artifact；打标签时附到一个草稿 Release 上。
+  用 `.github/scripts/test_installer.ps1` 在这台机器上静默安装、覆盖安装、加装“模型训练”并把训练环境真的装一遍
+  （处理器版，从 PyPI 下载约 440 MB）、卸载、装到带空格和中文的目录再卸载，逐项检查服务、接口、防火墙、开始菜单、数据目录权限。安装包上传为 artifact；打标签时附到一个草稿 Release 上。
   NSIS 用官方的 zip，校验 SHA256；VC++ 运行库用编译这次 Release 的 Visual Studio 带的 `vc_redist.x64.exe`。
 
 ## Windows 安装包

@@ -7,13 +7,17 @@
 #   pwsh -File .github/scripts/test_installer.ps1 -Setup <OpenInspect-<版本>-win64-setup.exe> -Version <版本>
 #
 # 依次做这几件事：静默安装；再装一遍（升级）；换端口并打开局域网访问（先在没有账号时，再建一个账号）；
-# 选项不对时不装；改回默认；静默卸载；装到带空格和中文的目录再卸载。安装包要满足的约定
+# 选项不对时不装；改回默认；加装“模型训练”，用服务的接口把训练环境真的装一遍（没有显卡，装处理器版，从 PyPI 下载约
+# 440 MB，最后训练一次很小的），升级后还能用，再去掉；静默卸载；装到带空格和中文的目录再卸载。安装包要满足的约定
 # （packaging/windows/，任务单 025）：
 #   - 静默安装 /S，可以用 /D=<目录> 改安装目录（放在最后、不加引号），默认 C:\Program Files\OpenInspect。
 #   - /PORT=<1024~65535> 改端口，默认 8640；/LAN=1 允许局域网里别的电脑打开界面，默认 0。账号文件里一个账号都没有时，
-#     静默安装的 /LAN=1 退回只允许本机，照样成功。/PORT=、/LAN= 的值不对时不装，退出码 2。
-#   - 这两项和所选组件记在 64 位注册表视图的 HKLM\SOFTWARE\OpenInspect：Lan（实际生效的 0 或 1）、Port、
-#     Components（逗号分隔，全选时是 camera,onnxruntime,openvino）。再次安装时命令行没给的选项用记下的值。
+#     静默安装的 /LAN=1 退回只允许本机，照样成功。/TRAINING=1 装“模型训练”组件，默认 0。/PORT=、/LAN=、/TRAINING= 的值
+#     不对时不装，退出码 2。
+#   - 这几项和所选组件记在 64 位注册表视图的 HKLM\SOFTWARE\OpenInspect：Lan（实际生效的 0 或 1）、Port、
+#     Components（逗号分隔，默认是 camera,onnxruntime,openvino，训练电脑上再加 training）。再次安装时命令行没给的选项用
+#     记下的值。
+#   - 装了“模型训练”时程序目录里有 training\，服务带 --training-tools <安装目录>\training；没装时两样都没有。
 #   - 服务 OpenInspect：自动启动，LocalSystem，跑的是安装目录里的 bin\oi_station.exe，带 --auto-start，装完已经在跑。
 #     端口不是 8640 时带 --port <端口>；打开局域网访问时带 --listen 0.0.0.0 --allow-host <计算机名>，否则两个都不带。
 #     数据目录 C:\ProgramData\OpenInspect：第一次安装放示例工位 station.json（Aravis 的模拟相机 Fake_1，流程有判定）
@@ -77,8 +81,8 @@ function Invoke-Exe([string] $Path, [string] $Arguments) {
     return $p.ExitCode
 }
 
-# $Port、$Lan：这次安装实际生效的端口和局域网访问开关。
-function Assert-Installed([string] $Dir, [int] $Port = $DefaultPort, [int] $Lan = 0) {
+# $Port、$Lan：这次安装实际生效的端口和局域网访问开关。$Training：装了“模型训练”。
+function Assert-Installed([string] $Dir, [int] $Port = $DefaultPort, [int] $Lan = 0, [switch] $Training) {
     $exe = Join-Path $Dir 'bin\oi_station.exe'
     $baseUrl = "http://127.0.0.1:$Port"
     foreach ($rel in 'bin\oi_station.exe', 'bin\add-user.ps1', 'ui\index.html', 'licenses\OpenInspect\LICENSE',
@@ -112,6 +116,16 @@ function Assert-Installed([string] $Dir, [int] $Port = $DefaultPort, [int] $Lan 
         throw "the service command line has no --listen 0.0.0.0 --allow-host $env:COMPUTERNAME"
     }
     if ($Lan -eq 0 -and $anyLan) { throw 'the service command line has --listen or --allow-host, expected neither' }
+    $tools = Join-Path $Dir 'training'
+    $withTools = $cmd -match ('(?:^|\s)--training-tools\s+"?' + [regex]::Escape($tools) + '"?(?=\s|$)')
+    if ($Training) {
+        foreach ($rel in 'uv.exe', 'oi_tools\worker.py', 'oi_tools\training_packages.json') {
+            if (-not (Test-Path -LiteralPath (Join-Path $tools $rel))) { throw "missing $rel in $tools" }
+        }
+        if (-not $withTools) { throw "the service command line has no --training-tools $tools" }
+    } elseif ((Test-Path -LiteralPath $tools) -or $cmd -match '--training-tools') {
+        throw 'the training tools are installed, expected none'
+    }
     Wait-Until { (Get-Service -Name $ServiceName).Status -eq 'Running' } "service $ServiceName to run"
 
     # 接口：版本对，界面首页能打开，示例工位在检测、有判定、没出错。
@@ -143,6 +157,9 @@ function Assert-Installed([string] $Dir, [int] $Port = $DefaultPort, [int] $Lan 
     if ($status -ne $expectedStatus) {
         throw "GET /api/v1/info with Host $hostHeader returned $status, expected $expectedStatus"
     }
+
+    $trainingState = (Invoke-RestMethod -Uri "$baseUrl/api/v1/training" -TimeoutSec 10).state
+    if (($trainingState -ne 'unavailable') -ne [bool]$Training) { throw "GET /api/v1/training says $trainingState" }
 
     $page = Invoke-WebRequest -Uri "$baseUrl/" -TimeoutSec 10
     if ($page.StatusCode -ne 200 -or "$($page.Headers['Content-Type'])" -notmatch 'text/html') {
@@ -202,7 +219,7 @@ function Assert-Installed([string] $Dir, [int] $Port = $DefaultPort, [int] $Lan 
     foreach ($name in 'Lan', 'Port', 'Components') {
         if (-not $app.PSObject.Properties[$name]) { throw "$AppKey has no $name" }
     }
-    $components = 'camera,onnxruntime,openvino'
+    $components = if ($Training) { 'camera,onnxruntime,openvino,training' } else { 'camera,onnxruntime,openvino' }
     if ($app.Lan -ne $Lan -or $app.Port -ne $Port -or $app.Components -ne $components) {
         throw "$AppKey has Lan=$($app.Lan) Port=$($app.Port) Components=$($app.Components), expected Lan=$Lan Port=$Port Components=$components"
     }
@@ -227,6 +244,53 @@ function Assert-Installed([string] $Dir, [int] $Port = $DefaultPort, [int] $Lan 
         throw "start menu shortcut $AddUserLink runs '$target $arguments'"
     }
     Write-Host "installed in ${Dir}: OK"
+}
+
+# 用管理员账号调服务的接口。服务每次重启后要重新登录。
+function Connect-Api([string] $BaseUrl) {
+    $body = @{ user = 'ci-admin'; password = 'ci-password-1' } | ConvertTo-Json
+    $login = Invoke-RestMethod -Method Post -Uri "$BaseUrl/api/v1/auth/login" -ContentType 'application/json' `
+        -Body $body -TimeoutSec 30
+    return @{ BaseUrl = $BaseUrl; Headers = @{ Authorization = "Bearer $($login.token)" } }
+}
+
+function Invoke-Api([hashtable] $Api, [string] $Method, [string] $Path, [hashtable] $Body = @{}) {
+    $request = @{ Method = $Method; Uri = "$($Api.BaseUrl)$Path"; Headers = $Api.Headers; TimeoutSec = 60 }
+    if ($Method -eq 'Post') {
+        $request.ContentType = 'application/json'
+        $request.Body = $Body | ConvertTo-Json
+    }
+    return Invoke-RestMethod @request
+}
+
+# 和界面上点“安装训练环境”一样：先停检测，再下载、安装，最后服务自己训练一次很小的，确认能用。
+function Install-TrainingEnvironment([hashtable] $Api) {
+    $null = Invoke-Api $Api Post '/api/v1/run/stop'
+    Wait-Until { (Invoke-Api $Api Get '/api/v1/run').state -eq 'stopped' } 'the detection to stop'
+    $check = (Invoke-Api $Api Post '/api/v1/training/env' @{ check_only = $true }).check
+    Write-Host "check: $($check | ConvertTo-Json -Depth 4 -Compress)"
+    if ($check.network -ne 'ok') { throw "the package sites cannot be reached: $($check.network_error)" }
+
+    $job = (Invoke-Api $Api Post '/api/v1/training/env').job
+    $path = "/api/v1/training/jobs/$($job.id)"
+    $deadline = [DateTime]::UtcNow.AddMinutes(45)
+    $stage = ''
+    while ($job.state -eq 'running') {
+        if ([DateTime]::UtcNow -gt $deadline) { break }
+        Start-Sleep -Seconds 5
+        $job = (Invoke-Api $Api Get $path).job
+        if ($job.stage -ne $stage) {
+            $stage = $job.stage
+            Write-Host "$([DateTime]::UtcNow.ToString('HH:mm:ss')) $stage"
+        }
+    }
+    if ($job.state -ne 'done') {
+        (Invoke-Api $Api Get "$path/log?tail=200").lines | Write-Host
+        throw "installing the training environment ended as $($job.state): $($job.error | ConvertTo-Json -Compress)"
+    }
+    Write-Host "installed: $($job.result | ConvertTo-Json -Depth 4 -Compress)"
+    $state = (Invoke-Api $Api Get '/api/v1/training').state
+    if ($state -ne 'ready') { throw "the training environment is $state after installing, expected ready" }
 }
 
 function Invoke-Uninstall([string] $Dir) {
@@ -339,8 +403,8 @@ $code = Invoke-Exe $Setup '/S /LAN=1'
 if ($code -ne 0) { throw "the installer exited with $code for /LAN=1" }
 Assert-Installed $DefaultDir -Port 8641 -Lan 1
 
-Write-Host '== 5. bad /PORT= and /LAN= values: exit code 2, the installed copy stays as it is'
-foreach ($bad in '/S /PORT=80', '/S /PORT=65536', '/S /LAN=2') {
+Write-Host '== 5. bad /PORT=, /LAN= and /TRAINING= values: exit code 2, the installed copy stays as it is'
+foreach ($bad in '/S /PORT=80', '/S /PORT=65536', '/S /LAN=2', '/S /TRAINING=yes') {
     $code = Invoke-Exe $Setup $bad
     if ($code -ne 2) { throw "the installer exited with $code for '$bad', expected 2" }
 }
@@ -351,12 +415,34 @@ $code = Invoke-Exe $Setup '/S /LAN=0 /PORT=8640'
 if ($code -ne 0) { throw "the installer exited with $code for /LAN=0 /PORT=8640" }
 Assert-Installed $DefaultDir
 
-Write-Host '== 7. silent uninstall'
+Write-Host '== 7. /TRAINING=1: add the training tools, then install the training environment for real'
+$code = Invoke-Exe $Setup '/S /TRAINING=1'
+if ($code -ne 0) { throw "the installer exited with $code for /TRAINING=1" }
+Assert-Installed $DefaultDir -Training
+Install-TrainingEnvironment (Connect-Api "http://127.0.0.1:$DefaultPort")
+
+Write-Host '== 8. upgrade: the training tools are kept, the training environment still works'
+$code = Invoke-Exe $Setup '/S'
+if ($code -ne 0) { throw "the installer exited with $code when upgrading with the training tools" }
+Assert-Installed $DefaultDir -Training
+$api = Connect-Api "http://127.0.0.1:$DefaultPort"
+$state = (Invoke-Api $api Get '/api/v1/training').state
+if ($state -ne 'ready') { throw "the training environment is $state after the upgrade, expected ready" }
+
+Write-Host '== 9. delete the training environment, then /TRAINING=0: the training tools are gone'
+$null = Invoke-Api $api Delete '/api/v1/training/env'
+$state = (Invoke-Api $api Get '/api/v1/training').state
+if ($state -ne 'not_installed') { throw "the training environment is $state after deleting it" }
+$code = Invoke-Exe $Setup '/S /TRAINING=0'
+if ($code -ne 0) { throw "the installer exited with $code for /TRAINING=0" }
+Assert-Installed $DefaultDir
+
+Write-Host '== 10. silent uninstall'
 Invoke-Uninstall $DefaultDir
 
 # C:\OI 测试\OpenInspect：中文用码位写，不管这个脚本按什么编码读都一样。
 $custom = "$env:SystemDrive\OI $([char]0x6D4B)$([char]0x8BD5)\OpenInspect"
-Write-Host "== 8. silent install into $custom, then uninstall"
+Write-Host "== 11. silent install into $custom, then uninstall"
 $code = Invoke-Exe $Setup "/S /D=$custom"
 if ($code -ne 0) { throw "the installer exited with $code for /D=$custom" }
 Assert-Installed $custom
