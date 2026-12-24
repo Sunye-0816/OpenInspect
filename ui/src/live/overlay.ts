@@ -90,6 +90,8 @@ function textLabel(text: string): string {
 }
 
 function detectionLabel(d: Record<string, unknown>): string | null {
+    // 读文字分出来的一个个字只画框：挨得太近，标签会互相盖住，整行的标签已经写了内容。
+    if (d.class_name === "char" && typeof d.text === "string" && d.text !== "") return null;
     // 读码、OCR 只写读到的内容，码制和置信度要看时在试跑结果、记录的原始数据里。
     if (typeof d.text === "string" && d.text !== "") return textLabel(d.text) || null;
     const name =

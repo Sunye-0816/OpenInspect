@@ -307,3 +307,17 @@ test("多环合并奇偶填充，坐标先补半像素，标签只画在全局�
     );
     expect(labels).toHaveLength(1);
 });
+
+test("读文字分出来的一个个字只画框，整行的才写标签", () => {
+    const box = { kind: "rotated_rect", cx: 5, cy: 5, width: 4, height: 6, angle_deg: 0 };
+    const of = (class_name: string, text?: string) => ({
+        type: "std::vector<Detection>",
+        value: [{ class_id: 0, class_name, confidence: 1, box, text }],
+    });
+    const unlabelled = (output: ReturnType<typeof of>) =>
+        overlayShapes({ output }).map((s) => s.kind === "polygon" && s.label === null);
+    expect(unlabelled(of("text", "LOT"))).toEqual([false]);
+    expect(unlabelled(of("char", "L"))).toEqual([true]);
+    // 检测模型的类别刚好叫 char 的不受影响。
+    expect(unlabelled(of("char"))).toEqual([false]);
+});
