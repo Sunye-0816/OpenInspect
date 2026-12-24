@@ -361,6 +361,15 @@
     margin-left: 8px;
     color: var(--muted);
 }
+.model-detail button.problem-image {
+    min-height: 32px;
+    padding: 0;
+    border: 0;
+    background: none;
+    color: var(--accent);
+    text-align: left;
+    text-decoration: underline;
+}
 .training-curve {
     margin: 0;
 }
