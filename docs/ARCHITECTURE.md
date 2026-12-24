@@ -1000,7 +1000,8 @@ oi_station D:/line1/station.json --plugins plugins --ui-dir ui --listen 0.0.0.0 
 - 训练目录默认在数据目录里。放到别的盘时，Windows 上只能直接放在 NTFS 盘的根目录下，由服务新建，只有系统、管理员和运行服务的账号
   能写：服务用系统账号运行里面的程序，别人能改它就等于拿到了系统权限。
 - 数据集在训练目录的 `datasets/<名字>/`：`dataset.json` 是种类，`files/` 是传上来的图片和标注，原样放着，`check.json` 是检查的
-  结果，`coco/` 是检查通过后写的统一格式。检查由训练程序做，服务只存结果。
+  结果，`coco/` 是检查通过后写的统一格式。检查由训练程序做，服务只存结果。在界面里标过的另有 `original-labels/` 和
+  `suggestions.json`，见下面的“标注”。
 - 检查结果里记着检查时 `files/` 有几个文件、一共多大、最新的修改时间，对不上就回到“还没检查”。所以直接往目录里拷文件
   也看得出来。
 - 新建、删除和模型库一样靠改名（`named_dirs.h`）。放文件时先写在旁边再改名，不会留下半张图；为了快，不逐个等落盘，
@@ -1029,6 +1030,26 @@ oi_station D:/line1/station.json --plugins plugins --ui-dir ui --listen 0.0.0.0 
 - 训练、转换和检测运行互斥：开始任务和开始运行都拿着 `edit_mutex` 查对方。检查数据集和下载在运行时也能跑，用低优先级。
 - 模型做好以后和导入走同一个函数。训练的时候名字被别人占了就在后面加 `-2`、`-3`，不会白训练。
 
+**标注**（任务 032，接口文档 3.23，`label_document.h`、`label_store.h`、`label_suggestions.h`）：
+
+- 界面里标的只存一份：数据集的 `files/annotations.json`，COCO 格式，只写标过的图，没标的不会被当成良品。检查和训练读的就是它，不用
+  转换。`info.format` 是 `openinspect.labels` 的才算在界面里标过。
+- 传上来的标注第一次在界面里改时转成这一份，原来的标注文件挪到 `original-labels/`。之后只能再传图片，不能再传标注，免得两份打架。
+- 每张图的标注、类别各有版本（内容的摘要）。存的时候带着读到的版本，对不上就是别人先改过，不会悄悄盖掉。每次都整份写到旁边再换上，
+  断电不会留下半份。
+- 自动标出来、人还没确认的放在 `suggestions.json`，不在 `files/` 里，所以检查和训练都看不到。人存过一次就算确认，从里面去掉。
+
+**标注助手**（任务 032，接口文档 3.24，`annotation_assistant.h`、`oi_tools/annotator.py`）：
+
+- 用 Meta 的 SAM 2.1（Apache-2.0）和 SAM 3（SAM License），代码是 transformers 里的（Apache-2.0），训练环境里本来就有。SAM 3 按许可证规则
+  只能用在标注工具里：产线流程、插件、安装包里都没有它，权重由用户自己向 Meta 申请、导入。
+- 助手是单独的进程，装着训练环境的 Python 跑 `oi_tools.annotator`，和服务用标准输入输出一行一条 JSON 说话。大家共用一个，一次
+  做一件：点选、找相同排在“先算好一张图”前面，还没轮到的“先算好”被后来的顶掉；最多 8 个请求排队，一个最多等 2 分钟。
+- 看一张图要先编码，慢（没有显卡时 SAM 2.1 tiny 约 1.3 秒，SAM 3 约 21 秒），编码完每点一下不到 0.1 秒，所以进程里留着最近
+  几张编码好的。放大以后只编码屏幕上那一块：模型出的掩膜只有 256 或 288 格，看的地方越小轮廓越细。
+- 训练、转换、装环境、自动标、检测开始时服务先关掉助手，等它放掉显存；它们在跑时不给开。10 分钟没人用自己退出。
+- 一批图自动标是一个训练任务（`oi_tools/prelabel.py`），只有 SAM 3 会：每个类别按一个英文词找，两个类别找到同一个东西时留更像的。
+
 ## 界面（`ui/`）
 
 React + TypeScript 写的网页（任务 023 起），用 Vite 编译成 `ui/dist/`，由 `oi_station --ui-dir ui/dist` 当静态文件
@@ -1040,12 +1061,13 @@ React + TypeScript 写的网页（任务 023 起），用 Vite 编译成 `ui/dis
 |---|---|
 | `ui/src/api/` | HTTP 接口、出错的格式和中文说明（`errors.ts`）、登录令牌（`client.ts`）。帧和样图的图是二进制（接口文档第 5 节），取来用 `live/oiim.ts` 解开 |
 | `ui/src/live/` | 实时连接：Web Worker（`liveWorker.ts`）里连 WebSocket、断线重连、把二进制图像解码成 `ImageBitmap`；`runState.ts` 按推送更新运行状态；`stationLive.ts`、`previewStore.ts` 攒着每个工位最近一件的结果和预览图，每一帧画一次；`overlay.ts` 把流程输出画在预览图上；`subscription.ts` 算订阅 |
-| `ui/src/components/` | 顶栏、登录、服务信息、运行画面（`RunView.tsx` 排格子，`StationTile.tsx` 一个工位）、流程页（`FlowView.tsx` 选工位、读流程，`FlowEditor.tsx` 编辑按钮、锁和撤销记录，`FlowCanvas.tsx` 用 React Flow 画、在画布上改，`OperatorPalette.tsx` 算子列表，`ParamPanel.tsx` 参数面板，`TryPanel.tsx` 试跑面板，`TryImageView.tsx` 试跑的图和画在上面的结果，`TryZoom.tsx` 铺满窗口放大看，`TryOutputs.tsx` 选中节点的试跑输出）、模型页（`ModelsPage.tsx` 外壳，`ModelsView.tsx` 模型库的列表和详情，`ImportModelDialog.tsx` 导入，`TrainingBar.tsx` 训练任务的进度条，`JobLog.tsx` 任务的日志，`TrainView.tsx` 训练记录和详情，`TrainDialog.tsx` 开始训练，`TrainingCurve.tsx` 训练曲线，`DatasetsView.tsx` 数据集，`AddDatasetDialog.tsx` 选文件夹上传，`WeightsView.tsx` 权重，`ConvertDialog.tsx` 转换，`EnvironmentView.tsx` 训练环境，`SetupDialog.tsx` 装训练环境）、对接页（`IntegrationView.tsx`，OPC UA 和 MES 的状态和设置）、确认框（`ConfirmDialog.tsx`）、要填东西的对话框的外壳（`ModalDialog.tsx`） |
+| `ui/src/components/` | 顶栏、登录、服务信息、运行画面（`RunView.tsx` 排格子，`StationTile.tsx` 一个工位）、流程页（`FlowView.tsx` 选工位、读流程，`FlowEditor.tsx` 编辑按钮、锁和撤销记录，`FlowCanvas.tsx` 用 React Flow 画、在画布上改，`OperatorPalette.tsx` 算子列表，`ParamPanel.tsx` 参数面板，`TryPanel.tsx` 试跑面板，`TryImageView.tsx` 试跑的图和画在上面的结果，`TryZoom.tsx` 铺满窗口放大看，`TryOutputs.tsx` 选中节点的试跑输出）、模型页（`ModelsPage.tsx` 外壳，`ModelsView.tsx` 模型库的列表和详情，`ImportModelDialog.tsx` 导入，`TrainingBar.tsx` 训练任务的进度条，`JobLog.tsx` 任务的日志，`TrainView.tsx` 训练记录和详情，`TrainDialog.tsx` 开始训练，`TrainingCurve.tsx` 训练曲线，`DatasetsView.tsx` 数据集，`AddDatasetDialog.tsx` 选文件夹上传，`PrelabelDialog.tsx` 自动标，`AnnotatePage.tsx` 标注页（`AnnotateCanvas.tsx` 中间的图，`AnnotateImages.tsx` 图片列表，`AnnotateClasses.tsx` 类别，`AssistantPanel.tsx`、`AssistBar.tsx` 标注助手），`WeightsView.tsx` 权重，`ConvertDialog.tsx` 转换，`EnvironmentView.tsx` 训练环境，`SetupDialog.tsx` 装训练环境）、对接页（`IntegrationView.tsx`，OPC UA 和 MES 的状态和设置）、确认框（`ConfirmDialog.tsx`）、要填东西的对话框的外壳（`ModalDialog.tsx`） |
 | `ui/src/outputs.ts`、`ui/src/layout.ts`、`ui/src/deviceSize.ts` | 图旁边列哪些输出；格子怎么排；画布的分辨率跟着框的实际像素走 |
 | `ui/src/flow/` | 流程图：读流程文件（`flowFile.ts`），和注册表合成节点、端口和连线（`graph.ts`），没写位置的节点自动排（`layout.ts`），端口类型的颜色和中文名（`portTypes.ts`），改流程的操作（`edit.ts`），撤销和重做（`history.ts`），参数的值和问题（`params.ts`），保存前的检查（`check.ts`），保存出错的说明（`saveErrors.ts`），试跑结果和样图上传的说明（`tryRun.ts`） |
 | `ui/src/models.ts`、`ui/src/modelList.ts` | 模型库：选来导入的文件哪个是哪个、名字能不能用、训练报告里要显示的；列表在 `models_changed`、`config_changed`、重新连上时重新读 |
 | `ui/src/training.ts`、`ui/src/trainingJob.ts` | 训练任务：叫什么、做到哪、出错怎么说；最近一个任务，靠 `training_job` 推送更新 |
 | `ui/src/datasets.ts`、`ui/src/datasetUpload.ts` | 数据集：选的文件夹里哪些要传、检查出的问题怎么说；几个文件一起传，断了接着传 |
+| `ui/src/annotate/` | 标注页的逻辑：缩放和坐标（`view.ts`），改框和轮廓（`shapes.ts`），画到画布上（`drawLabels.ts`），读图和提前取下一张（`imageSource.ts`），自动存和别人先改过怎么办（`labelSaver.ts`），图片列表（`imageList.ts`），标注助手（`assist.ts` 和 `use*.ts`） |
 | `ui/src/integration.ts`、`ui/src/integrationForm.ts`、`ui/src/useIntegration.ts` | 对接：状态怎么说；对接页的表单和 `integration.json` 互相换、保存前的检查（和服务的一样）；每 2 秒读一次状态 |
 | `ui/tests/unit/` | 单元测试，Playwright 跑，不开浏览器 |
 | `ui/tests/e2e/` | 端到端测试：在临时目录里写工位文件、建账号，起 `build/dev` 里的 `oi_station`（插件目录 `bin/test_plugins`），用 Chromium 打开 `ui/dist`。`flowStation.spec.ts` 在真服务上从头走一遍改流程：测试相机先跑几件留下帧，改参数、试跑、保存，查磁盘上的流程文件和备份，上传样图试跑，再开始运行。真服务做不出来的画面（各种几何输出的叠加、指定的判定和计数、大量预览图、各种流程图、指定的试跑结果）用 `fakeStation.ts`：假的服务，只给界面用到的接口，WebSocket 上发什么由测试定；`parts.ts` 画合成的零件图 |
@@ -1083,6 +1105,10 @@ React + TypeScript 写的网页（任务 023 起），用 Vite 编译成 `ui/dis
   装好以后“训练环境”分页里看版本和显卡，能重装、删除。
 - 数据集（任务 030）：选整个文件夹，先在浏览器里挑出图片和标注、查名字和大小，再 4 个一起传，断了自己再试，出错了点“接着传”只传剩下的；
   中途取消就把传了一半的删掉。传完自动开始检查。标注错了改好以后用“补充文件”传同一个文件夹，路径一样的换成新的。
+- 标注（任务 032）：标注页铺满窗口，改过就自动存（停 0.4 秒，翻图前马上存），断线时留着改动、自己重试，别人先改过同一张图时问用谁的。
+  坐标都是原图的像素。选了“点选”“找相同”才开助手；开着时先把屏幕上这一块算好，手停下来再算下一张。助手给的画成虚线，收下以前不存。
+  找相同的多要一些（把握 0.3 以上的都要来），拖滑块时在界面里筛，不用再问一次。自动标的也画成虚线，改一下、按回车就算确认；确认以后又
+  撤销的回到没标，不会留下没人看过的标注。
 - 开始训练（任务 030）：对话框里只有数据集、检测还是分割、尺寸、从哪开始、轮数和名字，其余收在“更多参数”里；参数范围在界面里先查
   一遍（`trainProblem`），和服务的一样。没下 DINOv2 时就地能下。检测正在运行时按钮变成“停止运行并开始训练”，确认以后先停再开始，
   训练完不自动恢复运行。训练记录的列表只放 `train` 任务；正在跑的那个以推送为准。
