@@ -34,6 +34,7 @@
 #include "event_hub.h"
 #include "file_write.h"
 #include "flow_try.h"
+#include "font_library.h"
 #include "http_rules.h"
 #include "image_decode.h"
 #include "image_message.h"
@@ -43,6 +44,7 @@
 #include "lock_manager.h"
 #include "model_library.h"
 #include "oi/flow.h"
+#include "oi/ocr_font_file.h"
 #include "oi/plugin_api.h"
 #include "oi/station.h"
 #include "output_json.h"
@@ -374,6 +376,30 @@ Json modelJson(const ModelInfo& model, const std::vector<FlowPaths>& flows) {
     return j;
 }
 
+// 找不到字模文件：名字不合规则，或者没有这个文件（3.28）。
+ApiError noSuchFont(const std::string& name) {
+    if (!isValidEntryName(name)) {
+        return {400, "InvalidArgument", "bad_name", "not a valid font name"};
+    }
+    return {404, "NotFound", "font_not_found", "no font named '" + name + "'"};
+}
+
+// 3.28 的 font 对象。
+Json fontJson(const FontInfo& font, const std::vector<FlowPaths>& flows) {
+    Json j;
+    j["name"] = font.name;
+    j["path"] = font.path;
+    j["revision"] = font.revision;
+    j["glyphs"] = font.glyphs;
+    j["chars"] = stringsJson(font.chars);
+    j["problem"] = nullptr;
+    if (!font.problem.empty()) j["problem"] = {{"code", "bad_font"}, {"message", font.problem}};
+    j["size_bytes"] = font.size_bytes;
+    j["time"] = formatLocalTime(font.time);
+    j["used_by"] = stringsJson(stationsUsingFile(flows, font.path));
+    return j;
+}
+
 // 3.12 的 sample 对象。
 Json sampleJson(const Sample& sample) {
     Json j;
@@ -536,6 +562,7 @@ struct StationServer::Impl {
           run(registry, runOptions()),
           uploads(uploadOptionsFor(options)),
           models((fs::u8path(options.station_file).parent_path() / "models").u8string()),
+          fonts((fs::u8path(options.station_file).parent_path() / "fonts").u8string()),
           training(trainingOptions()),
           acceleration(accelerationOptions()),
           acceleration_check(checkOptions()) {
@@ -746,6 +773,7 @@ struct StationServer::Impl {
     // 上传的大文件（3.17）和模型库（3.18）。
     UploadStore uploads;
     ModelLibrary models;
+    FontLibrary fonts;  // 字模库（3.28）
     // 训练环境、数据集、权重和训练任务（3.19~3.22）。
     TrainingService training;
     // 显卡加速（3.25），和上次推给界面的状态。
@@ -840,6 +868,12 @@ struct StationServer::Impl {
     void getModelFile(const Request& req, Response& res, const Identity& who);
     void postModel(const Request& req, Response& res, const Identity& who);
     void deleteModel(const Request& req, Response& res, const Identity& who);
+    void getFonts(const Request& req, Response& res, const Identity& who);
+    void getFont(const Request& req, Response& res, const Identity& who);
+    void putFont(const Request& req, Response& res, const Identity& who);
+    void deleteFont(const Request& req, Response& res, const Identity& who);
+    // 换掉、删掉字模文件以前，把旧的存进数据目录的 backups/。
+    Status backUpFont(const std::string& name, const std::string& bytes, std::string* backup);
     // 3.25。状态和上次推的不一样，或者 who 改了设置时推给界面。
     Json accelerationJson(const Identity* who = nullptr);
     // 有没有别的事占着显卡。拿着 edit_mutex 时调用，结果才不会马上变。
@@ -891,6 +925,8 @@ struct StationServer::Impl {
     std::vector<FlowPaths> flowPaths() const;
     // 放掉试跑留着的流程（算子在插件的锁里放掉）。拿着 edit_mutex 调用。
     void releaseTriedFlow();
+    // 同上，批量重跑正在用它时不放。流程用到的文件要换、要删时调用。
+    void releaseIdleTriedFlow();
     // 3.9：界面目录里的文件（GET、HEAD，不用登录）。
     void serveUiFile(const Request& req, Response& res);
     // WebSocket 的握手前检查（3.10、第 4 节）：Origin、连接数。通过时返回 true。
@@ -1002,6 +1038,10 @@ void StationServer::Impl::setup() {
     addRoute("GET", "/api/v1/models/:model", Access::kViewer, &Impl::getModel);
     addRoute("DELETE", "/api/v1/models/:model", Access::kEngineer, &Impl::deleteModel);
     addRoute("GET", "/api/v1/models/:model/files/:file", Access::kEngineer, &Impl::getModelFile);
+    addRoute("GET", "/api/v1/fonts", Access::kViewer, &Impl::getFonts);
+    addRoute("GET", "/api/v1/fonts/:font", Access::kViewer, &Impl::getFont);
+    addRoute("PUT", "/api/v1/fonts/:font", Access::kEngineer, &Impl::putFont);
+    addRoute("DELETE", "/api/v1/fonts/:font", Access::kEngineer, &Impl::deleteFont);
     addRoute("GET", "/api/v1/acceleration", Access::kViewer, &Impl::getAcceleration);
     addRoute("PUT", "/api/v1/acceleration", Access::kAdmin, &Impl::putAcceleration);
     addRoute("POST", "/api/v1/acceleration/runtime", Access::kAdmin, &Impl::postRuntime);
@@ -2230,6 +2270,14 @@ void StationServer::Impl::putFlow(const Request& req, Response& res, const Ident
     sendJson(res, 200, j);
 }
 
+void StationServer::Impl::releaseIdleTriedFlow() {
+    {
+        std::lock_guard<std::mutex> lock(replay_mutex);
+        if (!replay.is_null() && replay["state"] == "running") return;
+    }
+    releaseTriedFlow();
+}
+
 void StationServer::Impl::releaseTriedFlow() {
     std::lock_guard<std::mutex> plugins(plugin_mutex);
     tried.flow.reset();
@@ -3050,13 +3098,7 @@ void StationServer::Impl::deleteModel(const Request& req, Response& res, const I
         sendJson(res, 409, body);
         return;
     }
-    bool replaying;
-    {
-        std::lock_guard<std::mutex> lock(replay_mutex);
-        replaying = !replay.is_null() && replay["state"] == "running";
-    }
-    // 试跑留着的流程可能正开着这个模型的文件（没保存的流程不算在用）。批量重跑正在用它时不能放。
-    if (!replaying) releaseTriedFlow();
+    releaseIdleTriedFlow();  // 它可能正开着这个模型的文件（没保存的流程不算在用）
     bool removed = false;
     const Status st = models.remove(name, &removed);
     if (!st.ok()) {
@@ -3070,6 +3112,146 @@ void StationServer::Impl::deleteModel(const Request& req, Response& res, const I
         hub.modelsChanged(name, "deleted", who.user, now());
     }
     res.status = 204;
+}
+
+void StationServer::Impl::getFonts(const Request&, Response& res, const Identity&) {
+    const std::vector<FlowPaths> flows = flowPaths();
+    Json list = Json::array();
+    for (const auto& font : fonts.list()) list.push_back(fontJson(font, flows));
+    sendJson(res, 200, Json{{"fonts", std::move(list)}});
+}
+
+void StationServer::Impl::getFont(const Request& req, Response& res, const Identity&) {
+    const std::string name = req.path_params.at("font");
+    FontInfo font;
+    ConfigText file;
+    if (!fonts.find(name, &font, &file)) {
+        sendError(res, noSuchFont(name));
+        return;
+    }
+    Json j;
+    j["font"] = fontJson(font, flowPaths());
+    j["content"] = font.problem.empty() ? Json::parse(file.bytes, nullptr, false) : Json(nullptr);
+    setEtag(res, font.revision);
+    sendJson(res, 200, j);
+}
+
+void StationServer::Impl::putFont(const Request& req, Response& res, const Identity& who) {
+    std::lock_guard<std::mutex> edit(edit_mutex);
+    const std::string name = req.path_params.at("font");
+    const bool create = !req.has_header("If-Match") && req.has_header("If-None-Match");
+    AuditRecord record = auditRecord(who, "font.save", name);
+    FontInfo font;
+    // Windows、macOS 上名字只差大小写的也打得开，所以换掉以前先看有没有完全一样的。
+    if (!isValidEntryName(name) || (req.has_header("If-Match") && !fonts.find(name, &font))) {
+        failReplace(res, noSuchFont(name), &record);
+        return;
+    }
+    const std::string path = fonts.pathOf(name);
+    const std::string what = "font '" + name + "'";
+    ConfigText current;
+    Json content;
+    if (!checkRevision(req, res, path, what, create, &record, &current, &content)) return;
+    if (create && fonts.taken(name)) {
+        failReplace(res, {412, "FailedPrecondition", "file_exists", what + " already exists"},
+                    &record);
+        return;
+    }
+    content["name"] = name;
+    const std::string text = configFileText(content);
+    std::vector<OcrGlyph> glyphs;
+    Status st = text.size() > kMaxConfigFileBytes
+                    ? Status(StatusCode::kInvalidArgument, "would be larger than 8 MiB")
+                    : parseOcrFont(text, &glyphs);
+    if (!st.ok()) {
+        failReplace(res, {400, "InvalidArgument", "bad_font", what + ": " + st.message()}, &record);
+        return;
+    }
+    std::string backup;
+    if (create) {
+        std::error_code ec;
+        std::filesystem::create_directories(std::filesystem::u8path(path).parent_path(), ec);
+        if (ec) st = Status(StatusCode::kInternal, "cannot create the directory: " + ec.message());
+    } else {
+        st = backUpFont(name, current.bytes, &backup);
+    }
+    if (st.ok()) st = replaceFileDurably(path, text);
+    if (!st.ok()) {
+        failReplace(res, errorFor(st), &record);
+        return;
+    }
+    releaseIdleTriedFlow();  // 下次试跑要用新的字模
+    const Json backup_json = create ? Json(nullptr) : Json(backup);
+    record.detail["glyphs"] = glyphs.size();
+    record.detail["new_revision"] = contentRevision(text);
+    record.detail["backup"] = backup_json;
+    writeAudit(record);
+    hub.fontsChanged(name, "saved", who.user, now());
+    if (!fonts.find(name, &font)) {
+        sendError(res, {500, "Internal", "", "cannot read " + what + " back"});
+        return;
+    }
+    Json j;
+    j["font"] = fontJson(font, flowPaths());
+    j["backup"] = backup_json;
+    setEtag(res, font.revision);
+    sendJson(res, 200, j);
+}
+
+void StationServer::Impl::deleteFont(const Request& req, Response& res, const Identity& who) {
+    // 查完“谁在用”到删完之间流程不能换。
+    std::lock_guard<std::mutex> edit(edit_mutex);
+    const std::string name = req.path_params.at("font");
+    FontInfo font;
+    if (!fonts.find(name, &font)) {
+        if (isValidEntryName(name)) {
+            res.status = 204;  // 本来就不在
+        } else {
+            sendError(res, noSuchFont(name));
+        }
+        return;
+    }
+    AuditRecord record = auditRecord(who, "font.delete", name);
+    const std::vector<std::string> used_by = stationsUsingFile(flowPaths(), font.path);
+    if (!used_by.empty()) {
+        const std::string message = "the flow of " + joinComma(used_by) + " uses this font";
+        record.result = "FailedPrecondition";
+        record.detail["reason"] = "font_in_use";
+        record.detail["message"] = message;
+        writeAudit(record);
+        Json body = errorBody("FailedPrecondition", "font_in_use", message);
+        body["used_by"] = stringsJson(used_by);
+        sendJson(res, 409, body);
+        return;
+    }
+    ConfigText file;
+    std::string backup;
+    Status st = readConfigText(font.path, &file);
+    if (st.ok()) st = backUpFont(name, file.bytes, &backup);
+    if (st.ok()) {
+        std::error_code ec;
+        std::filesystem::remove(std::filesystem::u8path(font.path), ec);
+        if (ec) st = Status(StatusCode::kInternal, "cannot delete the font: " + ec.message());
+    }
+    if (!st.ok()) {
+        failReplace(res, errorFor(st), &record);
+        return;
+    }
+    record.detail["glyphs"] = font.glyphs;
+    record.detail["old_revision"] = font.revision;
+    record.detail["backup"] = backup;
+    writeAudit(record);
+    hub.fontsChanged(name, "deleted", who.user, now());
+    res.status = 204;
+}
+
+Status StationServer::Impl::backUpFont(const std::string& name, const std::string& bytes,
+                                       std::string* backup) {
+    if (options.data_dir.empty()) {
+        return Status(StatusCode::kInternal,
+                      "the service has no data directory to keep backups in");
+    }
+    return writeBackup(options.data_dir, "font_" + name, bytes, now(), backup);
 }
 
 Json StationServer::Impl::accelerationJson(const Identity* who) {

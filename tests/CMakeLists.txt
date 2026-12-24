@@ -1102,6 +1102,16 @@ if(TARGET oi_station_server)
     add_test(NAME oi_station_models_tests COMMAND oi_station_models_tests)
     set_tests_properties(oi_station_models_tests PROPERTIES TIMEOUT 300)
 
+    # 字模库（接口文档 3.28）：FontLibrary，再起服务调接口。
+    add_executable(oi_station_fonts_tests oi_station/test_fonts.cpp)
+    target_link_libraries(oi_station_fonts_tests PRIVATE oi_station_server)
+    add_dependencies(oi_station_fonts_tests oi_plugin_example_threshold)
+    target_compile_definitions(oi_station_fonts_tests PRIVATE
+      OI_TEST_PLUGIN_PATH="$<TARGET_FILE:oi_plugin_example_threshold>"
+      OI_CLI_TEST_DATA_DIR="${CMAKE_CURRENT_SOURCE_DIR}/data/cli")
+    add_test(NAME oi_station_fonts_tests COMMAND oi_station_fonts_tests)
+    set_tests_properties(oi_station_fonts_tests PROPERTIES TIMEOUT 300)
+
     # 显卡加速（接口文档 3.25）：装运行库、打开、关掉，运行时用哪个推理后端。用假的显卡和插件。
     add_executable(oi_station_acceleration_tests oi_station/test_acceleration.cpp)
     target_link_libraries(oi_station_acceleration_tests PRIVATE oi_station_server)

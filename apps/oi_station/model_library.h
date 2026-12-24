@@ -48,6 +48,10 @@ std::vector<FlowPaths> readFlowPaths(const StationFile& file);
 // 哪些工位的流程用到了目录 dir 里的文件，按工位文件里的顺序。
 std::vector<std::string> stationsUsing(const std::vector<FlowPaths>& flows, const std::string& dir);
 
+// 哪些工位的流程用到了文件 path（写法同 displayPath()），按工位文件里的顺序。
+std::vector<std::string> stationsUsingFile(const std::vector<FlowPaths>& flows,
+                                           const std::string& path);
+
 class ModelLibrary {
 public:
     // dir 是 models/ 目录（UTF-8 路径），不用先建好。

@@ -168,6 +168,19 @@ std::vector<std::string> stationsUsing(const std::vector<FlowPaths>& flows,
     return out;
 }
 
+std::vector<std::string> stationsUsingFile(const std::vector<FlowPaths>& flows,
+                                           const std::string& path) {
+    const std::string wanted = foldEntryName(path);
+    std::vector<std::string> out;
+    for (const auto& flow : flows) {
+        const bool uses =
+            std::any_of(flow.paths.begin(), flow.paths.end(),
+                        [&](const std::string& p) { return foldEntryName(p) == wanted; });
+        if (uses) out.push_back(flow.station);
+    }
+    return out;
+}
+
 ModelLibrary::ModelLibrary(std::string dir) : dir_(std::move(dir)) {}
 
 void ModelLibrary::cleanUp() {
