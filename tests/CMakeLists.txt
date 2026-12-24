@@ -151,6 +151,14 @@ if(TARGET oi::openvino_headers)
   set_tests_properties(oi_openvino_runtime_tests PROPERTIES TIMEOUT 120)
 endif()
 
+# OpenSSL（conda-forge 编好的包）：检查加载的就是这一份，用它在本机连一次 HTTPS，起一个带加密的 OPC UA 服务器。
+if(TARGET oi::openssl AND TARGET oi_open62541)
+  add_executable(oi_openssl_runtime_tests openssl/test_openssl_runtime.cpp)
+  target_link_libraries(oi_openssl_runtime_tests PRIVATE oi_station_third_party oi_open62541)
+  add_test(NAME oi_openssl_runtime_tests COMMAND oi_openssl_runtime_tests)
+  set_tests_properties(oi_openssl_runtime_tests PROPERTIES TIMEOUT 120)
+endif()
+
 # Aravis（vcpkg 的 camera 特性）：检查版本、动态链接，并用 Aravis 自带的模拟相机取几帧。
 if(TARGET oi::aravis)
   add_executable(oi_aravis_runtime_tests camera/test_aravis_runtime.cpp)
@@ -1287,6 +1295,12 @@ foreach(file IN LISTS OI_OPENVINO_RUNTIME_FILES)
   get_filename_component(name "${file}" NAME)
   list(APPEND oi_install_ov_files "${name}")
 endforeach()
+# OpenSSL 的动态库，没打开 OI_WITH_OPENSSL 时为空。
+set(oi_install_ssl_files)
+foreach(file IN LISTS OI_OPENSSL_RUNTIME_FILES)
+  get_filename_component(name "${file}" NAME)
+  list(APPEND oi_install_ssl_files "${name}")
+endforeach()
 # 文字识别的模型，没打开 OI_WITH_OCR_MODELS 时为空。
 set(oi_install_ocr_files ${OI_OCR_MODEL_FILES})
 set(oi_install_not_installed lib bin/test_plugins "bin/oi_core_tests${CMAKE_EXECUTABLE_SUFFIX}")
@@ -1299,8 +1313,8 @@ if(DEFINED VCPKG_INSTALLED_DIR AND OI_WITH_ARAVIS)
   list(APPEND oi_install_vcpkg_licenses aravis glib)
 endif()
 # add_test 的参数按分号拆开，列表改用 | 分隔，check_install.cmake 再换回来。
-foreach(var oi_install_plugin_files oi_install_ort_files oi_install_ov_files oi_install_ocr_files
-            oi_install_not_installed oi_install_vcpkg_licenses)
+foreach(var oi_install_plugin_files oi_install_ort_files oi_install_ov_files oi_install_ssl_files
+            oi_install_ocr_files oi_install_not_installed oi_install_vcpkg_licenses)
   string(REPLACE ";" "|" ${var} "${${var}}")
 endforeach()
 add_test(NAME oi_install_tree COMMAND ${CMAKE_COMMAND}
@@ -1313,6 +1327,7 @@ add_test(NAME oi_install_tree COMMAND ${CMAKE_COMMAND}
   "-DPLUGINS=${oi_install_plugin_files}"
   "-DORT_FILES=${oi_install_ort_files}"
   "-DOV_FILES=${oi_install_ov_files}"
+  "-DSSL_FILES=${oi_install_ssl_files}"
   "-DOCR_FILES=${oi_install_ocr_files}"
   "-DNOT_INSTALLED=${oi_install_not_installed}"
   "-DVCPKG_LICENSES=${oi_install_vcpkg_licenses}"

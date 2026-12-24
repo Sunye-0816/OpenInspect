@@ -13,6 +13,18 @@ if(WIN32)
   # cpp-httplib 用 Winsock。
   target_link_libraries(oi_station_third_party INTERFACE ws2_32)
 endif()
+if(TARGET oi::openssl)
+  # HTTPS（任务 039）。这个宏改变 httplib.h 里的类，包含它的文件要全都一样，所以跟着头文件一起导出。
+  target_compile_definitions(oi_station_third_party INTERFACE CPPHTTPLIB_OPENSSL_SUPPORT)
+  target_link_libraries(oi_station_third_party INTERFACE oi::openssl)
+  if(WIN32)
+    target_link_libraries(oi_station_third_party INTERFACE crypt32)
+  elseif(APPLE)
+    # cpp-httplib 从钥匙串取系统信任的根证书。
+    target_link_libraries(oi_station_third_party INTERFACE
+      "-framework CoreFoundation" "-framework CFNetwork" "-framework Security")
+  endif()
+endif()
 
 # Monocypher（账号文件的 Argon2id 密码哈希）。上游支持按 C++ 编译并放进命名空间，这样根项目
 # 不用启用 C 语言，符号也不会和别的库里的 Monocypher 冲突。
@@ -40,8 +52,15 @@ if(APPLE)
   # open62541.h 定义了 _XOPEN_SOURCE，macOS 的头文件因此藏起 ip_mreq 这类扩展；上游自己编译时也加这个宏。
   list(APPEND oi_open62541_definitions _DARWIN_C_SOURCE=1)
 endif()
+set(oi_open62541_source ${PROJECT_SOURCE_DIR}/third_party/open62541/open62541.c)
+if(TARGET oi::openssl)
+  # 合并成单个文件的源码里带着 OpenSSL 的加密插件，用这个宏打开，不用另外生成。
+  set(oi_open62541_source open62541_openssl.c)
+  list(APPEND oi_open62541_libs oi::openssl)
+  list(APPEND oi_open62541_definitions UA_ENABLE_ENCRYPTION_OPENSSL)
+endif()
 oi_add_third_party_library(oi_open62541
-  SOURCES ${PROJECT_SOURCE_DIR}/third_party/open62541/open62541.c
+  SOURCES ${oi_open62541_source}
   INCLUDE_DIRS ${PROJECT_SOURCE_DIR}/third_party/open62541
   LIBS ${oi_open62541_libs}
   DEFINITIONS ${oi_open62541_definitions})

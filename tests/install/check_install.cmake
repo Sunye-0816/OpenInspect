@@ -12,6 +12,7 @@
 #   PLUGINS        每个插件的文件名
 #   ORT_FILES      ONNX Runtime 的运行库和许可证的文件名，没打开时为空
 #   OV_FILES       OpenVINO 的，同上
+#   SSL_FILES      OpenSSL 的动态库（装在 bin/ 里），没打开时为空
 #   OCR_FILES      文字识别的模型（相对 bin/plugins/ocr_models 的路径），没打开时为空
 #   NOT_INSTALLED  不该装进去的文件（相对 PREFIX 的路径）
 #   VCPKG_LICENSES 要有许可证（licenses/vcpkg/<包>/copyright）的 vcpkg 包，没用 vcpkg 时为空
@@ -20,7 +21,7 @@ foreach(var BUILD_DIR PREFIX CORE_FILE APPS)
     message(FATAL_ERROR "check_install.cmake: ${var} is not set")
   endif()
 endforeach()
-foreach(var PLUGINS ORT_FILES OV_FILES OCR_FILES NOT_INSTALLED VCPKG_LICENSES)
+foreach(var PLUGINS ORT_FILES OV_FILES SSL_FILES OCR_FILES NOT_INSTALLED VCPKG_LICENSES)
   string(REPLACE "|" ";" ${var} "${${var}}")
 endforeach()
 
@@ -58,6 +59,9 @@ endforeach()
 foreach(name IN LISTS OV_FILES)
   expect_file("bin/plugins/openvino/${name}")
 endforeach()
+foreach(name IN LISTS SSL_FILES)
+  expect_file("bin/${name}")
+endforeach()
 foreach(name IN LISTS OCR_FILES)
   expect_file("bin/plugins/ocr_models/${name}")
 endforeach()
@@ -69,6 +73,9 @@ if(ORT_FILES)
 endif()
 if(OV_FILES)
   expect_file("licenses/openvino/LICENSE")
+endif()
+if(SSL_FILES)
+  expect_file("licenses/openssl/LICENSE.txt")
 endif()
 if(OCR_FILES)
   expect_file("licenses/pp-ocrv6/LICENSE")

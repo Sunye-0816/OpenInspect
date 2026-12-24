@@ -28,9 +28,11 @@ sha256sum open62541/build/open62541.c open62541/build/open62541.h
 ```
 
 - `UA_AMALGAMATION_MULTIARCH`：同一份文件在 Windows、macOS、Linux 上都能编译。
-- 用不到的功能都关掉，少编译代码，也少受漏洞影响：加密、发布订阅、历史数据、发现服务、JSON 编码、诊断、事件、远程增删节点。
+- 用不到的功能都关掉，少编译代码，也少受漏洞影响：发布订阅、历史数据、发现服务、JSON 编码、诊断、事件、远程增删节点。
+- 加密的插件总是在合并好的文件里，生成时开不开都一样，由编译宏 `UA_ENABLE_ENCRYPTION_OPENSSL` 决定编不编。`OI_WITH_OPENSSL=ON` 时编
+  `apps/oi_station/open62541_openssl.c`，它包含 `open62541.c`，并按行号给两个重名的常量改名（上游合并文件时留下的问题），所以升级以后要核对里面的行号。
 
 ## 升级
 
 2026 年公开过多个漏洞，1.4.x 出新的补丁版本就跟着升级：改标签重新生成，更新本文件和 `third_party/dependencies.json` 里的
-版本、提交和 SHA256，再跑一遍 `ctest`。
+版本、提交和 SHA256，核对 `apps/oi_station/open62541_openssl.c` 里的行号，再跑一遍 `ctest`（`OI_WITH_OPENSSL` 开、关各一次）。
