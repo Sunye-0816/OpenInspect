@@ -1,8 +1,8 @@
 // Copyright 2026 The OpenInspect Authors
 // SPDX-License-Identifier: Apache-2.0
 //
-// 查一个文件是不是只有系统、管理员和文件的所有者能读写（file_write.h 的
-// FileAccess::kPrivate）。Windows 上用它的测试要链接 advapi32。
+// 查一个文件是不是只有系统、管理员和文件的所有者能读写（FileAccess::kPrivate，见 file_write.h）。
+// Windows 上用它的测试要链接 advapi32。
 #pragma once
 
 #include <algorithm>
@@ -10,7 +10,8 @@
 #include <string>
 
 #if defined(_WIN32)
-#include <windows.h>
+// 它自己包含 windows.h。直接包含 windows.h 会带进旧的 winsock.h，之后再包含 httplib.h 就重复定义。
+#include <winsock2.h>
 // 要在 windows.h 后面。
 #include <aclapi.h>
 #include <sddl.h>
