@@ -3,6 +3,8 @@
 #include "auth.h"
 
 #include <algorithm>
+#include <cstdint>
+#include <functional>
 #include <iostream>
 #include <system_error>
 #include <utility>
@@ -61,6 +63,19 @@ bool constantTimeEquals(const std::string& a, const std::string& b) {
             diff | (static_cast<unsigned char>(a[i]) ^ static_cast<unsigned char>(b[i])));
     }
     return diff == 0;
+}
+
+// 要改、要列账号时读账号文件。读不了都算 kUnavailable，原因写日志。
+Status loadForChange(const std::string& path, UsersFile* users) {
+    const Status st = loadUsersFile(path, users);
+    if (st.ok()) return st;
+    logError("[oi_station] " + st.message());
+    return Status(StatusCode::kUnavailable, "the users file cannot be read, see the service log");
+}
+
+Status noSuchUser(const std::string& name, std::string* reason) {
+    *reason = "user_not_found";
+    return Status(StatusCode::kNotFound, "no user '" + name + "'");
 }
 
 }  // namespace
@@ -126,15 +141,18 @@ void Authenticator::refreshUsersLocked(TimePoint t, bool force) {
         logError("[oi_station] " + st.message() + " (logins are refused until it is fixed)");
         return;
     }
-    // 被删掉的账号、改了角色或密码的账号，已经发出的令牌作废。
+    dropSessionsLocked(fresh);
+    setUsersLocked(std::move(fresh));
+}
+
+void Authenticator::dropSessionsLocked(const UsersFile& users) {
     sessions_.erase(std::remove_if(sessions_.begin(), sessions_.end(),
                                    [&](const Session& s) {
-                                       const UserAccount* u = fresh.find(s.user);
+                                       const UserAccount* u = users.find(s.user);
                                        return u == nullptr || u->role != s.role ||
                                               u->password_hash != s.password_hash;
                                    }),
                     sessions_.end());
-    setUsersLocked(std::move(fresh));
 }
 
 bool Authenticator::recordFailureLocked(const std::pair<std::string, std::string>& key,
@@ -174,51 +192,47 @@ void Authenticator::addSessionLocked(Session session, TimePoint t) {
     sessions_.push_back(std::move(session));
 }
 
-LoginOutcome Authenticator::login(const std::string& client, const std::string& user,
-                                  const std::string& password, LoginResult* result) {
+LoginOutcome Authenticator::verifyLocked(std::unique_lock<std::mutex>* lock,
+                                         const std::string& client, const std::string& user,
+                                         const std::string& password, const UserAccount** account,
+                                         LoginResult* result) {
     const std::pair<std::string, std::string> key(client, user);
-    std::string hash;
-    bool found = false;
-    {
-        std::lock_guard<std::mutex> lock(mutex_);
-        const TimePoint t = now();
-        if (options_.users_file.empty()) return LoginOutcome::kNoAccounts;
-        refreshUsersLocked(t, true);
-        if (!users_valid_) return LoginOutcome::kUsersFileInvalid;
-        const auto it = failures_.find(key);
-        if (it != failures_.end() && it->second.locked_until > t) {
-            const auto left =
-                std::chrono::duration_cast<std::chrono::milliseconds>(it->second.locked_until - t);
-            result->retry_after_sec = static_cast<int>((left.count() + 999) / 1000);
-            return LoginOutcome::kLockedOut;
-        }
-        if (const UserAccount* account = users_.find(user)) {
-            hash = account->password_hash;
-            found = true;
-        } else {
-            hash = dummy_hash_;
-        }
+    TimePoint t = now();
+    if (options_.users_file.empty()) return LoginOutcome::kNoAccounts;
+    refreshUsersLocked(t, true);
+    if (!users_valid_) return LoginOutcome::kUsersFileInvalid;
+    if (users_.users.empty()) return LoginOutcome::kNoUsers;
+    const auto it = failures_.find(key);
+    if (it != failures_.end() && it->second.locked_until > t) {
+        const auto left =
+            std::chrono::duration_cast<std::chrono::milliseconds>(it->second.locked_until - t);
+        result->retry_after_sec = static_cast<int>((left.count() + 999) / 1000);
+        return LoginOutcome::kLockedOut;
     }
+    const UserAccount* found = users_.find(user);
+    const std::string hash = found != nullptr ? found->password_hash : dummy_hash_;
+    bool match = found != nullptr;
+    lock->unlock();
 
     // 一次只算一个哈希。正在算的和排队的已经够多时直接拒绝。
     if (pending_logins_.fetch_add(1) >= options_.max_pending_logins) {
         pending_logins_.fetch_sub(1);
+        lock->lock();
         return LoginOutcome::kBusy;
     }
-    bool match = false;
     {
         std::lock_guard<std::mutex> hash_lock(hash_mutex_);
-        match = verifyPassword(password, hash) && found;
+        match = verifyPassword(password, hash) && match;
     }
     pending_logins_.fetch_sub(1);
 
-    std::lock_guard<std::mutex> lock(mutex_);
-    const TimePoint t = now();
+    lock->lock();
+    t = now();
     if (match) {
         // 算哈希的时候账号文件可能改了：账号还在、密码没变才算数。
         refreshUsersLocked(t, true);
-        const UserAccount* account = users_valid_ ? users_.find(user) : nullptr;
-        match = account != nullptr && account->password_hash == hash;
+        *account = users_valid_ ? users_.find(user) : nullptr;
+        match = *account != nullptr && (*account)->password_hash == hash;
     }
     if (!match) {
         if (recordFailureLocked(key, t)) {
@@ -226,9 +240,19 @@ LoginOutcome Authenticator::login(const std::string& client, const std::string& 
         }
         return LoginOutcome::kBadCredentials;
     }
-    const UserAccount* account = users_.find(user);
+    failures_.erase(key);
+    return LoginOutcome::kOk;
+}
+
+LoginOutcome Authenticator::login(const std::string& client, const std::string& user,
+                                  const std::string& password, LoginResult* result) {
+    std::unique_lock<std::mutex> lock(mutex_);
+    const UserAccount* account = nullptr;
+    const LoginOutcome outcome = verifyLocked(&lock, client, user, password, &account, result);
+    if (outcome != LoginOutcome::kOk) return outcome;
     std::string token(kTokenBytes, '\0');
     if (!secureRandomBytes(&token[0], token.size()).ok()) return LoginOutcome::kInternal;
+    const TimePoint t = now();
     Session session;
     session.token = encodeBase64(reinterpret_cast<const std::uint8_t*>(token.data()), token.size(),
                                  Base64Alphabet::kUrl);
@@ -238,7 +262,6 @@ LoginOutcome Authenticator::login(const std::string& client, const std::string& 
     session.password_hash = account->password_hash;
     session.issued_at = t;
     session.expires_at = t + options_.token_lifetime;
-    failures_.erase(key);
 
     result->token = session.token;
     result->identity.user = session.user;
@@ -246,6 +269,24 @@ LoginOutcome Authenticator::login(const std::string& client, const std::string& 
     result->identity.expires_at = session.expires_at;
     addSessionLocked(std::move(session), t);
     return LoginOutcome::kOk;
+}
+
+LoginOutcome Authenticator::checkPassword(const std::string& client, const std::string& user,
+                                          const std::string& password, UserAccount* account,
+                                          LoginResult* result) {
+    std::unique_lock<std::mutex> lock(mutex_);
+    const UserAccount* found = nullptr;
+    const LoginOutcome outcome = verifyLocked(&lock, client, user, password, &found, result);
+    if (outcome == LoginOutcome::kOk) *account = *found;
+    return outcome;
+}
+
+std::optional<Role> Authenticator::currentRole(const UserAccount& account) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    refreshUsersLocked(now(), false);
+    const UserAccount* found = users_.find(account.name);
+    if (found == nullptr || found->password_hash != account.password_hash) return std::nullopt;
+    return found->role;
 }
 
 TokenCheck Authenticator::check(const std::string& token, TokenIdentity* identity) {
@@ -278,6 +319,134 @@ bool Authenticator::logout(const std::string& token, TokenIdentity* identity) {
         return valid;
     }
     return false;
+}
+
+// ---------------------------------------------------------------------------
+// 管账号（3.26）
+// ---------------------------------------------------------------------------
+
+Status Authenticator::listUsers(std::vector<UserAccount>* users) const {
+    UsersFile file;
+    const Status st = loadForChange(options_.users_file, &file);
+    if (st.ok()) *users = std::move(file.users);
+    return st;
+}
+
+Status Authenticator::hashNewPassword(const std::string& password, std::string* phc,
+                                      std::string* reason) {
+    Status st = validateNewPassword(password);
+    if (!st.ok()) {
+        *reason = "bad_password";
+        return st;
+    }
+    if (pending_logins_.fetch_add(1) >= options_.max_pending_logins) {
+        st = Status(StatusCode::kUnavailable, "too many logins at once, try again");
+    } else {
+        std::lock_guard<std::mutex> hash_lock(hash_mutex_);
+        st = hashPassword(password, options_.hash_params, phc);
+    }
+    pending_logins_.fetch_sub(1);
+    return st;
+}
+
+Status Authenticator::changeUsers(const std::string& token,
+                                  const std::function<Status(UsersFile*)>& change,
+                                  std::string* reason) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    const TimePoint t = now();
+    refreshUsersLocked(t, true);
+    const auto self = std::find_if(sessions_.begin(), sessions_.end(), [&](const Session& s) {
+        return constantTimeEquals(token, s.token) && t < s.expires_at;
+    });
+    if (self == sessions_.end()) {
+        *reason = "token_invalid";
+        return Status(StatusCode::kPermissionDenied, "your account was changed, log in again");
+    }
+    // 不拿内存里的改：文件的时间和大小看不出来的改动也不能盖掉。
+    UsersFile users;
+    Status st = loadForChange(options_.users_file, &users);
+    if (!st.ok()) return st;
+    const std::string before = serializeUsersFile(users);
+    st = change(&users);
+    if (!st.ok() || serializeUsersFile(users) == before) return st;
+    st = saveUsersFile(options_.users_file, users);
+    if (!st.ok()) return st;
+    if (const UserAccount* own = users.find(self->user)) self->password_hash = own->password_hash;
+    dropSessionsLocked(users);
+    setUsersLocked(std::move(users));
+    // 不会和真的文件一样：下次再读一遍，存完的一刹那命令行可能又改了。
+    stamp_.size = UINTMAX_MAX;
+    return Status::Ok();
+}
+
+Status Authenticator::addUser(const std::string& token, const std::string& name, Role role,
+                              const std::string& password, std::string* reason) {
+    UserAccount account;
+    account.name = name;
+    account.role = role;
+    Status st = validateUserName(name);
+    if (!st.ok()) {
+        *reason = "bad_name";
+        return st;
+    }
+    st = hashNewPassword(password, &account.password_hash, reason);
+    if (!st.ok()) return st;
+    return changeUsers(
+        token,
+        [&](UsersFile* users) {
+            if (users->find(name) != nullptr) {
+                *reason = "user_exists";
+                return Status(StatusCode::kAlreadyExists, "user '" + name + "' already exists");
+            }
+            users->users.push_back(account);
+            return Status::Ok();
+        },
+        reason);
+}
+
+Status Authenticator::setRole(const std::string& token, const std::string& name, Role role,
+                              Role* old_role, std::string* reason) {
+    return changeUsers(
+        token,
+        [&](UsersFile* users) {
+            UserAccount* user = users->find(name);
+            if (user == nullptr) return noSuchUser(name, reason);
+            *old_role = user->role;
+            user->role = role;
+            return Status::Ok();
+        },
+        reason);
+}
+
+Status Authenticator::setPassword(const std::string& token, const std::string& name,
+                                  const std::string& password, Role* role, std::string* reason) {
+    std::string hash;
+    const Status st = hashNewPassword(password, &hash, reason);
+    if (!st.ok()) return st;
+    return changeUsers(
+        token,
+        [&](UsersFile* users) {
+            UserAccount* user = users->find(name);
+            if (user == nullptr) return noSuchUser(name, reason);
+            *role = user->role;
+            user->password_hash = hash;
+            return Status::Ok();
+        },
+        reason);
+}
+
+Status Authenticator::removeUser(const std::string& token, const std::string& name, Role* old_role,
+                                 std::string* reason) {
+    return changeUsers(
+        token,
+        [&](UsersFile* users) {
+            const UserAccount* user = users->find(name);
+            if (user == nullptr) return noSuchUser(name, reason);
+            *old_role = user->role;
+            users->users.erase(users->users.begin() + (user - users->users.data()));
+            return Status::Ok();
+        },
+        reason);
 }
 
 }  // namespace station

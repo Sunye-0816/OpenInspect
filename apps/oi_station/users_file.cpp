@@ -9,7 +9,6 @@
 #include <fstream>
 #include <ios>
 #include <nlohmann/json.hpp>
-#include <random>
 #include <set>
 #include <sstream>
 #include <string>
@@ -17,7 +16,7 @@
 #include <utility>
 #include <vector>
 
-#include "named_dirs.h"
+#include "file_write.h"
 #include "password_hash.h"
 #include "utf8_text.h"
 
@@ -197,17 +196,21 @@ std::string serializeUsersFile(const UsersFile& file) {
 Status loadUsersFile(const std::string& utf8_path, UsersFile* out) {
     const fs::path path = fs::u8path(utf8_path);
     std::error_code ec;
-    if (!fs::is_regular_file(path, ec)) {
+    if (fs::status(path, ec).type() == fs::file_type::not_found) {
         return Status(StatusCode::kNotFound, "users file not found: " + utf8_path);
     }
+    const Status unreadable(StatusCode::kInternal,
+                            "cannot read the users file " + utf8_path +
+                                " (only the system, administrators and its owner can)");
     const std::uintmax_t size = fs::file_size(path, ec);
-    if (ec || size > kMaxFileBytes) {
+    if (ec) return unreadable;
+    if (size > kMaxFileBytes) {
         return invalid(utf8_path + ": the users file is larger than 1 MiB");
     }
     std::ifstream in(path, std::ios::binary);
-    if (!in) return Status(StatusCode::kNotFound, "cannot open users file: " + utf8_path);
     std::ostringstream text;
     text << in.rdbuf();
+    if (!in) return unreadable;
     UsersFile file;
     const Status st = parseUsersFile(text.str(), &file);
     if (!st.ok()) return Status(st.code(), utf8_path + ": " + st.message());
@@ -216,34 +219,15 @@ Status loadUsersFile(const std::string& utf8_path, UsersFile* out) {
 }
 
 Status saveUsersFile(const std::string& utf8_path, const UsersFile& file) {
+    const std::string text = serializeUsersFile(file);
+    if (text.size() > kMaxFileBytes) {
+        return Status(StatusCode::kFailedPrecondition,
+                      "too many users: " + utf8_path + " would be larger than 1 MiB");
+    }
     const fs::path target = fs::u8path(utf8_path);
     std::error_code ec;
     if (target.has_parent_path()) fs::create_directories(target.parent_path(), ec);
-    std::random_device rd;
-    fs::path tmp = target;
-    tmp += fs::u8path(".tmp-" + std::to_string(rd()));
-    const std::string text = serializeUsersFile(file);
-    {
-        std::ofstream out(tmp, std::ios::binary | std::ios::trunc);
-        out.write(text.data(), static_cast<std::streamsize>(text.size()));
-        out.flush();
-        if (!out) {
-            out.close();
-            fs::remove(tmp, ec);
-            return Status(StatusCode::kInternal, "cannot write " + tmp.u8string());
-        }
-    }
-    // 账号文件里只有哈希，但也不需要别人能读。Windows 上这只影响只读属性，权限看目录的设置。
-    fs::permissions(tmp, fs::perms::owner_read | fs::perms::owner_write, fs::perm_options::replace,
-                    ec);
-    renameWithRetry(tmp, target, ec);
-    if (ec) {
-        std::error_code ignored;
-        fs::remove(tmp, ignored);
-        return Status(StatusCode::kInternal,
-                      "cannot replace users file " + utf8_path + ": " + ec.message());
-    }
-    return Status::Ok();
+    return replaceFileDurably(utf8_path, text, FileAccess::kPrivate);
 }
 
 }  // namespace station

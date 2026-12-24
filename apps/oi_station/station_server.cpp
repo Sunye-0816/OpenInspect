@@ -207,6 +207,17 @@ std::vector<std::string> sharedWith(const FlowRef& flow, const std::string& stat
     return out;
 }
 
+// 3.26 的 user 对象。
+Json userJson(const std::string& name, Role role) {
+    return Json{{"name", name}, {"role", roleName(role)}};
+}
+
+// 正文里的 role。
+bool readRole(const Json& body, Role* role) {
+    const auto it = body.find("role");
+    return it != body.end() && it->is_string() && parseRole(it->get<std::string>(), role);
+}
+
 Json statusJson(const Status& st) {
     Json j;
     j["code"] = statusCodeName(st.code());
@@ -539,6 +550,7 @@ struct StationServer::Impl {
         a.users_file = o.users_file;
         a.clock = o.clock;
         a.token_lifetime = o.token_lifetime;
+        a.hash_params = o.password_hash;
         return a;
     }
 
@@ -619,9 +631,9 @@ struct StationServer::Impl {
         i.data_dir = options.data_dir;
         i.version = OI_STATION_VERSION;
         i.run_status = [this] { return run.toJson(); };
-        i.login = [this](const std::string& user, const std::string& password, Role* role) {
-            return loginOpcUa(user, password, role);
-        };
+        i.login = [this](const std::string& user, const std::string& password,
+                         UserAccount* account) { return loginOpcUa(user, password, account); };
+        i.current_role = [this](const UserAccount& account) { return auth.currentRole(account); };
         i.part_ids = [this]() -> PartIds& { return run.partIds(); };
         i.clock = options.clock;
         return i;
@@ -764,6 +776,19 @@ struct StationServer::Impl {
     void postLogin(const Request& req, Response& res, const Identity& who);
     void postLogout(const Request& req, Response& res, const Identity& who);
     void getMe(const Request& req, Response& res, const Identity& who);
+    // 名字和密码没通过时的应答和审计日志，postLogin 和 putPassword 共用。wrong 是密码不对时的应答。
+    void failLogin(Response& res, LoginOutcome outcome, const LoginResult& result,
+                   const ApiError& wrong, AuditRecord* record);
+    void putPassword(const Request& req, Response& res, const Identity& who);
+    void getUsers(const Request& req, Response& res, const Identity& who);
+    void postUser(const Request& req, Response& res, const Identity& who);
+    void putUser(const Request& req, Response& res, const Identity& who);
+    void deleteUser(const Request& req, Response& res, const Identity& who);
+    // 查询参数里的名字；没带，或者是自己的，写好错误返回 false。
+    bool parseUserQuery(const Request& req, Response& res, const Identity& who, std::string* name);
+    // 改账号没成：返回错误，写审计日志。
+    void failUserChange(Response& res, const Status& st, const std::string& reason,
+                        AuditRecord* record);
     void getAudit(const Request& req, Response& res, const Identity& who);
     void getRegistry(const Request& req, Response& res, const Identity& who);
     void getCameras(const Request& req, Response& res, const Identity& who);
@@ -901,7 +926,7 @@ struct StationServer::Impl {
     void writeLockBreakAudit(const Identity& who, const LockInfo& broken);
     Json locksJson() const;
     void sweepLocks();
-    bool loginOpcUa(const std::string& user, const std::string& password, Role* role);
+    bool loginOpcUa(const std::string& user, const std::string& password, UserAccount* account);
 };
 
 void StationServer::Impl::setup() {
@@ -909,6 +934,11 @@ void StationServer::Impl::setup() {
     addRoute("POST", "/api/v1/auth/login", Access::kPublic, &Impl::postLogin);
     addRoute("POST", "/api/v1/auth/logout", Access::kPublic, &Impl::postLogout);
     addRoute("GET", "/api/v1/auth/me", Access::kViewer, &Impl::getMe);
+    addRoute("PUT", "/api/v1/auth/password", Access::kViewer, &Impl::putPassword);
+    addRoute("GET", "/api/v1/users", Access::kAdmin, &Impl::getUsers);
+    addRoute("POST", "/api/v1/users", Access::kAdmin, &Impl::postUser);
+    addRoute("PUT", "/api/v1/users", Access::kAdmin, &Impl::putUser);
+    addRoute("DELETE", "/api/v1/users", Access::kAdmin, &Impl::deleteUser);
     addRoute("GET", "/api/v1/audit", Access::kEngineer, &Impl::getAudit);
     addRoute("GET", "/api/v1/registry", Access::kViewer, &Impl::getRegistry);
     addRoute("GET", "/api/v1/cameras", Access::kViewer, &Impl::getCameras);
@@ -1298,25 +1328,38 @@ void StationServer::Impl::postLogin(const Request& req, Response& res, const Ide
     // 核对过密码的登录（成功、名字或密码不对）和内部错误写审计日志。被锁住、排队太多、没有账号、
     // 账号文件坏了时没有核对密码，不写，免得被人反复请求刷满磁盘。
     AuditRecord record = auditRecord(who, "auth.login", truncateUtf8(user, kMaxAuditNameBytes));
+    if (outcome != LoginOutcome::kOk) {
+        failLogin(res, outcome, result,
+                  {401, "Unauthenticated", "bad_credentials", "wrong user name or password"},
+                  &record);
+        return;
+    }
+    record.user = result.identity.user;
+    record.role = result.identity.role;
+    writeAudit(record);
+    Json j;
+    j["token"] = result.token;
+    j["user"] = result.identity.user;
+    j["role"] = roleName(result.identity.role);
+    j["expires_at"] = formatLocalTime(result.identity.expires_at);
+    sendJson(res, 200, j);
+}
+
+void StationServer::Impl::failLogin(Response& res, LoginOutcome outcome, const LoginResult& result,
+                                    const ApiError& wrong, AuditRecord* record) {
     switch (outcome) {
-        case LoginOutcome::kOk: {
-            record.user = result.identity.user;
-            record.role = result.identity.role;
-            writeAudit(record);
-            Json j;
-            j["token"] = result.token;
-            j["user"] = result.identity.user;
-            j["role"] = roleName(result.identity.role);
-            j["expires_at"] = formatLocalTime(result.identity.expires_at);
-            sendJson(res, 200, j);
+        case LoginOutcome::kOk:
             return;
-        }
         case LoginOutcome::kBadCredentials:
-            record.result = "Unauthenticated";
-            record.detail["reason"] = "bad_credentials";
-            if (result.locked_for_sec > 0) record.detail["locked_for_sec"] = result.locked_for_sec;
-            writeAudit(record);
-            sendUnauthenticated(res, "bad_credentials", "wrong user name or password");
+            record->result = wrong.code;
+            record->detail["reason"] = wrong.reason;
+            if (result.locked_for_sec > 0) record->detail["locked_for_sec"] = result.locked_for_sec;
+            writeAudit(*record);
+            if (wrong.http_status == 401) {
+                sendUnauthenticated(res, wrong.reason, wrong.message);
+            } else {
+                sendError(res, wrong);
+            }
             return;
         case LoginOutcome::kLockedOut:
             res.set_header("Retry-After", std::to_string(result.retry_after_sec));
@@ -1330,6 +1373,10 @@ void StationServer::Impl::postLogin(const Request& req, Response& res, const Ide
                             "the service was started without a users file (--users), nobody can "
                             "log in"});
             return;
+        case LoginOutcome::kNoUsers:
+            sendError(res, {409, "FailedPrecondition", "no_users",
+                            "there are no users yet, add the first one on the station computer"});
+            return;
         case LoginOutcome::kUsersFileInvalid:
             sendError(res, {503, "Unavailable", "",
                             "the users file cannot be read, see the service log"});
@@ -1339,8 +1386,8 @@ void StationServer::Impl::postLogin(const Request& req, Response& res, const Ide
             sendError(res, {503, "Unavailable", "", "too many logins at once, try again"});
             return;
         case LoginOutcome::kInternal:
-            record.result = "Internal";
-            writeAudit(record);
+            record->result = "Internal";
+            writeAudit(*record);
             sendError(res, {500, "Internal", "", "cannot create a token, see the service log"});
             return;
     }
@@ -1373,6 +1420,161 @@ void StationServer::Impl::getMe(const Request&, Response& res, const Identity& w
     }
     j["client"] = who.client;
     sendJson(res, 200, j);
+}
+
+void StationServer::Impl::putPassword(const Request& req, Response& res, const Identity& who) {
+    if (!who.authenticated) {
+        sendUnauthenticated(res, "login_required", "log in to change your password");
+        return;
+    }
+    Json body = Json::parse(req.body, nullptr, false);
+    if (!body.is_object() || !body.contains("old_password") || !body["old_password"].is_string() ||
+        !body.contains("new_password") || !body["new_password"].is_string()) {
+        sendError(res, {400, "InvalidArgument", "",
+                        "the body must be {\"old_password\": \"...\", \"new_password\": \"...\"}"});
+        return;
+    }
+    AuditRecord record = auditRecord(who, "user.set_password", who.user);
+    UserAccount account;
+    LoginResult result;
+    const LoginOutcome outcome =
+        auth.checkPassword(who.client, who.user, body["old_password"].get_ref<const std::string&>(),
+                           &account, &result);
+    if (outcome != LoginOutcome::kOk) {
+        failLogin(res, outcome, result,
+                  {403, "PermissionDenied", "wrong_password", "the old password is wrong"},
+                  &record);
+    } else {
+        std::string reason;
+        Role role = who.user_role;
+        const Status st =
+            auth.setPassword(who.token, who.user,
+                             body["new_password"].get_ref<const std::string&>(), &role, &reason);
+        if (st.ok()) {
+            writeAudit(record);
+            res.status = 204;
+        } else {
+            failUserChange(res, st, reason, &record);
+        }
+    }
+    for (const char* key : {"old_password", "new_password"})
+        wipeString(&body[key].get_ref<std::string&>());
+}
+
+bool StationServer::Impl::parseUserQuery(const Request& req, Response& res, const Identity& who,
+                                         std::string* name) {
+    *name = req.get_param_value("name");
+    if (name->empty()) {
+        sendError(res, {400, "InvalidArgument", "", "send the user name as ?name=<name>"});
+        return false;
+    }
+    if (*name == who.user) {
+        sendError(res, {409, "FailedPrecondition", "own_account",
+                        "you cannot remove your own account or change its role; change your own "
+                        "password with PUT /api/v1/auth/password"});
+        return false;
+    }
+    return true;
+}
+
+void StationServer::Impl::failUserChange(Response& res, const Status& st, const std::string& reason,
+                                         AuditRecord* record) {
+    if (reason == "token_invalid") {
+        sendUnauthenticated(res, reason, st.message());  // 正在改的人自己刚被别人改了
+        return;
+    }
+    if (st.code() == StatusCode::kUnavailable) res.set_header("Retry-After", "1");
+    failReplace(res, errorFor(st, reason), record);
+}
+
+void StationServer::Impl::getUsers(const Request&, Response& res, const Identity&) {
+    std::vector<UserAccount> users;
+    const Status st = auth.listUsers(&users);
+    if (!st.ok()) {
+        sendStatus(res, st);
+        return;
+    }
+    Json j;
+    j["users"] = Json::array();
+    for (const auto& user : users) j["users"].push_back(userJson(user.name, user.role));
+    sendJson(res, 200, j);
+}
+
+void StationServer::Impl::postUser(const Request& req, Response& res, const Identity& who) {
+    Json body = Json::parse(req.body, nullptr, false);
+    Role role = Role::kViewer;
+    if (!body.is_object() || !body.contains("name") || !body["name"].is_string() ||
+        !body.contains("password") || !body["password"].is_string() || !readRole(body, &role)) {
+        sendError(res, {400, "InvalidArgument", "",
+                        "the body must be {\"name\": \"...\", \"role\": \"viewer|engineer|admin\", "
+                        "\"password\": \"...\"}"});
+        return;
+    }
+    const std::string name = body["name"].get<std::string>();
+    std::string& password = body["password"].get_ref<std::string&>();
+    AuditRecord record = auditRecord(who, "user.add", truncateUtf8(name, kMaxAuditNameBytes));
+    record.detail["role"] = roleName(role);
+    std::string reason;
+    const Status st = auth.addUser(who.token, name, role, password, &reason);
+    wipeString(&password);
+    if (!st.ok()) {
+        failUserChange(res, st, reason, &record);
+        return;
+    }
+    writeAudit(record);
+    sendJson(res, 200, Json{{"user", userJson(name, role)}});
+}
+
+void StationServer::Impl::putUser(const Request& req, Response& res, const Identity& who) {
+    std::string name;
+    if (!parseUserQuery(req, res, who, &name)) return;
+    Json body = Json::parse(req.body, nullptr, false);
+    const bool has_role = body.is_object() && body.contains("role");
+    const bool has_password = body.is_object() && body.contains("password");
+    Role role = Role::kViewer;
+    if (has_role == has_password || (has_role && !readRole(body, &role)) ||
+        (has_password && !body["password"].is_string())) {
+        sendError(res, {400, "InvalidArgument", "",
+                        "the body must be {\"role\": \"viewer|engineer|admin\"} or {\"password\": "
+                        "\"...\"}"});
+        return;
+    }
+    AuditRecord record = auditRecord(who, has_role ? "user.set_role" : "user.set_password",
+                                     truncateUtf8(name, kMaxAuditNameBytes));
+    std::string reason;
+    Status st;
+    Role old_role = role;
+    if (has_role) {
+        st = auth.setRole(who.token, name, role, &old_role, &reason);
+        if (st.ok()) record.detail["old_role"] = roleName(old_role);
+        record.detail["new_role"] = roleName(role);
+    } else {
+        std::string& password = body["password"].get_ref<std::string&>();
+        st = auth.setPassword(who.token, name, password, &role, &reason);
+        wipeString(&password);
+    }
+    if (!st.ok()) {
+        failUserChange(res, st, reason, &record);
+        return;
+    }
+    if (has_password || old_role != role) writeAudit(record);
+    sendJson(res, 200, Json{{"user", userJson(name, role)}});
+}
+
+void StationServer::Impl::deleteUser(const Request& req, Response& res, const Identity& who) {
+    std::string name;
+    if (!parseUserQuery(req, res, who, &name)) return;
+    AuditRecord record = auditRecord(who, "user.remove", truncateUtf8(name, kMaxAuditNameBytes));
+    std::string reason;
+    Role role = Role::kViewer;
+    const Status st = auth.removeUser(who.token, name, &role, &reason);
+    if (!st.ok()) {
+        failUserChange(res, st, reason, &record);
+        return;
+    }
+    record.detail["role"] = roleName(role);
+    writeAudit(record);
+    res.status = 204;
 }
 
 void StationServer::Impl::getAudit(const Request& req, Response& res, const Identity&) {
@@ -3590,11 +3792,11 @@ void StationServer::Impl::postIntegrationMesTest(const Request& req, Response& r
     sendJson(res, 200, result);
 }
 
-// OPC UA 的登录：用同一份账号，只要角色，不留令牌。库不给客户端的地址，失败次数都算在 "opcua" 上。
+// OPC UA 的登录：用同一份账号，不用令牌。库不给客户端的地址，失败次数都算在 "opcua" 上。
 bool StationServer::Impl::loginOpcUa(const std::string& user, const std::string& password,
-                                     Role* role) {
+                                     UserAccount* account) {
     LoginResult result;
-    const LoginOutcome outcome = auth.login("opcua", user, password, &result);
+    const LoginOutcome outcome = auth.checkPassword("opcua", user, password, account, &result);
     // 核对过密码的才写审计日志，同 postLogin。
     if (outcome != LoginOutcome::kOk && outcome != LoginOutcome::kBadCredentials) return false;
     AuditRecord record;
@@ -3602,11 +3804,8 @@ bool StationServer::Impl::loginOpcUa(const std::string& user, const std::string&
     record.target = truncateUtf8(user, kMaxAuditNameBytes);
     record.client = "opcua";
     if (outcome == LoginOutcome::kOk) {
-        record.user = result.identity.user;
-        record.role = result.identity.role;
-        TokenIdentity identity;
-        auth.logout(result.token, &identity);
-        *role = result.identity.role;
+        record.user = account->name;
+        record.role = account->role;
     } else {
         record.result = "Unauthenticated";
         record.detail["reason"] = "bad_credentials";

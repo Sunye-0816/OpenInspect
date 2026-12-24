@@ -68,6 +68,7 @@ void Integration::restartOpcUa(const IntegrationConfig& config) {
         return ids;
     };
     o.login = options_.login;
+    o.current_role = options_.current_role;
     o.next_part_id = [this](const std::string& station) {
         return options_.part_ids().next(station);
     };

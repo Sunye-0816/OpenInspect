@@ -146,10 +146,11 @@ std::int32_t outcomeNumber(cli::CycleOutcome o) {
     return 0;
 }
 
-// 登录后的角色存在会话的上下文里：0 是没登录，否则是角色加一。
-void* roleContext(Role role) {
-    return reinterpret_cast<void*>(static_cast<std::uintptr_t>(role) + 1);
-}
+struct NodeIdLess {
+    bool operator()(const UA_NodeId& a, const UA_NodeId& b) const {
+        return UA_NodeId_order(&a, &b) == UA_ORDER_LESS;
+    }
+};
 
 }  // namespace
 
@@ -177,6 +178,11 @@ struct OpcUaServer::Impl {
     UA_UInt16 ns = 0;
     RunState run_state = RunState::kStopped;
     std::map<std::string, Station> stations;
+    // 登录过的账号，按名字和密码的哈希。会话的上下文指向这里，没登录的是空指针，所以只加不删。
+    std::map<std::pair<std::string, std::string>, UserAccount> logins;
+    // 登录了的会话。库给的会话 ID 是 GUID，不占堆内存，可以直接复制。
+    std::map<UA_NodeId, const UserAccount*, NodeIdLess> clients;
+    decltype(UA_AccessControl::activateSession) activate = nullptr;  // 库自带的
 
     void push(Event event) {
         std::lock_guard<std::mutex> lock(mutex);
@@ -193,6 +199,7 @@ struct OpcUaServer::Impl {
     bool open(std::string* problem);
     void close();
 
+    void dropRemovedAccounts();
     void drain();
     void apply(Event event);
     void syncStations();
@@ -230,6 +237,11 @@ struct OpcUaServer::Impl {
     static void onTick(UA_Server*, void* data);
     static UA_StatusCode onLogin(const UA_String* user, const UA_ByteString* password, size_t,
                                  const UA_UsernamePasswordLogin*, void** session, void* context);
+    static UA_StatusCode onActivate(UA_Server* server, UA_AccessControl* control,
+                                    const UA_EndpointDescription* endpoint,
+                                    const UA_ByteString* certificate, const UA_NodeId* id,
+                                    const UA_ExtensionObject* identity, void** session);
+    static void onClose(UA_Server* server, UA_AccessControl*, const UA_NodeId* id, void*);
     static UA_Byte userAccess(UA_Server* server, UA_AccessControl*, const UA_NodeId*, void* session,
                               const UA_NodeId*, void*);
     static UA_StatusCode readPartId(UA_Server* server, const UA_NodeId*, void*, const UA_NodeId*,
@@ -379,6 +391,9 @@ bool OpcUaServer::Impl::open(std::string* problem) {
         code = UA_AccessControl_defaultWithLoginCallback(
             &config, c.anonymous != OpcUaConfig::Anonymous::kNone, nullptr, 1, &unused,
             &Impl::onLogin, this);
+        activate = config.accessControl.activateSession;
+        config.accessControl.activateSession = &Impl::onActivate;
+        config.accessControl.closeSession = &Impl::onClose;
         config.accessControl.getUserAccessLevel = &Impl::userAccess;
     }
     if (code == UA_STATUSCODE_GOOD) {
@@ -446,18 +461,48 @@ UA_StatusCode OpcUaServer::Impl::onLogin(const UA_String* user, const UA_ByteStr
                                          size_t, const UA_UsernamePasswordLogin*, void** session,
                                          void* context) {
     auto* self = static_cast<Impl*>(context);
-    Role role = Role::kViewer;
-    if (!self->options.login(text(*user), text(*password), &role))
+    UserAccount account;
+    if (!self->options.login(text(*user), text(*password), &account))
         return UA_STATUSCODE_BADUSERACCESSDENIED;
-    *session = roleContext(role);
+    *session = &(self->logins[{account.name, account.password_hash}] = account);
     return UA_STATUSCODE_GOOD;
+}
+
+UA_StatusCode OpcUaServer::Impl::onActivate(UA_Server* server, UA_AccessControl* control,
+                                            const UA_EndpointDescription* endpoint,
+                                            const UA_ByteString* certificate, const UA_NodeId* id,
+                                            const UA_ExtensionObject* identity, void** session) {
+    Impl* self = from(server);
+    const UA_StatusCode code =
+        self->activate(server, control, endpoint, certificate, id, identity, session);
+    if (code == UA_STATUSCODE_GOOD && *session != nullptr)
+        self->clients[*id] = static_cast<const UserAccount*>(*session);
+    return code;
+}
+
+void OpcUaServer::Impl::onClose(UA_Server* server, UA_AccessControl*, const UA_NodeId* id, void*) {
+    from(server)->clients.erase(*id);
+}
+
+// 账号删了、改了密码的会话关掉，它的订阅也就没了。只靠 userAccess 不够：采样间隔为 0 的订阅
+// 在写变量时采样，库这时候按服务器自己的权限读，不问 userAccess。
+void OpcUaServer::Impl::dropRemovedAccounts() {
+    std::vector<UA_NodeId> removed;
+    for (const auto& client : clients) {
+        if (!options.current_role(*client.second)) removed.push_back(client.first);
+    }
+    for (const auto& id : removed) UA_Server_closeSession(server, &id);
 }
 
 UA_Byte OpcUaServer::Impl::userAccess(UA_Server* server, UA_AccessControl*, const UA_NodeId*,
                                       void* session, const UA_NodeId*, void*) {
-    const bool can_write = session == nullptr ? from(server)->options.config.anonymous ==
-                                                    OpcUaConfig::Anonymous::kWrite
-                                              : session != roleContext(Role::kViewer);
+    const OpcUaServerOptions& options = from(server)->options;
+    bool can_write = options.config.anonymous == OpcUaConfig::Anonymous::kWrite;
+    if (session != nullptr) {
+        const auto role = options.current_role(*static_cast<const UserAccount*>(session));
+        if (!role) return 0;
+        can_write = *role != Role::kViewer;
+    }
     return can_write ? 0xFF : UA_ACCESSLEVELMASK_READ;
 }
 
@@ -631,6 +676,7 @@ Station& OpcUaServer::Impl::station(const std::string& id) {
 
 void OpcUaServer::Impl::onTick(UA_Server* server, void* data) {
     auto* self = static_cast<Impl*>(data);
+    self->dropRemovedAccounts();  // 在写新结果之前
     self->drain();
     self->sessions = UA_Server_getStatistics(server).ss.currentSessionCount;
 }

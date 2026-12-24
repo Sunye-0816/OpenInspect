@@ -923,6 +923,19 @@ if(TARGET oi_station_server)
     add_test(NAME oi_station_integration_tests COMMAND oi_station_integration_tests)
     set_tests_properties(oi_station_integration_tests PROPERTIES TIMEOUT 300)
 
+    # 从接口管账号（任务 035）：权限，改了马上生效，和命令行交替改。
+    add_executable(oi_station_users_tests oi_station/test_users.cpp)
+    target_link_libraries(oi_station_users_tests PRIVATE oi_station_server)
+    if(WIN32)
+      target_link_libraries(oi_station_users_tests PRIVATE advapi32)
+    endif()
+    add_dependencies(oi_station_users_tests oi_plugin_example_threshold)
+    target_compile_definitions(oi_station_users_tests PRIVATE
+      OI_TEST_PLUGIN_PATH="$<TARGET_FILE:oi_plugin_example_threshold>"
+      OI_CLI_TEST_DATA_DIR="${CMAKE_CURRENT_SOURCE_DIR}/data/cli")
+    add_test(NAME oi_station_users_tests COMMAND oi_station_users_tests)
+    set_tests_properties(oi_station_users_tests PROPERTIES TIMEOUT 300)
+
     # OPC UA 服务器（任务 029）：用 open62541 自带的客户端。
     add_executable(oi_station_opcua_tests oi_station/test_opcua.cpp)
     target_link_libraries(oi_station_opcua_tests PRIVATE oi_station_server oi_open62541)

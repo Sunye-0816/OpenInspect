@@ -2,9 +2,9 @@
 // SPDX-License-Identifier: Apache-2.0
 //
 // 检测服务 oi_station 的 HTTP 接口（docs/api/service-api.md）：服务信息、注册表、相机列表、登录、
-// 审计日志、读和替换工位文件和流程、锁、运行（开始、停止、状态）、工位留着的帧、WebSocket 推送
-// （第 4 节）和界面的静态文件（3.9）。本机来的请求不带令牌时按 viewer 处理，别的电脑来的要先登录
-// （第 2 节）。
+// 审计日志、管账号、读和替换工位文件和流程、锁、运行（开始、停止、状态）、工位留着的帧、
+// WebSocket 推送（第 4 节）和界面的静态文件（3.9）。
+// 本机来的请求不带令牌时按 viewer 处理，别的电脑来的要先登录（第 2 节）。
 #pragma once
 
 #include <chrono>
@@ -18,6 +18,7 @@
 #include "oi/registry.h"
 #include "oi/status.h"
 #include "oi/types.h"
+#include "password_hash.h"
 #include "training_setup.h"
 
 namespace oi {
@@ -55,6 +56,7 @@ struct StationServerOptions {
     std::function<Status(const std::string& source, const std::string& proxy)> check_sites;
     std::function<std::chrono::system_clock::time_point()> clock;  // 空时用系统时钟
     std::chrono::seconds token_lifetime{12 * 3600};
+    Argon2Params password_hash;                           // 新密码的哈希用的参数
     std::chrono::seconds lock_lifetime{120};              // 锁多久没续期就失效（3.7）
     std::chrono::milliseconds lock_sweep_interval{1000};  // 多久查一次过期的锁
     std::function<bool(const std::string& client)> is_local;  // 空时用 isLoopbackAddress
