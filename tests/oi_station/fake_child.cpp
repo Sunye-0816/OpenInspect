@@ -11,7 +11,8 @@
 //   tree <文件>    再开一个不理会标准输入、一直写文件的进程，自己等着
 //   orphan <文件>  同上，但自己马上退出
 //   owner <文件>   用 ChildProcess 起一个 beat，然后不收拾就没了，当成服务崩溃
-//   -I ... <任务文件>  和真的训练程序一样的参数，见 runScript
+//   -I ... <任务文件>  和真的训练程序一样的参数，见 runScript；任务文件是标注助手的，见
+//   runAnnotator
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
@@ -82,11 +83,43 @@ void startBeatForever(const std::string& self, const std::string& file) {
     waitForFile(file);
 }
 
+// 假的标注助手（python/oi_tools/annotator.py）。权重文件是空的就起不来。图片的路径里有这些字时：hold
+// 等 这个文件没了才回答，bad 打不开，crash 中途退出，别的把请求原样放在结果里。
+int runAnnotator(const oi::station::Json& job) {
+    using oi::station::Json;
+    const auto say = [](const Json& message) { std::cout << message.dump() << std::endl; };
+    std::error_code ec;
+    if (fs::file_size(fs::u8path(job["weights"].get<std::string>()), ec) == 0 || ec) {
+        say({{"type", "error"}, {"code", "Internal"}, {"message", "bad weights"}});
+        return 1;
+    }
+    std::cout << "一行别的" << std::endl;
+    say({{"type", "ready"}, {"device", "cpu"}, {"can_find", job["model"] == "sam3"}});
+    for (std::string line; std::getline(std::cin, line);) {
+        const Json request = Json::parse(line);
+        const std::string image = request["image"].get<std::string>();
+        const auto has = [&](const char* word) { return image.find(word) != std::string::npos; };
+        Json reply = {{"type", "reply"}, {"id", request["id"]}};
+        while (has("hold") && fs::exists(fs::u8path(image), ec)) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        }
+        if (has("crash")) return 5;
+        if (has("bad")) {
+            reply["error"] = {{"code", "Internal"}, {"reason", "bad_image"}, {"message", "bad"}};
+        } else {
+            reply["result"] = {{"request", request}};
+        }
+        say(reply);
+    }
+    return 9;
+}
+
 // 照任务文件里 script（测试加进去的）一步一步做：say 往标准输出写一条 JSON，print 写一行别的，log
 // 写标准错误，write、text 往 out 里写文件，wait 等标准输入的一行（断了退出码 9），exit 退出。
 int runScript(const std::string& job_file) {
     std::ifstream file(fs::u8path(job_file), std::ios::binary);
     oi::station::Json job = oi::station::Json::parse(file);
+    if (job["format"] == "openinspect.annotator") return runAnnotator(job);
     const fs::path out = fs::u8path(job["out"].get<std::string>());
     if (!job.contains("script")) {
         // 从接口开始的任务：测试把 script 放在 jobs/script.json。
