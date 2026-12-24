@@ -310,7 +310,7 @@ Status TensorRtBackend::loadModel(const ModelSpec& spec) {
 
     // 引擎由模型和运行库的版本决定，RTX 30 系列以后的显卡通用，GTX 16、RTX 20 系列另有一份；
     // 临时编译的显卡程序还跟显卡和驱动有关。
-    const bool turing = device->architecture == kTuringArchitecture;
+    const bool turing = device->architecture == tensorrt::kTuring;
     const EngineCache cache(cache_dir);
     const std::string engine_key = std::string("engine;v1;") + (turing ? "turing;" : "") +
                                    "runtime=" + runtime_->version() + ";model=" + fingerprint(onnx);
