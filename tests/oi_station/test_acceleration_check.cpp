@@ -231,7 +231,7 @@ void testFailures() {
     f.installRuntime();
     g_gpus.clear();
     fails(body, "fa sk sk sk sk sk ", "no_gpu");
-    g_gpus = {{"RTX 2060", "591.44", "", 7.5}};
+    g_gpus = {{"GTX 1080", "591.44", "", 6.1}};
     fails(body, "fa sk sk sk sk sk ", "not_supported");
     g_gpus = {{"RTX 4060", "560.00", "", 8.9}};
     fails(body, "fa sk sk sk sk sk ", "driver_too_old");

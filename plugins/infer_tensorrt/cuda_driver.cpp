@@ -24,8 +24,6 @@ constexpr int kErrorNoDevice = 100;
 constexpr int kAttributeComputeCapabilityMajor = 75;
 constexpr int kAttributeComputeCapabilityMinor = 76;
 
-constexpr int kFirstSupportedArchitecture = 86;  // RTX 30 系列
-
 }  // namespace
 
 // 名字后面的 _v2 是现在的版本，CUDA 的头文件用宏把不带 _v2 的名字换成它。
@@ -177,7 +175,8 @@ Status CudaDriver::open(const std::vector<std::string>& libraries,
         }
         const int architecture = major * 10 + minor;
         opened->devices_.push_back(
-            {i, name, architecture, architecture >= kFirstSupportedArchitecture});
+            {i, name, architecture,
+             architecture == tensorrt::kTuring || architecture >= tensorrt::kFirstAmpere});
     }
     if (!st.ok()) return st;
     reason->clear();

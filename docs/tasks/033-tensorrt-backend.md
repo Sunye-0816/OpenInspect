@@ -24,7 +24,7 @@ NVIDIA 现在有两种，接口几乎一样，运行库和许可证各是各的�
 | | TensorRT for RTX 1.8.2（建议） | 完整版 TensorRT 11.5 |
 |---|---|---|
 | 运行库大小 | [不到 200 MB](https://docs.nvidia.com/deeplearning/tensorrt-rtx/latest/inference-library/porting.html)，下载 76 MB | [约 1 GB](https://docs.nvidia.com/deeplearning/tensorrt-rtx/latest/inference-library/porting.html) |
-| 支持的显卡 | RTX 30、40、50 系列，和同一代的 RTX A、RTX Ada 等专业卡 | 再加上 GTX 16、RTX 20 系列和服务器卡 |
+| 支持的显卡 | RTX 30、40、50 系列，和同一代的 RTX A、RTX Ada 等专业卡；GTX 16、RTX 20 系列要改一处（见下） | 都支持，还有服务器卡 |
 | 没有显卡时能测多少 | [编译模型不需要显卡](https://docs.nvidia.com/deeplearning/tensorrt-rtx/latest/inference-library/cpu-engines.html)，云端和 CI 能一直测到“真的推理”之前 | 编译模型就要用目标显卡，大部分只能到现场第一次跑 |
 | 第一次用一个模型 | NVIDIA 说[一般 15 秒以内](https://docs.nvidia.com/deeplearning/tensorrt-rtx/latest/inference-library/porting.html) | 在目标显卡上逐个试跑挑最快的，要久得多 |
 | 速度 | 32 位浮点[比完整版慢一些](https://docs.nvidia.com/deeplearning/tensorrt-rtx/latest/getting-started/release-notes-1/1.5.html)，16 位接近 | 最快 |
@@ -33,9 +33,10 @@ NVIDIA 现在有两种，接口几乎一样，运行库和许可证各是各的�
 **建议用 TensorRT for RTX。** 现场调试时间紧，它能提前测的多得多，装起来也轻。慢的那一点对 200 ms 的节拍影响不大，但具体多快要到现场
 才知道。以后要换完整版，插件的大部分代码照用，换头文件和运行库再编一个。
 
-现场的显卡如果是 GTX 16、RTX 20 系列或更早的，就不能用它：RTX 20 系列（Turing）上它
+**GTX 16、RTX 20 系列也支持**（Max 2026-12-24：“具体显卡型号不知道，不可以兼容多型号吗？”）。这一代显卡（Turing）上它
 [不支持 32 位浮点的矩阵乘法](https://docs.nvidia.com/deeplearning/tensorrt-rtx/latest/getting-started/support-matrix.html)，而我们的模型主要就是
-这种运算。这时改用完整版，或者照旧用 OpenVINO。
+这种运算，所以编译前把矩阵乘法的输入转成 16 位、算完再转回 32 位，其余照旧。云端试过，检测、分割、缺陷检测三种模型这样都能编译。
+16 位的误差有多大，到现场用“显卡检查”和 CPU 比。更早的显卡（GTX 10 系列）和别的牌子照旧在 CPU 上跑。
 
 没有选：
 
@@ -99,7 +100,7 @@ NVIDIA 现在有两种，接口几乎一样，运行库和许可证各是各的�
 ### 3. 插件 `infer.tensorrt`（`claude/033-plugin`）
 
 - 优先级 300（早就约定好的）。不链接运行库，按完整路径加载；显存和拷贝用显卡驱动自带的接口，不另带 CUDA 库。
-- `available()`：运行库齐、版本对、驱动能用、显卡是 RTX 30 系列以后的，四样都满足才是真。任何一样不满足都不影响别的后端，
+- `available()`：运行库齐、版本对、驱动能用、显卡是 GTX 16、RTX 20 系列以后的，四样都满足才是真。任何一样不满足都不影响别的后端，
   `backend: "auto"` 照旧用 OpenVINO。
 - `device` 支持 `auto`、`gpu`、`gpu:<n>`；`precision` 只支持 `fp32`，其它报错。错误信息写清楚原因和怎么办。
 - `load()`：编译好的结果存盘，下次直接用。换了模型内容、运行库版本、显卡或驱动就重新编译；存的文件坏了也重新编译，不报错。
@@ -149,7 +150,7 @@ NVIDIA 现在有两种，接口几乎一样，运行库和许可证各是各的�
 ## 不做
 
 - 16 位浮点（`fp16`）、INT8：现在的 TensorRT 要先把模型本身转成 16 位，要动导出工具。现场测完 32 位不够快再做。
-- 完整版 TensorRT、GTX 16 和 RTX 20 系列、Jetson、macOS、多张显卡分担一个模型、批量推理。
+- 完整版 TensorRT、Jetson、macOS、多张显卡分担一个模型、批量推理。
 - 预处理搬到显卡上。
 - 训练用的显卡环境（任务 030 已经做了，和这个互不影响）。
 
@@ -164,5 +165,5 @@ NVIDIA 现在有两种，接口几乎一样，运行库和许可证各是各的�
 
 ## 待确认
 
-- 用 TensorRT for RTX 还是完整版（见上，建议 RTX 版）。
-- 现场工控机是什么显卡，Windows 10 还是 11？不挡开工，但是显卡早于 RTX 30 系列就要改用完整版。
+- 用 TensorRT for RTX 还是完整版：选了 RTX 版。
+- 现场工控机的显卡型号 Max 不知道，所以软件自己识别（见上）。

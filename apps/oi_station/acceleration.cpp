@@ -3,6 +3,7 @@
 #include "acceleration.h"
 
 #include <algorithm>
+#include <cmath>
 #include <cstdlib>
 #include <filesystem>
 #include <memory>
@@ -37,14 +38,17 @@ constexpr double kMinDriver = 576.57;
 #else
 constexpr double kMinDriver = 575.51;
 #endif
-constexpr double kMinCompute = 8.6;  // RTX 30 系列
 constexpr std::chrono::seconds kGpuMaxAge{10};
 // 解开以后大约是下载的几倍。
 constexpr std::uint64_t kDiskPerDownload = 3;
 
 std::string gpuProblem(const GpuInfo& gpu) {
     if (std::atof(gpu.driver.c_str()) < kMinDriver) return "driver_too_old";
-    if (gpu.compute > 0 && gpu.compute < kMinCompute) return "not_supported";
+    const long architecture = std::lround(gpu.compute * 10);  // 8.6 是 86；0 是没问到
+    if (architecture > 0 && architecture != tensorrt::kTuring &&
+        architecture < tensorrt::kFirstAmpere) {
+        return "not_supported";
+    }
     return "";
 }
 
