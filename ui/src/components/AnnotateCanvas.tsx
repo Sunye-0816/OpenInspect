@@ -40,6 +40,7 @@ interface Props {
     bitmap: ImageBitmap | null;
     view: CanvasView;
     objects: readonly LabelObject[];
+    suggested: readonly number[] | undefined; // 自动标的、还没确认：每个目标有多大把握
     names: ReadonlyMap<number, string>;
     tool: Tool;
     classId: number | null; // 新画的算哪个类别；null：还没有类别，不能画
@@ -131,6 +132,7 @@ export function AnnotateCanvas(props: Props) {
                 bitmap,
                 objects: shown,
                 names,
+                suggested: props.suggested,
                 selected,
                 handles,
                 draft: classId === null || line === null ? null : { classId, ...line },

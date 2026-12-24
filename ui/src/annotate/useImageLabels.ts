@@ -38,16 +38,19 @@ function marksOf(labels: ImageLabels): Marks {
         box,
         polygons,
     }));
+    if (labels.state === "suggested") {
+        return { objects, none: false, suggested: labels.objects.map((o) => o.score ?? 0) };
+    }
     return { objects, none: labels.state === "labeled" && objects.length === 0 };
 }
 
-// 一张图的读写。又改成一个目标都没有、也没说是良品图时，改回没标。
+// 一张图的读写。又改成一个目标都没有、也没说是良品图时，改回没标。确认以后又撤销的也是：没人确认过的不能当成标好的。
 function labelIo(dataset: string, path: string, size: { width: number; height: number }) {
     const revision = async () => (await api.labels(dataset, path)).revision;
     return {
         revision,
-        async save({ objects, none }: Marks, base: string) {
-            if (objects.length > 0 || none) {
+        async save({ objects, none, suggested }: Marks, base: string) {
+            if (suggested === undefined && (objects.length > 0 || none)) {
                 return (await api.putLabels(dataset, path, { ...size, objects }, base)).revision;
             }
             await api.deleteLabels(dataset, path);

@@ -12,6 +12,7 @@ const FILTERS: { id: ImageFilter; text: string }[] = [
     { id: "all", text: "全部" },
     { id: "unlabeled", text: "没标" },
     { id: "labeled", text: "已标" },
+    { id: "suggested", text: "待确认" },
 ];
 
 interface Props {
@@ -27,6 +28,11 @@ export function AnnotateImages({ images, filter, current, onFilter, onOpen }: Pr
     const [scroll, setScroll] = useState({ top: 0, height: 0 });
     const shown = filterImages(images, filter);
     const labeled = filterImages(images, "labeled").length;
+    const suggested = filterImages(images, "suggested").length;
+    // “待确认”只在有的时候才有；正选着它时留着。
+    const filters = FILTERS.filter(
+        (f) => f.id !== "suggested" || suggested > 0 || filter === "suggested",
+    );
     const at = shown.findIndex((i) => i.path === current);
 
     useLayoutEffect(() => {
@@ -53,10 +59,10 @@ export function AnnotateImages({ images, filter, current, onFilter, onOpen }: Pr
     return (
         <aside className="annotate-images" aria-label="图片">
             <p data-testid="annotate-progress">
-                已标 {labeled} / {images.length} 张
+                已标 {labeled} / {images.length} 张{suggested > 0 && `，待确认 ${suggested} 张`}
             </p>
             <div className="annotate-filter" role="group" aria-label="看哪些图">
-                {FILTERS.map((f) => (
+                {filters.map((f) => (
                     <button
                         key={f.id}
                         type="button"

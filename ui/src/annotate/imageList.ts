@@ -6,7 +6,7 @@
 import type { DatasetImages, LabelImageState } from "../api/types";
 import type { Marks } from "./labelSaver";
 
-export type ImageFilter = "all" | "unlabeled" | "labeled";
+export type ImageFilter = "all" | "unlabeled" | "labeled" | "suggested";
 
 export const IMAGE_STATE_TEXT: Record<LabelImageState, string> = {
     labeled: "已标",
@@ -28,7 +28,8 @@ export function filterImages(
     filter: ImageFilter,
 ): DatasetImages["images"] {
     if (filter === "all") return images;
-    return images.filter((i) => (i.state === "labeled") === (filter === "labeled"));
+    // 图不在了的也要重新标，算没标的。
+    return images.filter((i) => (i.state === "missing" ? "unlabeled" : i.state) === filter);
 }
 
 // 从 path 往前（-1）、往后（1）数，下一张图在哪；到头了为 null。path 自己可能已经筛掉了，所以在全部图里数。
@@ -48,6 +49,7 @@ export function stepImage(
 }
 
 export function marksState(marks: Marks): LabelImageState {
+    if (marks.suggested !== undefined) return "unlabeled";
     return marks.objects.length > 0 || marks.none ? "labeled" : "unlabeled";
 }
 
@@ -58,8 +60,10 @@ export function applySaved(
     before: Marks,
     after: Marks,
 ): DatasetImages {
+    // 没确认的不算数。
+    const counted = (marks: Marks) => (marks.suggested === undefined ? marks.objects : []);
     const count = (marks: Marks, id: number) =>
-        marks.objects.filter((o) => o.class_id === id).length;
+        counted(marks).filter((o) => o.class_id === id).length;
     return {
         ...listing,
         classes: listing.classes.map((c) => ({
@@ -67,7 +71,9 @@ export function applySaved(
             objects: c.objects + count(after, c.id) - count(before, c.id),
         })),
         images: listing.images.map((i) =>
-            i.path === path ? { path, state: marksState(after), objects: after.objects.length } : i,
+            i.path === path
+                ? { path, state: marksState(after), objects: counted(after).length }
+                : i,
         ),
     };
 }

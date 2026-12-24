@@ -384,7 +384,8 @@ export interface ImageLabels {
     revision: string;
     width: number | null;
     height: number | null;
-    objects: LabelObject[];
+    // score：自动标的有多大把握（0~1），人标的为 null。
+    objects: (LabelObject & { score: number | null })[];
 }
 
 // 3.24 标注助手。
@@ -428,7 +429,8 @@ export interface WeightsInfo {
 }
 
 // 3.22 训练任务：检查数据集、下载权重、转换、训练都是在后台跑的任务，同一时间只跑一个。
-export type TrainingJobKind = "check_dataset" | "fetch_weights" | "convert" | "train" | "install";
+export type TrainingJobKind =
+    "check_dataset" | "fetch_weights" | "convert" | "train" | "install" | "prelabel";
 export interface TrainingJob {
     id: number;
     kind: TrainingJobKind;
@@ -482,8 +484,18 @@ export interface TrainRequest {
     options: Partial<TrainOptions>;
 }
 
+// 自动标：没标的图都标一遍，结果等人确认。
+export interface PrelabelRequest {
+    kind: "prelabel";
+    dataset: string;
+    // 每个类别一个英文的叫法。
+    prompts: { class_id: number; text: string }[];
+    threshold: number;
+}
+
 export type TrainingJobRequest =
     | TrainRequest
+    | PrelabelRequest
     | { kind: "check_dataset"; dataset: string }
     | {
           kind: "fetch_weights";

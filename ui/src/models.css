@@ -138,6 +138,7 @@
 }
 .model-detail .actions {
     display: flex;
+    flex-wrap: wrap;
     gap: 8px;
 }
 .models-page table {
@@ -313,6 +314,29 @@
     flex-direction: row;
     align-items: center;
     gap: 8px;
+    white-space: nowrap;
+}
+.prelabel-classes {
+    display: grid;
+    gap: 8px;
+    max-height: 40vh;
+    margin: 0;
+    padding: 0;
+    border: 0;
+    overflow-y: auto;
+}
+.prelabel-classes legend {
+    margin-bottom: 4px;
+    padding: 0;
+}
+.form-dialog .prelabel-classes label {
+    display: grid;
+    grid-template-columns: 1fr 2fr;
+    align-items: center;
+}
+.prelabel-classes span {
+    overflow: hidden;
+    text-overflow: ellipsis;
     white-space: nowrap;
 }
 .more-options {

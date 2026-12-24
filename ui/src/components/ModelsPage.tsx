@@ -68,7 +68,7 @@ export function ModelsPage({ canEdit, isAdmin, runState }: Props) {
     };
     const views: Record<Tab, () => ReactNode> = {
         library: () => <ModelsView canEdit={canEdit} selected={selected} onSelect={setSelected} />,
-        datasets: () => <DatasetsView phase={phase} blocked={blocked} />,
+        datasets: () => <DatasetsView phase={phase} blocked={blocked} runState={runState} />,
         train: () =>
             env !== null && (
                 <TrainView
