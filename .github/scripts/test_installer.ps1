@@ -7,16 +7,17 @@
 #   pwsh -File .github/scripts/test_installer.ps1 -Setup <OpenInspect-<版本>-win64-setup.exe> -Version <版本>
 #
 # 依次做这几件事：静默安装；再装一遍（升级）；换端口并打开局域网访问（先在没有账号时，再建一个账号）；
-# 选项不对时不装；改回默认；加装“模型训练”和“NVIDIA 显卡推理”，用服务的接口把训练环境真的装一遍（没有显卡，装处理器版，
+# 选项不对时不装；改回默认、去掉“文字识别（OCR）”；加装“模型训练”和“NVIDIA 显卡推理”，用服务的接口把训练环境真的装一遍（没有显卡，装处理器版，
 # 从 PyPI 下载约 440 MB，最后训练一次很小的），再从 PyPI 下载 NVIDIA 的运行库（约 76 MB）装上，升级后都还在，再去掉；
 # 静默卸载；装到带空格和中文的目录再卸载。安装包要满足的约定（packaging/windows/，任务单 025）：
 #   - 静默安装 /S，可以用 /D=<目录> 改安装目录（放在最后、不加引号），默认 C:\Program Files\OpenInspect。
 #   - /PORT=<1024~65535> 改端口，默认 8640；/LAN=1 允许局域网里别的电脑打开界面，默认 0。账号文件里一个账号都没有时，
 #     静默安装的 /LAN=1 退回只允许本机，照样成功。/TRAINING=1 装“模型训练”组件，/GPU=1 装“NVIDIA 显卡推理”组件，默认
-#     都是 0。/PORT=、/LAN=、/TRAINING=、/GPU= 的值不对时不装，退出码 2。
+#     都是 0；/OCR=0 不装“文字识别（OCR）”组件，默认是 1。/PORT=、/LAN=、/TRAINING=、/GPU=、/OCR= 的值不对时不装，退出码 2。
 #   - 这几项和所选组件记在 64 位注册表视图的 HKLM\SOFTWARE\OpenInspect：Lan（实际生效的 0 或 1）、Port、
-#     Components（逗号分隔，默认是 camera,onnxruntime,openvino，装了那两个组件再加 tensorrt、training）。再次安装时
-#     命令行没给的选项用记下的值。
+#     Components（逗号分隔，默认是 camera,onnxruntime,openvino,ocr，装了那两个组件再加 tensorrt、training）。再次安装时
+#     命令行没给的选项用记下的值；从还没有 OCR 的旧版本升级时，装上“文字识别（OCR）”。
+#   - 装了“文字识别（OCR）”时 bin\plugins\ocr_models 里有 6 个模型，不联网就能读字；没装时没有这个目录。
 #   - 装了“模型训练”时程序目录里有 training\，服务带 --training-tools <安装目录>\training；没装时两样都没有。
 #   - 装了“NVIDIA 显卡推理”时有插件 oi_plugin_infer_tensorrt.dll，没装时没有。NVIDIA 的运行库不在安装包里。
 #   - 服务 OpenInspect：自动启动，LocalSystem，跑的是安装目录里的 bin\oi_station.exe，带 --auto-start，装完已经在跑。
@@ -83,8 +84,8 @@ function Invoke-Exe([string] $Path, [string] $Arguments) {
 }
 
 # $Port、$Lan：这次安装实际生效的端口和局域网访问开关。$Training：装了“模型训练”。
-# $Gpu：装了“NVIDIA 显卡推理”。
-function Assert-Installed([string] $Dir, [int] $Port = $DefaultPort, [int] $Lan = 0, [switch] $Training, [switch] $Gpu) {
+# $Gpu：装了“NVIDIA 显卡推理”。$NoOcr：没装“文字识别（OCR）”。
+function Assert-Installed([string] $Dir, [int] $Port = $DefaultPort, [int] $Lan = 0, [switch] $Training, [switch] $Gpu, [switch] $NoOcr) {
     $exe = Join-Path $Dir 'bin\oi_station.exe'
     $baseUrl = "http://127.0.0.1:$Port"
     foreach ($rel in 'bin\oi_station.exe', 'bin\add-user.ps1', 'ui\index.html', 'licenses\OpenInspect\LICENSE',
@@ -130,6 +131,8 @@ function Assert-Installed([string] $Dir, [int] $Port = $DefaultPort, [int] $Lan 
     }
     $hasGpuPlugin = Test-Path -LiteralPath (Join-Path $Dir 'bin\plugins\oi_plugin_infer_tensorrt.dll')
     if ($hasGpuPlugin -ne [bool]$Gpu) { throw "infer.tensorrt installed: $hasGpuPlugin, expected $([bool]$Gpu)" }
+    $ocrModels = @(Get-ChildItem -Path (Join-Path $Dir 'bin\plugins\ocr_models\*\model.onnx') -ErrorAction SilentlyContinue)
+    if ($ocrModels.Count -ne ($NoOcr ? 0 : 6)) { throw "$($ocrModels.Count) OCR models in $Dir, NoOcr: $NoOcr" }
     $nvidia = @(Get-ChildItem -LiteralPath $Dir -Recurse -File -Filter 'tensorrt_*.dll')
     if ($nvidia) { throw "the installer brought NVIDIA files: $($nvidia.FullName -join ', ')" }
     Wait-Until { (Get-Service -Name $ServiceName).Status -eq 'Running' } "service $ServiceName to run"
@@ -227,7 +230,7 @@ function Assert-Installed([string] $Dir, [int] $Port = $DefaultPort, [int] $Lan 
     foreach ($name in 'Lan', 'Port', 'Components') {
         if (-not $app.PSObject.Properties[$name]) { throw "$AppKey has no $name" }
     }
-    $components = 'camera,onnxruntime,openvino' + ($Gpu ? ',tensorrt' : '') + ($Training ? ',training' : '')
+    $components = 'camera,onnxruntime,openvino' + ($NoOcr ? '' : ',ocr') + ($Gpu ? ',tensorrt' : '') + ($Training ? ',training' : '')
     if ($app.Lan -ne $Lan -or $app.Port -ne $Port -or $app.Components -ne $components) {
         throw "$AppKey has Lan=$($app.Lan) Port=$($app.Port) Components=$($app.Components), expected Lan=$Lan Port=$Port Components=$components"
     }
@@ -252,6 +255,26 @@ function Assert-Installed([string] $Dir, [int] $Port = $DefaultPort, [int] $Lan 
         throw "start menu shortcut $AddUserLink runs '$target $arguments'"
     }
     Write-Host "installed in ${Dir}: OK"
+}
+
+# 用装好的 oi_cli 和模型读一张合成的标签图，三种大小的模型都要一字不差。微型的模型有时不读空格，所以不比空格。
+function Assert-ReadsText([string] $Dir) {
+    [Console]::OutputEncoding = [Text.Encoding]::UTF8
+    $data = Join-Path $PSScriptRoot '..\..\tests\data\ocr'
+    $flow = Get-Content -LiteralPath (Join-Path $data 'read_label.flow.json') -Raw
+    # “生产日期”用码位写，不管这个脚本按什么编码读都一样。
+    $made = "$([char]0x751F)$([char]0x4EA7)$([char]0x65E5)$([char]0x671F)"
+    $expected = "LOTA2B8-0157${made}2026/12/24SN7083561942"
+    foreach ($model in 'tiny', 'small', 'medium') {
+        $file = Join-Path $env:RUNNER_TEMP "read_$model.flow.json"
+        Set-Content -LiteralPath $file -Value $flow.Replace('"small"', "`"$model`"") -Encoding utf8NoBOM
+        $output = & (Join-Path $Dir 'bin\oi_cli.exe') run $file (Join-Path $data 'label.png') `
+            --plugins (Join-Path $Dir 'bin\plugins') | Out-String
+        if ($LASTEXITCODE -ne 0) { throw "reading text with the $model model exited with ${LASTEXITCODE}: $output" }
+        $text = [regex]::Match($output, '(?s)read\.text:(.*?)\r?\n\s*\r?\n').Groups[1].Value -replace '\s', ''
+        Write-Host "read with the $model model: $text"
+        if ($text -cne $expected) { throw "the $model model read '$text', expected '$expected': $output" }
+    }
 }
 
 # 用管理员账号调服务的接口。服务每次重启后要重新登录。
@@ -406,8 +429,12 @@ Write-Host "== 1. silent install into $DefaultDir"
 $code = Invoke-Exe $Setup '/S'
 if ($code -ne 0) { throw "the installer exited with $code" }
 Assert-Installed $DefaultDir
+Assert-ReadsText $DefaultDir
 
-Write-Host '== 2. install the same version again (upgrade): the data directory stays as it is'
+Write-Host '== 2. install again over a version without OCR: OCR is added, the data directory stays as it is'
+# 以前的版本没有“文字识别（OCR）”：注册表里没有 OcrOffered，记下的组件里也没有它。
+Remove-ItemProperty -LiteralPath $AppKey -Name 'OcrOffered'
+Set-ItemProperty -LiteralPath $AppKey -Name 'Components' -Value 'camera,onnxruntime,openvino'
 $station = Join-Path $DataDir 'station.json'
 # 工位文件末尾加一个空格：照样是合法的 JSON，被安装包覆盖的话内容就变了。
 Add-Content -LiteralPath $station -Value ' ' -NoNewline
@@ -434,31 +461,32 @@ $code = Invoke-Exe $Setup '/S /LAN=1'
 if ($code -ne 0) { throw "the installer exited with $code for /LAN=1" }
 Assert-Installed $DefaultDir -Port 8641 -Lan 1
 
-Write-Host '== 5. bad /PORT=, /LAN=, /TRAINING= and /GPU= values: exit code 2, the installed copy stays as it is'
-foreach ($bad in '/S /PORT=80', '/S /PORT=65536', '/S /LAN=2', '/S /TRAINING=yes', '/S /GPU=2') {
+Write-Host '== 5. bad /PORT=, /LAN=, /TRAINING=, /GPU= and /OCR= values: exit code 2, the installed copy stays as it is'
+foreach ($bad in '/S /PORT=80', '/S /PORT=65536', '/S /LAN=2', '/S /TRAINING=yes', '/S /GPU=2', '/S /OCR=no') {
     $code = Invoke-Exe $Setup $bad
     if ($code -ne 2) { throw "the installer exited with $code for '$bad', expected 2" }
 }
 Assert-Installed $DefaultDir -Port 8641 -Lan 1
 
-Write-Host '== 6. /LAN=0 /PORT=8640: back to the defaults'
-$code = Invoke-Exe $Setup '/S /LAN=0 /PORT=8640'
-if ($code -ne 0) { throw "the installer exited with $code for /LAN=0 /PORT=8640" }
-Assert-Installed $DefaultDir
+Write-Host '== 6. /LAN=0 /PORT=8640 /OCR=0: back to the default network settings, without OCR'
+$code = Invoke-Exe $Setup '/S /LAN=0 /PORT=8640 /OCR=0'
+if ($code -ne 0) { throw "the installer exited with $code for /LAN=0 /PORT=8640 /OCR=0" }
+Assert-Installed $DefaultDir -NoOcr
 
 Write-Host '== 7. /TRAINING=1 /GPU=1: add both, then install the training environment and the NVIDIA runtime for real'
 $code = Invoke-Exe $Setup '/S /TRAINING=1 /GPU=1'
 if ($code -ne 0) { throw "the installer exited with $code for /TRAINING=1 /GPU=1" }
-Assert-Installed $DefaultDir -Training -Gpu
+Assert-Installed $DefaultDir -Training -Gpu -NoOcr
 $api = Connect-Api "http://127.0.0.1:$DefaultPort"
 Install-TrainingEnvironment $api
 Install-GpuRuntime $api
 $gpuRuntime = (Invoke-Api $api Get '/api/v1/acceleration').runtime.version
 
-Write-Host '== 8. upgrade: both are kept, the training environment still works, the NVIDIA runtime is still installed'
-$code = Invoke-Exe $Setup '/S'
+Write-Host '== 8. /OCR=1: OCR is back; training and GPU are kept, the environment still works, the NVIDIA runtime is still installed'
+$code = Invoke-Exe $Setup '/S /OCR=1'
 if ($code -ne 0) { throw "the installer exited with $code when upgrading with the training tools and infer.tensorrt" }
 Assert-Installed $DefaultDir -Training -Gpu
+Assert-ReadsText $DefaultDir
 $api = Connect-Api "http://127.0.0.1:$DefaultPort"
 $state = (Invoke-Api $api Get '/api/v1/training').state
 if ($state -ne 'ready') { throw "the training environment is $state after the upgrade, expected ready" }

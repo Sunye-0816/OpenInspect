@@ -1,0 +1,15 @@
+{
+  "format": "openinspect.flow",
+  "version": 1,
+  "name": "读标签上的三行字",
+  "inputs": [{"name": "image", "type": "Image"}],
+  "nodes": [
+    {
+      "id": "read",
+      "op": "read.ocr",
+      "params": {"model": "small"},
+      "inputs": {"image": "input.image"}
+    }
+  ],
+  "outputs": ["read.count", "read.text"]
+}

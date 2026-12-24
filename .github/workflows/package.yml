@@ -23,6 +23,7 @@ on:
       - "cmake/OiOcrModels.cmake"
       - ".github/workflows/package.yml"
       - ".github/scripts/test_installer.ps1"
+      - "tests/data/ocr/**"
 
 concurrency:
   group: package-${{ github.ref }}
