@@ -319,6 +319,11 @@ if(TARGET oi::geom_fit)
   add_test(NAME oi_geom_fit_tests COMMAND oi_geom_fit_tests)
 endif()
 
+# 字模文件的读写（oi::ocr_font_file），不依赖 OpenCV。
+add_executable(oi_ocr_font_file_tests common/test_ocr_font_file.cpp)
+target_link_libraries(oi_ocr_font_file_tests PRIVATE oi::ocr_font_file)
+add_test(NAME oi_ocr_font_file_tests COMMAND oi_ocr_font_file_tests)
+
 # 检查 oi_add_third_party_library：noisy/ 里故意有警告，打开警告即错误时也必须能编译。
 oi_add_third_party_library(oi_test_noisy_third_party
   SOURCES third_party_build/noisy/noisy.cpp
@@ -450,6 +455,15 @@ if(TARGET oi_plugin_read_code)
   target_compile_definitions(oi_read_code_tests PRIVATE
     OI_READ_CODE_PLUGIN_PATH="$<TARGET_FILE:oi_plugin_read_code>")
   add_test(NAME oi_read_code_tests COMMAND oi_read_code_tests)
+endif()
+
+if(TARGET oi_plugin_read_ocr_font)
+  add_executable(oi_read_ocr_font_tests opencv/test_read_ocr_font.cpp)
+  target_link_libraries(oi_read_ocr_font_tests PRIVATE oi::core oi::cv_bridge opencv_imgproc)
+  add_dependencies(oi_read_ocr_font_tests oi_plugin_read_ocr_font)
+  target_compile_definitions(oi_read_ocr_font_tests PRIVATE
+    OI_READ_OCR_FONT_PLUGIN_PATH="$<TARGET_FILE:oi_plugin_read_ocr_font>")
+  add_test(NAME oi_read_ocr_font_tests COMMAND oi_read_ocr_font_tests)
 endif()
 
 # oi_cli：PGM/PPM 读取和 bench 统计的单元测试，以及用示例插件跑 oi_cli run/bench（检查退出码和输出）。

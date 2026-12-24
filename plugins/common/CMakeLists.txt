@@ -21,6 +21,19 @@ set_target_properties(oi_modbus_tcp PROPERTIES
   CXX_VISIBILITY_PRESET hidden
   VISIBILITY_INLINES_HIDDEN ON)
 
+# oi::ocr_font_file：读写字模文件（oi/ocr_font_file.h），read.ocr_font 和 oi_station 共用，不依赖 OpenCV，总是编译。
+# 里面用 nlohmann/json（MIT、CC0-1.0），用到它的插件要在许可证里写上。
+add_library(oi_ocr_font_file STATIC src/ocr_font_file.cpp)
+add_library(oi::ocr_font_file ALIAS oi_ocr_font_file)
+target_include_directories(oi_ocr_font_file PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)
+target_include_directories(oi_ocr_font_file SYSTEM PRIVATE
+  ${PROJECT_SOURCE_DIR}/third_party/nlohmann_json)
+target_link_libraries(oi_ocr_font_file PUBLIC oi::core)
+set_target_properties(oi_ocr_font_file PROPERTIES
+  POSITION_INDEPENDENT_CODE ON
+  CXX_VISIBILITY_PRESET hidden
+  VISIBILITY_INLINES_HIDDEN ON)
+
 # 下面的目标依赖 OpenCV 或 Eigen，只在 OI_WITH_OPENCV=ON 时编译。
 if(OI_WITH_OPENCV)
   # oi::cv_bridge：oi::Image 与 cv::Mat 零拷贝互转，只有头文件。
