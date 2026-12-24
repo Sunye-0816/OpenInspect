@@ -66,6 +66,27 @@ export class AnnotateStation {
         expect(res.ok).toBe(true);
     }
 
+    // 另一个人把一张图的标注换成 objects。
+    async putLabels(
+        file: string,
+        objects: { class_id: number; box: [number, number, number, number] }[],
+    ) {
+        const url = `${this.station.url()}api/v1/training/datasets/${encodeURIComponent("零件A")}/labels?path=${file}`;
+        const headers = { Authorization: `Bearer ${this.token}` };
+        const read = await fetch(url, { headers });
+        const { revision } = (await read.json()) as { revision: string };
+        const res = await fetch(url, {
+            method: "PUT",
+            headers: {
+                ...headers,
+                "Content-Type": "application/json",
+                "If-Match": `"${revision}"`,
+            },
+            body: JSON.stringify({ width: WIDTH, height: HEIGHT, objects }),
+        });
+        expect(res.status).toBe(200);
+    }
+
     async createDataset(files: Record<string, Buffer | string>, name = "零件A") {
         await this.call("POST", "", "application/json", JSON.stringify({ name, kind: "labeled" }));
         for (const [file, body] of Object.entries(files)) {

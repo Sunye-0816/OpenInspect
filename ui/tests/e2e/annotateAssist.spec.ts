@@ -185,6 +185,24 @@ test("助手被关掉、没起来、没有权重：说清楚，不耽误手画",
     rmSync(path.join(site.station.trainingDir, "weights"), { recursive: true });
 });
 
+test("换到点选时正好断线：连上以后再点就打开，不用换工具", async ({ page }) => {
+    site.station.addAnnotatorWeights("sam2.1-tiny");
+    await site.createDataset({ "1.png": PART });
+    await site.openAnnotate(page);
+    await addClass(page, "孔");
+    await page.route("**/training/assistant", (route) => route.abort());
+    await page.route("**/training/weights", (route) => route.abort());
+    await page.getByRole("button", { name: "点选" }).click();
+    await expect(panel(page).getByRole("alert")).toContainText("连不上");
+    await page.unroute("**/training/assistant");
+    await page.unroute("**/training/weights");
+    await panel(page).getByRole("button", { name: "打开" }).click();
+    await expect(panel(page)).toHaveAttribute("data-state", "ready");
+    await expect(panel(page).getByRole("alert")).toHaveCount(0);
+    await click(page, 100, 200);
+    await expect(accept(page)).toBeEnabled();
+});
+
 test("框一个找出相同的：调要多像、去掉找错的、标过的不重复，一起收下", async ({ page }, info) => {
     site.station.addAnnotatorWeights("sam2.1-tiny");
     await site.createDataset({ "1.png": PART });
