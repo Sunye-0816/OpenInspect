@@ -21,7 +21,7 @@
 
 > 下面表格里的参考耗时基于 Mac M2 CPU（仅算推理，不含采图和后处理），仅作尺寸大小和速度量级参考；工控机 x86 CPU 或 Intel 显卡的实际耗时请以第 5 节的 `oi_cli bench` 实测为准。
 >
-> **显卡加速说明**：当前版本的显卡加速仅支持 **Intel 显卡**（通过 OpenVINO 后端，将设备参数 `device` 设为 `gpu`）；ONNX Runtime 后端仅使用 CPU。**目前还不支持 NVIDIA 显卡加速**（待后续 TensorRT 后端实现）。
+> **显卡加速说明**：**NVIDIA 显卡**（RTX 30 系列或更新）在“模型”页的“显卡加速”里打开，流程不用改，见 [用 NVIDIA 显卡加速](gpu-acceleration.md)。**Intel 显卡**通过 OpenVINO 后端，将设备参数 `device` 设为 `gpu`。ONNX Runtime 后端仅使用 CPU。
 
 ### 目标检测尺寸
 
@@ -348,7 +348,7 @@ Copy-Item -Recurse "D:\oi-models\rf-detr-seg-nano-coco" "C:\ProgramData\OpenInsp
 }
 ```
 
-> 说明：`backend` 设为 `"auto"` 时按优先级自动选本机可用的推理后端（OpenVINO 200 高于 ONNX Runtime 100）。若想分别测试两个后端，可把 `"backend"` 改成 `"infer.openvino"` 或 `"infer.onnxruntime"`；配 Intel 显卡的机器测试 OpenVINO GPU 时可把 `"device"` 设为 `"gpu"`（更换设备或精度前请先对比输出偏差；目前不支持 NVIDIA 显卡加速）。
+> 说明：`backend` 设为 `"auto"` 时按优先级自动选本机可用的推理后端（TensorRT 300、OpenVINO 200、ONNX Runtime 100；TensorRT 只有在界面里打开了“显卡加速”才可用）。若想分别测试两个后端，可把 `"backend"` 改成 `"infer.openvino"` 或 `"infer.onnxruntime"`；配 Intel 显卡的机器测试 OpenVINO GPU 时可把 `"device"` 设为 `"gpu"`（更换设备或精度前请先对比输出偏差）。
 
 ### A.7 转换后的清理
 

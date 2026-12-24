@@ -14,7 +14,7 @@
 
 - **程序目录**（默认 `C:\Program Files\OpenInspect\`，安装时可改）：
   - `bin\`：`oi_station.exe`、`oi_cli.exe`、`oi_core.dll`、`add-user.ps1` 及运行所需的 DLL。
-  - `bin\plugins\`：算子、相机驱动插件，以及 `onnxruntime\`、`openvino\` 推理运行库。
+  - `bin\plugins\`：算子、相机驱动插件，以及 `onnxruntime\`、`openvino\` 推理运行库。勾了“NVIDIA 显卡推理”组件时还有 `oi_plugin_infer_tensorrt.dll`（见第 9 节）。
   - `ui\`：网页界面静态文件。
   - `training\`：模型训练工具，勾了“模型训练”组件才有（见第 8 节）。
   - `licenses\`：OpenInspect 与所有随包分发第三方组件的许可证全文及汇总 `THIRD-PARTY-NOTICES.txt`。
@@ -98,12 +98,15 @@ $p = Start-Process -FilePath .\OpenInspect-0.1.0-win64-setup.exe -ArgumentList '
 # 训练电脑：同时装“模型训练”组件（默认不装）
 $p = Start-Process -FilePath .\OpenInspect-0.1.0-win64-setup.exe -ArgumentList '/S /TRAINING=1' -Wait -PassThru
 
+# 有 NVIDIA 显卡的工控机：同时装“NVIDIA 显卡推理”组件（默认不装）
+$p = Start-Process -FilePath .\OpenInspect-0.1.0-win64-setup.exe -ArgumentList '/S /GPU=1' -Wait -PassThru
+
 # 静默卸载（不删除数据目录）
 & "C:\Program Files\OpenInspect\uninstall.exe" /S
 ```
 
 - 卸载程序会先把自己复制到临时目录再运行，原来的进程马上就会退出；脚本里若要紧接着重装，请先轮询等到 Windows 服务 `OpenInspect` 不存在后再继续。
-- 再次静默运行安装程序时，未在命令行指定的 `/LAN=`、`/PORT=`、`/TRAINING=` 会沿用上次安装记住的值。
+- 再次静默运行安装程序时，未在命令行指定的 `/LAN=`、`/PORT=`、`/TRAINING=`、`/GPU=` 会沿用上次安装记住的值。
 - 第一次静默安装就需要开启局域网访问时，请按以下三步操作：
   1. 先静默安装（此时尚无账号，即使带了 `/LAN=1` 也会自动退回只允许本机访问）。
   2. 用装好的程序建第一个管理员账号：
@@ -133,3 +136,13 @@ $p = Start-Process -FilePath .\OpenInspect-0.1.0-win64-setup.exe -ArgumentList '
 - 训练环境默认装在 `C:\ProgramData\OpenInspect\data\training`，也可以换到别的盘的根目录下（例如 `D:\OpenInspect-training`）。
 - 以后不训练了：先在“模型”页的“训练环境”里点“删除训练环境”，再运行一次安装程序去掉“模型训练”。装在别的盘时，卸载软件不会删那个目录，
   不要了自己删。
+
+## 9. 有 NVIDIA 显卡的工控机
+
+工控机上有 RTX 30 系列或更新的 NVIDIA 显卡时，检测、分割和缺陷检测的模型可以在显卡上跑：
+
+1. 装好显卡驱动，在选组件那一页勾上“NVIDIA 显卡推理”（默认不勾）。已经装过的再运行一次安装程序勾上就行。
+2. 用管理员账号登录界面，在“模型”页的“显卡加速”里装 NVIDIA 的运行库。它不在安装包里，要另外下载，可以在别的电脑上下好拷过来。
+3. 显卡检查通过以后，点“打开显卡加速”。
+
+每一步怎么做、检查没通过怎么办，见 [用 NVIDIA 显卡加速](gpu-acceleration.md)。
