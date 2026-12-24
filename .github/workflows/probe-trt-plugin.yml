@@ -34,7 +34,7 @@ jobs:
       - name: 头文件写的是哪种许可证
         shell: bash
         run: grep -rhoE 'SPDX-License-Identifier:.*' build/*/_deps/tensorrt/*/TensorRT-RTX-*/include | sort | uniq -c
-      - run: cmake --build --preset ${{ env.OI_PRESET }} --target oi_plugin_infer_tensorrt oi_trt_runtime_tests oi_cuda_driver_tests oi_infer_tensorrt_tests oi_cli
+      - run: cmake --build --preset ${{ env.OI_PRESET }} --target oi_plugin_infer_tensorrt oi_trt_runtime_tests oi_cuda_driver_tests oi_infer_tensorrt_tests oi_cli ${{ runner.os == 'Linux' && '-- -k 0' || '' }}
       - run: ctest --preset ${{ env.OI_PRESET }} -R "trt_runtime|infer_tensorrt_tests|cuda_driver" --output-on-failure
       - name: 列出插件
         shell: bash
