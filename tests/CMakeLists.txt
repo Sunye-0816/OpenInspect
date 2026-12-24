@@ -992,7 +992,7 @@ if(TARGET oi_station_server)
       OI_CLI_TEST_DATA_DIR="${CMAKE_CURRENT_SOURCE_DIR}/data/cli")
     add_test(NAME oi_station_label_document_tests COMMAND oi_station_label_document_tests)
 
-    # 在界面里标注（接口文档 3.23）：标注怎么存。
+    # 在界面里标注（接口文档 3.23）：标注怎么存，再起服务调接口。
     add_executable(oi_station_labels_tests oi_station/test_labels.cpp)
     target_link_libraries(oi_station_labels_tests PRIVATE oi_station_server)
     add_dependencies(oi_station_labels_tests oi_plugin_example_threshold)
