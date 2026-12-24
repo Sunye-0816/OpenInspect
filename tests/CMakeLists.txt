@@ -950,6 +950,22 @@ if(TARGET oi_station_server)
     add_test(NAME oi_station_trigger_tests COMMAND oi_station_trigger_tests)
     set_tests_properties(oi_station_trigger_tests PROPERTIES TIMEOUT 120)
 
+    # 从 PLC 收拍照信号（任务 034）：设置、寄存器和时序、断线重连，用模拟 PLC。
+    add_executable(oi_station_plc_link_tests oi_station/test_plc_link.cpp)
+    target_link_libraries(oi_station_plc_link_tests PRIVATE oi_station_server)
+    target_include_directories(oi_station_plc_link_tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+    add_dependencies(oi_station_plc_link_tests oi_test_plugins)
+    target_compile_definitions(oi_station_plc_link_tests PRIVATE
+      OI_TEST_PATTERN_PLUGIN_PATH="$<TARGET_FILE:oi_plugin_test_pattern>"
+      OI_TEST_PLUGIN_PATH="$<TARGET_FILE:oi_plugin_example_threshold>"
+      OI_CLI_TEST_DATA_DIR="${CMAKE_CURRENT_SOURCE_DIR}/data/cli")
+    if(MSVC)
+      # 用 std::getenv 读触发多少件，MSVC 会报 C4996。
+      target_compile_definitions(oi_station_plc_link_tests PRIVATE _CRT_SECURE_NO_WARNINGS)
+    endif()
+    add_test(NAME oi_station_plc_link_tests COMMAND oi_station_plc_link_tests)
+    set_tests_properties(oi_station_plc_link_tests PROPERTIES TIMEOUT 300)
+
     # 推给 MES（任务 029）：配置文件、断线补发、各种应答，用假的 MES。
     add_executable(oi_station_mes_tests oi_station/test_mes.cpp)
     target_link_libraries(oi_station_mes_tests PRIVATE oi_station_server)

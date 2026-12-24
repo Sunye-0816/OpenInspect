@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 //
 // 对接的配置文件 integration.json，放在数据目录里，服务启动时读，也可以从接口改（3.16）。
-// 写法见 docs/io-opcua.md、docs/io-mes-http.md。
+// 写法见 docs/io-opcua.md、docs/io-mes-http.md、docs/io-plc-trigger.md。
 // 里面有 MES 的口令，所以错误信息只写键名和位置，不带文件里的值；请求头的值也不从接口给出去。
 #pragma once
 
@@ -45,16 +45,31 @@ struct OpcUaConfig {
     int max_measurements = 32;  // 测量值数组的长度
 };
 
+// 用 Modbus TCP 从 PLC 收拍照信号。寄存器都是保持寄存器，地址从 0 数。
+struct PlcConfig {
+    std::string host;
+    int port = 502;
+    int unit_id = 1;
+    int command_address = 0;            // PLC 写的触发号，一个工位一个
+    int status_address = 0;             // 写回去的一块：心跳，然后每个工位 4 个
+    std::vector<std::string> stations;  // 1~30 个，顺序就是寄存器的顺序
+    std::chrono::milliseconds poll{20};
+    std::chrono::milliseconds timeout{1000};
+};
+
 bool operator==(const MesConfig& a, const MesConfig& b);
 bool operator==(const OpcUaConfig& a, const OpcUaConfig& b);
+bool operator==(const PlcConfig& a, const PlcConfig& b);
 inline bool operator!=(const MesConfig& a, const MesConfig& b) { return !(a == b); }
 inline bool operator!=(const OpcUaConfig& a, const OpcUaConfig& b) { return !(a == b); }
+inline bool operator!=(const PlcConfig& a, const PlcConfig& b) { return !(a == b); }
 
 struct IntegrationConfig {
     std::string device;  // 这台设备的名字，写进每条消息
     // 没写，或者写了 "enabled": false 时为空。
     std::optional<OpcUaConfig> opcua;
     std::optional<MesConfig> mes;
+    std::optional<PlcConfig> plc;
 };
 
 // 出错时返回 kInvalidArgument，*out 不变。未知的键算写错。

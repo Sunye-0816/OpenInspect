@@ -39,6 +39,7 @@ void Integration::apply(const IntegrationConfig& next) {
     const bool renamed = next.device != config_.device;
     if (renamed || next.opcua != config_.opcua) restartOpcUa(next);
     if (renamed || next.mes != config_.mes) restartMes(next);
+    if (next.plc != config_.plc) restartPlc(next);
     config_ = next;
 }
 
@@ -111,6 +112,32 @@ void Integration::restartMes(const IntegrationConfig& config) {
     logInfo("[mes] sending results to " + config.mes->display_url);
 }
 
+void Integration::restartPlc(const IntegrationConfig& config) {
+    std::shared_ptr<PlcLink> old;
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        old = std::move(plc_);
+        plc_.reset();
+    }
+    // 先停旧的：两个一起读，一个触发号会拍两次。
+    if (old) {
+        old->stop();
+        if (!config.plc) logInfo("[plc] stopped");
+    }
+    if (!config.plc) return;
+    PlcLinkOptions o;
+    o.config = *config.plc;
+    o.trigger = options_.trigger;
+    o.clock = options_.clock;
+    auto link = std::make_shared<PlcLink>(std::move(o));
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        plc_ = link;
+    }
+    // 同 OPC UA：先接上运行中的事，再取现在的状态。
+    link->start(options_.run_status());
+}
+
 bool Integration::testMes(const MesConfig& mes, const std::string& device, Json* result) {
     const auto client = std::make_shared<MesClient>(mes);
     {
@@ -163,6 +190,11 @@ std::shared_ptr<MesSender> Integration::mes() const {
     return mes_;
 }
 
+std::shared_ptr<PlcLink> Integration::plc() const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return plc_;
+}
+
 void Integration::recordsWritten() {
     if (const auto sender = mes()) sender->wake();
 }
@@ -175,26 +207,36 @@ Json Integration::toJson() const {
     }
     const auto server = opcua();
     const auto sender = mes();
+    const auto link = plc();
     Json j;
     j["config_error"] = error.empty() ? Json(nullptr) : Json(error);
     j["opcua"] = server ? server->toJson() : Json(nullptr);
     j["mes"] = sender ? sender->toJson() : Json(nullptr);
+    j["plc"] = link ? link->toJson() : Json(nullptr);
     return j;
 }
 
 void Integration::onRunState(RunState state, const std::string& by, const Status* error,
                              std::chrono::system_clock::time_point time) {
     if (const auto server = opcua()) server->onRunState(state, by, error, time);
+    if (const auto link = plc()) link->onRunState(state, by, error, time);
 }
 
 void Integration::onCycle(const cli::CycleResult& result,
                           std::chrono::system_clock::time_point time) {
+    // PLC 等着结果，先给它。
+    if (const auto link = plc()) link->onCycle(result, time);
     if (const auto server = opcua()) server->onCycle(result, time);
 }
 
 void Integration::onCamera(const cli::CameraEvent& event, const std::string& station_state,
                            std::chrono::system_clock::time_point time) {
     if (const auto server = opcua()) server->onCamera(event, station_state, time);
+}
+
+void Integration::onTrigger(const cli::TriggerEvent& event,
+                            std::chrono::system_clock::time_point time) {
+    if (const auto link = plc()) link->onTrigger(event, time);
 }
 
 }  // namespace station

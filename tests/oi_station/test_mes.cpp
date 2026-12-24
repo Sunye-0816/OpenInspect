@@ -523,8 +523,10 @@ void testServer() {
         return parseBody(res);
     };
     serve([&](httplib::Client& cli, const httplib::Headers& who) {
-        CHECK(integration(cli, who) ==
-              Json({{"config_error", nullptr}, {"opcua", nullptr}, {"mes", nullptr}}));
+        CHECK(integration(cli, who) == Json({{"config_error", nullptr},
+                                             {"opcua", nullptr},
+                                             {"mes", nullptr},
+                                             {"plc", nullptr}}));
     });
 
     Json config = baseConfig();

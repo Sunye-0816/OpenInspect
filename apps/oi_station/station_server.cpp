@@ -635,6 +635,9 @@ struct StationServer::Impl {
                          UserAccount* account) { return loginOpcUa(user, password, account); };
         i.current_role = [this](const UserAccount& account) { return auth.currentRole(account); };
         i.part_ids = [this]() -> PartIds& { return run.partIds(); };
+        i.trigger = [this](const std::string& station, std::uint64_t* trigger_id) {
+            return run.trigger(station, trigger_id);
+        };
         i.clock = options.clock;
         return i;
     }
@@ -681,6 +684,7 @@ struct StationServer::Impl {
             impl->integration.onCamera(event, station_state, time);
         }
         void onTrigger(const cli::TriggerEvent& event, TimePoint time) override {
+            impl->integration.onTrigger(event, time);
             impl->hub.onTrigger(event, time);
         }
         Impl* impl;

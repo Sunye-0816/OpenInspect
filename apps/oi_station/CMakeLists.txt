@@ -82,6 +82,7 @@ add_library(oi_station_server STATIC
   output_json.cpp
   part_ids.cpp
   password_hash.cpp
+  plc_link.cpp
   recorder.cpp
   result_compare.cpp
   run_manager.cpp
@@ -102,13 +103,16 @@ add_library(oi_station_server STATIC
   utf8_text.cpp
   windows_service.cpp
   zip_file.cpp)
-# plugins/common 里只有头文件的约定：oi/tensorrt_control.h、oi/select_backend.h。
+# plugins/common 里只有头文件的约定（oi/tensorrt_control.h、oi/select_backend.h）和 Modbus TCP 客户端。
+if(NOT TARGET oi::modbus_tcp)  # OI_BUILD_PLUGINS=OFF
+  add_subdirectory(${PROJECT_SOURCE_DIR}/plugins/common ${PROJECT_BINARY_DIR}/plugins/common)
+endif()
 target_include_directories(oi_station_server PUBLIC
   ${CMAKE_CURRENT_SOURCE_DIR} ${PROJECT_SOURCE_DIR}/plugins/common/include)
 # 工位的运行和存图用 oi_cli live 的 LiveRunner、LiveImageSaver，样图的 PGM、PPM 用 oi_cli 读
 # PGM、PPM 的代码（都在 apps/oi_cli）。
 target_link_libraries(oi_station_server
-  PUBLIC oi::core oi_cli_live oi_station_third_party oi_monocypher oi_sqlite
+  PUBLIC oi::core oi::modbus_tcp oi_cli_live oi_station_third_party oi_monocypher oi_sqlite
   PRIVATE oi_cli_netpbm oi_open62541)
 target_compile_definitions(oi_station_server PUBLIC OI_STATION_VERSION="${PROJECT_VERSION}")
 if(WIN32)
