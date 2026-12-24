@@ -1123,14 +1123,14 @@ model.json”），可以另有训练时写的 `train_report.json` 和 `checkpoi
 1. 训练环境不是 `ready`：409，`reason` 为 `training_unavailable`。
 2. 有任务在跑：409，`reason` 为 `job_running`。同一时间只跑一个，不排队。
 3. `train`、`convert`、`install`、`prelabel` 遇到检测正在运行（包括正在开始、正在停止）：409，`reason` 为 `running`，免得抢 CPU
-   和显卡。`check_dataset`、`fetch_weights` 运行时也能跑。
+   和显卡。遇到显卡检查（3.25）：409，`reason` 为 `check_running`。`check_dataset`、`fetch_weights` 这两种时候也能跑。
 4. 数据集不是 `ready`：409，`reason` 为 `dataset_not_ready`。分割要 `has_polygons`，`kind` 要对得上任务，不对返回 400，`reason`
    为 `dataset_mismatch`。权重没下好：409，`reason` 为 `weights_missing`。`init` 的模型不能接着训练：400，`reason` 为
    `cannot_continue`。
 5. 磁盘剩下的不够：409，`reason` 为 `disk_full`。
 
 反过来，`train`、`convert`、`install`、`prelabel` 在跑时开始运行（3.6）返回 409，`reason` 为 `job_running`。标注助手（3.24）不挡别的
-事：开始这几种任务、开始运行时，服务先把它关掉。
+事：开始这几种任务、开始运行、开始显卡检查时，服务先把它关掉。
 
 任务对象：
 
@@ -1272,7 +1272,7 @@ model.json”），可以另有训练时写的 `train_report.json` 和 `checkpoi
 （3.21）：`sam2.1-tiny`、`sam2.1-base-plus` 或 `sam3`。已经开着同一个的直接返回；开着别的就换掉。
 
 - 训练环境不是 `ready` 返回 409 `training_unavailable`；权重没有返回 409 `weights_missing`；检测在运行返回 409 `running`；
-  `train`、`convert`、`install`、`prelabel` 在跑返回 409 `job_running`。
+  `train`、`convert`、`install`、`prelabel` 在跑返回 409 `job_running`；显卡检查（3.25）在跑返回 409 `check_running`。
 - 10 分钟没人用就自己退出。`DELETE /api/v1/training/assistant`：关掉，返回 204；没开也返回 204。
 
 `POST /api/v1/training/assistant/segment`：点出一个目标的轮廓：
@@ -1379,7 +1379,8 @@ TensorRT for RTX，许可证不同于本软件，安装包不带，由用户自�
 - `runs`：测速度跑多少次，10~1000，默认 100。也可以改写 `"minutes": 30`，连续跑这么多分钟看稳不稳（1~120），两个只能写一个。
 - `unavailable` 时返回 409 `acceleration_unavailable`。正在运行 409 `running`，正在试跑、批量重跑或者检查 409 `busy`，有训练任务在跑
   409 `job_running`。模型、样图、记录不在了，返回的 404 同 3.18、3.12、3.13。
-- 检查在跑时，开始运行（3.6）返回 409，`reason` 为 `check_running`；试跑和批量重跑返回 409 `busy`。
+- 检查在跑时，开始运行（3.6）、开始占显卡的任务（3.22）、起标注助手（3.24）返回 409，`reason` 为 `check_running`；试跑和批量重跑
+  返回 409 `busy`。标注助手开着时，开始检查会先把它关掉。
 
 检查对象：
 
