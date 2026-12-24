@@ -41,8 +41,8 @@ export function AddDatasetDialog({ dataset, onDone, onCancel }: Props) {
 
     // 可能有上万个文件，传的时候每传完一个都要重画，不能每次重算。
     const folder = useMemo(
-        () => (chosen.length === 0 ? null : pickFolder(chosen, kind)),
-        [chosen, kind],
+        () => (chosen.length === 0 ? null : pickFolder(chosen, kind, dataset?.labeled_here)),
+        [chosen, kind, dataset],
     );
     const busy = sent !== null;
 
@@ -87,6 +87,11 @@ export function AddDatasetDialog({ dataset, onDone, onCancel }: Props) {
             if (control.signal.aborted) return;
             setError(err instanceof ApiError ? describeError(err) : "读不了选的文件，请重新选");
             setSent(null);
+            return;
+        }
+        // 只有图片：接着去标，标完再检查。
+        if (kind === "labeled" && folder.labels === 0 && dataset?.labeled_here !== true) {
+            onDone(name);
             return;
         }
         // 有别的任务在跑时检查不了，先放着，做完以后在数据集里点“检查”。
@@ -136,14 +141,15 @@ export function AddDatasetDialog({ dataset, onDone, onCancel }: Props) {
                 </label>
                 <p className="param-note">
                     {kind === "labeled"
-                        ? "选标注软件导出、解压好的文件夹，里面有图片和标注。COCO（.json）和 YOLO（.txt）自动识别；要训练分割得用 COCO，标多边形。"
+                        ? "只有图片也行，传完在“标注”里标。已经用别的软件标好的，连标注一起选：COCO（.json）和 YOLO（.txt）自动识别；要训练分割得用 COCO，标多边形。"
                         : "文件夹里建两个子文件夹：good 放良品图，defect 放缺陷图（可以没有），不用标注。"}
                     {dataset !== null && "路径一样的文件换成新的，别的不动。"}
                 </p>
                 {folder !== null && folder.problem === null && (
                     <p data-testid="picked-folder">
                         {folder.images} 张图
-                        {folder.labels > 0 && `，${folder.labels} 个标注文件`}，共{" "}
+                        {folder.labels > 0 && `，${folder.labels} 个标注文件`}
+                        {kind === "labeled" && folder.labels === 0 && "，没有标注文件"}，共{" "}
                         {sizeText(folder.bytes)}
                         {folder.skipped > 0 && `；另有 ${folder.skipped} 个文件用不着，不传`}
                     </p>

@@ -37,7 +37,7 @@ test("选标好的文件夹：图片和标注都传，去掉文件夹的名字�
 test("选文件夹：少了什么、哪个文件不能传，说明原因", () => {
     const labeled = (...paths: string[]) => pickFolder(files(...paths), "labeled").problem;
     expect(labeled("a/classes.txt")).toBe("文件夹里没有图片");
-    expect(labeled("a/0001.png")).toContain("没找到标注");
+    expect(labeled("a/0001.png")).toBeNull(); // 只有图片：传上来再标
     expect(labeled("a/1/2/3/4.png", "a/x.json")).toBeNull();
     expect(labeled("a/1/2/3/4/5.png", "a/x.json")).toContain("1/2/3/4/5.png 放得太深");
     expect(labeled("a/图:1.png", "a/x.json")).toContain("图:1.png 的名字不能有");
