@@ -301,6 +301,11 @@ Status LiveRunner::init(const StationFile& station_file, const Registry& registr
                  "station '" + cfg.id + "': reconnect_interval_ms must be positive"});
         }
         const StationCamera& cam_cfg = cfg.cameras[0];
+        if (cam_cfg.trigger != CameraTrigger::kCamera) {
+            return cleanupAndFail(
+                {StatusCode::kInvalidArgument,
+                 "station '" + cfg.id + "': camera \"trigger\": \"command\" is not supported yet"});
+        }
         if (cam_cfg.software_trigger_interval_ms < 0) {
             return cleanupAndFail(
                 {StatusCode::kInvalidArgument,

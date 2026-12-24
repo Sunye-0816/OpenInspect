@@ -54,7 +54,7 @@
 | 角色 | 谁 | 能做什么 |
 |---|---|---|
 | `viewer` | 操作工 | 只看：服务信息、注册表、相机、工位文件、流程、运行状态、结果、预览图、原图局部、锁、模型库、训练任务、显卡加速 |
-| `engineer` | 工程师 | `viewer` 能做的，加上开始和停止运行、锁定和替换工位文件和流程、给下一件的工件编号、导入和删除模型、管数据集、标注、转换和训练、做显卡检查、看审计日志 |
+| `engineer` | 工程师 | `viewer` 能做的，加上开始和停止运行、锁定和替换工位文件和流程、给下一件的工件编号、给拍照信号、导入和删除模型、管数据集、标注、转换和训练、做显卡检查、看审计日志 |
 | `admin` | 管理员 | `engineer` 能做的，加上解开别人的锁、看和改对接设置、装和删训练环境、开关显卡加速和装它的运行库。版本 1 的账号用命令行管（任务 022），管账号的接口以后加 |
 
 角色不够返回 403 `PermissionDenied`。
@@ -192,7 +192,8 @@
 | `POST /api/v1/stations/{id}/flow/replay` | `engineer` | 用一批记录的原图重跑流程（3.14） |
 | `GET`、`DELETE /api/v1/stations/{id}/flow/replay/{n}` | `viewer`、`engineer` | 重跑的进度和结果、取消 |
 | `PUT /api/v1/stations/{id}/part` | `engineer` | 给下一件的工件编号（3.15） |
-| `GET /api/v1/integration` | `viewer` | OPC UA 和 MES 对接的状态（3.16） |
+| `POST /api/v1/stations/{id}/trigger` | `engineer` | 给一次拍照信号（3.27） |
+| `GET /api/v1/integration` | `viewer` | OPC UA、MES 和 PLC 对接的状态（3.16） |
 | `GET`、`PUT /api/v1/integration/config` | `admin` | 读、替换对接设置 |
 | `POST /api/v1/integration/mes/test` | `admin` | 给 MES 发一条测试消息 |
 | `POST /api/v1/uploads`、`DELETE /api/v1/uploads/{编号}` | `engineer` | 上传大文件、丢掉（3.17） |
@@ -419,11 +420,13 @@
       "state": "running",
       "camera_message": "",
       "next_part_id": null,
+      "trigger": "camera",
+      "trigger_ready": null,
       "backends": [{"node": "detect", "backend": "infer.openvino"}],
       "total": {
         "elapsed_sec": 3600.0,
         "cycles": 36012, "pass_count": 35890, "fail_count": 110, "none_count": 0, "error_count": 12,
-        "dropped_frames": 3, "reconnect_count": 1, "camera_error_count": 0, "timing_count": 36000,
+        "dropped_frames": 3, "reconnect_count": 1, "camera_error_count": 0, "missed_triggers": 0, "timing_count": 36000,
         "flow_ms": {"mean": 35.1, "p50": 34.0, "p95": 41.2, "max": 80.3},
         "latency_ms": {"mean": 48.0, "p50": 46.5, "p95": 55.9, "max": 120.4},
         "rate_per_sec": 10.0,
@@ -441,11 +444,15 @@
   （`kConnected`）、`reconnecting`（运行中断开或重连设参失败，`kDisconnected`、`kReconnectError`）；
   没在运行时为 `stopped`。`camera_message` 是最近一次相机事件的原因，没有时为空字符串。
 - `next_part_id`：最后写进来、还没用掉的工件编号（3.15），没有时为 `null`。
+- `trigger`：什么时候拍，同工位文件里相机的 `trigger`：`camera`（相机自己出图或者接线触发）、`command`（等信号，3.27）。
+- `trigger_ready`：`trigger` 为 `command` 时，现在能不能收信号：在运行、相机连着、上一件做完了。每件都会变，只是读的那一刻
+  的情况。`trigger` 为 `camera` 时为 `null`。
 - `backends`：流程里每个用深度学习模型的节点，这次运行实际用的推理后端（`auto` 已经换成选中的那个），`infer.tensorrt` 是在显卡上
   跑。没在运行时为空数组。
 - `total` 是 `StationStatsSnapshot` 的全程统计，字段名和 `apps/oi_cli/live_runner.h` 里的一样；`saved_images`、
   `save_dropped` 是存图线程存下和丢掉的张数（存图按工位文件的 `save_images`，同 `oi_cli live`）；`recorded`、
-  `record_dropped` 是记录线程记下和丢掉的条数（3.13），记录库打不开时每件都算丢掉。
+  `record_dropped` 是记录线程记下和丢掉的条数（3.13），记录库打不开时每件都算丢掉。`missed_triggers` 是没拍成的信号数
+  （3.27），运行中被拒绝的也算。
   停止以后保留上次运行的统计，直到下次开始。
 
 `POST /api/v1/run/start`（`engineer`），正文可以不带：
@@ -735,14 +742,14 @@
 - 每个编号只用一次，跟着这一件进 `cycle` 消息、运行记录、MES 和 OPC UA。没有新编号的件，`part_id` 为 `null`，不会沿用
   上一件的。
 - 按时间对应：一帧用的是它到达之前最后写进来的编号，更早写的、没用上的作废。所以检测比拍照慢、几帧排着队时不会配错，
-  丢了一帧也不会影响后面的。
+  丢了一帧也不会影响后面的。等信号拍照的工位（3.27）按**收到信号的时间**对应，不按帧到达的时间：给完信号就可以写下一件的编号。
 - 开始运行时（状态变成 `starting`）清空所有工位的编号，变成 `starting` 以后写的留着。编号只在内存里，服务重启就没了。
 - 不用锁定，不写审计日志。
 
 ### 3.16 对接 `/api/v1/integration`
 
-OPC UA 服务器和 MES 推送由数据目录的 `integration.json` 打开，写法见 `docs/io-opcua.md` 和 `docs/io-mes-http.md`。服务启动时读
-一次；用下面的 `PUT` 改马上生效，直接改文件要重启服务。
+OPC UA 服务器、MES 推送和从 PLC 收拍照信号由数据目录的 `integration.json` 打开，写法见 `docs/io-opcua.md`、`docs/io-mes-http.md` 和
+`docs/io-plc-trigger.md`。服务启动时读一次；用下面的 `PUT` 改马上生效，直接改文件要重启服务。
 
 `GET /api/v1/integration`（`viewer`），现在的状态：
 
@@ -758,12 +765,20 @@ OPC UA 服务器和 MES 推送由数据目录的 `integration.json` 打开，写
     "rejected": 2,
     "last_sent_at": "2026-12-10T09:00:04.900+08:00",
     "last_error": {"time": "2026-12-10T09:00:06.120+08:00", "record": 1024, "message": "HTTP 503"}
+  },
+  "plc": {
+    "address": "192.168.1.10:502",
+    "connected": true,
+    "error": null,
+    "stations": [
+      {"station": "top", "number": 1287, "captured": 1287, "done": 1286, "result": 1, "time": "2026-12-10T09:00:06.020+08:00"}
+    ]
   }
 }
 ```
 
-- `config_error`：`integration.json` 读不了或格式不对时的原因，这时两样都不开；没有这个文件不算错，为 `null`。
-- `opcua`、`mes`：没写，或者 `enabled` 为 `false` 时为 `null`。
+- `config_error`：`integration.json` 读不了或格式不对时的原因，这时几样都不开；没有这个文件不算错，为 `null`。
+- `opcua`、`mes`、`plc`：没写，或者 `enabled` 为 `false` 时为 `null`。
 - `opcua.sessions`：现在连着的客户端数。`opcua.error`：没启动起来的原因（例如端口被占用），正常时为 `null`。
 - `mes.url`：只有协议、主机、端口和路径，不带用户名、密码和查询参数。请求头不给出来。
 - `mes.state`：`idle`（全发完了）、`sending`（正在发）、`retrying`（上一次没发成，过一会儿重发）、
@@ -771,6 +786,10 @@ OPC UA 服务器和 MES 推送由数据目录的 `integration.json` 打开，写
 - `mes.pending`：还没处理的记录条数，按编号差算，是估计值。`sent`、`rejected`：服务启动以来 MES 收下的、不收的条数。
 - `mes.last_error`：最近一次没发成或被拒收的原因，服务启动以来没有过时为 `null`；之后发成功了也留着，看 `state` 判断现在
   好不好。
+- `plc`：用 Modbus TCP 从 PLC 收拍照信号（寄存器见 `docs/io-plc-trigger.md`）。`connected` 是现在连没连着，`error` 是没连上或者
+  读写出错的原因，正常时为 `null`，一秒后自动重连。`stations` 按设置里的顺序，每个工位现在的寄存器：`number` 是从 PLC 读到的
+  触发号，`captured`、`done`、`result` 是写给 PLC 的“拍完的触发号”“做完的触发号”和结果（数字的意思同 `docs/io-plc-trigger.md`），
+  `time` 是最近一次读到新触发号的时间。还没读到过时 `number`、`time` 为 `null`。
 - 改设置会重启改到的那一样，`sessions`、`sent`、`rejected`、`last_sent_at`、`last_error` 从头算起。
 
 `GET /api/v1/integration/config`（`admin`），返回头带 `ETag`：
@@ -784,7 +803,8 @@ OPC UA 服务器和 MES 推送由数据目录的 `integration.json` 打开，写
     "version": 1,
     "device": "AOI-01",
     "opcua": {"enabled": true, "listen": "0.0.0.0", "port": 4840, "anonymous": "read"},
-    "mes": {"enabled": false, "url": "http://192.168.1.50:8080/api/inspection", "headers": {"Authorization": null}}
+    "mes": {"enabled": false, "url": "http://192.168.1.50:8080/api/inspection", "headers": {"Authorization": null}},
+    "plc": {"enabled": true, "host": "192.168.1.10", "port": 502, "command_address": 200, "status_address": 210, "stations": ["top"]}
   },
   "problem": null
 }
@@ -813,11 +833,12 @@ OPC UA 服务器和 MES 推送由数据目录的 `integration.json` 打开，写
    `header_value_missing`。
 3. 检查格式，不通过返回 400 `InvalidArgument`，`message` 写明是哪个键，不带填的值。
 4. 备份旧文件（同 3.4），写新文件。这两个文件只有系统、管理员和运行服务的账号能读写。
-5. 写审计日志，按新设置重启改到的那一样（`device` 改了两样都重启），重启完 WebSocket 推 `config_changed`，再返回：
+5. 写审计日志，按新设置重启改到的那一样（`device` 改了，OPC UA 和 MES 都重启），重启完 WebSocket 推 `config_changed`，再返回：
    - MES 正在发的那一条中断以后重发，从停下的地方接着发，不丢件。以前关掉过的，再打开时把中间的件补发出去；第一次打开从
      这时候以后的第一件开始。
    - OPC UA 的客户端要重新连，`Result/Sequence` 从 0 重新数。
-   - 端口被占用、MES 连不上不算保存失败，看 `GET /api/v1/integration`。
+   - 从 PLC 收信号的，断开再按新设置连上，这时 PLC 里已经有的触发号不拍。
+   - 端口被占用、MES 或 PLC 连不上不算保存失败，看 `GET /api/v1/integration`。
 
 `POST /api/v1/integration/mes/test`（`admin`）：按 `content` 里的 `mes` **真的发一条**测试消息，不保存，`enabled` 是什么都发，不影响
 正在发的结果。正文同 `PUT`，不用带 `If-Match`。检查同上面第 2、3 步；没写 `mes` 也返回 400。消息的格式同真的结果（见
@@ -1436,6 +1457,31 @@ TensorRT for RTX，许可证不同于本软件，安装包不带，由用户自�
 
 状态变了，WebSocket 推 `acceleration`；检查有进度，推 `acceleration_check`（4.3）。
 
+### 3.27 拍照信号 `POST /api/v1/stations/{id}/trigger`
+
+工位文件里相机的 `trigger` 为 `"command"` 的工位平时等着，收到一次信号才拍一张、检测一件。信号可以从这里给，也可以由 PLC 通过
+Modbus TCP（`docs/io-plc-trigger.md`）或者 OPC UA（`docs/io-opcua.md`）给，规则都一样。
+
+请求（`engineer`）不用带正文。收下了马上返回 200，不等拍完：
+
+```json
+{"station": "top", "trigger_id": 1287}
+```
+
+- `trigger_id`：这个信号的编号，服务启动以后从 1 往上数，几个工位一起数。这一件的 `cycle` 消息（4.3）带着它；没拍成时
+  `trigger_missed` 消息带着它。收下的信号一定有其中一条，除非消息在慢客户端那里被丢掉（4.4）。
+- 一次只做一件，不排队。不能拍时返回 409，工位文件里没有这个工位返回 404：
+
+| `reason` | 什么时候 |
+|---|---|
+| `not_running` | 没在运行，或者正在开始、停止 |
+| `not_command` | 这个工位不是等信号拍照的（工位文件里相机的 `trigger`） |
+| `not_ready` | 相机没连上 |
+| `busy` | 上一件还没做完 |
+
+- 除了 `not_command`，被拒绝的也推 `trigger_missed`；运行中的还算进 `missed_triggers`（3.6）。
+- 不用锁定，不写审计日志：一天能有几万次。
+
 ## 4. WebSocket `GET /api/v1/events`
 
 - 地址 `ws://<主机>:<端口>/api/v1/events`。同时最多 8 个连接，再多的在握手前返回 503，`reason` 为 `too_many_connections`。
@@ -1479,13 +1525,13 @@ TensorRT for RTX，许可证不同于本软件，安装包不带，由用户自�
 
 | 字段 | 默认值 | 说明 |
 |---|---|---|
-| `stations` | 全部工位 | 订阅哪些工位的 `cycle`、`camera` 消息和预览图；工位文件里没有的 ID 忽略 |
+| `stations` | 全部工位 | 订阅哪些工位的 `cycle`、`trigger_missed`、`camera` 消息和预览图；工位文件里没有的 ID 忽略 |
 | `results` | `true` | 要不要 `cycle` 消息 |
 | `stats` | `true` | 要不要 `stats` 消息 |
 | `preview.max_side` | 0 | 预览图的长边最多多少像素（16~4096）；0 表示不要预览图 |
 | `preview.max_fps` | 10 | 每个工位每秒最多几张预览图（0.1~30） |
 
-`run_state`、`config_changed`、`lock`、`replay`、`models_changed`、`training_job`、`dropped` 不用订阅，总会发。看不懂的消息服务回一条
+`trigger_missed` 按 `results` 订阅。`run_state`、`config_changed`、`lock`、`replay`、`models_changed`、`training_job`、`dropped` 不用订阅，总会发。看不懂的消息服务回一条
 `{"type": "error", "code": "InvalidArgument", "message": "..."}`，连接不断。
 
 ### 4.3 服务推的消息
@@ -1514,6 +1560,7 @@ TensorRT for RTX，许可证不同于本软件，安装包不带，由用户自�
   "seq": 36012,
   "frame_id": 88213,
   "part_id": "SN20261210-0815",
+  "trigger_id": null,
   "outcome": "fail",
   "error": null,
   "flow_ms": 35.2,
@@ -1528,11 +1575,20 @@ TensorRT for RTX，许可证不同于本软件，安装包不带，由用户自�
 - `time` 是流程跑完的时间。`seq` 是这个工位从 1 开始连续的检测序号，客户端看到跳号说明中间的结果被丢了（4.4）。
   `frame_id` 是相机帧号，0 表示相机不提供。
 - `part_id`：这一件的工件编号（3.15），没给时为 `null`。
+- `trigger_id`：是哪个拍照信号拍的（3.27）；不是等信号拍照的工位为 `null`。
 - `outcome`：`pass`、`fail`、`none`（没有 PASS、FAIL 的测量）、`error`（流程出错，原因在 `error`，这时
   `outputs` 可能不全或者为空）。总判定的规则同 `oi_cli live`。
 - `flow_ms`、`latency_ms` 同 `CycleResult`。
 - `outputs`：流程的输出（流程 JSON 的 `outputs`，没写时为全部节点的全部输出端口），键是 `<节点ID>.<端口名>`，
   写法见第 6 节。
+
+`trigger_missed`：一个拍照信号（3.27）没拍成，不管信号从哪来。`trigger_id`：信号收下了、后来没拍成时是它的编号；当场被拒绝的
+为 `null`。`reason`：`not_running`（没在运行）、`not_ready`（相机没连上，或者拍的时候断开了、停止了运行）、`busy`（上一件还没做完）、
+`no_image`（拍了，但是没收到图）。
+
+```json
+{"type": "trigger_missed", "time": "2026-12-10T09:00:05.320+08:00", "station": "top", "trigger_id": null, "reason": "busy"}
+```
 
 `stats`：运行中每秒一次，`interval` 是上一秒的统计，`total` 是全程统计，字段同 3.6 的 `total`。
 

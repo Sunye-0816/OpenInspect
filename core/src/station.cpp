@@ -133,7 +133,7 @@ Status parseCamera(const json::Value& v, const std::string& station_label, Stati
     if (!v.isObject()) return invalid(v, station_label + ": each camera must be an object");
     Status st = checkKeys(v,
                           {"input", "driver", "id", "buffer_count", "options", "features",
-                           "software_trigger_interval_ms", "description"},
+                           "trigger", "software_trigger_interval_ms", "description"},
                           "a camera");
     if (!st.ok()) return st;
 
@@ -175,9 +175,22 @@ Status parseCamera(const json::Value& v, const std::string& station_label, Stati
         st = parseFeatures(*features, what, &camera.features);
         if (!st.ok()) return st;
     }
+    if (const json::Value* trigger = v.find("trigger")) {
+        if (trigger->isString() && trigger->asString() == "command") {
+            camera.trigger = CameraTrigger::kCommand;
+        } else if (!trigger->isString() || trigger->asString() != "camera") {
+            return invalid(*trigger, what + " \"trigger\" must be \"camera\" or \"command\"");
+        }
+    }
     st = optionalInt(v, "software_trigger_interval_ms", what, 0, kMaxSoftwareTriggerIntervalMs,
                      &camera.software_trigger_interval_ms);
     if (!st.ok()) return st;
+    if (camera.trigger == CameraTrigger::kCommand && camera.software_trigger_interval_ms != 0) {
+        return invalid(*v.find("software_trigger_interval_ms"),
+                       what +
+                           " \"software_trigger_interval_ms\" cannot be used with "
+                           "\"trigger\": \"command\"");
+    }
     *out = std::move(camera);
     return Status::Ok();
 }
