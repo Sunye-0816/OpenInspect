@@ -72,15 +72,22 @@ struct Detection {
     int class_id = -1;
     std::string class_name;
     float confidence = 0.0f;
-    Region box;  // kRect 或 kRotatedRect
+    // kRect 或 kRotatedRect。读码、OCR 的结果是 kRotatedRect，angle_deg 是内容“从左到右”的方向，
+    // 范围 (-180, 180]：倒着的字是 180，不归一到 ±90。
+    Region box;
     // 可选的实例掩膜：U8 单通道，0/255，只截取目标所在的那一块，不是整张图；
     // 没做分割或者没有目标像素时为空。mask 的像素 (u, v) 对应原图的像素 (mask_x + u, mask_y + v)。
     Image mask;
     int mask_x = 0;
     int mask_y = 0;
-    // 掩膜的轮廓，原图像素坐标（和 Pose2D 相同），没做分割时为空。外轮廓和孔都在里面，
-    // 每条首尾不重复；填充时用奇偶规则。点数可能简化过，精确的形状以 mask 为准。
+    // 目标的轮廓，原图像素坐标（和 Pose2D 相同），没有时为空。
+    // 分割：掩膜的轮廓，外轮廓和孔都在里面，每条首尾不重复；填充时用奇偶规则。点数可能简化过，
+    // 精确的形状以 mask 为准。
+    // 读码、OCR：一条，四个角，从内容自己的左上角起，在图像上看顺时针排。
     std::vector<std::vector<Point2D>> contours;
+    // 读出来的内容（读码、OCR），UTF-8；别的算子为空。这时 class_name 是码制（例如 "DataMatrix"）
+    // 或者文字的种类。
+    std::string text;
 };
 
 enum class Verdict : std::uint8_t { kUnknown, kPass, kFail };

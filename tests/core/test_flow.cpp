@@ -426,6 +426,7 @@ void testPathParams() {
     std::unique_ptr<oi::Flow> flow;
     CHECK(oi::Flow::fromJson(json, reg, &flow, base.u8string()).ok());
     if (!flow) return;
+    CHECK(flow->partIdFrom().empty());
     oi::Context ctx;
     CHECK(flow->run(ctx).ok());
     const std::string expected = (base / fs::u8path("模板/零件.png")).lexically_normal().u8string();
@@ -433,6 +434,13 @@ void testPathParams() {
     CHECK(ctx.get<std::string>("t.label") && *ctx.get<std::string>("t.label") == "rel/x");
     CHECK(ctx.get<std::string>("u.path") &&
           fs::u8path(*ctx.get<std::string>("u.path")) == fs::u8path(absolute.generic_u8string()));
+
+    // 工件编号取自一个字符串输出，它不必在 outputs 里。
+    CHECK(oi::Flow::fromJson(flowJson(R"({"id": "t", "op": "test.strings"})",
+                                      R"("part_id_from": "t.label", "outputs": [], )"),
+                             reg, &flow)
+              .ok());
+    CHECK(flow && flow->partIdFrom() == "t.label" && flow->outputs().empty());
 
     // 从中文目录里的文件加载：相对路径按文件所在目录解析。
     std::error_code ec;
@@ -510,6 +518,17 @@ void testLoadErrors() {
         flowJson(kConstA,
                  R"("inputs": [{"name": "x", "type": "Image"}], "outputs": ["input.x"], )"),
         "unknown flow output");
+    expectLoadError(reg, flowJson(kConstA, R"("part_id_from": 1, )"), "must be a string");
+    expectLoadError(reg, flowJson(kConstA, R"("part_id_from": "a.nope", )"),
+                    "unknown \"part_id_from\" output \"a.nope\"");
+    expectLoadError(reg, flowJson(kConstA, R"("part_id_from": "a.value", )"),
+                    "\"part_id_from\" expects std::string but \"a.value\" is std::int64_t");
+    expectLoadError(
+        reg,
+        flowJson(
+            kConstA,
+            R"("inputs": [{"name": "x", "type": "std::string"}], "part_id_from": "input.x", )"),
+        "unknown \"part_id_from\" output");
     expectLoadError(reg,
                     flowJson(R"({"id": "f", "op": "test.faulty", "params": {"mode": "init_fail"},
                                      "inputs": {"x": "a.value"}},)" +
