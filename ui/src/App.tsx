@@ -95,6 +95,8 @@ function runFailureNotice(e: unknown, action: RunAction): string | null {
     return `${what}：${describeError(e)}`;
 }
 
+const isHttpsRequired = (e: unknown) => e instanceof ApiError && e.reason === "https_required";
+
 export function App() {
     const token = useSyncExternalStore(subscribeToken, getToken);
     useEffect(() => subscribeToken(() => publishReplay(undefined)), []);
@@ -234,6 +236,10 @@ export function App() {
                 setPhase("ready");
             } catch (e) {
                 if (cancelled) return;
+                if (isHttpsRequired(e)) {
+                    location.reload(); // 服务会转到加密的地址
+                    return;
+                }
                 if (e instanceof ApiError && e.code === "Unauthenticated") {
                     // 令牌被拒绝时令牌一清空就会再读；要先登录的直接去登录。
                     if (e.reason === "login_required") setPhase("login");
@@ -279,7 +285,7 @@ export function App() {
             if (m.type === "fonts_changed" || m.type === "config_changed" || m.type === "welcome") {
                 fontsChanged();
             }
-            if (m.type === "config_changed" && m.what === "integration") {
+            if (m.type === "config_changed" && (m.what === "integration" || m.what === "https")) {
                 setIntegrationKey((n) => n + 1);
                 return;
             }
@@ -325,6 +331,12 @@ export function App() {
             onStatus: (status) => {
                 setConnection(status);
                 if (status.state !== "open") setRunConfirmed(false);
+                if (status.state === "retrying") {
+                    // 服务改成只收加密的连接以后，从 http:// 打开着的页面连不回去，刷新一次就转到加密的地址。
+                    api.info().catch((e: unknown) => {
+                        if (isHttpsRequired(e) && !dirtyRef.current) location.reload();
+                    });
+                }
                 if (status.state !== "rejected") return;
                 // 连接期间令牌作废（服务重启过、过期、账号改了、退出登录）：有未保存改动时保留草稿，否则按没登录重来。
                 if (getToken() !== null) {
@@ -479,6 +491,7 @@ export function App() {
                         <IntegrationView
                             key={editEpoch}
                             isAdmin={me.role === "admin"}
+                            local={local}
                             stations={run?.stations ?? null}
                             authPaused={authPaused}
                             reloadKey={integrationKey}

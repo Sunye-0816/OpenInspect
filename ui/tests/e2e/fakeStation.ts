@@ -19,12 +19,16 @@ import type {
     FlowFileInfo,
     FontContent,
     FontGlyph,
+    CertificateInfo,
     FontInfo,
     FrameInfo,
     GpuCheck,
+    HttpsState,
     IntegrationState,
     LockInfo,
+    MesCertificate,
     ModelInfo,
+    OpcUaClient,
     Registry,
     Role,
     RunError,
@@ -50,6 +54,36 @@ const CONTENT_TYPES: Record<string, string> = {
     ".js": "text/javascript; charset=utf-8",
     ".css": "text/css; charset=utf-8",
 };
+
+// 打开着、没出错的 OPC UA 服务器，按需改几项。
+export function opcuaState(
+    fields: Partial<NonNullable<IntegrationState["opcua"]>> = {},
+): NonNullable<IntegrationState["opcua"]> {
+    return {
+        endpoint: "opc.tcp://0.0.0.0:4840",
+        sessions: 0,
+        error: null,
+        security: "none",
+        rejected_clients: 0,
+        ...fields,
+    };
+}
+
+// 一张自签名证书的内容。pem 只是样子像，界面不解析它。
+export function certificate(name: string, fields: Partial<CertificateInfo> = {}): CertificateInfo {
+    const sha256 = createHash("sha256").update(name).digest("hex");
+    return {
+        subject: `CN=${name}`,
+        issuer: `CN=${name}`,
+        self_signed: true,
+        names: [],
+        not_before: "2026-12-24T10:00:00.000+08:00",
+        not_after: "2036-12-22T10:00:00.000+08:00",
+        sha256,
+        pem: `-----BEGIN CERTIFICATE-----\n${btoa(sha256)}\n-----END CERTIFICATE-----\n`,
+        ...fields,
+    };
+}
 
 // 全是 0 的统计，按需改几项。
 export function stats(fields: Partial<StationStats> = {}): StationStats {
@@ -443,6 +477,29 @@ export class FakeStation {
     // 3.16 对接状态，默认都没打开。
     integration: IntegrationState = { config_error: null, opcua: null, mes: null, plc: null };
     integrationReads = 0;
+    // 3.29 网页加密。PUT 存进来的在 httpsSaves，换证书的在 httpsCertificates；httpsReplies 是接下来几次要回的错。
+    https: HttpsState = {
+        supported: true,
+        enabled: false,
+        port: 8643,
+        http: "allow",
+        listen: "0.0.0.0",
+        running: false,
+        error: null,
+        certificate: null,
+        suggested_names: ["AOI-01", "192.168.1.20"],
+    };
+    httpsPortBusy = false; // 打开以后端口起不来
+    readonly httpsSaves: unknown[] = [];
+    readonly httpsCertificates: unknown[] = [];
+    readonly httpsReplies: FlowReply[] = [];
+    // 3.16 MES 的证书，连不上时为 null；OPC UA 的客户端。
+    mesCertificate: MesCertificate | null = null;
+    opcuaClients: { trusted: OpcUaClient[]; rejected: OpcUaClient[] } = {
+        trusted: [],
+        rejected: [],
+    };
+    opcuaCertificate = certificate("AOI-01 OPC UA", { names: ["AOI-01", "192.168.1.20"] });
     // 3.16 对接设置：content 是文件里的原文（带口令），给出去时换成 null。没有文件时 revision 为 null。
     integrationConfig: { revision: string | null; content: Record<string, unknown> | null } = {
         revision: null,
@@ -753,6 +810,101 @@ export class FakeStation {
         return revision;
     }
 
+    private webCertificate(source: "generated" | "imported", names: string[]) {
+        const issued = certificate(`web-${this.httpsCertificates.length}`, { names });
+        return { ...issued, source };
+    }
+
+    private async onHttps(
+        req: IncomingMessage,
+        pathname: string,
+        role: Role,
+        json: (status: number, body: unknown) => void,
+    ): Promise<void> {
+        if (req.method === "GET") {
+            json(200, this.https);
+            return;
+        }
+        if (role !== "admin") {
+            json(403, errorBody("PermissionDenied", "", "this needs the admin role"));
+            return;
+        }
+        const body = await readJson(req);
+        const renews = pathname.endsWith("/certificate");
+        (renews ? this.httpsCertificates : this.httpsSaves).push(body);
+        const reply = this.httpsReplies.shift();
+        if (reply !== undefined) {
+            json(reply.status, reply.body);
+            return;
+        }
+        const local = ["localhost", "127.0.0.1", "::1"];
+        if (renews) {
+            const { generate } = body as { generate?: { names: string[] } };
+            this.https = {
+                ...this.https,
+                certificate:
+                    generate === undefined
+                        ? this.webCertificate("imported", ["aoi.factory.local"])
+                        : this.webCertificate("generated", [...generate.names, ...local]),
+            };
+        } else {
+            const settings = body as Pick<HttpsState, "enabled" | "port" | "http">;
+            this.https = {
+                ...this.https,
+                ...settings,
+                running: settings.enabled && !this.httpsPortBusy,
+                error: settings.enabled && this.httpsPortBusy ? "port 8643 is in use" : null,
+            };
+            if (settings.enabled) {
+                this.https.certificate ??= this.webCertificate("generated", [
+                    ...this.https.suggested_names,
+                    ...local,
+                ]);
+            }
+        }
+        json(200, this.https);
+    }
+
+    private async onOpcUa(
+        req: IncomingMessage,
+        what: string,
+        json: (status: number, body: unknown) => void,
+    ): Promise<void> {
+        const { trusted, rejected } = this.opcuaClients;
+        if (what === "certificate") {
+            if (req.method === "POST") {
+                const { names } = this.opcuaCertificate;
+                this.opcuaCertificate = certificate("AOI-01 renewed", { names });
+            }
+            json(200, { ...this.opcuaCertificate, application_uri: "urn:AOI-01:OpenInspect" });
+        } else if (req.method === "GET") {
+            json(200, this.opcuaClients);
+        } else if (req.method === "DELETE") {
+            const kept = trusted.filter((c) => !what.endsWith(c.certificate.sha256));
+            this.opcuaClients = { trusted: kept, rejected };
+            json(204, null);
+        } else {
+            const body = (await readJson(req)) as { sha256?: string; certificate?: string };
+            const client: OpcUaClient | undefined =
+                body.certificate === undefined
+                    ? rejected.find((c) => c.certificate.sha256 === body.sha256)
+                    : {
+                          certificate: certificate("imported", { pem: body.certificate }),
+                          application_uri: "urn:imported",
+                          time: TIME,
+                      };
+            if (client === undefined) {
+                json(404, errorBody("NotFound", "client_not_found", "no such client"));
+                return;
+            }
+            this.opcuaClients = {
+                trusted: [...trusted, { ...client, time: TIME }],
+                rejected: rejected.filter((c) => c !== client),
+            };
+            json(200, client);
+        }
+    }
+
     private async onIntegration(
         req: IncomingMessage,
         pathname: string,
@@ -761,6 +913,17 @@ export class FakeStation {
     ): Promise<void> {
         if (who.role !== "admin") {
             json(403, errorBody("PermissionDenied", "", "this needs the admin role"));
+            return;
+        }
+        const opcua = /\/integration\/opcua\/(.*)$/.exec(pathname)?.[1];
+        if (opcua !== undefined) {
+            await this.onOpcUa(req, opcua, json);
+            return;
+        }
+        if (pathname.endsWith("/mes/certificate")) {
+            await readJson(req);
+            if (this.mesCertificate !== null) json(200, this.mesCertificate);
+            else json(503, errorBody("Unavailable", "mes_unreachable", "connection refused"));
             return;
         }
         const { revision, content } = this.integrationConfig;
@@ -1444,6 +1607,10 @@ export class FakeStation {
                 });
                 return;
             }
+            if (url.pathname.startsWith("/api/v1/integration/opcua/")) {
+                await this.onIntegration(req, url.pathname, who, json);
+                return;
+            }
             switch (url.pathname) {
                 case "/api/v1/auth/me":
                     json(200, { ...who, expires_at: null, client: "127.0.0.1" });
@@ -1458,7 +1625,12 @@ export class FakeStation {
                     return;
                 case "/api/v1/integration/config":
                 case "/api/v1/integration/mes/test":
+                case "/api/v1/integration/mes/certificate":
                     await this.onIntegration(req, url.pathname, who, json);
+                    return;
+                case "/api/v1/https":
+                case "/api/v1/https/certificate":
+                    await this.onHttps(req, url.pathname, who.role, json);
                     return;
                 case "/api/v1/acceleration":
                 case "/api/v1/acceleration/runtime":

@@ -8,7 +8,7 @@ import type { AddressInfo } from "node:net";
 import { writeFileSync } from "node:fs";
 import path from "node:path";
 import { expect, test } from "@playwright/test";
-import { cycle, FakeStation } from "./fakeStation";
+import { cycle, FakeStation, opcuaState } from "./fakeStation";
 import { GRAY_STATION, TestStation } from "./station";
 
 test("没打开时不显示也不再读，重新连上服务以后再看", async ({ page }) => {
@@ -28,7 +28,7 @@ test("没打开时不显示也不再读，重新连上服务以后再看", async
 
         fake.integration = {
             config_error: null,
-            opcua: { endpoint: "opc.tcp://0.0.0.0:4840", sessions: 1, error: null },
+            opcua: opcuaState({ sessions: 1 }),
             mes: {
                 url: "http://mes/api",
                 state: "retrying",

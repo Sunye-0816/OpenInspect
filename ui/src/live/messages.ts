@@ -97,9 +97,9 @@ export interface StatsMessage {
 export interface ConfigChangedMessage {
     type: "config_changed";
     time: string;
-    what: "station_file" | "flow" | "integration";
+    what: "station_file" | "flow" | "integration" | "https";
     stations: string[];
-    revision: string;
+    revision: string | null; // https 时为 null
     by: string | null;
 }
 

@@ -10,7 +10,7 @@ import { readFileSync } from "node:fs";
 import path from "node:path";
 import { expect, type Page, test } from "@playwright/test";
 import type { IntegrationState, Role } from "../../src/api/types";
-import { FakeStation } from "./fakeStation";
+import { FakeStation, opcuaState } from "./fakeStation";
 import { login, watchPolicyViolations } from "./pages";
 import { ADMIN, GRAY_STATION, TestStation } from "./station";
 
@@ -76,7 +76,7 @@ test("工程师只看得到状态，不去读设置", async ({ page }) => {
     try {
         fake.integration = {
             config_error: null,
-            opcua: { endpoint: "opc.tcp://0.0.0.0:4840", sessions: 2, error: null },
+            opcua: opcuaState({ sessions: 2 }),
             mes: null,
             plc: null,
         };
@@ -89,7 +89,7 @@ test("工程师只看得到状态，不去读设置", async ({ page }) => {
         // 状态一直在读：开始时没打开的，打开以后看得到。
         fake.integration = {
             ...fake.integration,
-            opcua: { endpoint: "opc.tcp://0.0.0.0:4840", sessions: 0, error: "port in use" },
+            opcua: opcuaState({ error: "port in use" }),
         };
         await expect(page.getByTestId("status-opcua")).toContainText("port in use");
     } finally {
@@ -110,7 +110,7 @@ test("第一次填：填错的写在那一格旁边，保存以后口令不再�
         await saveButton(page).click();
         await expect(page.getByTestId("link-message")).toHaveText("有 3 处没填对");
         await expect(page.getByLabel("地址")).toHaveAttribute("aria-invalid", "true");
-        await expect(page.getByText("要以 http:// 开头")).toBeVisible();
+        await expect(page.getByText("要以 http:// 或者 https:// 开头")).toBeVisible();
         expect(fake.integrationSaves).toEqual([]);
 
         await page.getByLabel("设备名").fill("AOI-01");
@@ -384,7 +384,7 @@ for (const viewport of [
             fake.run.stations[0]!.trigger = "command";
             fake.integration = {
                 config_error: null,
-                opcua: { endpoint: "opc.tcp://192.168.1.10:4840", sessions: 2, error: null },
+                opcua: opcuaState({ endpoint: "opc.tcp://192.168.1.10:4840", sessions: 2 }),
                 mes: {
                     url: SAVED.mes.url,
                     state: "retrying",
@@ -418,7 +418,7 @@ for (const viewport of [
             await expect(page.getByTestId("plc-stations")).toBeInViewport();
             await page.screenshot({ path: name("-plc") });
             await page.getByLabel("设备名").fill("");
-            await page.getByLabel("地址").fill("https://mes/api");
+            await page.getByLabel("地址").fill("ftp://mes/api");
             await page.getByRole("button", { name: "加一个" }).click();
             await saveButton(page).click();
             await page.getByRole("button", { name: "发一条测试消息" }).scrollIntoViewIfNeeded();

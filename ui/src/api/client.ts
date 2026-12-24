@@ -23,6 +23,9 @@ import type {
     FrameInfo,
     GpuCheck,
     GpuCheckRequest,
+    HttpsCertificateRequest,
+    HttpsSettings,
+    HttpsState,
     ImageLabels,
     IntegrationConfig,
     IntegrationState,
@@ -34,9 +37,13 @@ import type {
     LockInfo,
     LoginResult,
     Me,
+    MesCertificate,
     MesTestResult,
     ModelDetail,
     ModelInfo,
+    OpcUaCertificate,
+    OpcUaClient,
+    OpcUaClients,
     Outline,
     Registry,
     Role,
@@ -255,6 +262,23 @@ export const api = {
     // 真的给 MES 发一条测试消息，等到有结果才返回（最多等 content 里的 timeout_ms）。
     testMes: (content: unknown) =>
         request<MesTestResult>("POST", "/integration/mes/test", { content }),
+    // 连上 MES 看它用的是哪张证书，不发数据（最多等 10 秒）。连不上时 503 mes_unreachable。
+    mesCertificate: (url: string) =>
+        request<MesCertificate>("POST", "/integration/mes/certificate", { url }),
+    // OPC UA 服务器的证书；重新生成和不再信任一个客户端都会重启 OPC UA 服务器。
+    opcUaCertificate: () => request<OpcUaCertificate>("GET", "/integration/opcua/certificate"),
+    renewOpcUaCertificate: () =>
+        request<OpcUaCertificate>("POST", "/integration/opcua/certificate"),
+    opcUaClients: () => request<OpcUaClients>("GET", "/integration/opcua/clients"),
+    trustOpcUaClient: (client: { sha256: string } | { certificate: string }) =>
+        request<OpcUaClient>("POST", "/integration/opcua/clients", client),
+    distrustOpcUaClient: (sha256: string) =>
+        request<null>("DELETE", `/integration/opcua/clients/${encodeURIComponent(sha256)}`),
+    // 3.29 网页和接口的加密。改设置、换证书要 admin，马上生效。
+    https: () => request<HttpsState>("GET", "/https"),
+    saveHttps: (settings: HttpsSettings) => request<HttpsState>("PUT", "/https", settings),
+    setHttpsCertificate: (body: HttpsCertificateRequest) =>
+        request<HttpsState>("POST", "/https/certificate", body),
     // 3.3 重新查找接着的相机，可能要几秒。
     cameras: () => request<{ drivers: CameraDriverDevices[] }>("GET", "/cameras"),
     stationFile: () => request<StationFileInfo>("GET", "/station-file"),

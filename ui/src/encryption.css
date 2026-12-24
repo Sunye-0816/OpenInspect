@@ -1,0 +1,116 @@
+/* Copyright 2026 The OpenInspect Authors
+ * SPDX-License-Identifier: Apache-2.0 */
+
+/* 网页、MES、OPC UA 的加密：证书的内容、信任名单和它们的对话框。 */
+.certificate {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr);
+    gap: 4px 12px;
+    margin: 0;
+    font-size: 14px;
+}
+
+.certificate dt {
+    color: var(--muted);
+    white-space: nowrap;
+}
+
+.certificate dd {
+    margin: 0;
+    overflow-wrap: anywhere;
+}
+
+.fingerprint {
+    font-family: ui-monospace, Consolas, monospace;
+    font-size: 13px;
+    overflow-wrap: anywhere;
+}
+
+.link-detail a {
+    display: inline-block;
+    margin-right: 12px;
+}
+
+.link-view .plain-warn {
+    color: var(--warn);
+    font-size: 14px;
+}
+
+.confirm-dialog.form-dialog.certificate-dialog {
+    width: 760px;
+}
+
+.link-view .form-dialog h2 {
+    margin-bottom: 16px;
+}
+
+.dialog-body,
+.dialog-body section {
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+}
+
+.dialog-body section {
+    padding-bottom: 16px;
+    border-bottom: 1px solid var(--line);
+}
+
+.dialog-body h3 {
+    margin: 0;
+    font-size: 16px;
+}
+
+.opcua-clients {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    margin: 0;
+    padding: 0;
+    list-style: none;
+}
+
+.opcua-clients li {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+}
+
+.opcua-clients button {
+    flex: none;
+}
+
+.client-name {
+    font-weight: bold;
+    overflow-wrap: anywhere;
+}
+
+.import-kind {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px 24px;
+    margin: 0;
+    padding: 0;
+    border: 0;
+}
+
+.form-dialog .import-kind label {
+    flex-direction: row;
+    align-items: center;
+    gap: 8px;
+}
+
+.import-kind input {
+    width: 20px;
+    height: 20px;
+}
+
+.form-dialog input[type="password"],
+.form-dialog textarea {
+    min-height: 44px;
+    padding: 8px 10px;
+    border: 1px solid var(--line);
+    border-radius: 6px;
+    font: inherit;
+}

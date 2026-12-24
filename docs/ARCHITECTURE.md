@@ -1111,7 +1111,18 @@ while (running) {
 **OPC UA 服务器**（`apps/oi_station/opcua_server.h`，变量和用法见 [io-opcua.md](io-opcua.md)）：`integration.json` 里写了
 `opcua` 才开。用 open62541，它只在 `OpcUaServer` 自己的线程里跑：工位线程把一件的结果放进队列就走，这个线程每 10 毫秒取一次，
 把一件的全部变量一起换掉，再去应答客户端，所以一次读请求读到的一定是同一件，客户端再多、再慢也不影响检测。登录用现有的
-账号文件；不加密，默认只监听本机。
+账号文件；默认不加密，只监听本机。加密（`opcua.security`）用库自带的 OpenSSL 安全策略，证书和信任名单归 `OpcUaSecurity`
+（`opcua_security.h`）管，自己验客户端的证书，不用库的 PKI 目录。信任一个马上生效；取消信任要断开连着的，重开服务器。
+
+**加密**（任务 039，接口文档 3.29、3.16）：网页、MES、OPC UA 共用 OpenSSL，只在 `OI_WITH_OPENSSL=ON` 时编进来，默认都不打开。
+
+- `SecureWeb`（`apps/oi_station/secure_web.h`）在另一个端口上开 cpp-httplib 的 `SSLServer`，路由和 `http://` 的同一份，令牌、锁、推送都通用。
+  关掉、换端口时，旧的监听等发出的应答写完再停，所以能从加密的页面上关掉加密。端口被占用时每 5 秒再试。
+- 换证书不重开监听：每次握手时取当时的证书，连着的不断。只收加密的时候，`http://` 只认从本机来的连接；设置文件坏了也按只收加密的算，
+  不会因为文件坏了就退回明文。
+- 发给 MES 的 `https://` 用 `makeTlsClient`（`tls_client.h`）：Windows 上用系统的证书库检查，别的平台用系统的 CA 文件；指定了证书就只认它。
+- 用到 OpenSSL 的只有 `tls_certificate.cpp`、`tls_client.cpp`、`secure_web.cpp` 和 open62541 的加密部分，头文件不露出它的类型；不带 OpenSSL 时
+  编另一半，返回“这个版本不带加密”。
 
 **改对接设置**（接口文档 3.16，`apps/oi_station/integration.h`）：管理员从接口存新的 `integration.json`，`Integration` 停掉改到的那
 一样，再按新设置开一个，检测照常运行。运行中的事和写好的记录都先到 `Integration`，它拿着锁取一下现在开着的是哪个，再在锁外
@@ -1183,6 +1194,8 @@ oi_station D:/line1/station.json --plugins plugins --ui-dir ui --listen 0.0.0.0 
   `<年月日>_<时分秒>_<毫秒>_integration.json`。
 - `integration.json`：OPC UA 和 MES 对接的设置，从接口改马上生效，自己手写的在服务启动时读（见上面“改对接设置”）。里面有 MES 的
   口令，所以服务写它和它的备份时，只给系统、管理员和运行服务的账号读写，不跟着数据目录的权限走。
+- `https.json`、`https/`、`opcua/`：网页加密的设置，网页的证书和私钥，OPC UA 服务器的证书、私钥和信任的客户端。没打开过加密就没有。权限和
+  `integration.json` 一样，不备份；拷到另一台电脑上用之前先删掉，两台不要用同一把私钥。
 - `uploads/`：正在传、传完还没用的大文件（接口文档 3.17，例如要导入的 `model.onnx`）。用掉就挪走，24 小时没用的
   自动删，服务每次启动时清空。
 - 写不了审计日志时服务不启动：之后的登录和改动都记不下来。
@@ -1316,7 +1329,7 @@ React + TypeScript 写的网页（任务 023 起），用 Vite 编译成 `ui/dis
 |---|---|
 | `ui/src/api/` | HTTP 接口、出错的格式和中文说明（`errors.ts`）、登录令牌（`client.ts`）。帧和样图的图是二进制（接口文档第 5 节），取来用 `live/oiim.ts` 解开 |
 | `ui/src/live/` | 实时连接：Web Worker（`liveWorker.ts`）里连 WebSocket、断线重连、把二进制图像解码成 `ImageBitmap`；`runState.ts` 按推送更新运行状态；`stationLive.ts`、`previewStore.ts` 攒着每个工位最近一件的结果和预览图，每一帧画一次；`overlay.ts` 把流程输出画在预览图上；`subscription.ts` 算订阅 |
-| `ui/src/components/` | 顶栏、登录、服务信息、运行画面（`RunView.tsx` 排格子，`StationTile.tsx` 一个工位）、流程页（`FlowView.tsx` 选工位、读流程，`FlowEditor.tsx` 编辑按钮、锁和撤销记录，`FlowCanvas.tsx` 用 React Flow 画、在画布上改，`OperatorPalette.tsx` 算子列表，`ParamPanel.tsx` 参数面板，`TryPanel.tsx` 试跑面板，`TryImageView.tsx` 试跑的图和画在上面的结果，`TryZoom.tsx` 铺满窗口放大看，`TryOutputs.tsx` 选中节点的试跑输出，`CameraDialog.tsx` 选相机，`CaptureDialog.tsx` 选拍照方式）、模型页（`ModelsPage.tsx` 外壳，`ModelsView.tsx` 模型库的列表和详情，`ImportModelDialog.tsx` 导入，`FontsView.tsx` 字模库，`ImportFontDialog.tsx` 导入字模，`TrainingBar.tsx` 训练任务的进度条，`JobLog.tsx` 任务的日志，`TrainView.tsx` 训练记录和详情，`TrainDialog.tsx` 开始训练，`TrainingCurve.tsx` 训练曲线，`DatasetsView.tsx` 数据集，`AddDatasetDialog.tsx` 选文件夹上传，`PrelabelDialog.tsx` 自动标，`AnnotatePage.tsx` 标注页（`AnnotateCanvas.tsx` 中间的图，`AnnotateImages.tsx` 图片列表，`AnnotateClasses.tsx` 类别，`AssistantPanel.tsx`、`AssistBar.tsx` 标注助手），`WeightsView.tsx` 权重，`ConvertDialog.tsx` 转换，`EnvironmentView.tsx` 训练环境，`SetupDialog.tsx` 装训练环境）、对接页（`IntegrationView.tsx`，OPC UA、MES 和 PLC 触发拍照的状态和设置）、账号页（`AccountsView.tsx` 改自己的密码、管别人的账号，`AccountDialogs.tsx` 它的对话框）、确认框（`ConfirmDialog.tsx`）、要填东西的对话框的外壳（`ModalDialog.tsx`） |
+| `ui/src/components/` | 顶栏、登录、服务信息、运行画面（`RunView.tsx` 排格子，`StationTile.tsx` 一个工位）、流程页（`FlowView.tsx` 选工位、读流程，`FlowEditor.tsx` 编辑按钮、锁和撤销记录，`FlowCanvas.tsx` 用 React Flow 画、在画布上改，`OperatorPalette.tsx` 算子列表，`ParamPanel.tsx` 参数面板，`TryPanel.tsx` 试跑面板，`TryImageView.tsx` 试跑的图和画在上面的结果，`TryZoom.tsx` 铺满窗口放大看，`TryOutputs.tsx` 选中节点的试跑输出，`CameraDialog.tsx` 选相机，`CaptureDialog.tsx` 选拍照方式）、模型页（`ModelsPage.tsx` 外壳，`ModelsView.tsx` 模型库的列表和详情，`ImportModelDialog.tsx` 导入，`FontsView.tsx` 字模库，`ImportFontDialog.tsx` 导入字模，`TrainingBar.tsx` 训练任务的进度条，`JobLog.tsx` 任务的日志，`TrainView.tsx` 训练记录和详情，`TrainDialog.tsx` 开始训练，`TrainingCurve.tsx` 训练曲线，`DatasetsView.tsx` 数据集，`AddDatasetDialog.tsx` 选文件夹上传，`PrelabelDialog.tsx` 自动标，`AnnotatePage.tsx` 标注页（`AnnotateCanvas.tsx` 中间的图，`AnnotateImages.tsx` 图片列表，`AnnotateClasses.tsx` 类别，`AssistantPanel.tsx`、`AssistBar.tsx` 标注助手），`WeightsView.tsx` 权重，`ConvertDialog.tsx` 转换，`EnvironmentView.tsx` 训练环境，`SetupDialog.tsx` 装训练环境）、对接页（`IntegrationView.tsx`，OPC UA、MES 和 PLC 触发拍照的状态和设置，`WebEncryption.tsx` 网页加密，`WebCertificateDialogs.tsx` 生成、导入网页的证书，`MesCertificateDialog.tsx` 看 MES 的证书，`OpcUaTrustDialog.tsx` OPC UA 的证书和信任的客户端）、账号页（`AccountsView.tsx` 改自己的密码、管别人的账号，`AccountDialogs.tsx` 它的对话框）、确认框（`ConfirmDialog.tsx`）、要填东西的对话框的外壳（`ModalDialog.tsx`） |
 | `ui/src/outputs.ts`、`ui/src/layout.ts`、`ui/src/deviceSize.ts` | 图旁边列哪些输出；格子怎么排；画布的分辨率跟着框的实际像素走 |
 | `ui/src/flow/` | 流程图：读流程文件（`flowFile.ts`），和注册表合成节点、端口和连线（`graph.ts`），没写位置的节点自动排（`layout.ts`），端口类型的颜色和中文名（`portTypes.ts`），改流程的操作（`edit.ts`），撤销和重做（`history.ts`），参数的值和问题（`params.ts`），保存前的检查（`check.ts`），保存出错的说明（`saveErrors.ts`），试跑结果和样图上传的说明（`tryRun.ts`） |
 | `ui/src/models.ts`、`ui/src/modelList.ts` | 模型库：选来导入的文件哪个是哪个、名字能不能用、训练报告里要显示的；列表在 `models_changed`、`config_changed`、重新连上时重新读 |
@@ -1326,6 +1339,7 @@ React + TypeScript 写的网页（任务 023 起），用 Vite 编译成 `ui/dis
 | `ui/src/captureMode.ts` | 拍照方式（连续出图、接线触发、等信号拍照）和工位文件里相机的参数互相换 |
 | `ui/src/cameraChoice.ts`、`ui/src/stationCamera.ts`、`ui/src/stationFileSave.ts` | 给工位换相机：认出是不是同一台、改工位文件；取工位文件里的相机；锁上、存、解开工位文件和没存上怎么说 |
 | `ui/src/integration.ts`、`ui/src/integrationForm.ts`、`ui/src/useIntegration.ts` | 对接：状态怎么说；对接页的表单和 `integration.json` 互相换、保存前的检查（和服务的一样）；每 2 秒读一次状态 |
+| `ui/src/https.ts`、`ui/src/useHttps.ts`、`ui/src/certificates.ts` | 网页加密：状态怎么说，存了以后页面要不要换地址；证书文件的 PEM、DER 互相换 |
 | `ui/src/accounts.ts` | 账号：角色能做什么，名字和新密码存之前的检查（和服务的一样） |
 | `ui/tests/unit/` | 单元测试，Playwright 跑，不开浏览器 |
 | `ui/tests/e2e/` | 端到端测试：在临时目录里写工位文件、建账号，起 `build/dev` 里的 `oi_station`（插件目录 `bin/test_plugins`），用 Chromium 打开 `ui/dist`。`flowStation.spec.ts` 在真服务上从头走一遍改流程：测试相机先跑几件留下帧，改参数、试跑、保存，查磁盘上的流程文件和备份，上传样图试跑，再开始运行。真服务做不出来的画面（各种几何输出的叠加、指定的判定和计数、大量预览图、各种流程图、指定的试跑结果）用 `fakeStation.ts`：假的服务，只给界面用到的接口，WebSocket 上发什么由测试定；`parts.ts` 画合成的零件图 |
@@ -1517,7 +1531,7 @@ start msedge --kiosk http://127.0.0.1:8640/ --edge-kiosk-type=fullscreen
 
 | 路径 | 内容 | 组件 |
 |---|---|---|
-| `bin/` | `oi_cli`、`oi_station`、`oi_core`；Windows 上还有它们要用的 vcpkg 的 DLL | `core` |
+| `bin/` | `oi_cli`、`oi_station`、`oi_core`；Windows 上还有它们要用的 vcpkg 的 DLL；打开 `OI_WITH_OPENSSL` 时有 OpenSSL 的两个动态库 | `core` |
 | `bin/plugins/` | 插件；Windows 上还有插件要用的 vcpkg 的 DLL | 插件的 `COMPONENT`，默认 `core` |
 | `bin/plugins/onnxruntime/`、`bin/plugins/openvino/` | 推理运行库和它们的许可证，和编译目录里一样 | `onnxruntime`、`openvino` |
 | `bin/plugins/ocr_models/<模型>/` | 文字识别的模型 PP-OCRv6（`model.onnx`、`model.json`）；打开 `OI_WITH_OCR_MODELS` 才有 | `ocr` |
@@ -1538,7 +1552,7 @@ start msedge --kiosk http://127.0.0.1:8640/ --edge-kiosk-type=fullscreen
 - macOS、Linux：RPATH 是相对的（`@loader_path`、`$ORIGIN`；插件另加上一级目录），整个目录挪走也能用。只有相机插件
   还按绝对路径找编译目录里 vcpkg 编成动态库的 Aravis、GLib、libusb；出 macOS、Linux 的发行版时再把它们带上。
 - `licenses/` 下：`OpenInspect/`（本仓库的 LICENSE、NOTICE）；`third_party/` 下每个带源码的组件一个目录；
-  `vcpkg/<包>/copyright`；`onnxruntime/`、`openvino/`、`uv/`；`ui/licenses.txt`（界面打包进去的 npm 包）。
+  `vcpkg/<包>/copyright`；`onnxruntime/`、`openvino/`、`openssl/`、`uv/`；`ui/licenses.txt`（界面打包进去的 npm 包）。
   `vcpkg/` 只收 `third_party/dependencies.json` 里登记为随程序带的包（`kind` 为 `cpp`，`use` 为 `link-static` 或
   `link-dynamic`，`name` 就是 vcpkg 的包名）。只在编译机上用的包不收，例如 pkgconf、GLib 编译时用的 gettext
   命令行工具、vcpkg-cmake：Windows 上它们和要带的包装在 vcpkg 的同一个目录里。

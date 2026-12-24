@@ -135,6 +135,27 @@ test("PLC：没填的不写进文件，填了一半就要填对，两块寄存�
     expect(plcRegisters({ ...EMPTY_FORM.plc, statusAddress: "" }, 0)).toBeNull();
 });
 
+test("加密：打开了才写进文件，MES 只认的证书跟着 https 的地址", () => {
+    const pem = "-----BEGIN CERTIFICATE-----\nAA==\n-----END CERTIFICATE-----\n";
+    const content = {
+        ...FULL,
+        opcua: { ...FULL.opcua, security: "required", trust_any_client: true },
+        mes: { ...FULL.mes, url: "https://mes/api", certificate: pem },
+    };
+    const form = formOf(content);
+    expect(contentOf(form)).toEqual(content);
+    expect(testContentOf(form)).toMatchObject({ mes: { certificate: pem } });
+    // 换回 http、不加密：这几项都不写。
+    const plain = contentOf({
+        ...form,
+        opcua: { ...form.opcua, security: "none" },
+        mes: { ...form.mes, url: FULL.mes.url },
+    });
+    expect(plain).toEqual(FULL);
+    expect(formProblems(form)).toEqual({});
+    expect(Object.keys(formProblems(form, false))).toEqual(["security", "url"]);
+});
+
 test("设备名、端口这些的范围", () => {
     const opcua = EMPTY_FORM.opcua;
     const wrong = (form: Partial<IntegrationForm>) =>
@@ -163,7 +184,13 @@ test("MES 地址", () => {
     ]) {
         expect(problem(url)).toBeUndefined();
     }
-    expect(problem("https://mes/")).toContain("https");
+    for (const url of ["https://mes/", "https://10.0.0.5:8443/api"]) {
+        expect(problem(url)).toBeUndefined();
+        // 不带加密的版本。
+        expect(formProblems(mesForm({ url }), false).url).toContain("不带加密");
+        expect(testProblems(mesForm({ url }), false).url).toContain("不带加密");
+    }
+    expect(problem("https://mes:x/")).toContain("https://主机");
     expect(problem("mes:80")).toContain("http://");
     expect(problem("http://mes/一")).toContain("%");
     expect(problem("http://mes/#a")).toContain("%");
