@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 //
 // “账号”页（接口文档 3.26），都用真的服务：谁看得到什么，加、改、删账号马上生效，改自己的密码；
-// 截图（1366×768 和 1920×1080）存进测试的输出目录。
+// 截图（1280×720、1366×768 和 1920×1080）存进测试的输出目录。
 
 import { type Browser, expect, type Page, test } from "@playwright/test";
 import { login, watchPolicyViolations } from "./pages";
@@ -175,6 +175,7 @@ test("管理员自己被别的管理员删了：提示重新登录；一个账�
 for (const viewport of [
     { width: 1366, height: 768 },
     { width: 1920, height: 1080 },
+    { width: 1280, height: 720 },
 ]) {
     test(`截图：账号页 ${viewport.width}×${viewport.height}`, async ({ page }, testInfo) => {
         const server = await TestStation.start([GRAY_STATION]);
