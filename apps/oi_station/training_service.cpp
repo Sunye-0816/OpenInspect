@@ -22,6 +22,8 @@ constexpr char kAnnotator[] = "oi_tools.annotator";
 constexpr char kStateFile[] = "training.json";
 // 装环境时一起下载的权重：训练从它开始。
 constexpr char kInitialWeights[] = "dinov2-small";
+// 一批图自动标用的，只有它认得文字。
+constexpr char kLabelModel[] = "sam3";
 // uv 从这里取 Python，校验值写死在 uv 里。
 constexpr char kChinaPythonMirror[] =
     "https://registry.npmmirror.com/-/binary/python-build-standalone";
@@ -107,7 +109,7 @@ bool isChecking(const Json& job, const std::string& dataset) {
 
 // 检测运行时不能跑的任务。
 bool isExclusive(const std::string& kind) {
-    return kind == "train" || kind == "convert" || kind == "install";
+    return kind == "train" || kind == "convert" || kind == "install" || kind == "prelabel";
 }
 
 }  // namespace
@@ -548,6 +550,8 @@ Status TrainingService::startJob(const Json& body, const std::string& user, Stat
     } else if (kind == "convert") {
         need_bytes = kConvertBytes;
         st = prepareConvert(env, &start, reason);
+    } else if (kind == "prelabel") {
+        st = prepareLabel(env, &start, reason);
     } else {
         st = prepareTrain(env, *store, &start, &need_bytes, reason);
     }
@@ -643,6 +647,43 @@ Status TrainingService::prepareCheck(DatasetStore& store, JobStart* start, std::
                                              (fs::u8path(out_dir) / "coco").u8string());
         *result = {{"dataset", name}};
         return st;
+    };
+    return Status::Ok();
+}
+
+Status TrainingService::prepareLabel(const TrainingEnvironment& env, JobStart* start,
+                                     std::string* reason) {
+    std::shared_ptr<LabelStore> store;
+    Status st = labels(&store, reason);
+    if (!st.ok()) return st;
+    const Json& request = start->request;
+    const std::string name = request["dataset"].get<std::string>();
+    std::vector<int> class_ids;
+    for (const Json& prompt : request["prompts"]) class_ids.push_back(prompt["class_id"]);
+    std::vector<std::string> images;
+    std::string files;
+    st = store->unlabeled(name, class_ids, &images, &files, reason);
+    if (!st.ok()) return st;
+    const WeightAsset& asset = *findWeightAsset(kLabelModel);
+    if (!weightReady(env.dir, asset)) {
+        *reason = "weights_missing";
+        return Status(StatusCode::kFailedPrecondition, "import " + asset.id + " first");
+    }
+    if (images.empty()) {
+        *reason = "nothing_to_label";
+        return Status(StatusCode::kFailedPrecondition, "every image of the dataset is labeled");
+    }
+    start->worker["model"] = asset.id;
+    start->worker["weights"] = weightPath(env.dir, asset).u8string();
+    start->worker["files"] = files;
+    start->worker["images"] = images;
+    start->worker["prompts"] = request["prompts"];
+    start->worker["threshold"] = request["threshold"];
+    start->publish = [name, store](const std::string& out_dir, Json* result, std::string*) {
+        std::string text;
+        const Status read =
+            readWholeFile(fs::u8path(out_dir) / DatasetStore::kSuggestionsFile, &text);
+        return read.ok() ? store->suggest(name, text, result) : read;
     };
     return Status::Ok();
 }

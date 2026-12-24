@@ -23,6 +23,8 @@ namespace {
 constexpr std::size_t kMaxTextBytes = 500;
 constexpr std::size_t kMaxPoints = 50;
 constexpr std::size_t kMaxExamples = 20;
+constexpr std::size_t kMaxPrompts = 20;
+constexpr std::size_t kMaxPromptChars = 100;
 
 bool contains(const std::vector<std::string>& all, const std::string& value) {
     return std::find(all.begin(), all.end(), value) != all.end();
@@ -283,6 +285,16 @@ void parseSegment(const Json& body, Json* out, Reader* reader) {
     (*out)["box"] = box;
 }
 
+// 不写时是 0.5。
+Json parseThreshold(const Json& body, Reader* reader) {
+    const Json threshold = reader->has("threshold") ? body["threshold"] : Json(0.5);
+    if (!threshold.is_number() || !(threshold.get<double>() >= 0) ||
+        !(threshold.get<double>() <= 1)) {
+        reader->fail("threshold must be a number from 0 to 1");
+    }
+    return threshold;
+}
+
 void parseFind(const Json& body, Json* out, Reader* reader) {
     const Json boxes = parseList(body, "boxes", isBox, kMaxExamples, reader);
     const Json exclude = parseList(body, "exclude", isBox, kMaxExamples, reader);
@@ -291,15 +303,33 @@ void parseFind(const Json& body, Json* out, Reader* reader) {
     }
     const std::string text = reader->text("text", false);
     if (boxes.empty() && text.empty()) reader->fail("give boxes or text");
-    const Json threshold = reader->has("threshold") ? body["threshold"] : Json(0.5);
-    if (!threshold.is_number() || !(threshold.get<double>() >= 0) ||
-        !(threshold.get<double>() <= 1)) {
-        reader->fail("threshold must be a number from 0 to 1");
-    }
     (*out)["boxes"] = boxes;
     (*out)["exclude"] = exclude;
     (*out)["text"] = text.empty() ? Json() : Json(text);
-    (*out)["threshold"] = threshold;
+    (*out)["threshold"] = parseThreshold(body, reader);
+}
+
+// 一个类别叫什么：模型只懂英文，别的字当成打错了。
+bool isPrompt(const Json& value) {
+    if (!value.is_object() || !value.contains("class_id") || !value.contains("text") ||
+        !value["class_id"].is_number_integer() || !value["text"].is_string()) {
+        return false;
+    }
+    const std::string text = value["text"].get<std::string>();
+    return text.size() <= kMaxPromptChars && text.find_first_not_of(' ') != std::string::npos &&
+           std::all_of(text.begin(), text.end(), [](char c) { return c >= ' ' && c <= '~'; });
+}
+
+Json parsePrelabel(const Json& body, Reader* reader) {
+    Json out;
+    out["dataset"] = reader->text("dataset", true);
+    out["prompts"] = Json::array();
+    for (const Json& prompt : parseList(body, "prompts", isPrompt, kMaxPrompts, reader)) {
+        out["prompts"].push_back({{"class_id", prompt["class_id"]}, {"text", prompt["text"]}});
+    }
+    if (out["prompts"].empty()) reader->fail("give an English phrase for at least one class");
+    out["threshold"] = parseThreshold(body, reader);
+    return out;
 }
 
 }  // namespace
@@ -311,7 +341,7 @@ Status parseJobRequest(const Json& body, Json* out, std::string* reason) {
     }
     Reader reader(body, reason);
     const std::string kind =
-        reader.choice("kind", {"check_dataset", "fetch_weights", "convert", "train"});
+        reader.choice("kind", {"check_dataset", "fetch_weights", "convert", "train", "prelabel"});
     Json fields;
     if (kind == "check_dataset") {
         fields["dataset"] = reader.text("dataset", true);
@@ -324,6 +354,8 @@ Status parseJobRequest(const Json& body, Json* out, std::string* reason) {
     } else if (kind == "convert") {
         fields = parseConvert(&reader);
         checkWeights(fields, "convert", &reader);
+    } else if (kind == "prelabel") {
+        fields = parsePrelabel(body, &reader);
     } else if (kind == "train") {
         fields = parseTrain(body, &reader);
         if (reader.status().ok() && fields.contains("init") && fields["init"].contains("weights")) {

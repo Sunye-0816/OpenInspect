@@ -159,6 +159,7 @@ private:
 
     // 查一种任务的数据集、权重、模型，填好 *start；*need_bytes 是大约要用多少磁盘。
     Status prepareCheck(DatasetStore& store, JobStart* start, std::string* reason);
+    Status prepareLabel(const TrainingEnvironment& env, JobStart* start, std::string* reason);
     Status prepareWeights(const TrainingEnvironment& env, JobStart* start,
                           std::uint64_t* need_bytes, std::string* reason);
     Status prepareConvert(const TrainingEnvironment& env, JobStart* start, std::string* reason);

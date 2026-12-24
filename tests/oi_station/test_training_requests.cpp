@@ -81,6 +81,26 @@ void testRequests() {
     CHECK(ok({{"kind", "fetch_weights"}, {"weights", "sam2.1-tiny"}}) &&
           !out.contains("accept_license"));
 
+    // 自动标：每个类别一个英文词。
+    const auto prompt = [](const Json& id, const Json& text) {
+        return Json{{"class_id", id}, {"text", text}};
+    };
+    Json label = {{"kind", "prelabel"}, {"dataset", "零件A"}};
+    CHECK(bad(label));
+    label["prompts"] = std::vector<Json>{prompt(1, "screw hole"), prompt(2, "scratch")};
+    CHECK(ok(label) && out["threshold"] == 0.5 && out["prompts"] == label["prompts"]);
+    label["threshold"] = 1.5;
+    CHECK(bad(label));
+    label["threshold"] = 0.3;
+    CHECK(ok(label) && out["threshold"] == 0.3);
+    for (const Json& wrong : {prompt(1, "划痕"), prompt(1, " "), prompt("1", "hole"),
+                              prompt(1, std::string(101, 'a')), Json("hole")}) {
+        label["prompts"] = std::vector<Json>{wrong};
+        CHECK(bad(label));
+    }
+    label["prompts"] = std::vector<Json>(21, prompt(1, "hole"));
+    CHECK(bad(label));
+
     Json convert = {
         {"kind", "convert"}, {"model", "a"}, {"variant", "nano"}, {"weights", "rf-detr-nano-coco"}};
     CHECK(bad(convert, "evaluation_only"));
