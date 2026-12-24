@@ -367,6 +367,7 @@ Status TrainingService::datasets(std::shared_ptr<DatasetStore>* out, std::string
     if (datasets_ == nullptr || dir_ != env.dir) {
         dir_ = env.dir;
         datasets_ = std::make_shared<DatasetStore>((fs::u8path(dir_) / kDatasetsDir).u8string());
+        labels_ = std::make_shared<LabelStore>(datasets_);
         jobs_.open((fs::u8path(dir_) / kJobsDir).u8string());
     }
     *out = datasets_;
@@ -456,6 +457,22 @@ Status TrainingService::deleteDataset(const std::string& name, bool* removed, st
     Status st = datasets(&store, reason);
     if (st.ok()) st = checkUnused(name, reason);
     return st.ok() ? store->remove(name, removed) : st;
+}
+
+Status TrainingService::readDatasetImage(const std::string& name, const std::string& path,
+                                         std::string* bytes, std::string* reason) {
+    std::shared_ptr<DatasetStore> store;
+    const Status st = datasets(&store, reason);
+    return st.ok() ? store->readImage(name, path, bytes, reason) : st;
+}
+
+Status TrainingService::labels(std::shared_ptr<LabelStore>* out, std::string* reason) {
+    std::shared_ptr<DatasetStore> store;
+    const Status st = datasets(&store, reason);
+    if (!st.ok()) return st;
+    std::lock_guard<std::mutex> lock(mutex_);
+    *out = labels_;
+    return st;
 }
 
 Status TrainingService::listWeights(Json* out, std::string* reason) {

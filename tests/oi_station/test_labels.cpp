@@ -4,6 +4,9 @@
 // 在界面里标注（docs/api/service-api.md 3.23）的测试。退出码 = 失败的检查数。
 // 1. 只有图片的数据集：标、清掉、改类别，重新打开以后还在；图不见了；别的程序改了文件。
 // 2. 传上来的标注：没检查过不给标，第一次存时转成一份，原来的留着；存到一半断了接着做。
+// 3. 起服务调接口：版本、错误、角色、审计日志、读图片。
+#include <httplib.h>
+
 #include <chrono>
 #include <filesystem>
 #include <iostream>
@@ -15,6 +18,7 @@
 #include "dataset_store.h"
 #include "label_store.h"
 #include "run_test_support.h"
+#include "station_server.h"
 
 namespace {
 
@@ -271,12 +275,117 @@ void testConcurrentSaves() {
     CHECK(Labeler(dir.path, "a").images()["classes"][0]["objects"] == 40);
 }
 
+void testServer() {
+    TempDir dir;
+    const fs::path station_path = dir.path / "station.json";
+    writeStationFile(station_path, {station("top", "cam_a")});
+    writeUsersFile(dir.path / "users.json");
+    const fs::path training = dir.path / "data" / "training";
+    fs::create_directories(training);
+    const Json environment = {
+        {"format", "openinspect.training"}, {"version", 1}, {"dir", training.u8string()}};
+    writeFile(dir.path / "data" / "training.json", environment.dump());
+    oi::station::StationServerOptions options;
+    options.station_file = station_path.u8string();
+    options.users_file = (dir.path / "users.json").u8string();
+    options.data_dir = (dir.path / "data").u8string();
+    oi::station::StationServer server(testRegistry(), options);
+    CHECK(server.start("127.0.0.1", 0).ok());
+    httplib::Client cli("127.0.0.1", server.port());
+    const httplib::Headers eng = bearer(loginToken(cli, "zhang"));
+    const httplib::Headers viewer = bearer(loginToken(cli, "wang"));
+    const std::string part = "/api/v1/training/datasets/part";
+    const std::string labels = part + "/labels?path=images/1.png";
+    const auto put = [&](const std::string& url, const std::string& revision, const Json& body) {
+        httplib::Headers headers = eng;
+        if (!revision.empty()) headers.emplace("If-Match", "\"" + revision + "\"");
+        return cli.Put(url, headers, body.dump(), "application/json");
+    };
+    CHECK(cli.Post("/api/v1/training/datasets", eng, R"({"name": "part", "kind": "labeled"})",
+                   "application/json")
+              ->status == 200);
+    const std::string octet = "application/octet-stream";
+    CHECK(cli.Put(part + "/files?path=images/1.png", eng, "PNG", octet)->status == 204);
+    CHECK(cli.Put(part + "/files?path=2.pgm", eng, "P5", octet)->status == 204);
+
+    // 读图片。
+    auto res = cli.Get(part + "/files?path=images/1.png", eng);
+    CHECK(res && res->status == 200 && res->body == "PNG" &&
+          res->get_header_value("Content-Type") == "image/png");
+    res = cli.Get(part + "/files?path=2.pgm", eng);
+    CHECK(res && res->get_header_value("Content-Type") == octet);
+    checkError(cli.Get(part + "/files?path=..%2Fdataset.json", eng), 400, "InvalidArgument",
+               "bad_path", "escape");
+    checkError(cli.Get(part + "/files?path=3.png", eng), 404, "NotFound", "file_not_found", "gone");
+    checkError(cli.Get("/api/v1/training/datasets/x/files?path=3.png", eng), 404, "NotFound",
+               "dataset_not_found", "no dataset");
+    checkError(cli.Get(part + "/files?path=2.pgm", viewer), 403, "PermissionDenied", "", "viewer");
+
+    // 类别。
+    Json j = parseBody(cli.Get(part + "/images", eng));
+    CHECK(j["images"].size() == 2 && j["classes"].empty());
+    const Json classes = classesBody({newClass("划痕")});
+    checkError(put(part + "/classes", "", classes), 428, "FailedPrecondition", "revision_required",
+               "classes without If-Match");
+    res = put(part + "/classes", j["revision"].get<std::string>(), classes);
+    CHECK(res && res->status == 200 && parseBody(res)["classes"][0]["name"] == "划痕");
+    checkError(put(part + "/classes", j["revision"].get<std::string>(), classes), 412,
+               "FailedPrecondition", "revision_mismatch", "stale classes");
+
+    // 标一张；别人先存了就要重新读。
+    res = cli.Get(labels, eng);
+    j = parseBody(res);
+    const std::string before = j["revision"].get<std::string>();
+    CHECK(res->get_header_value("ETag") == "\"" + before + "\"" && j["state"] == "unlabeled");
+    const Json good = labelsBody({boxObject(1, {1, 2, 3, 4})});
+    checkError(put(labels, "", good), 428, "FailedPrecondition", "revision_required", "no match");
+    res = put(labels, before, labelsBody({good["objects"][0], boxObject(9, {1, 2, 3, 4})}));
+    checkError(res, 400, "InvalidArgument", "bad_labels", "bad object");
+    CHECK(parseBody(res)["object"] == 1);
+    res = put(labels, before, Json::array());
+    checkError(res, 400, "InvalidArgument", "bad_labels", "bad body");
+    CHECK(!parseBody(res).contains("object"));
+    res = put(labels, before, good);
+    CHECK(res && res->status == 200 && res->has_header("ETag"));
+    const std::string saved = parseBody(res)["revision"].get<std::string>();
+    checkError(put(labels, before, good), 412, "FailedPrecondition", "revision_mismatch", "stale");
+    CHECK(parseBody(cli.Get(labels, eng))["revision"] == saved);
+    checkError(cli.Put(labels, viewer, good.dump(), "application/json"), 403, "PermissionDenied",
+               "", "viewer put");
+    j = parseBody(cli.Get(part, eng))["dataset"];
+    CHECK(j["labeled_here"] == true && j["state"] == "unchecked");
+    checkError(cli.Put(part + "/files?path=a.txt", eng, "x", octet), 409, "FailedPrecondition",
+               "labeled_here", "labels upload");
+    j = parseBody(cli.Get(part + "/images", eng));
+    CHECK(j["images"][1]["state"] == "labeled" && j["classes"][0]["objects"] == 1);
+    checkError(put(part + "/classes", j["revision"].get<std::string>(), classesBody({})), 409,
+               "FailedPrecondition", "class_in_use", "class in use");
+    for (int i = 0; i < 2; ++i) CHECK(cli.Delete(labels, eng)->status == 204);
+    CHECK(parseBody(cli.Get(labels, eng))["state"] == "unlabeled");
+
+    // 只有改类别写审计日志。
+    Strings audit;
+    for (const auto& e : readAuditFile(dir.path / "data" / "audit.jsonl")) {
+        const std::string action = e["action"].get<std::string>();
+        if (action.compare(0, 9, "training.") != 0) continue;
+        audit.push_back(action.substr(9) + " " + e["result"].get<std::string>());
+        if (e["result"] == "ok" && action == "training.classes_replace") {
+            CHECK(e["target"] == "part" && e["detail"]["added"][0] == "划痕");
+        }
+    }
+    CHECK(audit ==
+          Strings({"dataset_create ok", "classes_replace FailedPrecondition", "classes_replace ok",
+                   "classes_replace FailedPrecondition", "classes_replace FailedPrecondition"}));
+    server.stop();
+}
+
 }  // namespace
 
 int main() {
     RUN_TEST(testFreshDataset);
     RUN_TEST(testImportedLabels);
     RUN_TEST(testConcurrentSaves);
+    RUN_TEST(testServer);
     if (g_failures.load() == 0) std::cout << "all oi_station labels tests passed\n";
     return g_failures.load();
 }
