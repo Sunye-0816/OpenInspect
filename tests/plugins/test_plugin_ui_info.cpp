@@ -56,6 +56,7 @@ void checkLabels(const oi::OperatorInfo& info) {
 oi::Params baseParams(const std::string& op) {
     oi::Params p;
     if (op == "io.modbus_tcp") p["host"] = std::string("127.0.0.1");  // init() 不连接
+    if (op == "judge.text") p["expected"] = std::string("OI-0036");   // 选了规则就要有
     return p;
 }
 

@@ -271,6 +271,15 @@ if(TARGET oi_plugin_judge_detections)
   add_test(NAME oi_judge_detections_tests COMMAND oi_judge_detections_tests)
 endif()
 
+if(TARGET oi_plugin_judge_text)
+  add_executable(oi_judge_text_tests plugins/test_judge_text.cpp)
+  target_link_libraries(oi_judge_text_tests PRIVATE oi::core oi_text_rule)
+  add_dependencies(oi_judge_text_tests oi_plugin_judge_text)
+  target_compile_definitions(oi_judge_text_tests PRIVATE
+    OI_JUDGE_TEXT_PLUGIN_PATH="$<TARGET_FILE:oi_plugin_judge_text>")
+  add_test(NAME oi_judge_text_tests COMMAND oi_judge_text_tests)
+endif()
+
 # measure_geometry 插件：只依赖核心，不带 OpenCV 也编译。
 if(TARGET oi_plugin_measure_geometry)
   add_executable(oi_measure_geometry_tests plugins/test_measure_geometry.cpp)
