@@ -174,9 +174,53 @@ void testRequests() {
     CHECK(bad(anomaly));
 }
 
+void testAssistantRequests() {
+    Json out;
+    const auto ask = [&](const std::string& method, Json fields) {
+        fields["dataset"] = "零件A";
+        fields["image"] = "images/1.jpg";
+        return oi::station::parseAssistantRequest(method, fields, &out).ok();
+    };
+    const Json point = {860, 655.5, 1};
+    const Json box = {812.5, 640, 96, 41.5};
+
+    CHECK(ask("prepare", Json::object()));
+    CHECK(out == Json({{"method", "prepare"},
+                       {"dataset", "零件A"},
+                       {"image", "images/1.jpg"},
+                       {"region", nullptr}}));
+    CHECK(ask("prepare", {{"region", box}}) && out["region"] == box);
+    CHECK(!ask("prepare", {{"region", {0, 0, 0, 10}}}) && !ask("prepare", {{"region", "all"}}));
+    CHECK(!oi::station::parseAssistantRequest("prepare", Json(), &out).ok() &&
+          !oi::station::parseAssistantRequest("prepare", {{"dataset", "a"}}, &out).ok());
+
+    CHECK(ask("segment", {{"points", Json::array({point, {1, 2, 0}})}}) &&
+          out["points"].size() == 2 && out["box"].is_null());
+    CHECK(ask("segment", {{"box", box}}) && out["box"] == box && out["points"].empty());
+    // 至少要有一个目标上的点，或者一个框。
+    CHECK(!ask("segment", Json::object()) &&
+          !ask("segment", {{"points", Json::array({{1, 2, 0}})}}));
+    CHECK(!ask("segment", {{"points", Json::array({{1, 2, 3}})}}) &&
+          !ask("segment", {{"points", Json::array({{1, 2}})}}) &&
+          !ask("segment", {{"points", {1, 2, 1}}}) && !ask("segment", {{"box", {1, 2, 3}}}));
+    CHECK(ask("segment", {{"points", Json(50, point)}}) &&
+          !ask("segment", {{"points", Json(51, point)}}));
+
+    CHECK(ask("find", {{"boxes", Json::array({box})}}) && out["threshold"] == 0.5 &&
+          out["text"].is_null() && out["exclude"].empty());
+    CHECK(ask("find", {{"text", "screw"}, {"threshold", 0.3}}) && out["text"] == "screw" &&
+          out["threshold"] == 0.3);
+    CHECK(!ask("find", {{"exclude", Json::array({box})}}) &&
+          !ask("find", {{"text", "screw"}, {"threshold", 1.5}}) &&
+          !ask("find", {{"boxes", Json::array({{0, 0, -1, 5}})}}));
+    CHECK(ask("find", {{"boxes", Json(12, box)}, {"exclude", Json(8, box)}}) &&
+          !ask("find", {{"boxes", Json(12, box)}, {"exclude", Json(9, box)}}));
+}
+
 }  // namespace
 
 int main() {
+    testAssistantRequests();
     testWeights();
     testRequests();
     if (g_failures.load() == 0) std::cout << "all training request tests passed\n";

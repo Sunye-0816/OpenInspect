@@ -382,7 +382,7 @@ std::vector<std::string> DatasetStore::images(const DatasetInfo& dataset) const 
     return paths;
 }
 
-Status DatasetStore::readImage(const std::string& name, const std::string& path, std::string* bytes,
+Status DatasetStore::imageFile(const std::string& name, const std::string& path, std::string* file,
                                std::string* reason) const {
     reason->clear();
     DatasetInfo info;
@@ -391,8 +391,22 @@ Status DatasetStore::readImage(const std::string& name, const std::string& path,
         *reason = "bad_path";
         return Status(StatusCode::kInvalidArgument, "not the path of an image: " + path);
     }
-    const Status st = readWholeFile(fs::u8path(info.dir) / kFilesDir / fs::u8path(path), bytes);
-    if (st.code() == StatusCode::kNotFound) *reason = "file_not_found";
+    const fs::path full = fs::u8path(info.dir) / kFilesDir / fs::u8path(path);
+    std::error_code ec;
+    if (!fs::is_regular_file(full, ec)) {
+        *reason = "file_not_found";
+        return Status(StatusCode::kNotFound, "no such file: " + path);
+    }
+    *file = full.u8string();
+    return Status::Ok();
+}
+
+Status DatasetStore::readImage(const std::string& name, const std::string& path, std::string* bytes,
+                               std::string* reason) const {
+    std::string file;
+    Status st = imageFile(name, path, &file, reason);
+    if (st.ok()) st = readWholeFile(fs::u8path(file), bytes);
+    if (st.code() == StatusCode::kNotFound && reason->empty()) *reason = "file_not_found";
     return st;
 }
 

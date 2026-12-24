@@ -17,10 +17,8 @@ namespace {
 
 namespace fs = std::filesystem;
 
-// 从 sys.argv[1] 指的目录里运行 oi_tools.worker。
-constexpr char kRunWorker[] =
-    "import sys; sys.path.insert(0, sys.argv.pop(1)); "
-    "from oi_tools.worker import main; sys.exit(main())";
+constexpr char kWorker[] = "oi_tools.worker";
+constexpr char kAnnotator[] = "oi_tools.annotator";
 constexpr char kStateFile[] = "training.json";
 // 装环境时一起下载的权重：训练从它开始。
 constexpr char kInitialWeights[] = "dinov2-small";
@@ -31,6 +29,7 @@ constexpr char kDefaultDir[] = "training";
 constexpr char kDatasetsDir[] = "datasets";
 constexpr char kWeightsDir[] = "weights";
 constexpr char kJobsDir[] = "jobs";
+constexpr char kAssistantDir[] = "assistant";
 constexpr std::uint64_t kMiB = std::uint64_t{1} << 20;
 // 任务大约要用多少磁盘：不知道多大的权重；转换；训练（检查点和准备好的图片另算）。
 constexpr std::uint64_t kUnknownWeightBytes = 600 * kMiB;
@@ -160,17 +159,20 @@ TrainingEnvironment readTrainingEnvironment(const std::string& data_dir,
 TrainingService::TrainingService(TrainingServiceOptions options)
     : options_(std::move(options)), jobs_(jobOptions(options_)) {}
 
-void TrainingService::setWorker(const std::string& python, JobStart* start) const {
-    start->program = python;
+std::vector<std::string> TrainingService::moduleArgs(const std::string& module) const {
     // -I：不看环境变量和当前目录，只用装好的包；-X utf8：Windows 上读写文件也按 UTF-8。
-    start->args = {"-I", "-X", "utf8", "-u"};
+    std::vector<std::string> args = {"-I", "-X", "utf8", "-u"};
     if (options_.tools.dir.empty()) {
         // 开发时：oi_tools 装在这个环境里
-        start->args.insert(start->args.end(), {"-m", "oi_tools.worker"});
+        args.insert(args.end(), {"-m", module});
     } else {
         // 用这个版本的软件带的 oi_tools，软件升级以后不用跟着重装环境。
-        start->args.insert(start->args.end(), {"-c", kRunWorker, options_.tools.dir});
+        args.insert(args.end(), {"-c",
+                                 "import sys; sys.path.insert(0, sys.argv.pop(1)); from " + module +
+                                     " import main; sys.exit(main())",
+                                 options_.tools.dir});
     }
+    return args;
 }
 
 std::uint64_t TrainingService::freeBytes(const std::string& dir) const {
@@ -299,9 +301,8 @@ Status TrainingService::installEnvironment(const Json& request, const std::strin
     start.program = options_.tools.uv;
     start.args = {"run",      "--no-config",         "--no-project", "--managed-python",
                   "--python", options_.tools.python, "python"};
-    JobStart python;
-    setWorker("", &python);
-    start.args.insert(start.args.end(), python.args.begin(), python.args.end());
+    const std::vector<std::string> worker = moduleArgs(kWorker);
+    start.args.insert(start.args.end(), worker.begin(), worker.end());
     start.env = {{"UV_PYTHON_INSTALL_DIR", (root / "python").u8string()},
                  {"UV_CACHE_DIR", (root / "cache").u8string()},
                  // 不往注册表和用户的 bin 目录里放东西
@@ -334,6 +335,7 @@ Status TrainingService::installEnvironment(const Json& request, const std::strin
                    {"gpu_error", fieldOr(fields, "gpu_error", &Json::is_string, nullptr)}};
         return saved;
     };
+    assistant_.stop();
     return jobs_.start(std::move(start), job, reason);
 }
 
@@ -344,6 +346,7 @@ Status TrainingService::removeEnvironment(bool* removed, std::string* reason) {
     const TrainingEnvironment env = readTrainingEnvironment(options_.data_dir, options_.tools);
     if (!env.has_dir) return Status::Ok();
     if (!jobs_.current().is_null()) return jobRunning(reason);
+    assistant_.stop();
     Status st = saveEnvironment({{"dir", env.dir}, {"source", env.source}, {"proxy", env.proxy}});
     if (!st.ok()) return st;
     for (const char* name : {"env", "python", "cache", "download"}) {
@@ -498,6 +501,7 @@ Status TrainingService::deleteWeights(const std::string& id, std::string* reason
     if (asset == nullptr) return Status(StatusCode::kNotFound, "unknown weights " + id);
     const Json job = jobs_.current();
     if (job.is_object() && job["kind"] != "check_dataset") return jobRunning(reason);
+    if (assistant_.model() == id) assistant_.stop();  // Windows 上读着的文件删不掉
     std::error_code ec;
     fs::remove(weightPath(env.dir, *asset), ec);
     return ec ? Status(StatusCode::kInternal, "cannot delete " + asset->file + ": " + ec.message())
@@ -527,7 +531,8 @@ Status TrainingService::startJob(const Json& body, const std::string& user, bool
         *reason = "running";
         return Status(StatusCode::kFailedPrecondition, "stop the run before starting this job");
     }
-    setWorker(env.python, &start);
+    start.program = env.python;
+    start.args = moduleArgs(kWorker);
     start.started_by = user;
     start.low_priority = !isExclusive(kind);
     std::uint64_t need_bytes = 64 * kMiB;
@@ -548,7 +553,63 @@ Status TrainingService::startJob(const Json& body, const std::string& user, bool
                                                            std::to_string(need_bytes / kMiB) +
                                                            " MiB of free disk space in " + env.dir);
     }
+    if (isExclusive(kind)) assistant_.stop();  // 让出显卡
     return jobs_.start(std::move(start), job, reason);
+}
+
+Status TrainingService::startAssistant(const Json& body, const std::string& user,
+                                       bool station_running, std::string* reason) {
+    reason->clear();
+    const std::string id = body.is_object() ? stringOr(body, "model", "") : "";
+    const WeightAsset* asset = findWeightAsset(id);
+    if (asset == nullptr || asset->use != "annotate") {
+        return Status(StatusCode::kInvalidArgument, "model must be the id of annotation weights");
+    }
+    std::unique_lock<std::shared_mutex> active(activity_);
+    std::shared_ptr<DatasetStore> store;
+    TrainingEnvironment env;
+    const Status st = datasets(&store, reason, &env);
+    if (!st.ok()) return st;
+    if (env.state != "ready") {
+        *reason = "training_unavailable";
+        return Status(StatusCode::kFailedPrecondition, "the training environment is " + env.state);
+    }
+    if (blocksRun()) return jobRunning(reason);
+    if (station_running) {
+        *reason = "running";
+        return Status(StatusCode::kFailedPrecondition, "stop the run before starting this");
+    }
+    if (!weightReady(env.dir, *asset)) {
+        *reason = "weights_missing";
+        return Status(StatusCode::kFailedPrecondition, "download " + asset->id + " first");
+    }
+    AssistantStart start;
+    start.model = id;
+    start.can_find = asset->can_find;
+    start.started_by = user;
+    start.program = env.python;
+    start.args = moduleArgs(kAnnotator);
+    start.weights = weightPath(env.dir, *asset).u8string();
+    start.dir = (fs::u8path(env.dir) / kAssistantDir).u8string();
+    return assistant_.start(start);
+}
+
+Status TrainingService::askAssistant(const std::string& method, const Json& body, Json* out,
+                                     std::string* reason) {
+    reason->clear();
+    Json request;
+    Status st = parseAssistantRequest(method, body, &request);
+    std::shared_ptr<DatasetStore> store;
+    if (st.ok()) st = datasets(&store, reason);
+    std::string file;
+    if (st.ok()) {
+        st = store->imageFile(request["dataset"].get<std::string>(),
+                              request["image"].get<std::string>(), &file, reason);
+    }
+    if (!st.ok()) return st;
+    request["image"] = file;
+    request.erase("dataset");
+    return assistant_.ask(std::move(request), out, reason);
 }
 
 Status TrainingService::prepareCheck(DatasetStore& store, JobStart* start, std::string* reason) {

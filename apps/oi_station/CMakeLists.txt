@@ -51,6 +51,7 @@ add_library(oi_station_server STATIC
   acceleration.cpp
   acceleration_check.cpp
   account_cli.cpp
+  annotation_assistant.cpp
   api_json.cpp
   audit_log.cpp
   auth.cpp
