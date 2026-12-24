@@ -392,8 +392,8 @@ rfdetr 的 COCO 预训练模型有 91 个槽位，槽位号就是 COCO 的类别
   - `max_detections`（整数，默认 `0`）：先取前 K 个（查询，类别）组合再按阈值过滤；`0` 表示沿用 `model.json` 的值（两者均为 `0` 时不限制）。
 - **输入与输出**：输入 `image`（`Image`，支持 U8 / U16 / F32，1 / 3 / 4 通道）；输出 `detections`（`std::vector<Detection>`，按得分降序、同分按展平下标 `q * C + c` 升序排列，已丢弃空类别槽位）和 `count`（`std::int64_t`）。输入张量、输出张量与缩放中间图像均在 `init()` 中预分配并在 `run()` 中复用。
 - **框的坐标约定**：模型输出归一化的 `(cx, cy, w, h)` 先换算为原图像素坐标 `(x1, y1, x2, y2)` 并裁剪到 `[0, width] × [0, height]`（与 `rfdetr` 输出一致），再按 OpenInspect 左上角像素中心为原点的坐标系转为 `Region::Kind::kRect`：`cx = (x1 + x2) / 2 - 0.5`、`cy = (y1 + y2) / 2 - 0.5`、`width = x2 - x1`、`height = y2 - y1`。
-- **导出模型**：在开发机上安装 `python[detect]` 后，使用 `python3 -m oi_tools.export_rfdetr --variant <nano|small|medium|large> --out <输出目录>`（自训练检查点另传 `--checkpoint <路径> --license <SPDX>`）生成 `model.onnx` 和 `model.json`。
-- **用自己的图片训练**：`python3 -m oi_tools.train_rfdetr --data <标注目录> --variant <尺寸> --out <输出目录>`（安装 `python[detect-train]`，检测和分割通用）。读 COCO JSON 或 YOLO txt，从 DINOv2 ViT-S/14 骨干（Apache-2.0）加随机的检测头开始训练，直接写出 `model.onnx`、`model.json` 和 `train_report.json`（按上面的预处理和后处理规则算的漏检、误报、AP50 和建议阈值）。训练时图片的缩放也按“预处理约定”，不带抗锯齿。步骤见 `docs/train-models.md`。
+- **导出模型**：一般在界面的“模型”页里下载权重、转换。用命令行时，在开发机上安装 `python[detect]` 后，使用 `python3 -m oi_tools.export_rfdetr --variant <nano|small|medium|large> --out <输出目录>`（自训练检查点另传 `--checkpoint <路径> --license <SPDX>`）生成 `model.onnx` 和 `model.json`。
+- **用自己的图片训练**：一般在界面的“模型”页里训练，用的也是下面的工具：`python3 -m oi_tools.train_rfdetr --data <标注目录> --variant <尺寸> --out <输出目录>`（安装 `python[detect-train]`，检测和分割通用）。读 COCO JSON 或 YOLO txt，从 DINOv2 ViT-S/14 骨干（Apache-2.0）加随机的检测头开始训练，直接写出 `model.onnx`、`model.json` 和 `train_report.json`（按上面的预处理和后处理规则算的漏检、误报、AP50 和建议阈值）。训练时图片的缩放也按“预处理约定”，不带抗锯齿。步骤见 `docs/train-models.md`。
 - **权重许可证状态**：仅支持 Apache-2.0 许可的 `nano`、`small`、`medium`、`large` 四个尺寸（`atto`/`femto`/`pico`/`xlarge`/`2xlarge` 为 PML 付费许可，已排除）。官方预训练 COCO 权重在 `third_party/dependencies.json` 中状态为 `pending`（因论文含 Objects365 预训练），仅用于本地开发、测试与对比，不随产品发布，也不用于初始化随产品发布的模型。
 
 ## 实例分割（segment.rf_detr）
@@ -469,7 +469,7 @@ rfdetr 的 COCO 预训练模型有 91 个槽位，槽位号就是 COCO 的类别
 
 `anomaly.dinomaly`（`plugins/anomaly_dinomaly/`，依赖 `oi::model_input`、`oi::cv_bridge` 与 `opencv_imgproc`，许可证 `Apache-2.0 AND Zlib`）是阶段二的无监督/单类缺陷检测算子：只用良品图即可训练，适合缺陷样本稀缺的产线。编译时不依赖 ONNX Runtime，运行前由宿主（`oi::Flow`）通过 `setHost()` 传入注册表，在 `init()` 中调用 `Registry::createBackend` 创建推理后端并加载模型。
 
-- **训练与导出**：在训练机（需 Python 3.11+，安装 `python[anomaly]`）上运行：
+- **训练与导出**：一般在界面的“模型”页里训练（见 [train-models.md](train-models.md)）。用命令行时，在训练机（需 Python 3.11+，安装 `python[anomaly]`）上运行：
 
   ```sh
   python3 -m oi_tools.train_dinomaly --good <良品目录> --out <输出目录> \
@@ -1004,10 +1004,13 @@ oi_station D:/line1/station.json --plugins plugins --ui-dir ui --listen 0.0.0.0 
 
 **权重和开始任务**（接口文档 3.21、3.22，`training_weights.h`、`training_requests.h`）：
 
-- 能用的公开权重写死在 `training_weights.cpp`：地址、文件名、校验值、能不能交付。DINOv2 的版本和 SHA256 同
-  `python/oi_tools/rfdetr_init.py`；RF-DETR 官方权重照 rfdetr 自带的清单，升级 rfdetr 时一起核对。下好的放在训练目录的 `weights/`，
-  由训练程序核对校验值，对了服务才挪过去，所以文件在就能用。
+- 能用的公开权重写死在 `training_weights.cpp`：地址、文件名、校验值、能不能交付。检测、分割起步用的 DINOv2 的版本和 SHA256 同
+  `python/oi_tools/rfdetr_init.py`；缺陷检测的编码器是 timm 发布的带寄存器的 DINOv2，small、base、large 各一个文件；RF-DETR 官方权重
+  照 rfdetr 自带的清单，升级 rfdetr 时一起核对。下好的放在训练目录的 `weights/`，由训练程序核对校验值，对了服务才挪过去，所以文件在
+  就能用。
 - 接口只收名字和编号：路径由服务拼好写进任务文件，请求里带不进路径和命令行。
+- 缺陷检测训练（`oi_tools/train_dinomaly.py`）按步数算，没有轮、没有准确度曲线，也不能提前结束、不能接着以前的模型训练。编码器
+  从 `weights/` 里的文件读，训练时不联网：anomalib 自己会叫 timm 去下载，所以建模型时把 timm 的地址换成本地文件。
 - 训练、转换和检测运行互斥：开始任务和开始运行都拿着 `edit_mutex` 查对方。检查数据集和下载在运行时也能跑，用低优先级。
 - 模型做好以后和导入走同一个函数。训练的时候名字被别人占了就在后面加 `-2`、`-3`，不会白训练。
 
