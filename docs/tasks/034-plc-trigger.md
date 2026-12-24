@@ -3,10 +3,10 @@
 - 负责人：claude（路线图第 7 项“较小的扩展”，项目协调按前几项的分工安排；Max 可以改）
 - 分支：按顺序合并
   1. `claude/project-thread-smulru`：本任务单和 [契约]
-  2. `claude/034-live-trigger`：收到信号才拍一张（运行引擎、服务接口、WebSocket）
-  3. `claude/034-plc-link`：从 PLC 的寄存器里收信号、写回结果（Modbus TCP）
+  2. `claude/034-live-trigger`、`claude/034-station-trigger`：收到信号才拍一张（运行引擎、服务接口、WebSocket）
+  3. `claude/034-modbus-client`、`claude/034-plc-link`：从 PLC 的寄存器里收信号、写回结果（Modbus TCP）
   4. `claude/034-opcua-trigger`：用 OPC UA 触发
-  5. `claude/034-ui`：界面
+  5. `claude/034-ui-capture`、`claude/034-ui-plc`：界面
 - 依赖：任务 009（Modbus TCP）、022（`oi_station`）、029 和 031（对接、“对接”页）
 
 ## 目标
@@ -118,10 +118,10 @@
 
 ## 验收
 
-- [ ] CI 的 Windows 和 Linux 编译、测试通过，合并后 macOS 通过
-- [ ] `python3 tools/check_licenses.py` 通过；Linux 上 ASan、TSan 通过
-- [ ] 假 PLC 加测试相机连续触发 1 万次：每个触发号都有答复，结果和图一一对应
-- [ ] 界面在 1366×768 和 1920×1080 上放得下
+- [x] CI 的 Windows 和 Linux 编译、测试通过，合并后 macOS 通过
+- [x] `python3 tools/check_licenses.py` 通过；Linux 上 ASan、TSan 通过（TSan 只报 open62541 库里的，和以前一样：测试把客户端和服务器放在同一个进程里）
+- [x] 假 PLC 加测试相机连续触发 1 万次：每个触发号都有答复，结果和图一一对应
+- [x] 界面在 1366×768 和 1920×1080 上放得下
 - [ ] （不挡合并）Max 在现场用实际的 PLC 和相机各试一次
 
 ## 待确认（不影响先做上面这些）
