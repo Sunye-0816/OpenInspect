@@ -1,8 +1,8 @@
 // Copyright 2026 The OpenInspect Authors
 // SPDX-License-Identifier: Apache-2.0
 //
-// “模型”页的外壳：模型库每台电脑都有；装了训练环境的电脑上，工程师另有数据集、训练、权重和转换，最上面是正在跑的
-// 任务；安装时勾了“NVIDIA 显卡推理”的，工程师另有显卡加速。别的工控机上只看得到模型库。
+// “模型”页的外壳：模型库、字模库每台电脑都有；装了训练环境的电脑上，工程师另有数据集、训练、权重和转换，最上面
+// 是正在跑的任务；安装时勾了“NVIDIA 显卡推理”的，工程师另有显卡加速。别的工控机上只看得到这两个库。
 
 import { type ReactNode, useEffect, useState } from "react";
 import { api } from "../api/client";
@@ -13,13 +13,14 @@ import { jobPhase, useLatestJob } from "../trainingJob";
 import { AccelerationView } from "./AccelerationView";
 import { DatasetsView } from "./DatasetsView";
 import { EnvironmentView } from "./EnvironmentView";
+import { FontsView } from "./FontsView";
 import { ModelsView } from "./ModelsView";
 import { SetupDialog } from "./SetupDialog";
 import { TrainView } from "./TrainView";
 import { TrainingBar } from "./TrainingBar";
 import { WeightsView } from "./WeightsView";
 
-type Tab = "library" | "datasets" | "train" | "weights" | "environment" | "acceleration";
+type Tab = "library" | "fonts" | "datasets" | "train" | "weights" | "environment" | "acceleration";
 
 const TRAINING_TABS: { id: Tab; text: string }[] = [
     { id: "datasets", text: "数据集" },
@@ -64,6 +65,7 @@ export function ModelsPage({ canEdit, isAdmin, runState }: Props) {
     const gpu = canEdit && acceleration !== null && acceleration.state !== "unavailable";
     const tabs: { id: Tab; text: string }[] = [
         { id: "library", text: "模型库" },
+        { id: "fonts", text: "字模库" },
         ...(training ? TRAINING_TABS : []),
         ...(gpu ? [{ id: "acceleration", text: "显卡加速" } as const] : []),
     ];
@@ -83,6 +85,7 @@ export function ModelsPage({ canEdit, isAdmin, runState }: Props) {
                 onSelect={setSelected}
             />
         ),
+        fonts: () => <FontsView canEdit={canEdit} />,
         datasets: () => <DatasetsView phase={phase} blocked={blocked} runState={runState} />,
         train: () =>
             env !== null && (
@@ -138,21 +141,19 @@ export function ModelsPage({ canEdit, isAdmin, runState }: Props) {
                     onCancel={() => setSettingUp(false)}
                 />
             )}
-            {tabs.length > 1 && (
-                <div className="model-tabs" role="tablist" aria-label="模型页的内容">
-                    {tabs.map((t) => (
-                        <button
-                            key={t.id}
-                            type="button"
-                            role="tab"
-                            aria-selected={t.id === shown}
-                            onClick={() => setTab(t.id)}
-                        >
-                            {t.text}
-                        </button>
-                    ))}
-                </div>
-            )}
+            <div className="model-tabs" role="tablist" aria-label="模型页的内容">
+                {tabs.map((t) => (
+                    <button
+                        key={t.id}
+                        type="button"
+                        role="tab"
+                        aria-selected={t.id === shown}
+                        onClick={() => setTab(t.id)}
+                    >
+                        {t.text}
+                    </button>
+                ))}
+            </div>
             {views[shown]()}
         </div>
     );

@@ -224,10 +224,10 @@ test("没装这个组件的电脑上看不到；运行画面写明用的是显�
     fake.acceleration = { ...ACCELERATION, state: "unavailable" };
     await open(page, "tok-eng");
     await expect(page.getByRole("heading", { name: "模型库" })).toBeVisible();
-    await expect(page.getByRole("tab")).toHaveCount(0);
+    await expect(page.getByRole("tab")).toHaveText(["模型库", "字模库"]);
 
     fake.pushAcceleration({ state: "on", check_needed: false });
-    await expect(page.getByRole("tab")).toHaveText(["模型库", "显卡加速"]);
+    await expect(page.getByRole("tab")).toHaveText(["模型库", "字模库", "显卡加速"]);
     await page.getByRole("button", { name: "运行", exact: true }).click();
     const device = page.getByTestId("device");
     await expect(device).toHaveCount(0);

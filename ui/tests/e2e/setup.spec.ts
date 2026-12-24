@@ -59,7 +59,7 @@ test("管理员检查、安装、看结果、删除", async ({ page }) => {
     };
     const asked = await answerChecks(page, () => check);
     await openModels(page, await station.login(ADMIN));
-    await expect(page.getByRole("tab")).toHaveCount(0);
+    await expect(page.getByRole("tab")).toHaveText(["模型库", "字模库"]);
     await page.getByRole("button", { name: "安装训练环境" }).click();
     const dialog = page.getByRole("dialog", { name: "安装训练环境" });
     const notes = dialog.getByTestId("setup-check");
@@ -130,6 +130,7 @@ test("管理员检查、安装、看结果、删除", async ({ page }) => {
     await expect(bar).toContainText("做完了");
     await expect(page.getByRole("tab")).toHaveText([
         "模型库",
+        "字模库",
         "数据集",
         "训练",
         "权重和转换",
@@ -144,7 +145,7 @@ test("管理员检查、安装、看结果、删除", async ({ page }) => {
     await page.getByRole("button", { name: "删除训练环境" }).click();
     await page.getByTestId("confirm-dialog").getByRole("button", { name: "删除" }).click();
     await expect(page.getByTestId("training-note")).toContainText("还没装训练环境");
-    await expect(page.getByRole("tab")).toHaveCount(0);
+    await expect(page.getByRole("tab")).toHaveText(["模型库", "字模库"]);
     expect(violations).toEqual([]);
 });
 
