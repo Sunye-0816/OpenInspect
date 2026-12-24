@@ -4,8 +4,8 @@
 // 流程页：选工位，读工位文件（有哪些工位）、注册表和这个工位的流程，画成流程图（FlowEditor，在那里改）。
 // 流程和别的工位共用时写明；流程文件不在、不是合法的 JSON、工位文件有错时说明原因。流程文件不在时工程师
 // 可以新建：给一个空流程（输入按工位的相机），第一次保存时建文件。有没保存的改动时换工位先确认。别人改了
-// 工位文件或流程（config_changed）、自己保存过时重新读；正在改时先不读，改完再读。工位的拍照方式也在这里选，
-// 存在工位文件里（CaptureDialog）。
+// 工位文件或流程（config_changed）、自己保存过时重新读；正在改时先不读，改完再读。工位的相机和拍照方式也在
+// 这里选，存在工位文件里（CameraDialog、CaptureDialog）。
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { api } from "../api/client";
@@ -14,8 +14,10 @@ import type { FlowFileInfo, LockInfo, OperatorInfo, RunStateName } from "../api/
 import { editProblems } from "../flow/edit";
 import { cameraInputs, newFlowContent, parseFlow, stationIds } from "../flow/flowFile";
 import { buildGraph } from "../flow/graph";
+import { cameraRefOf } from "../cameraChoice";
 import { CAPTURE_TEXT, captureOf } from "../captureMode";
 import { type MissingFlowMeta, missingFlowMeta } from "../flow/saveErrors";
+import { CameraDialog } from "./CameraDialog";
 import { CaptureDialog } from "./CaptureDialog";
 import { ConfirmDialog } from "./ConfirmDialog";
 import { FlowEditor } from "./FlowEditor";
@@ -83,6 +85,7 @@ export function FlowView(props: Props) {
     // 有没保存的改动时要换去的工位，等确认。
     const [switchTo, setSwitchTo] = useState<string | null>(null);
     const [captureOpen, setCaptureOpen] = useState(false);
+    const [cameraOpen, setCameraOpen] = useState(false);
     const reportDirty = useCallback(
         (d: boolean) => {
             setDirty(d);
@@ -280,6 +283,7 @@ export function FlowView(props: Props) {
 
     const capture = captureOf(stations.content, selected);
     const captureText = `拍照方式：${capture === null ? "没选过" : CAPTURE_TEXT[capture.mode]}`;
+    const cameraText = `相机：${cameraRefOf(stations.content, selected)?.id ?? "没选过"}`;
     const problems = [
         ...new Set([
             ...(parsed?.ok === true ? parsed.flow.problems : []),
@@ -303,6 +307,22 @@ export function FlowView(props: Props) {
                     </button>
                 ) : (
                     <span data-testid="capture-mode">{captureText}</span>
+                )}
+                {canEdit ? (
+                    <button
+                        type="button"
+                        className="camera-pick"
+                        disabled={editing || authPaused}
+                        title={editing ? "先点“完成”，不改流程了再换相机" : cameraText}
+                        onClick={() => setCameraOpen(true)}
+                        data-testid="camera-pick"
+                    >
+                        {cameraText}
+                    </button>
+                ) : (
+                    <span className="camera-pick" title={cameraText} data-testid="camera-pick">
+                        {cameraText}
+                    </span>
                 )}
                 {file !== null && (
                     <>
@@ -387,6 +407,20 @@ export function FlowView(props: Props) {
                         markStale();
                     }}
                     onCancel={() => setCaptureOpen(false)}
+                />
+            )}
+            {cameraOpen && (
+                <CameraDialog
+                    key={stations.revision}
+                    station={selected}
+                    content={stations.content}
+                    revision={stations.revision}
+                    runState={runState}
+                    onSaved={() => {
+                        setCameraOpen(false);
+                        markStale();
+                    }}
+                    onCancel={() => setCameraOpen(false)}
                 />
             )}
             {switchTo !== null && (

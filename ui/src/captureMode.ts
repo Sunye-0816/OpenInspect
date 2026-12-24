@@ -4,6 +4,8 @@
 // 工位的拍照方式（任务 034）：连续出图、接线触发、等信号拍照。存在工位文件里相机的 trigger 和 features
 // （ARCHITECTURE.md 的“工位文件”）。这里从文件里认出是哪一种，选好以后改成新的内容，别的参数不动。
 
+import { cameraOf, type Feature, featuresOf } from "./stationCamera";
+
 export type CaptureMode = "free" | "wire" | "command";
 
 export interface Capture {
@@ -25,36 +27,9 @@ const SOURCE = "TriggerSource";
 // 只有接线触发用得上的参数：换成别的方式时留着，有的相机设不进去，打不开。
 const WIRE_ONLY = ["TriggerActivation", "TriggerDelay", "TriggerDelayAbs", "TriggerDelayRaw"];
 
-type Fields = Record<string, unknown>;
-interface Feature {
-    name: string;
-    value: string;
-}
-
-function isRecord(v: unknown): v is Fields {
-    return typeof v === "object" && v !== null && !Array.isArray(v);
-}
-
-function stationOf(content: unknown, station: string): Fields | null {
-    if (!isRecord(content) || !Array.isArray(content.stations)) return null;
-    const found = (content.stations as unknown[]).find((s) => isRecord(s) && s.id === station);
-    return isRecord(found) ? found : null;
-}
-
-// 版本 1 的工位文件每个工位正好一台相机。
-function cameraOf(content: unknown, station: string): Fields | null {
-    const cameras = stationOf(content, station)?.cameras;
-    const camera: unknown = Array.isArray(cameras) ? cameras[0] : undefined;
-    return isRecord(camera) ? camera : null;
-}
-
-function featuresOf(camera: Fields): Feature[] {
-    const list: unknown = camera.features;
-    if (!Array.isArray(list)) return [];
-    return (list as unknown[]).filter(
-        (f): f is Feature =>
-            isRecord(f) && typeof f.name === "string" && typeof f.value === "string",
-    );
+// 管什么时候拍的参数，由“拍照方式”设。
+export function isTriggerFeature(name: string): boolean {
+    return [SELECTOR, MODE, SOURCE, ...WIRE_ONLY].includes(name);
 }
 
 // 相机的输入点，例如 Line1。
@@ -114,7 +89,7 @@ export function withCapture(content: unknown, station: string, capture: Capture)
     }
     const old = featuresOf(camera);
     const ours = [SELECTOR, MODE, SOURCE];
-    const at = old.findIndex((f) => ours.includes(f.name) || WIRE_ONLY.includes(f.name));
+    const at = old.findIndex((f) => isTriggerFeature(f.name));
     const dropped = mode === "wire" ? ours : [...ours, ...WIRE_ONLY];
     const keep = (list: Feature[]) => list.filter((f) => !dropped.includes(f.name));
     const split = at >= 0 ? at : mode === "free" ? 0 : old.length;

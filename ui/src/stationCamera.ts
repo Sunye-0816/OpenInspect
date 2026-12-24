@@ -1,0 +1,37 @@
+// Copyright 2026 The OpenInspect Authors
+// SPDX-License-Identifier: Apache-2.0
+//
+// 从工位文件的内容里取一个工位的相机（ARCHITECTURE.md 的“工位文件”）。内容可能是手改过的，字段不对的跳过。
+
+export type Fields = Record<string, unknown>;
+
+// 打开相机后按顺序设的参数。
+export interface Feature {
+    name: string;
+    value: string;
+}
+
+export function isRecord(v: unknown): v is Fields {
+    return typeof v === "object" && v !== null && !Array.isArray(v);
+}
+
+export function stationsOf(content: unknown): Fields[] {
+    if (!isRecord(content) || !Array.isArray(content.stations)) return [];
+    return (content.stations as unknown[]).filter(isRecord);
+}
+
+// 版本 1 的工位文件每个工位正好一台相机。
+export function cameraOf(content: unknown, station: string): Fields | null {
+    const cameras = stationsOf(content).find((s) => s.id === station)?.cameras;
+    const camera: unknown = Array.isArray(cameras) ? cameras[0] : undefined;
+    return isRecord(camera) ? camera : null;
+}
+
+export function featuresOf(camera: Fields): Feature[] {
+    const list: unknown = camera.features;
+    if (!Array.isArray(list)) return [];
+    return (list as unknown[]).filter(
+        (f): f is Feature =>
+            isRecord(f) && typeof f.name === "string" && typeof f.value === "string",
+    );
+}

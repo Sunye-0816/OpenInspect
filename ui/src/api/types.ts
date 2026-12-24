@@ -100,6 +100,25 @@ export interface Registry {
     camera_drivers: CameraDriverInfo[];
 }
 
+// 3.3 找到的相机。problem 不是 null 时现在打不开：FailedPrecondition 是驱动或权限不对，Unavailable 是被别的
+// 程序占着，其它的看 message。
+export interface CameraDevice {
+    id: string;
+    vendor: string;
+    model: string;
+    serial: string;
+    transport: string; // gige、usb3、sim
+    address: string; // 网口相机的 IP，没有时为空
+    problem: RunError | null;
+}
+
+export interface CameraDriverDevices {
+    name: string;
+    available: boolean;
+    error: RunError | null;
+    cameras: CameraDevice[];
+}
+
 // 3.4 工位文件。content 是文件内容（键的顺序同文件），不是合法的 JSON 时为 null、text 是原文。
 export interface StationFileInfo {
     path: string;

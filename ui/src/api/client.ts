@@ -12,6 +12,7 @@ import type {
     Acceleration,
     AssistantStatus,
     AssistantView,
+    CameraDriverDevices,
     DatasetImages,
     DatasetInfo,
     DatasetKind,
@@ -254,6 +255,8 @@ export const api = {
     // 真的给 MES 发一条测试消息，等到有结果才返回（最多等 content 里的 timeout_ms）。
     testMes: (content: unknown) =>
         request<MesTestResult>("POST", "/integration/mes/test", { content }),
+    // 3.3 重新查找接着的相机，可能要几秒。
+    cameras: () => request<{ drivers: CameraDriverDevices[] }>("GET", "/cameras"),
     stationFile: () => request<StationFileInfo>("GET", "/station-file"),
     // 3.4、3.7：替换工位文件，要先锁定（规则同 lockFlow）。If-Match 带读到的版本：别人改过时 412
     // revision_mismatch；运行中 409 running。要 engineer。

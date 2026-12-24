@@ -1,13 +1,10 @@
 // Copyright 2026 The OpenInspect Authors
 // SPDX-License-Identifier: Apache-2.0
 //
-// 选一个工位的拍照方式（任务 034），存进工位文件。存的时候才锁工位文件，存完就解开；带着打开时读到的版本，
-// 别人改过就存不上。要先停止运行。
+// 选一个工位的拍照方式（任务 034），存进工位文件。带着打开时读到的版本，别人改过就存不上。要先停止运行。
 
 import { type FormEvent, type ReactNode, useId, useState } from "react";
-import { api } from "../api/client";
-import { ApiError, describeError } from "../api/errors";
-import type { LockInfo, RunStateName } from "../api/types";
+import type { RunStateName } from "../api/types";
 import {
     type Capture,
     CAPTURE_TEXT,
@@ -18,6 +15,7 @@ import {
     withCapture,
 } from "../captureMode";
 import "../models.css";
+import { saveError, saveStationFile } from "../stationFileSave";
 import { ModalDialog } from "./ModalDialog";
 
 interface Props {
@@ -41,16 +39,6 @@ const SELECTOR_TEXT: Record<string, string> = {
     FrameBurstStart: "FrameBurstStart",
     "": "不设，用相机里存的",
 };
-
-function saveError(e: unknown): string {
-    if (!(e instanceof ApiError)) return `没存上：${String(e)}`;
-    if (e.reason === "locked") {
-        const lock = (e.body as { lock?: LockInfo } | null)?.lock;
-        return `没存上：${lock?.user ?? "别人"}正在改工位文件，等改完再存。`;
-    }
-    const detail = e.status === 400 ? `（${e.message}）` : "";
-    return `没存上：${describeError(e)}${detail}`;
-}
 
 function Choice(props: { label: string; about: string; checked: boolean; onPick(): void }) {
     const id = useId();
@@ -94,17 +82,13 @@ export function CaptureDialog({ station, content, revision, runState, onSaved, o
         if (capture === null || lineWrong) return;
         setBusy(true);
         setError(null);
-        let lock: string | null = null;
         try {
-            lock = (await api.lockStationFile()).lock.id;
             const next = withCapture(content, station, { ...capture, line: capture.line.trim() });
-            await api.saveStationFile(next, revision);
+            await saveStationFile(next, revision);
             onSaved();
         } catch (err) {
             setError(saveError(err));
             setBusy(false);
-        } finally {
-            if (lock !== null) api.unlockStationFile(lock).catch(() => undefined);
         }
     }
 

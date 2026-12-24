@@ -1675,3 +1675,81 @@ main {
 .capture-wire select {
     background: var(--panel);
 }
+
+/* 选相机的按钮和对话框（流程页）。相机多的时候只滚中间的列表。 */
+.camera-pick {
+    max-width: 24em;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.confirm-dialog.camera-dialog {
+    width: 640px;
+}
+
+.camera-search {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+}
+
+.camera-choices {
+    display: flex;
+    flex-direction: column;
+    max-height: 46vh;
+    margin: 0;
+    padding: 0;
+    overflow-y: auto;
+    border: 1px solid var(--line);
+    border-radius: 6px;
+}
+
+.camera-choice {
+    padding: 10px 12px;
+}
+
+.camera-choice + .camera-choice {
+    border-top: 1px solid var(--line);
+}
+
+.form-dialog .camera-choice label,
+.form-dialog label.camera-drop {
+    flex-direction: row;
+    align-items: center;
+    gap: 10px;
+    cursor: pointer;
+}
+
+.form-dialog .camera-choice label {
+    font-weight: bold;
+    overflow-wrap: anywhere;
+}
+
+.camera-choice input[type="radio"],
+.camera-drop input {
+    flex: none;
+    width: 20px;
+    height: 20px;
+    margin: 0;
+}
+
+.camera-transport {
+    flex: none;
+    padding: 0 8px;
+    border: 1px solid var(--line);
+    border-radius: 10px;
+    font-size: 13px;
+    font-weight: normal;
+}
+
+.camera-about {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    padding-left: 30px;
+    color: var(--muted);
+    font-size: 14px;
+    overflow-wrap: anywhere;
+}

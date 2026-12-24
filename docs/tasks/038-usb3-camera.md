@@ -90,8 +90,9 @@ Aravis 本来就支持 USB3 Vision，打开它的 `usb` 特性就行，多一个
 
 ## 验收
 
-- [ ] CI 的 Windows 和 Linux 编译、测试通过，合并后 macOS 通过
-- [ ] `python3 tools/check_licenses.py` 通过；Linux 上 ASan、TSan 通过
-- [ ] 模拟的 USB3 相机：每张图的内容、帧号都对，拔掉再插能接着出图
-- [ ] 界面在 1366×768 和 1920×1080 上放得下
+- [x] CI 的 Windows 和 Linux 编译、测试通过
+- [ ] 合并后 macOS 通过（看 `main` 上 `macos.yml` 的结果）
+- [x] `python3 tools/check_licenses.py` 通过；Linux 上 ASan 通过，TSan 报的都是经 GLib 的锁交接的数据（GLib 没有插桩），逐类看过不是竞争
+- [x] 模拟的 USB3 相机：每张图的内容、帧号都对，拔掉再插能接着出图
+- [x] 界面在 1366×768 和 1920×1080 上放得下
 - [ ] （不挡合并）Max 在现场用真的 USB3 相机按安装指南换驱动、选相机、连续跑

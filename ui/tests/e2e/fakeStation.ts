@@ -15,6 +15,7 @@ import type { AddressInfo, Socket } from "node:net";
 import path from "node:path";
 import type {
     Acceleration,
+    CameraDriverDevices,
     FlowFileInfo,
     FontContent,
     FontGlyph,
@@ -373,6 +374,12 @@ export class FakeStation {
     stationFileProblem: RunError | null = null;
     // 工位文件里相机的 input（取到的图放进流程的哪个输入）；没有的不写，按默认 image。
     readonly cameraInputs = new Map<string, string>();
+    // GET /api/v1/cameras 给的相机；查找了几次；cameraGate 不是 null 时先不回复。
+    cameraDrivers: CameraDriverDevices[] = [
+        { name: "acquire.aravis", available: true, error: null, cameras: [] },
+    ];
+    cameraSearches = 0;
+    cameraGate: Promise<void> | null = null;
     // 工位文件里相机的其它键（features、trigger 等），按工位。
     readonly cameraExtras = new Map<string, Record<string, unknown>>();
     // 保存过的工位文件，没保存过时按 run 里的工位拼一个；收到的保存请求；工位文件的锁。
@@ -1469,6 +1476,11 @@ export class FakeStation {
                     json(200, { upload: { id: `up-${this.fileUploads.length}` } });
                     return;
                 }
+                case "/api/v1/cameras":
+                    this.cameraSearches++;
+                    if (this.cameraGate !== null) await this.cameraGate;
+                    json(200, { drivers: this.cameraDrivers });
+                    return;
                 case "/api/v1/registry":
                     json(200, this.registry);
                     return;

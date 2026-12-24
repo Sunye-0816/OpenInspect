@@ -1,0 +1,340 @@
+// Copyright 2026 The OpenInspect Authors
+// SPDX-License-Identifier: Apache-2.0
+//
+// 给工位选相机（任务 038）：流程页上列出找到的网口、USB3 相机，选一台存进工位文件；打不开的写明原因；没找到、
+// 查找出错、运行中、别人先改了怎么说。最后一个用真的 oi_station：换一台相机接着出图。
+
+import { readFileSync } from "node:fs";
+import path from "node:path";
+import { expect, type Page, test } from "@playwright/test";
+import type { CameraDevice, Role } from "../../src/api/types";
+import { FakeStation, flowFile } from "./fakeStation";
+import { login, watchPolicyViolations } from "./pages";
+import { ENGINEER, GRAY_STATION, TestStation } from "./station";
+
+const FLOW = {
+    format: "openinspect.flow",
+    version: 1,
+    inputs: [{ name: "image", type: "Image" }],
+    nodes: [],
+};
+
+const BASLER: CameraDevice = {
+    id: "Basler-acA2440-20gm-24012345",
+    vendor: "Basler",
+    model: "acA2440-20gm",
+    serial: "24012345",
+    transport: "gige",
+    address: "192.168.1.20",
+    problem: null,
+};
+const HIKROBOT: CameraDevice = {
+    id: "Hikrobot-MV-CS050-10UC-00D12345678",
+    vendor: "Hikrobot",
+    model: "MV-CS050-10UC",
+    serial: "00D12345678",
+    transport: "usb3",
+    address: "",
+    problem: null,
+};
+
+const list = (features: Record<string, string>) =>
+    Object.entries(features).map(([name, value]) => ({ name, value }));
+
+async function openFlow(page: Page, fake: FakeStation, role: Role | null = "engineer") {
+    for (const s of fake.run.stations) fake.flows.set(s.id, flowFile(s.id, FLOW));
+    if (role !== null) {
+        fake.tokens.set("tok", { user: "li", role });
+        await page.addInitScript(() => sessionStorage.setItem("openinspect.token", "tok"));
+    }
+    await page.goto(fake.url());
+    await fake.accept();
+    await page.getByRole("button", { name: "流程", exact: true }).click();
+}
+
+const cameraButton = (page: Page) => page.getByTestId("camera-pick");
+const dialog = (page: Page) => page.getByRole("dialog");
+const saveButton = (page: Page) => dialog(page).getByRole("button", { name: "保存" });
+const searched = (page: Page) => page.getByTestId("camera-search");
+
+// 工位文件里第 n 个工位的相机。
+function camera(content: unknown, n = 0): Record<string, unknown> {
+    const file = content as { stations: { cameras: Record<string, unknown>[] }[] };
+    return file.stations[n]!.cameras[0]!;
+}
+
+test("从模拟相机换成 USB3 相机：参数去掉，拍照方式留着，存完解锁", async ({ page }) => {
+    const fake = await FakeStation.start(["top"]);
+    try {
+        fake.run.state = "stopped";
+        fake.cameraExtras.set("top", {
+            id: "Fake_1",
+            features: list({ Width: "640", TriggerMode: "Off" }),
+        });
+        fake.cameraDrivers[0]!.cameras = [BASLER, HIKROBOT];
+        let release = () => {};
+        fake.cameraGate = new Promise((resolve) => (release = resolve));
+        await openFlow(page, fake);
+        await expect(cameraButton(page)).toHaveText("相机：Fake_1");
+        await cameraButton(page).click();
+        await expect(searched(page)).toHaveText("正在查找接着的相机…");
+        await expect(saveButton(page)).toBeDisabled();
+        release();
+        await expect(searched(page)).toHaveText("找到 2 台相机");
+        await expect(dialog(page).getByLabel("Fake_1")).toBeChecked();
+        await expect(dialog(page)).toContainText("这是模拟相机");
+        await expect(dialog(page)).toContainText("IP 192.168.1.20，序列号 24012345");
+        await expect(saveButton(page)).toBeDisabled(); // 没换
+
+        await dialog(page).getByLabel("Hikrobot MV-CS050-10UC").check();
+        const drop = dialog(page).getByRole("checkbox");
+        await expect(drop).toHaveAccessibleName("去掉写给原来那台相机的参数：Width");
+        await expect(drop).toBeChecked();
+        await saveButton(page).click();
+        await expect(dialog(page)).toHaveCount(0);
+        await expect(cameraButton(page)).toHaveText(`相机：${HIKROBOT.id}`);
+        expect(fake.stationFileSaves).toHaveLength(1);
+        expect(fake.stationFileSaves[0]!.ifMatch).toBe("fedcba9876543210");
+        expect(camera(fake.stationFileSaves[0]!.content)).toEqual({
+            driver: "acquire.aravis",
+            id: HIKROBOT.id,
+            features: list({ TriggerMode: "Off" }),
+        });
+        await expect.poll(() => fake.stationFileLock).toBeNull();
+    } finally {
+        await fake.dispose();
+    }
+});
+
+test("真相机换真相机：参数默认留着；工位文件里写的是 IP 也认得出", async ({ page }) => {
+    const fake = await FakeStation.start(["top"]);
+    try {
+        fake.run.state = "stopped";
+        const features = list({ ExposureTime: "5000" });
+        fake.cameraExtras.set("top", { id: BASLER.address, features });
+        fake.cameraDrivers[0]!.cameras = [BASLER, HIKROBOT];
+        await openFlow(page, fake);
+        await cameraButton(page).click();
+        await expect(dialog(page).getByLabel("Basler acA2440-20gm")).toBeChecked();
+        await expect(dialog(page).getByRole("radio")).toHaveCount(3); // 两台和“自己写”
+        await expect(dialog(page)).toContainText("这个工位在用");
+        await dialog(page).getByLabel("Hikrobot MV-CS050-10UC").check();
+        await expect(dialog(page).getByRole("checkbox")).not.toBeChecked();
+        // 点回原来的那台就是没换。
+        await dialog(page).getByLabel("Basler acA2440-20gm").check();
+        await expect(dialog(page).getByRole("checkbox")).toHaveCount(0);
+        await expect(saveButton(page)).toBeDisabled();
+        await dialog(page).getByLabel("Hikrobot MV-CS050-10UC").check();
+        await saveButton(page).click();
+        await expect(dialog(page)).toHaveCount(0);
+        expect(camera(fake.stationFileSaves[0]!.content)).toEqual({
+            driver: "acquire.aravis",
+            id: HIKROBOT.id,
+            features,
+        });
+    } finally {
+        await fake.dispose();
+    }
+});
+
+test("打不开的相机选不了，写明原因；处理好以后重新查找", async ({ page }) => {
+    const fake = await FakeStation.start(["top"]);
+    try {
+        fake.run.state = "stopped";
+        fake.cameraDrivers[0]!.cameras = [
+            { ...HIKROBOT, problem: { code: "FailedPrecondition", message: "no WinUSB driver" } },
+            { ...BASLER, problem: { code: "Unavailable", message: "in use" } },
+        ];
+        await openFlow(page, fake);
+        await cameraButton(page).click();
+        const usb = dialog(page).getByLabel("Hikrobot MV-CS050-10UC");
+        await expect(usb).toBeDisabled();
+        await expect(usb).toHaveAccessibleDescription(/安装指南第 10 节换成 WinUSB 驱动/);
+        const gige = dialog(page).getByLabel("Basler acA2440-20gm");
+        await expect(gige).toBeDisabled();
+        await expect(gige).toHaveAccessibleDescription(/被别的程序占着/);
+
+        fake.cameraDrivers[0]!.cameras = [HIKROBOT, BASLER];
+        await dialog(page).getByRole("button", { name: "重新查找" }).click();
+        await expect(usb).toBeEnabled();
+        expect(fake.cameraSearches).toBe(2);
+    } finally {
+        await fake.dispose();
+    }
+});
+
+test("选别的工位的相机：说清楚会对调，两个工位一起改", async ({ page }) => {
+    const fake = await FakeStation.start(["top", "side"]);
+    try {
+        fake.run.state = "stopped";
+        fake.cameraExtras.set("top", { id: BASLER.id });
+        fake.cameraExtras.set("side", { id: HIKROBOT.id });
+        fake.cameraDrivers[0]!.cameras = [BASLER, HIKROBOT];
+        await openFlow(page, fake);
+        await cameraButton(page).click();
+        const other = dialog(page).getByLabel("Hikrobot MV-CS050-10UC");
+        await expect(other).toHaveAccessibleDescription(/工位 side 在用/);
+        await other.check();
+        await expect(page.getByTestId("camera-swap")).toContainText("工位 side 改用");
+        await saveButton(page).click();
+        await expect(cameraButton(page)).toHaveText(`相机：${HIKROBOT.id}`);
+        const saved = fake.stationFileSaves[0]!.content;
+        expect(camera(saved, 0)).toMatchObject({ id: HIKROBOT.id });
+        expect(camera(saved, 1)).toMatchObject({ id: BASLER.id });
+        await page.getByLabel("工位").selectOption("side");
+        await expect(cameraButton(page)).toHaveText(`相机：${BASLER.id}`);
+    } finally {
+        await fake.dispose();
+    }
+});
+
+test("一台也没找到、查找出错、没装驱动都说得清楚；可以自己写 IP", async ({ page }) => {
+    const fake = await FakeStation.start(["top"]);
+    try {
+        fake.run.state = "stopped";
+        await openFlow(page, fake);
+        await cameraButton(page).click();
+        await expect(searched(page)).toHaveText("找到 0 台相机");
+        await expect(page.getByTestId("camera-none")).toBeVisible();
+        await expect(dialog(page).getByLabel("top")).toHaveAccessibleDescription(/现在没找到/);
+
+        const again = dialog(page).getByRole("button", { name: "重新查找" });
+        const problem = page.getByTestId("camera-search-error");
+        fake.cameraDrivers[0]!.error = { code: "Internal", message: "no network" };
+        await again.click();
+        await expect(problem).toHaveText("相机驱动 acquire.aravis 查找出错：no network");
+        fake.cameraDrivers = [];
+        await again.click();
+        await expect(problem).toContainText("没有相机驱动：重新运行安装程序");
+
+        await dialog(page).getByLabel("自己写").check();
+        await expect(saveButton(page)).toBeDisabled();
+        await dialog(page).getByLabel("相机的 IP 或编号").fill(" 192.168.1.30 ");
+        await saveButton(page).click();
+        await expect(cameraButton(page)).toHaveText("相机：192.168.1.30");
+        expect(camera(fake.stationFileSaves[0]!.content)).toEqual({
+            driver: "acquire.aravis",
+            id: "192.168.1.30",
+        });
+    } finally {
+        await fake.dispose();
+    }
+});
+
+test("运行中不能存；别人锁着说得清楚；没登录的只看得到是哪一台", async ({ page }) => {
+    const fake = await FakeStation.start(["top"]);
+    try {
+        fake.cameraDrivers[0]!.cameras = [HIKROBOT];
+        await openFlow(page, fake, null);
+        await expect(cameraButton(page)).toHaveText("相机：top");
+        await expect(page.locator("button[data-testid=camera-pick]")).toHaveCount(0);
+        fake.users.set("li", { password: "li-pass", role: "engineer" });
+        await page.getByRole("button", { name: "登录" }).click();
+        await login(page, "li", "li-pass");
+        await fake.accept(); // 登录以后重新连
+
+        await cameraButton(page).click();
+        await dialog(page).getByLabel("Hikrobot MV-CS050-10UC").check();
+        await expect(page.getByTestId("camera-running")).toHaveText("正在运行，先停止再改。");
+        await expect(saveButton(page)).toBeDisabled();
+        fake.setRunState("stopped");
+        fake.lockStationFileAsOther("wang");
+        await saveButton(page).click();
+        await expect(dialog(page).getByRole("alert")).toHaveText(
+            "没存上：wang正在改工位文件，等改完再存。",
+        );
+        expect(fake.stationFileSaves).toEqual([]);
+        expect(fake.stationFileLock?.lock.user).toBe("wang"); // 没去解别人的锁
+        fake.stationFileLock = null;
+        await saveButton(page).click();
+        await expect(cameraButton(page)).toHaveText(`相机：${HIKROBOT.id}`);
+
+        // 正在改流程时先不让换。
+        await page.getByRole("button", { name: "编辑", exact: true }).click();
+        await expect(cameraButton(page)).toBeDisabled();
+    } finally {
+        await fake.dispose();
+    }
+});
+
+for (const viewport of [
+    { width: 1366, height: 768 },
+    { width: 1920, height: 1080 },
+]) {
+    test(`截图：选相机 ${viewport.width}×${viewport.height}`, async ({ page }, testInfo) => {
+        const fake = await FakeStation.start(["top", "side"]);
+        try {
+            fake.run.state = "stopped";
+            fake.cameraExtras.set("top", {
+                id: "Fake_1",
+                features: list({ Width: "640", Height: "480", AcquisitionFramePeriod: "500000" }),
+            });
+            fake.cameraExtras.set("side", { id: BASLER.id });
+            const more = [2, 3, 4].map((n) => ({
+                ...BASLER,
+                id: `Basler-acA2440-20gm-2401234${n}`,
+                serial: `2401234${n}`,
+                address: `192.168.1.2${n}`,
+            }));
+            fake.cameraDrivers[0]!.cameras = [
+                BASLER,
+                HIKROBOT,
+                {
+                    ...HIKROBOT,
+                    id: "Daheng-MER2-503-36U3M-FCS22010001",
+                    vendor: "Daheng Imaging",
+                    model: "MER2-503-36U3M",
+                    serial: "FCS22010001",
+                    problem: { code: "FailedPrecondition", message: "no WinUSB driver" },
+                },
+                ...more,
+            ];
+            await page.setViewportSize(viewport);
+            await openFlow(page, fake);
+            await expect(cameraButton(page)).toBeInViewport({ ratio: 1 });
+            await cameraButton(page).click();
+            await dialog(page).getByLabel("Hikrobot MV-CS050-10UC").check();
+            await expect(saveButton(page)).toBeInViewport({ ratio: 1 });
+            const name = `camera-${viewport.width}x${viewport.height}`;
+            await page.screenshot({ path: testInfo.outputPath(`${name}-dialog.png`) });
+            await saveButton(page).click();
+            await expect(dialog(page)).toHaveCount(0);
+            await expect(cameraButton(page)).toBeInViewport({ ratio: 1 });
+            await page.screenshot({ path: testInfo.outputPath(`${name}-flow.png`) });
+        } finally {
+            await fake.dispose();
+        }
+    });
+}
+
+test("真服务：换一台相机，开始运行用的是新的那台", async ({ page }) => {
+    const violations = watchPolicyViolations(page);
+    const server = await TestStation.start([GRAY_STATION]);
+    try {
+        await page.goto(server.url());
+        await page.getByRole("button", { name: "登录" }).click();
+        await login(page, ENGINEER.name, ENGINEER.password);
+        await page.getByRole("button", { name: "流程", exact: true }).click();
+        await expect(cameraButton(page)).toHaveText("相机：pattern-1");
+        await cameraButton(page).click();
+        await expect(searched(page)).toHaveText("找到 4 台相机");
+        const cameras = dialog(page).getByLabel("OpenInspect TestPattern");
+        await expect(cameras.nth(0)).toBeChecked();
+        await expect(cameras.nth(1)).toHaveAccessibleDescription("序列号 2");
+        await cameras.nth(1).check();
+        await saveButton(page).click();
+        await expect(cameraButton(page)).toHaveText("相机：pattern-2");
+        const file: unknown = JSON.parse(
+            readFileSync(path.join(server.dir, "station.json"), "utf8"),
+        );
+        expect(camera(file)).toMatchObject({ driver: "acquire.test_pattern", id: "pattern-2" });
+
+        await page.getByRole("button", { name: "运行", exact: true }).click();
+        await page.getByRole("button", { name: "开始运行" }).click();
+        await expect(page.getByTestId("run-state")).toHaveText("运行中");
+        await expect(page.getByTestId("total")).not.toHaveText("0");
+        expect(violations).toEqual([]);
+    } finally {
+        await server.dispose();
+    }
+});
