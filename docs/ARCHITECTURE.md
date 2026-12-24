@@ -1295,7 +1295,7 @@ start msedge --kiosk http://127.0.0.1:8640/ --edge-kiosk-type=fullscreen
 ## Windows 安装包
 
 Windows 10/11（64 位）工控机上的安装、程序目录与数据目录分工、登录账号管理、端口与局域网访问配置、升级卸载、
-静默安装参数（`/S`、`/D=`、`/LAN=`、`/PORT=`、`/TRAINING=`）、SmartScreen 提示与排障日志位置，见 `docs/install-windows.md`。
+静默安装参数（`/S`、`/D=`、`/LAN=`、`/PORT=`、`/TRAINING=`、`/GPU=`）、SmartScreen 提示与排障日志位置，见 `docs/install-windows.md`。
 
 ## 待定（后续任务单）
 

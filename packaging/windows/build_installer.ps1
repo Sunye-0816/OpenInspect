@@ -43,7 +43,7 @@ if (Test-Path -LiteralPath $StageRoot) {
 }
 New-Item -ItemType Directory -Force -Path $StageRoot | Out-Null
 
-$Components = @('core', 'camera', 'onnxruntime', 'openvino', 'training')
+$Components = @('core', 'camera', 'onnxruntime', 'openvino', 'tensorrt', 'training')
 foreach ($comp in $Components) {
     $prefix = Join-Path $StageRoot $comp
     Write-Host "== cmake --install component: $comp"
@@ -77,6 +77,7 @@ $RequiredFiles = @(
     'camera\bin\plugins\oi_plugin_acquire_aravis.dll',
     'onnxruntime\bin\plugins\oi_plugin_infer_onnxruntime.dll',
     'openvino\bin\plugins\oi_plugin_infer_openvino.dll',
+    'tensorrt\bin\plugins\oi_plugin_infer_tensorrt.dll',
     'training\training\uv.exe',
     'training\training\oi_tools\worker.py',
     'training\training\oi_tools\training_packages.json'
@@ -90,7 +91,7 @@ if ($missing.Count -gt 0) {
     $detail = $missing -join "`n  "
     throw ("missing required installer files:`n  $detail`n" +
         "Hint: configure with preset 'windows-msvc-camera' with -DOI_WITH_ONNXRUNTIME=ON " +
-        "-DOI_WITH_OPENVINO=ON -DOI_WITH_TRAINING_TOOLS=ON, and run 'npm run build' inside ui/ first.")
+        "-DOI_WITH_OPENVINO=ON -DOI_WITH_TENSORRT=ON -DOI_WITH_TRAINING_TOOLS=ON, and run 'npm run build' inside ui/ first.")
 }
 
 # 4. 复制示例工位与流程到 core\examples\，复制添加账号脚本到 core\bin\add-user.ps1。
