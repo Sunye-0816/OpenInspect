@@ -56,9 +56,12 @@ public:
     virtual std::string driverVersion() const = 0;  // 显卡驱动支持的 CUDA 版本
     virtual const std::vector<tensorrt::Device>& devices() const = 0;
 
-    // 把 ONNX 模型编译成引擎，不需要显卡。动态的批大小固定成 1。turing 为 false 时，RTX 30
-    // 系列以后的显卡通用；为 true 时只给 GTX 16、RTX 20 系列用，矩阵乘法改用 16 位浮点。
-    virtual Status compile(const std::string& onnx, bool turing, std::string* engine) = 0;
+    // 把 ONNX 模型编译成引擎，不需要显卡。不固定的尺寸照 shapes（ModelSpec::static_shapes）
+    // 填，没给的话批大小是 1，别的报错。turing 为 false 时，RTX 30 系列以后的显卡通用；为 true
+    // 时只给 GTX 16、RTX 20 系列用，矩阵乘法改用 16 位浮点。
+    virtual Status compile(const std::string& onnx,
+                           const std::vector<std::vector<std::int64_t>>& shapes, bool turing,
+                           std::string* engine) = 0;
 
     // 把引擎加载到显卡上。kernels 是以前 takeKernels 得到的，没有就给空字符串。
     virtual Status load(const std::string& engine, const std::string& kernels, int device,

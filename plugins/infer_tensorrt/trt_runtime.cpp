@@ -339,7 +339,8 @@ public:
         return library_.driver->devices();
     }
 
-    Status compile(const std::string& onnx, bool turing, std::string* engine) override {
+    Status compile(const std::string& onnx, const std::vector<std::vector<std::int64_t>>& shapes,
+                   bool turing, std::string* engine) override {
         ErrorLog log;
         const std::unique_ptr<nv::IBuilder> builder(
             static_cast<nv::IBuilder*>(library_.create_builder(&log, NV_TENSORRT_VERSION)));
@@ -356,16 +357,26 @@ public:
         for (std::int32_t i = 0; i < network->getNbInputs(); ++i) {
             nv::ITensor* input = network->getInput(i);
             nv::Dims shape = input->getDimensions();
-            if (shape.nbDims > 0 && shape.d[0] == -1) {
-                shape.d[0] = 1;
-                input->setDimensions(shape);
+            const auto index = static_cast<std::size_t>(i);
+            const auto rank = static_cast<std::size_t>(std::max(shape.nbDims, 0));
+            const bool given = index < shapes.size() && shapes[index].size() == rank;
+            bool dynamic = false;
+            for (std::size_t d = 0; d < rank; ++d) {
+                if (shape.d[d] != -1) continue;
+                dynamic = true;
+                if (given) {
+                    shape.d[d] = shapes[index][d];
+                } else if (d == 0) {
+                    shape.d[d] = 1;
+                }
             }
-            if (std::any_of(shape.d, shape.d + shape.nbDims,
-                            [](std::int64_t dim) { return dim <= 0; })) {
+            if (std::any_of(shape.d, shape.d + rank, [](std::int64_t dim) { return dim <= 0; })) {
                 return {StatusCode::kInvalidArgument, "input '" + std::string(input->getName()) +
                                                           "' has dynamic dimensions other than "
-                                                          "the batch size"};
+                                                          "the batch size and no fixed shape was "
+                                                          "given"};
             }
+            if (dynamic) input->setDimensions(shape);
         }
         shrinkTopK(*network);
         if (turing) multiplyIn16Bits(network.get());

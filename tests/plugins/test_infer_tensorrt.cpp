@@ -56,6 +56,7 @@ struct Fake {
     // 记下插件怎么调的
     int opens = 0, compiles = 0, loads = 0, runs = 0, last_device = -1;
     std::string opened_dir, last_engine, last_kernels;
+    std::vector<std::vector<std::int64_t>> last_shapes;
     bool warm_up_was_zero = true;
 } g_fake;
 
@@ -105,8 +106,10 @@ public:
     std::string version() const override { return g_fake.version; }
     std::string driverVersion() const override { return g_fake.driver; }
     const std::vector<trt::Device>& devices() const override { return g_fake.devices; }
-    Status compile(const std::string& onnx, bool turing, std::string* engine) override {
+    Status compile(const std::string& onnx, const std::vector<std::vector<std::int64_t>>& shapes,
+                   bool turing, std::string* engine) override {
         ++g_fake.compiles;
+        g_fake.last_shapes = shapes;
         if (!g_fake.compile_status.ok()) return g_fake.compile_status;
         *engine = "engine of " + onnx + (turing ? " (turing)" : "");
         return Status::Ok();
@@ -407,6 +410,34 @@ void testEngineIsCached() {
     CHECK(g_fake.compiles == 7);
 }
 
+// 输入尺寸不固定的模型（文字识别）：照给的尺寸编译，每种尺寸各存一份。
+void testStaticShapes() {
+    Setup s;
+    CHECK(s.load(s.spec).ok());
+    CHECK(g_fake.compiles == 1 && g_fake.last_shapes.empty());
+    const std::vector<std::vector<std::int64_t>> narrow = {{1, 3, 48, 320}};
+    const std::vector<std::vector<std::int64_t>> wide = {{1, 3, 48, 640}};
+    s.spec.static_shapes = narrow;
+    CHECK(s.load(s.spec).ok());
+    CHECK(g_fake.compiles == 2 && g_fake.last_shapes == narrow);
+    s.spec.static_shapes = wide;
+    CHECK(s.load(s.spec).ok());
+    CHECK(g_fake.compiles == 3 && g_fake.last_shapes == wide);
+    for (const auto& shapes : {narrow, wide, std::vector<std::vector<std::int64_t>>{}}) {
+        s.spec.static_shapes = shapes;
+        CHECK(s.load(s.spec).ok());
+    }
+    CHECK(g_fake.compiles == 3);
+    // 13、4 和 1、34 不能当成一样的。
+    s.spec.static_shapes = {{13, 4}};
+    CHECK(s.load(s.spec).ok());
+    s.spec.static_shapes = {{1, 34}};
+    CHECK(s.load(s.spec).ok());
+    s.spec.static_shapes = {{1}, {34}};
+    CHECK(s.load(s.spec).ok());
+    CHECK(g_fake.compiles == 6);
+}
+
 void testUnusableCacheIsRebuilt() {
     Setup s;
     g_fake.kernels = "kernels 1";
@@ -560,6 +591,7 @@ int main() {
     testSelectBackend();
     testArguments();
     testEngineIsCached();
+    testStaticShapes();
     testUnusableCacheIsRebuilt();
     testErrors();
     testInfer();
