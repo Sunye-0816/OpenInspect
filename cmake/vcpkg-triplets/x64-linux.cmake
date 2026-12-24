@@ -10,7 +10,7 @@ set(VCPKG_LIBRARY_LINKAGE static)
 
 set(VCPKG_CMAKE_SYSTEM_NAME Linux)
 
-# Aravis 和它依赖的 GLib、libintl、libiconv 是 LGPL。
-if(PORT MATCHES "^(aravis|glib|gettext-libintl|libiconv)$")
+# Aravis 和它依赖的 GLib、libintl、libiconv、libusb 是 LGPL。
+if(PORT MATCHES "^(aravis|glib|gettext-libintl|libiconv|libusb)$")
   set(VCPKG_LIBRARY_LINKAGE dynamic)
 endif()

@@ -33,13 +33,20 @@ struct CameraDriverInfo {
 
 // enumerate() 找到的一台相机。
 struct CameraDeviceInfo {
-    // 在这个驱动里唯一、相机重新上电后不变的 ID，open() 用它。建议用“厂商-型号-序列号”。
+    // 在这个驱动里唯一、相机重新上电后不变的 ID，open() 用它。用“厂商-型号-序列号”。
     std::string id;
     std::string vendor;
     std::string model;
     std::string serial;
     std::string transport;  // 接口："gige"、"usb3"，模拟相机用 "sim"
     std::string address;    // GigE 相机的 IP 地址；没有时为空
+    // Ok：找到了，能用（本进程正开着的也是 Ok）。不是 Ok：找到了但是现在打不开，message 写明原因，
+    // 让人知道相机接上了、差什么：
+    // - kFailedPrecondition：系统里的驱动或权限不对，例如 Windows 上 USB3 相机没装 WinUSB 驱动，
+    //   Linux 上没有读写这个 USB 设备的权限；
+    // - kUnavailable：被别的程序占着。
+    // 驱动查不出来时写 Ok，等 open() 报错。
+    Status problem;
 };
 
 // open() 的参数。
@@ -61,7 +68,8 @@ struct Frame {
     // camera_id 是 CameraDeviceInfo::id；timestamp_ns 是主机收到这一帧时 std::chrono::steady_clock
     // 的读数（纳秒），可以和同一进程里别的 steady_clock 时间相减。
     Image image;
-    // 相机给的帧号（GigE Vision 的 block ID），不连续说明中间有帧丢了；相机不提供时为 0。
+    // 相机给的帧号（GigE Vision、USB3 Vision 的 block ID），不连续说明中间有帧丢了；相机不提供时为
+    // 0。 USB3 Vision 从 0 开始数，驱动加 1，让 0 只表示不提供。
     std::uint64_t frame_id = 0;
     // 相机自己的时钟给的时间戳，单位纳秒（驱动按相机的时钟频率换算）。相机不提供、或者驱动换算
     // 不了时为 0。不同相机的时钟互不同步，除非用 PTP 等方式同步过。

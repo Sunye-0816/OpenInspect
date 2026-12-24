@@ -121,7 +121,7 @@ jobs:
         uses: actions/cache/restore@v4
         with:
           path: ${{ env.VCPKG_DEFAULT_BINARY_CACHE }}
-          key: ${{ env.OI_VCPKG_CACHE }}-${{ runner.os }}-${{ runner.arch }}-${{ env.OI_RUNNER_IMAGE }}-${{ hashFiles('vcpkg.json', 'cmake/vcpkg-triplets/*.cmake') }}
+          key: ${{ env.OI_VCPKG_CACHE }}-${{ runner.os }}-${{ runner.arch }}-${{ env.OI_RUNNER_IMAGE }}-${{ hashFiles('vcpkg.json', 'cmake/vcpkg-triplets/*.cmake', 'cmake/vcpkg-ports/**') }}
           restore-keys: |
             ${{ env.OI_VCPKG_CACHE }}-${{ runner.os }}-${{ runner.arch }}-${{ env.OI_RUNNER_IMAGE }}-
             ${{ env.OI_VCPKG_FALLBACK }}-${{ runner.os }}-${{ runner.arch }}-${{ env.OI_RUNNER_IMAGE }}-

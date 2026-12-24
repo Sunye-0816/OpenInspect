@@ -21,6 +21,7 @@
       "cacheVariables": {
         "VCPKG_MANIFEST_FEATURES": "opencv;camera",
         "VCPKG_OVERLAY_TRIPLETS": "${sourceDir}/cmake/vcpkg-triplets",
+        "VCPKG_OVERLAY_PORTS": "${sourceDir}/cmake/vcpkg-ports",
         "OI_WITH_ARAVIS": "ON"
       }
     },

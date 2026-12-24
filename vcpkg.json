@@ -25,11 +25,24 @@
       ]
     },
     "camera": {
-      "description": "Aravis 0.8 for GigE Vision cameras (acquire.aravis plugin). LGPL: linked dynamically on every platform (see cmake/vcpkg-triplets)",
+      "description": "Aravis 0.8 for GigE Vision and USB3 Vision cameras (acquire.aravis plugin). LGPL: linked dynamically on every platform (see cmake/vcpkg-triplets). No USB3 Vision on macOS: building libusb there needs autotools, which a Mac without Homebrew does not have",
       "dependencies": [
         {
           "name": "aravis",
           "default-features": false
+        },
+        {
+          "name": "aravis",
+          "default-features": false,
+          "features": [
+            "usb"
+          ],
+          "platform": "!osx"
+        },
+        {
+          "name": "libusb",
+          "default-features": false,
+          "platform": "!osx"
         },
         {
           "name": "pkgconf",

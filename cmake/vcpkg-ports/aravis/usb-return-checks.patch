@@ -1,0 +1,116 @@
+Check the results of libusb calls and the values reported by USB3 Vision cameras.
+
+Backport of the checks in Aravis 0.9.3 ("usb3vision: libusb return value checks",
+"usb3vision: payload size check before streaming") to 0.8.36. Same license as Aravis
+(LGPL-2.1-or-later for these files).
+
+diff --git a/src/arvuvdevice.c b/src/arvuvdevice.c
+index 431ac70..3f573cb 100644
+--- a/src/arvuvdevice.c
++++ b/src/arvuvdevice.c
+@@ -765,8 +765,14 @@ get_guid_index(libusb_device * device) {
+ 	const struct libusb_interface_descriptor *interdesc;
+ 	int guid_index = -1;
+ 	int i, j;
++	int result;
+ 
+-	libusb_get_config_descriptor (device, 0, &config);
++	result = libusb_get_config_descriptor (device, 0, &config);
++	if (result != 0) {
++		arv_warning_device ("Failed to get USB config descriptor: %s",
++				    libusb_error_name (result));
++		return -1;
++	}
+ 	for (i = 0; i < (int) config->bNumInterfaces; i++) {
+ 		inter = &config->interface[i];
+ 		for (j = 0; j < inter->num_altsetting; j++) {
+@@ -867,8 +873,15 @@ _open_usb_device (ArvUvDevice *uv_device, GError **error)
+                                                             libusb_error_name (result));
+                                 }
+ 
+-				libusb_get_config_descriptor (devices[i], 0, &config);
+-				for (j = 0; j < (int) config->bNumInterfaces; j++) {
++				result = libusb_get_config_descriptor (devices[i], 0, &config);
++				if (result != 0) {
++					arv_warning_device ("Failed to get USB config descriptor: %s",
++							    libusb_error_name (result));
++					config = NULL;
++					libusb_close (usb_device);
++					priv->usb_device = NULL;
++				}
++				for (j = 0; config != NULL && j < (int) config->bNumInterfaces; j++) {
+ 					inter = &config->interface[j];
+ 					for (k = 0; k < inter->num_altsetting; k++) {
+ 						interdesc = &inter->altsetting[k];
+@@ -893,7 +906,8 @@ _open_usb_device (ArvUvDevice *uv_device, GError **error)
+ 						}
+ 					}
+ 				}
+-				libusb_free_config_descriptor (config);
++				if (config != NULL)
++					libusb_free_config_descriptor (config);
+ 			} else
+ 				libusb_close (usb_device);
+ 
+diff --git a/src/arvuvinterface.c b/src/arvuvinterface.c
+index c93c597..8d526de 100644
+--- a/src/arvuvinterface.c
++++ b/src/arvuvinterface.c
+@@ -189,7 +189,12 @@ _usb_device_to_device_ids (ArvUvInterface *uv_interface, libusb_device *device)
+ 
+ 	control_protocol_found = FALSE;
+ 	data_protocol_found = FALSE;
+-	libusb_get_config_descriptor (device, 0, &config);
++	result = libusb_get_config_descriptor (device, 0, &config);
++	if (result != 0) {
++		arv_warning_interface ("Failed to get USB config descriptor: %s",
++				       libusb_error_name (result));
++		return NULL;
++	}
+ 	for (i = 0; i< (int) config->bNumInterfaces; i++) {
+ 		inter = &config->interface[i];
+ 		for (j = 0; j < inter->num_altsetting; j++) {
+diff --git a/src/arvuvstream.c b/src/arvuvstream.c
+index 088314b..ad8a6b5 100644
+--- a/src/arvuvstream.c
++++ b/src/arvuvstream.c
+@@ -837,11 +837,11 @@ arv_uv_stream_start_thread (ArvStream *stream)
+ 	ArvUvStreamThreadData *thread_data;
+ 	ArvDevice *device;
+         GError *error = NULL;
+-        guint64 sbrm_address;
+-	guint32 si_info;
+-	guint64 si_req_payload_size;
+-	guint32 si_req_leader_size;
+-	guint32 si_req_trailer_size;
++        guint64 sbrm_address = 0;
++	guint32 si_info = 0;
++	guint64 si_req_payload_size = 0;
++	guint32 si_req_leader_size = 0;
++	guint32 si_req_trailer_size = 0;
+ 	guint32 si_payload_size;
+ 	guint32 si_payload_count;
+ 	guint32 si_transfer1_size;
+@@ -882,6 +882,12 @@ arv_uv_stream_start_thread (ArvStream *stream)
+ 
+ 	arv_info_stream ("Required alignment    = %d", alignment);
+ 
++	if (si_req_payload_size < 1 || alignment == 0 || alignment > ARV_UV_STREAM_MAXIMUM_TRANSFER_SIZE) {
++		arv_stream_take_init_error (stream, g_error_new (ARV_DEVICE_ERROR, ARV_DEVICE_ERROR_PROTOCOL_ERROR,
++								 "Device reported an invalid USB payload size or alignment"));
++		return;
++	}
++
+ 	aligned_maximum_transfer_size = ARV_UV_STREAM_MAXIMUM_TRANSFER_SIZE / alignment * alignment;
+ 
+ 	if (si_req_leader_size < 1) {
+@@ -1090,7 +1096,8 @@ arv_uv_stream_finalize (GObject *object)
+ 	ArvUvStream *uv_stream = ARV_UV_STREAM (object);
+ 	ArvUvStreamPrivate *priv = arv_uv_stream_get_instance_private (uv_stream);
+ 
+-	arv_uv_stream_stop_thread (ARV_STREAM (uv_stream));
++	if (priv->thread != NULL)
++		arv_uv_stream_stop_thread (ARV_STREAM (uv_stream));
+ 
+ 	if (priv->thread_data != NULL) {
+ 		ArvUvStreamThreadData *thread_data;
