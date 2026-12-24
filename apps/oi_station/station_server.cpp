@@ -178,6 +178,20 @@ std::string ifMatchRevision(const Request& req) {
     return v;
 }
 
+const ApiError kNoIfMatch = {428, "FailedPrecondition", "revision_required",
+                             "send If-Match with the revision you read (GET returns it in ETag)"};
+
+// 标注的错误（3.23）：版本不对是 412，别的同 errorFor()。
+ApiError labelsError(const Status& st, const std::string& reason) {
+    ApiError e = errorFor(st, reason);
+    if (reason == "revision_mismatch") e.http_status = 412;
+    return e;
+}
+
+void setEtag(Response& res, const Json& revision) {
+    res.set_header("ETag", "\"" + revision.get<std::string>() + "\"");
+}
+
 Json stringsJson(const std::vector<std::string>& items) {
     Json j = Json::array();
     for (const auto& item : items) j.push_back(item);
@@ -815,8 +829,14 @@ struct StationServer::Impl {
     void getDatasets(const Request& req, Response& res, const Identity& who);
     void getDataset(const Request& req, Response& res, const Identity& who);
     void postDataset(const Request& req, Response& res, const Identity& who);
+    void getDatasetFile(const Request& req, Response& res, const Identity& who);
     void putDatasetFile(const Request& req, Response& res, const Identity& who);
     void deleteDataset(const Request& req, Response& res, const Identity& who);
+    void getDatasetImages(const Request& req, Response& res, const Identity& who);
+    void getLabels(const Request& req, Response& res, const Identity& who);
+    void putLabels(const Request& req, Response& res, const Identity& who);
+    void deleteLabels(const Request& req, Response& res, const Identity& who);
+    void putClasses(const Request& req, Response& res, const Identity& who);
     void getWeights(const Request& req, Response& res, const Identity& who);
     void deleteWeights(const Request& req, Response& res, const Identity& who);
     void getJobs(const Request& req, Response& res, const Identity& who);
@@ -951,8 +971,20 @@ void StationServer::Impl::setup() {
     addRoute("GET", "/api/v1/training/datasets/:dataset", Access::kEngineer, &Impl::getDataset);
     addRoute("DELETE", "/api/v1/training/datasets/:dataset", Access::kEngineer,
              &Impl::deleteDataset);
+    addRoute("GET", "/api/v1/training/datasets/:dataset/files", Access::kEngineer,
+             &Impl::getDatasetFile);
     addRoute("PUT", "/api/v1/training/datasets/:dataset/files", Access::kEngineer,
              &Impl::putDatasetFile, Body::kImage);
+    addRoute("GET", "/api/v1/training/datasets/:dataset/images", Access::kEngineer,
+             &Impl::getDatasetImages);
+    addRoute("GET", "/api/v1/training/datasets/:dataset/labels", Access::kEngineer,
+             &Impl::getLabels);
+    addRoute("PUT", "/api/v1/training/datasets/:dataset/labels", Access::kEngineer,
+             &Impl::putLabels);
+    addRoute("DELETE", "/api/v1/training/datasets/:dataset/labels", Access::kEngineer,
+             &Impl::deleteLabels);
+    addRoute("PUT", "/api/v1/training/datasets/:dataset/classes", Access::kEngineer,
+             &Impl::putClasses);
     addRoute("GET", "/api/v1/training/weights", Access::kEngineer, &Impl::getWeights);
     addRoute("DELETE", "/api/v1/training/weights/:weights", Access::kEngineer,
              &Impl::deleteWeights);
@@ -1803,10 +1835,7 @@ bool StationServer::Impl::checkRevision(const Request& req, Response& res, const
     }
     // 3. 替换：要带 If-Match，和文件现在的版本一样（读的时候以后没人改过）。
     if (!create && !req.has_header("If-Match")) {
-        failReplace(res,
-                    {428, "FailedPrecondition", "revision_required",
-                     "send If-Match with the revision you read (GET returns it in ETag)"},
-                    record);
+        failReplace(res, kNoIfMatch, record);
         return false;
     }
     const Status st = create ? Status::Ok() : readConfigText(path, current);
@@ -3108,6 +3137,94 @@ void StationServer::Impl::postDataset(const Request& req, Response& res, const I
     if (!st.ok()) return failReplace(res, errorFor(st, reason), &record);
     writeAudit(record);
     sendJson(res, 200, created);
+}
+
+void StationServer::Impl::getDatasetFile(const Request& req, Response& res, const Identity&) {
+    const std::string path = req.get_param_value("path");
+    std::string bytes, reason;
+    const Status st =
+        training.readDatasetImage(req.path_params.at("dataset"), path, &bytes, &reason);
+    if (!st.ok()) return sendStatus(res, st, reason);
+    // PGM、PPM 浏览器不认，给的是 application/octet-stream，由界面自己解码。
+    res.set_content(std::move(bytes), uiContentType(path));
+}
+
+void StationServer::Impl::getDatasetImages(const Request& req, Response& res, const Identity&) {
+    std::shared_ptr<LabelStore> labels;
+    Json body;
+    std::string reason;
+    Status st = training.labels(&labels, &reason);
+    if (st.ok()) st = labels->images(req.path_params.at("dataset"), &body, &reason);
+    if (!st.ok()) return sendStatus(res, st, reason);
+    sendJson(res, 200, body);
+}
+
+void StationServer::Impl::getLabels(const Request& req, Response& res, const Identity&) {
+    std::shared_ptr<LabelStore> labels;
+    Json body;
+    std::string reason;
+    Status st = training.labels(&labels, &reason);
+    if (st.ok()) {
+        st = labels->labels(req.path_params.at("dataset"), req.get_param_value("path"), &body,
+                            &reason);
+    }
+    if (!st.ok()) return sendStatus(res, st, reason);
+    setEtag(res, body["revision"]);
+    sendJson(res, 200, body);
+}
+
+// 标一张存一次，不写审计日志。
+void StationServer::Impl::putLabels(const Request& req, Response& res, const Identity&) {
+    if (!req.has_header("If-Match")) return sendError(res, kNoIfMatch);
+    std::shared_ptr<LabelStore> labels;
+    Json body;
+    int bad_object = -1;
+    std::string reason;
+    Status st = training.labels(&labels, &reason);
+    if (st.ok()) {
+        st = labels->putLabels(req.path_params.at("dataset"), req.get_param_value("path"),
+                               ifMatchRevision(req), Json::parse(req.body, nullptr, false), &body,
+                               &bad_object, &reason);
+    }
+    if (!st.ok()) {
+        const ApiError e = labelsError(st, reason);
+        if (bad_object < 0) return sendError(res, e);
+        Json error = errorBody(e.code, e.reason, e.message);
+        error["object"] = bad_object;
+        return sendJson(res, e.http_status, error);
+    }
+    setEtag(res, body["revision"]);
+    sendJson(res, 200, body);
+}
+
+void StationServer::Impl::deleteLabels(const Request& req, Response& res, const Identity&) {
+    std::shared_ptr<LabelStore> labels;
+    std::string reason;
+    Status st = training.labels(&labels, &reason);
+    if (st.ok()) {
+        st = labels->clearLabels(req.path_params.at("dataset"), req.get_param_value("path"),
+                                 &reason);
+    }
+    if (!st.ok()) return sendStatus(res, st, reason);
+    res.status = 204;
+}
+
+void StationServer::Impl::putClasses(const Request& req, Response& res, const Identity& who) {
+    const std::string dataset = req.path_params.at("dataset");
+    AuditRecord record = auditRecord(who, "training.classes_replace", dataset);
+    if (!req.has_header("If-Match")) return failReplace(res, kNoIfMatch, &record);
+    std::shared_ptr<LabelStore> labels;
+    Json body;
+    std::string reason;
+    Status st = training.labels(&labels, &reason);
+    if (st.ok()) {
+        st =
+            labels->putClasses(dataset, ifMatchRevision(req), Json::parse(req.body, nullptr, false),
+                               &body, &record.detail, &reason);
+    }
+    if (!st.ok()) return failReplace(res, labelsError(st, reason), &record);
+    writeAudit(record);
+    sendJson(res, 200, body);
 }
 
 void StationServer::Impl::putDatasetFile(const Request& req, Response& res, const Identity&) {

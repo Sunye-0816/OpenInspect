@@ -1,8 +1,8 @@
 // Copyright 2026 The OpenInspect Authors
 // SPDX-License-Identifier: Apache-2.0
 //
-// 训练用的资源（docs/api/service-api.md 3.19~3.22）：训练环境的状态、数据集、权重和训练任务。只管内容和
-// 检查，请求、权限、审计日志由 station_server.cpp 管。线程安全。
+// 训练用的资源（docs/api/service-api.md 3.19~3.23）：训练环境的状态、数据集、标注、权重和训练任务。只管
+// 内容和检查，请求、权限、审计日志由 station_server.cpp 管。线程安全。
 #pragma once
 
 #include <chrono>
@@ -15,6 +15,7 @@
 
 #include "api_json.h"
 #include "dataset_store.h"
+#include "label_store.h"
 #include "model_library.h"
 #include "oi/status.h"
 #include "training_jobs.h"
@@ -90,6 +91,12 @@ public:
     Status putDatasetFile(const std::string& name, const std::string& path,
                           const std::string& bytes, std::string* reason);
     Status deleteDataset(const std::string& name, bool* removed, std::string* reason);
+    // 数据集里的一张图原样的字节。
+    Status readDatasetImage(const std::string& name, const std::string& path, std::string* bytes,
+                            std::string* reason);
+
+    // 3.23：标注。任务跑着的时候也能标，存过以后数据集回到没检查。
+    Status labels(std::shared_ptr<LabelStore>* out, std::string* reason);
 
     // 3.21：列出权重、删掉下好的。
     Status listWeights(Json* out, std::string* reason);
@@ -144,6 +151,7 @@ private:
     std::mutex mutex_;
     std::string dir_;                         // datasets_ 是哪个训练目录的
     std::shared_ptr<DatasetStore> datasets_;  // 换了训练目录就换一个，正在用旧的请求照样做完
+    std::shared_ptr<LabelStore> labels_;  // datasets_ 里的标注
     // 放文件、删数据集、删权重的时候不能开始任务，几个文件能一起放。
     std::shared_mutex activity_;
     JobRunner jobs_;

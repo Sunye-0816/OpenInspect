@@ -301,6 +301,7 @@ std::string uiContentType(const std::string& file_name) {
         {"png", "image/png"},
         {"jpg", "image/jpeg"},
         {"jpeg", "image/jpeg"},
+        {"bmp", "image/bmp"},
         {"gif", "image/gif"},
         {"webp", "image/webp"},
         {"ico", "image/x-icon"},
