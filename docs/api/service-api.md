@@ -53,8 +53,8 @@
 
 | 角色 | 谁 | 能做什么 |
 |---|---|---|
-| `viewer` | 操作工 | 只看：服务信息、注册表、相机、工位文件、流程、运行状态、结果、预览图、原图局部、锁、模型库、训练任务、显卡加速；登录以后能改自己的密码 |
-| `engineer` | 工程师 | `viewer` 能做的，加上开始和停止运行、锁定和替换工位文件和流程、给下一件的工件编号、给拍照信号、导入和删除模型、管数据集、标注、转换和训练、做显卡检查、看审计日志 |
+| `viewer` | 操作工 | 只看：服务信息、注册表、相机、工位文件、流程、运行状态、结果、预览图、原图局部、锁、模型库、字模库、训练任务、显卡加速；登录以后能改自己的密码 |
+| `engineer` | 工程师 | `viewer` 能做的，加上开始和停止运行、锁定和替换工位文件和流程、给下一件的工件编号、给拍照信号、导入和删除模型、教和删除字模、管数据集、标注、转换和训练、做显卡检查、看审计日志 |
 | `admin` | 管理员 | `engineer` 能做的，加上解开别人的锁、看和改对接设置、装和删训练环境、开关显卡加速和装它的运行库、管账号（3.26） |
 
 角色不够返回 403 `PermissionDenied`。
@@ -157,6 +157,7 @@
 | `integration.replace` | 改对接设置（3.16） | `integration.json` 的路径 |
 | `integration.test` | 给 MES 发测试消息（3.16） | MES 的地址，不带查询参数；`detail` 里有 `outcome` |
 | `model.import`、`model.delete` | 导入、删除模型（3.18） | 模型名 |
+| `font.save`、`font.delete` | 新建或者替换、删除字模文件（3.28） | 字模文件的名字；`detail` 里有 `glyphs`（存了几个样子）、`old_revision`、`new_revision`、`backup` |
 | `training.env_install`、`training.env_remove` | 装或更新、删除训练环境（3.19） | 训练目录 |
 | `training.dataset_create`、`training.dataset_delete` | 新建、删除数据集（3.20） | 数据集名 |
 | `training.classes_replace` | 改数据集的类别（3.23） | 数据集名；`detail` 里有加了、改了名、删了哪些，删掉几个目标 |
@@ -216,6 +217,8 @@
 | `GET`、`POST /api/v1/models` | `viewer`、`engineer` | 列出、导入模型（3.18） |
 | `GET`、`DELETE /api/v1/models/{名}` | `viewer`、`engineer` | 一个模型的详情、删除 |
 | `GET /api/v1/models/{名}/files/{文件}` | `engineer` | 下载模型的文件 |
+| `GET /api/v1/fonts` | `viewer` | 列出字模文件（3.28） |
+| `GET`、`PUT`、`DELETE /api/v1/fonts/{名}` | `viewer`、`engineer`、`engineer` | 读、存、删除一个字模文件 |
 | `GET /api/v1/training` | `viewer` | 训练环境（3.19） |
 | `POST`、`DELETE /api/v1/training/env` | `admin` | 装（更新）、删除训练环境 |
 | `GET`、`POST /api/v1/training/datasets` | `engineer` | 列出、新建数据集（3.20） |
@@ -879,7 +882,7 @@ OPC UA 服务器、MES 推送和从 PLC 收拍照信号由数据目录的 `integ
 
 ### 3.17 名字和上传
 
-模型、数据集的名字就是磁盘上的目录名，路径里写成 URL 编码的 UTF-8。名字要合这些规则，不合返回 400，`reason` 为
+模型、数据集的名字就是磁盘上的目录名，字模文件（3.28）的名字是去掉 `.json` 的文件名，路径里写成 URL 编码的 UTF-8。名字要合这些规则，不合返回 400，`reason` 为
 `bad_name`：
 
 - 1~64 个字符、最多 200 字节的 UTF-8，可以用中文和空格；不能有控制字符和 `\ / : * ? " < > |`。
@@ -1538,6 +1541,75 @@ Modbus TCP（`docs/io-plc-trigger.md`）或者 OPC UA（`docs/io-opcua.md`）给
 - 除了 `not_command`，被拒绝的也推 `trigger_missed`；运行中的还算进 `missed_triggers`（3.6）。
 - 不用锁定，不写审计日志：一天能有几万次。
 
+### 3.28 字模库 `/api/v1/fonts`
+
+工位文件旁边 `fonts/` 目录里的字模文件，一个文件一种字体，`read.ocr_font` 读字时拿它比。文件名是 `<名>.json`，名字的规则见 3.17；直接拷进目录的
+也认，不用登记。没装这个算子的电脑也有这一节的全部接口。
+
+文件的格式（ARCHITECTURE.md 的“教字模读文字（read.ocr_font）”）：
+
+```json
+{
+  "format": "openinspect.ocr_font",
+  "version": 1,
+  "name": "喷码机 3 号线",
+  "glyphs": [
+    {"char": "A", "pixels": ["00000000ffff00000000", "……共 28 行，每行 20 个"], "aspect": 0.72, "top": 0.0, "bottom": 1.0}
+  ]
+}
+```
+
+- `glyphs`：教过的样子，最多 5000 个，可以是空的；同一个字可以有几个。`char` 是一个字，不能是空格。
+- `pixels`：28 行，每行 20 个小写十六进制数，`0` 是背景，`f` 是笔画。
+- `aspect`：字的外接框的宽除以高，0.001~1000。`top`、`bottom`：外接框的上下边在行里的位置，0 是大写字母的顶，1 是底，-10~10，`bottom` 大于 `top`。
+
+`GET /api/v1/fonts`（`viewer`），按修改时间从新到旧：
+
+```json
+{
+  "fonts": [
+    {
+      "name": "喷码机 3 号线",
+      "path": "C:/ProgramData/OpenInspect/fonts/喷码机 3 号线.json",
+      "revision": "9f2c41d07a1e3b58",
+      "glyphs": 52,
+      "chars": ["-", "0", "1", "2"],
+      "problem": null,
+      "size_bytes": 40960,
+      "time": "2026-12-25T10:30:00.000+08:00",
+      "used_by": ["top"]
+    }
+  ]
+}
+```
+
+- `path`：绝对路径。界面选字模文件时，和模型一样换算成相对流程文件所在目录的路径，写进 `font_path`。
+- `glyphs`：一共几个样子。`chars`：教过哪些字，不重复，按 Unicode 码位排。
+- `problem`：文件读不了、不合格式时为 `{"code", "message"}`，这时 `glyphs` 为 0，`chars` 为空数组；平时为 `null`。
+- `used_by`：哪些工位保存着的流程在用它，找法同模型（3.18）。
+
+`GET /api/v1/fonts/{名}`（`viewer`），返回头带 `ETag`：`{"font": { ...同上... }, "content": { ...文件内容... }}`。不合格式时 `content` 为 `null`。
+不在时返回 404，`reason` 为 `font_not_found`。界面用它看教过的字，也用它把文件存到用户的电脑上。
+
+`PUT /api/v1/fonts/{名}`（`engineer`）：整个文件换成新的，正文 `{"content": {...}}`。教字模、改错字、从别的电脑拿一个文件来都用它。不用先锁定，
+靠版本号挡住两个人同时改：
+
+- 换掉已有的：请求头带 `If-Match`，和文件现在的 `revision` 不同时返回 412，`reason` 为 `revision_mismatch`；文件不在了返回 404 `font_not_found`。
+- 新建：带 `If-None-Match: *`，已有同名的（不分大小写）返回 412，`reason` 为 `file_exists`。
+- 两个都没带：428，`reason` 为 `revision_required`。
+- 名字不合规则返回 400 `bad_name`；`content` 不合格式返回 400，`reason` 为 `bad_font`，`message` 写明是第几个字的哪里不对。
+- `content` 里的 `name` 由服务写成 `{名}`，请求里写什么都不管。
+- 换掉之前把旧文件复制到数据目录的 `backups/`（同 3.4 第 5 步），写法也同 3.4：先写临时文件再改名。
+- 运行中也可以存，不影响正在跑的流程，下次开始运行时才用新的。
+- 返回 200，返回头带新的 `ETag`：`{"font": { ...同上... }, "backup": "backups/20261225_103000_123_font_喷码机 3 号线.json"}`，新建时 `backup` 为 `null`。
+
+`DELETE /api/v1/fonts/{名}`（`engineer`）：返回 204；本来就不在也返回 204。还有工位的流程在用时返回 409，`reason` 为 `font_in_use`，
+正文在 `error` 之外再带 `used_by`。删之前也先复制到 `backups/`。
+
+字模文件存了、删了，WebSocket 推 `fonts_changed`（4.3）。
+
+教字模时要看图上分出来的字：试跑（3.11）把节点的 `teach` 设成 `true`，它的 `glyphs` 输出就是这里 `glyphs` 的写法。
+
 ## 4. WebSocket `GET /api/v1/events`
 
 - 地址 `ws://<主机>:<端口>/api/v1/events`。同时最多 8 个连接，再多的在握手前返回 503，`reason` 为 `too_many_connections`。
@@ -1676,6 +1748,12 @@ Modbus TCP（`docs/io-plc-trigger.md`）或者 OPC UA（`docs/io-opcua.md`）给
 
 ```json
 {"type": "models_changed", "time": "2026-12-24T12:30:00.000+08:00", "model": "零件A-第3版", "change": "added", "by": "zhang"}
+```
+
+`fonts_changed`：字模库（3.28）里存了、删了一个字模文件。`change` 为 `saved` 或 `deleted`；直接在磁盘上改的不推。
+
+```json
+{"type": "fonts_changed", "time": "2026-12-25T10:30:00.000+08:00", "font": "喷码机 3 号线", "change": "saved", "by": "zhang"}
 ```
 
 `training_job`：训练任务的进度（3.22），`job` 同列表里的任务对象（不带 `history`）。每个连接每秒最多一条，状态变了一定推一条。
