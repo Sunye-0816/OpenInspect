@@ -1,9 +1,9 @@
 // Copyright 2026 The OpenInspect Authors
 // SPDX-License-Identifier: Apache-2.0
 //
-// OPC UA 服务器（docs/io-opcua.md，任务 029），用 open62541 自带的客户端：节点和类型，
-// 一次读到的是同一件，订阅不丢，权限和登录，写工件编号，工位变了节点跟着变，端口被占用时一直
-// 重试，和检测服务连起来跑一遍。
+// OPC UA 服务器（docs/io-opcua.md，任务 029、034），用 open62541 自带的客户端：节点和类型，
+// 一次读到的是同一件，订阅不丢，权限和登录，写工件编号，给拍照信号，工位变了节点跟着变，端口
+// 被占用时一直重试，和检测服务连起来跑一遍。
 //
 // 用 ThreadSanitizer 跑时会报 open62541 里 addCallback 的数据竞争：库的定时器用了三个全局变量，
 // 测试里服务器和客户端在同一个进程的两个线程里才碰得到。还会报它自己两把锁的先后不一致。
@@ -120,6 +120,12 @@ public:
         return UA_StatusCode_name(UA_Client_writeValueAttribute(client_, node(id), &v));
     }
 
+    std::string write(const std::string& id, std::uint32_t number) {
+        UA_Variant v;
+        UA_Variant_setScalar(&v, &number, &UA_TYPES[UA_TYPES_UINT32]);
+        return UA_StatusCode_name(UA_Client_writeValueAttribute(client_, node(id), &v));
+    }
+
     static Json toJson(const UA_DataValue& value) {
         if (value.hasStatus && value.status != UA_STATUSCODE_GOOD)
             return {{"status", UA_StatusCode_name(value.status)}};
@@ -185,6 +191,8 @@ struct Fixture {
     std::vector<std::string> stations{"top", "a/b 侧面"};
     std::map<std::string, Role> roles{{"wang", Role::kViewer}, {"zhang", Role::kEngineer}};
     PartIds part_ids;
+    oi::cli::TriggerReply reply = oi::cli::TriggerReply::kAccepted;  // 怎么回答拍照信号
+    std::vector<std::string> shots;  // 收到了哪些工位的信号，第几个就是信号的编号
     std::unique_ptr<OpcUaServer> server;
 
     explicit Fixture(Anonymous anonymous = Anonymous::kRead, int slots = 4, bool wait = true) {
@@ -213,6 +221,13 @@ struct Fixture {
         o.set_part_id = [this](const std::string& id, const std::string& part_id) {
             part_ids.set(id, part_id);
         };
+        o.trigger = [this](const std::string& id, std::uint64_t* trigger_id) {
+            std::lock_guard<std::mutex> lock(mutex);
+            if (reply != oi::cli::TriggerReply::kAccepted) return reply;
+            shots.push_back(id);
+            *trigger_id = shots.size();
+            return reply;
+        };
         server = std::make_unique<OpcUaServer>(std::move(o));
         server->start();
         if (!wait) return;
@@ -225,6 +240,23 @@ struct Fixture {
         oi::cli::CameraEvent event;
         event.station_id = station;
         server->onCamera(event, s, system_clock::now());
+    }
+    void trigger(oi::cli::TriggerEventKind kind, std::uint64_t id = 0,
+                 oi::cli::TriggerMiss miss = oi::cli::TriggerMiss::kNoImage) {
+        oi::cli::TriggerEvent event;
+        event.station_id = "top";
+        event.kind = kind;
+        event.trigger_id = id;
+        event.miss = miss;
+        server->onTrigger(event, system_clock::now());
+    }
+    void answer(oi::cli::TriggerReply r) {
+        std::lock_guard<std::mutex> lock(mutex);
+        reply = r;
+    }
+    std::size_t shotCount() {
+        std::lock_guard<std::mutex> lock(mutex);
+        return shots.size();
     }
 };
 
@@ -461,6 +493,8 @@ void testAccess() {
         CHECK(viewer.login(f.port, "wang", "12345678"));
         CHECK(viewer.write(part, "A") == "BadUserAccessDenied");
         CHECK(f.part_ids.next("top").empty());
+        CHECK(reader.write(kTop + "Trigger", 1) == "BadUserAccessDenied");
+        CHECK(viewer.write(kTop + "Trigger", 1) == "BadUserAccessDenied" && f.shotCount() == 0);
 
         Client engineer;
         CHECK(engineer.login(f.port, "zhang", "12345678"));
@@ -511,6 +545,103 @@ void testAccess() {
     }
 }
 
+// 拍照信号：写一次拍一张，拍完、做完、结果跟着变；没拍的当场返回错误，也有答复。
+void testTrigger() {
+    using oi::cli::TriggerEventKind;
+    using oi::cli::TriggerMiss;
+    using oi::cli::TriggerReply;
+    Fixture f(Anonymous::kWrite);
+    Client c;
+    CHECK(c.connect(f.port));
+    const std::string trigger = kTop + "Trigger";
+    // Ready、Trigger、TriggerCaptured、TriggerDone、TriggerResult，一次读回来。
+    const auto now = [&] {
+        return Json(
+            c.read(std::vector<std::string>{kTop + "Ready", trigger, kTop + "TriggerCaptured",
+                                            kTop + "TriggerDone", kTop + "TriggerResult"}));
+    };
+    const auto becomes = [&](const Json& want) {
+        const bool ok = waitUntil([&] { return now() == want; });
+        if (!ok) std::cerr << "want " << want.dump() << ", got " << now().dump() << "\n";
+        return ok;
+    };
+    CHECK(now() == Json({false, 0, 0, 0, 0}));
+
+    // 相机自己出图的工位，Ready 和以前一样；等信号的工位，做着一件时不能给信号。
+    f.state(RunState::kStarting);
+    f.state(RunState::kRunning);
+    f.camera("top", "running");
+    CHECK(becomes({true, 0, 0, 0, 0}));
+    f.trigger(TriggerEventKind::kNotReady);
+    CHECK(becomes({false, 0, 0, 0, 0}));
+    f.trigger(TriggerEventKind::kReady);
+    CHECK(becomes({true, 0, 0, 0, 0}));
+
+    // 收下以后 Ready 马上变 false，不等队列。
+    CHECK(c.write(trigger, 7) == "Good");
+    CHECK(now() == Json({false, 7, 0, 0, 0}));
+    CHECK(f.shotCount() == 1 && f.shots[0] == "top");
+    f.trigger(TriggerEventKind::kCaptured, 1);
+    CHECK(becomes({false, 7, 7, 0, 0}));
+    // 没等到应答又写一遍：不再拍，正在做的那一件照常答复。
+    CHECK(c.write(trigger, 7) == "BadInvalidState");
+    CHECK(now() == Json({false, 7, 7, 0, 0}) && f.shotCount() == 1);
+    // 别的地方给的信号做完了，和这里没关系。
+    oi::cli::CycleResult r = cycle("top", 1);
+    r.trigger_id = 99;
+    f.server->onCycle(r, system_clock::now());
+    CHECK(waitUntil([&] { return c.read(kResult + "Sequence") == 1; }));
+    CHECK(now() == Json({false, 7, 7, 0, 0}));
+    // 做完了：做完的触发号和这一件的结果一起变。
+    f.trigger(TriggerEventKind::kReady);
+    r = cycle("top", 2);  // NG
+    r.trigger_id = 1;
+    f.server->onCycle(r, system_clock::now());
+    CHECK(waitUntil([&] {
+        const auto v = c.read(std::vector<std::string>{kTop + "TriggerDone", kResult + "RunSeq"});
+        CHECK((v[0] == 7) == (v[1] == 2));
+        return v[0] == 7;
+    }));
+    CHECK(now() == Json({true, 7, 7, 7, 2}));
+
+    // 每写一次拍一张：同一个号再写也拍，先清掉上一件的。
+    CHECK(c.write(trigger, 7) == "Good");
+    CHECK(now() == Json({false, 7, 0, 0, 0}) && f.shotCount() == 2);
+    f.trigger(TriggerEventKind::kCaptured, 2);
+    f.trigger(TriggerEventKind::kMissed, 2, TriggerMiss::kNoImage);
+    f.trigger(TriggerEventKind::kReady);
+    CHECK(becomes({true, 7, 7, 7, 6}));
+
+    // 当场没拍：写请求返回错误，原因在 TriggerResult。
+    f.answer(TriggerReply::kBusy);
+    CHECK(c.write(trigger, 8) == "BadInvalidState");
+    CHECK(now() == Json({true, 8, 7, 8, 5}));
+    for (const auto refused :
+         {TriggerReply::kNotRunning, TriggerReply::kNotReady, TriggerReply::kNotCommand}) {
+        f.answer(refused);
+        CHECK(c.write(trigger, 9) == "BadInvalidState");
+        const Json v = now();
+        CHECK(v[1] == 9 && v[3] == 9 && v[4] == 4);
+    }
+    // 写 0 是清掉，不拍。
+    f.answer(TriggerReply::kAccepted);
+    CHECK(c.write(trigger, 0) == "Good");
+    CHECK(now() == Json({true, 0, 0, 0, 0}) && f.shotCount() == 2);
+    // 类型不对的不收。
+    CHECK(c.write(trigger, std::string("1")) == "BadTypeMismatch" && f.shotCount() == 2);
+
+    // 做到一半停了：没拍；下次运行换成了相机自己出图，Ready 不再看信号。
+    CHECK(c.write(trigger, 10) == "Good");
+    f.trigger(TriggerEventKind::kNotReady);
+    f.trigger(TriggerEventKind::kMissed, 3, TriggerMiss::kNotRunning);
+    f.state(RunState::kStopped);
+    CHECK(becomes({false, 10, 0, 10, 4}));
+    f.state(RunState::kStarting);
+    f.state(RunState::kRunning);
+    f.camera("top", "running");
+    CHECK(becomes({true, 10, 0, 10, 4}));
+}
+
 // 开始运行时工位换了：去掉的节点没了，新的有了，留下的不受影响。
 void testStationChange() {
     Fixture f;
@@ -526,7 +657,8 @@ void testStationChange() {
     f.state(RunState::kRunning);
     CHECK(waitUntil([&] { return c.read("Stations/new/State") == "stopped"; }));
     const Json gone = {{"status", "BadNodeIdUnknown"}};
-    for (const char* id : {"", "/State", "/NextPartId", "/Counters/Total", "/Result/Json"})
+    for (const char* id :
+         {"", "/State", "/NextPartId", "/Trigger", "/Counters/Total", "/Result/Json"})
         CHECK(c.read("Stations/a%2Fb 侧面" + std::string(id)) == gone);
     CHECK(c.read(kResult + "Sequence") == 1 && c.read(kTop + "NextPartId") == "");
     f.server->onCycle(cycle("new", 1), system_clock::now());
@@ -639,6 +771,62 @@ void testService() {
     server.stop();
 }
 
+// 客户端写触发号，服务拍一张、检测、交出结果，连着做 40 件。
+void testTriggerService() {
+    oi::PluginLoader loader;
+    CHECK(loader.load(OI_TEST_PATTERN_PLUGIN_PATH, testRegistry()).ok());
+    TempDir dir;
+    writeUsersFile(dir.path / "users.json");
+    Json s = station("top", "pattern-1");
+    s["grab_timeout_ms"] = 10000;
+    s["cameras"][0]["driver"] = "acquire.test_pattern";
+    s["cameras"][0]["trigger"] = "command";
+    writeStationFile(dir.path / "station.json", {s});
+    const int port = freePort();
+    Json config = {{"format", "openinspect.integration"}, {"version", 1}, {"device", "AOI-01"}};
+    config["opcua"] = {{"port", port}};
+    writeFile(dir.path / "integration.json", config.dump());
+    StationServerOptions options;
+    options.station_file = (dir.path / "station.json").u8string();
+    options.data_dir = dir.path.u8string();
+    options.users_file = (dir.path / "users.json").u8string();
+    StationServer server(testRegistry(), options);
+    int web_port = freePort();
+    while (web_port == port) web_port = freePort();
+    CHECK(server.start("127.0.0.1", web_port).ok());
+    httplib::Client http("127.0.0.1", server.port());
+    const auto who = bearer(loginToken(http, "zhang"));
+    Client plc;
+    CHECK(waitUntil([&] { return plc.login(port, "zhang", "zhang-password"); }));
+    CHECK(plc.write(kTop + "Trigger", 5) == "BadInvalidState");  // 没在运行
+    CHECK(plc.read(kTop + "TriggerDone") == 5 && plc.read(kTop + "TriggerResult") == 4);
+    CHECK(http.Post("/api/v1/run/start", who)->status == 200);
+
+    const std::vector<std::string> names{kTop + "TriggerDone", kTop + "TriggerCaptured",
+                                         kTop + "TriggerResult", kResult + "PartId",
+                                         kResult + "Outcome"};
+    bool good = true;
+    for (std::uint32_t i = 1; i <= 40 && good; ++i) {
+        const std::string part = "SN" + std::to_string(i);
+        const Json want = {i, i, i % 4 == 0 ? 2 : 1, part, i % 4 == 0 ? 2 : 1};
+        CHECK(waitUntil([&] { return plc.read(kTop + "Ready") == true; }));
+        CHECK(plc.write(kTop + "NextPartId", part) == "Good");
+        CHECK(plc.write(kTop + "Trigger", i) == "Good");
+        Json got;
+        CHECK(waitUntil([&] {
+            got = plc.read(names);
+            return got[0] == i;
+        }));
+        good = got == want;
+        if (!good) std::cerr << "want " << want.dump() << ", got " << got.dump() << "\n";
+        CHECK(good);
+    }
+    CHECK(plc.read(kTop + "Counters/Total") == 40);
+    CHECK(http.Post("/api/v1/run/stop", who)->status == 200);
+    CHECK(waitUntil([&] { return plc.read(kTop + "Ready") == false; }));
+    server.stop();
+}
+
 // 打开时已经在运行（任务 031）：状态和计数从现在的接着，还在队列里的那几件不数两遍。
 void testStartWhileRunning() {
     OpcUaServerOptions o;
@@ -652,13 +840,15 @@ void testStartWhileRunning() {
     server.onCycle(cycle("top", 11), system_clock::now());
     // 第 11 件是取完状态才检测完的。
     server.start(Json::parse(R"({"state": "running", "stations": [{"id": "top", "state": "running",
-        "total": {"cycles": 10, "pass_count": 4, "fail_count": 3, "none_count": 2,
-                  "error_count": 1}}]})"));
+        "trigger_ready": false, "total": {"cycles": 10, "pass_count": 4, "fail_count": 3,
+                                          "none_count": 2, "error_count": 1}}]})"));
     std::this_thread::sleep_for(milliseconds(50));
     Client c;
     CHECK(waitUntil([&] { return c.connect(o.config.port); }));
     CHECK(waitUntil([&] { return c.read(kResult + "Sequence") == 3; }));
-    CHECK(c.read("RunState") == "running" && c.read(kTop + "Ready") == true);
+    // 等信号的工位正在做一件。
+    CHECK(c.read("RunState") == "running" && c.read(kTop + "State") == "running");
+    CHECK(c.read(kTop + "Ready") == false);
     const auto counters = [&] {
         Json out = Json::array();
         for (const char* name : {"Total", "Pass", "Fail", "None", "Error"})
@@ -748,9 +938,11 @@ int main() {
     RUN_TEST(testSubscription);
     RUN_TEST(testSubscriptionAfterRemove);
     RUN_TEST(testAccess);
+    RUN_TEST(testTrigger);
     RUN_TEST(testStationChange);
     RUN_TEST(testPortInUse);
     RUN_TEST(testService);
+    RUN_TEST(testTriggerService);
     RUN_TEST(testStartWhileRunning);
     RUN_TEST(testSettings);
     if (g_failures.load() == 0) std::cout << "all OPC UA tests passed\n";

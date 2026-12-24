@@ -26,7 +26,7 @@
 namespace oi {
 namespace station {
 
-// 写给 PLC 的结果。
+// 告诉 PLC 的结果，Modbus TCP 和 OPC UA 一样。
 enum class PlcResult : std::uint16_t {
     kNone = 0,   // 没有判定
     kPass = 1,   // OK
@@ -36,6 +36,9 @@ enum class PlcResult : std::uint16_t {
     kBusy = 5,     // 没拍：上一件还没做完
     kNoImage = 6,  // 拍了，没收到图
 };
+
+PlcResult plcResult(cli::CycleOutcome outcome);
+PlcResult plcResult(cli::TriggerMiss miss);
 
 struct PlcLinkOptions {
     PlcConfig config;

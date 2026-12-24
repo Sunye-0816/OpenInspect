@@ -26,6 +26,33 @@ std::string addressText(const PlcConfig& config) {
 
 }  // namespace
 
+PlcResult plcResult(cli::CycleOutcome outcome) {
+    switch (outcome) {
+        case cli::CycleOutcome::kPass:
+            return PlcResult::kPass;
+        case cli::CycleOutcome::kFail:
+            return PlcResult::kFail;
+        case cli::CycleOutcome::kError:
+            return PlcResult::kError;
+        case cli::CycleOutcome::kNone:
+            break;
+    }
+    return PlcResult::kNone;
+}
+
+PlcResult plcResult(cli::TriggerMiss miss) {
+    switch (miss) {
+        case cli::TriggerMiss::kNoImage:
+            return PlcResult::kNoImage;
+        case cli::TriggerMiss::kBusy:
+            return PlcResult::kBusy;
+        case cli::TriggerMiss::kNotRunning:
+        case cli::TriggerMiss::kNotReady:
+            break;
+    }
+    return PlcResult::kNotShot;
+}
+
 PlcLink::PlcLink(PlcLinkOptions options) : options_(std::move(options)) {
     const PlcConfig& config = options_.config;
     client_.configure(config.host, static_cast<std::uint16_t>(config.port),
@@ -105,20 +132,7 @@ void PlcLink::onCycle(const cli::CycleResult& result,
     event.kind = Event::Kind::kDone;
     event.station = result.station_id;
     event.trigger_id = result.trigger_id;
-    switch (result.outcome) {
-        case cli::CycleOutcome::kPass:
-            event.result = PlcResult::kPass;
-            break;
-        case cli::CycleOutcome::kFail:
-            event.result = PlcResult::kFail;
-            break;
-        case cli::CycleOutcome::kNone:
-            event.result = PlcResult::kNone;
-            break;
-        case cli::CycleOutcome::kError:
-            event.result = PlcResult::kError;
-            break;
-    }
+    event.result = plcResult(result.outcome);
     push(std::move(event));
 }
 
@@ -144,8 +158,7 @@ void PlcLink::onTrigger(const cli::TriggerEvent& trigger,
             // 当场被拒绝的，shoot() 已经按返回值答复了。
             if (trigger.trigger_id == 0) return;
             event.kind = Event::Kind::kDone;
-            event.result = trigger.miss == cli::TriggerMiss::kNoImage ? PlcResult::kNoImage
-                                                                      : PlcResult::kNotShot;
+            event.result = plcResult(trigger.miss);
             break;
     }
     push(std::move(event));

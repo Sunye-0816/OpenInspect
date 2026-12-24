@@ -1,7 +1,7 @@
 # OPC UA 服务器
 
 写给 PLC、SCADA 工程师和现场调试的人：检测服务 `oi_station` 可以当 OPC UA **服务器**，PLC、SCADA、MES 当客户端来连，
-读每个工位的状态和结果，也可以在拍照前把工件编号写进来。本文说明怎么打开、有哪些变量、PLC 程序怎么写。
+读每个工位的状态和结果，也可以在拍照前把工件编号写进来，写一个变量让视觉拍照。本文说明怎么打开、有哪些变量、PLC 程序怎么写。
 
 PLC 不支持 OPC UA 时用 [Modbus TCP](io-modbus-tcp.md)（那边是视觉主动写 PLC）；结果直接发给 MES 用
 [HTTP 推送](io-mes-http.md)。几样可以同时开。
@@ -43,7 +43,7 @@ PLC 不支持 OPC UA 时用 [Modbus TCP](io-modbus-tcp.md)（那边是视觉主�
 | `opcua.enabled` | 可选，默认 `true`。`false` 是关掉，设置留着 |
 | `opcua.listen` | 可选，监听的 IP 地址。默认 `127.0.0.1`，**只有本机能连**；要让 PLC 连，写接 PLC 那块网卡的 IP，或者写 `0.0.0.0` 监听全部网卡 |
 | `opcua.port` | 可选，默认 4840 |
-| `opcua.anonymous` | 可选，不登录的客户端能做什么：`none` 不能连，`read`（默认）只能读，`write` 还能写工件编号 |
+| `opcua.anonymous` | 可选，不登录的客户端能做什么：`none` 不能连，`read`（默认）只能读，`write` 还能写工件编号、触发拍照 |
 | `opcua.max_measurements` | 可选，默认 32，1~1000。测量值数组的长度，见“测量值数组” |
 
 - 文件写错、写了不认识的键时，OPC UA 不开，检测照常运行，“对接”页、日志和状态接口（见“看状态”）写明哪里错了。
@@ -60,8 +60,8 @@ PLC 不支持 OPC UA 时用 [Modbus TCP](io-modbus-tcp.md)（那边是视觉主�
 | 身份 | 匿名，或者用户名和密码（和网页界面是同一套账号）。不支持用证书登录 |
 | 命名空间 | `urn:openinspect:station`，下标一般是 2；下标可能变，程序里最好按这个 URI 去查 |
 
-写工件编号要 `engineer` 或 `admin` 角色的账号，或者把“不登录的客户端”（`anonymous`）设成能写；`viewer` 角色只能读。服务没配账号文件时，用密码登录一律
-被拒绝。密码连续输错会锁一段时间，规则和网页登录一样，但是分开计数：全部 OPC UA 客户端的同一个用户名算在一起，网页登录
+写工件编号、触发拍照要 `engineer` 或 `admin` 角色的账号，或者把“不登录的客户端”（`anonymous`）设成能写；`viewer` 角色只能读。
+服务没配账号文件时，用密码登录一律被拒绝。密码连续输错会锁一段时间，规则和网页登录一样，但是分开计数：全部 OPC UA 客户端的同一个用户名算在一起，网页登录
 不受影响。
 
 账号删了或者改了密码，用它连着的客户端最多 1 秒后会话就被关掉，订阅也停，要用新的密码重新登录；改了角色按新的角色算。
@@ -79,8 +79,11 @@ PLC 不支持 OPC UA 时用 [Modbus TCP](io-modbus-tcp.md)（那边是视觉主�
 | `Version` | String | OpenInspect 的版本 |
 | `RunState` | String | `stopped`、`starting`、`running`、`stopping` |
 | `Stations/<工位>/State` | String | `stopped`、`waiting_camera`、`running`、`reconnecting` |
-| `Stations/<工位>/Ready` | Boolean | 正在运行，而且相机连着，可以触发拍照 |
+| `Stations/<工位>/Ready` | Boolean | 可以触发拍照：正在运行，而且相机连着。等信号拍照的工位还要上一件做完了 |
 | `Stations/<工位>/NextPartId` | String，**可写** | 下一件的工件编号，用过以后变空 |
+| `Stations/<工位>/Trigger` | UInt32，**可写** | 触发号：写一个不是 0 的数就拍一张，见“触发拍照” |
+| `…/TriggerCaptured`、`TriggerDone` | UInt32 | 拍完的触发号、做完的触发号 |
+| `…/TriggerResult` | Int32 | 做完的那个触发号的结果，数字的意思见“触发拍照” |
 | `Stations/<工位>/Counters/Total` | UInt32 | 这次运行检测了几件 |
 | `…/Counters/Pass`、`Fail`、`None`、`Error` | UInt32 | 其中合格、不合格、没有判定、流程出错的件数 |
 
@@ -139,12 +142,41 @@ PLC 不支持 OPC UA 时用 [Modbus TCP](io-modbus-tcp.md)（那边是视觉主�
 - 开始运行时清空所有工位的编号，所以要先开始运行，再写编号。
 - [接口文档](api/service-api.md) 3.15 的 HTTP 接口写的是同一个编号。
 
+## 触发拍照
+
+只用于拍照方式是“等信号拍照”的工位（怎么选、怎么设见 [io-plc-trigger.md](io-plc-trigger.md)）。工件停稳以后：
+
+1. 等 `Ready` 为 true。有工件编号的，先写 `NextPartId`。
+2. 往 `Trigger` 写一个新的触发号，比如每件加 1，不能是 0。写请求返回成功，就是相机已经去拍了。
+3. `TriggerCaptured` 等于这个号时，图已经收到，工件可以动了。
+4. `TriggerDone` 等于这个号时做完了。用**一次读请求**把 `TriggerDone`、`TriggerResult` 和 `Result/` 下要用的变量一起读回来，
+   读到的一定是这一件的。
+
+| `TriggerResult` | 意思 |
+|---|---|
+| 0 | 做完了，但是流程里没有判定 |
+| 1 | OK |
+| 2 | NG |
+| 3 | 流程出错 |
+| 4 | 没拍：没在运行、相机没连上，或者这个工位不是等信号拍照的 |
+| 5 | 没拍：上一件还没做完 |
+| 6 | 拍了，但是没收到图 |
+
+- 每写一次就是一个信号，写和上次一样的数也拍。没拍成（4、5）时写请求返回 `BadInvalidState`，`TriggerDone` 也变成这个号，两样看
+  一样就行。
+- 写请求超时、不知道写进去没有时，先读一下 `Trigger`：等于这个号就是写进去了，等 `TriggerDone`；不等于再写一次。
+- 一次只做一件，不排队。界面上的“拍一张”和 Modbus TCP 也能给同一个工位信号，它们拍的件不影响这几个变量，但是会让 `Ready` 变成
+  false。
+- 写 0 把另外三个变量清成 0，不拍。
+- 触发拍照后规定时间内 `TriggerDone` 没变，按视觉故障处理。
+- 工件在动的，不要用这个办法：每次从写到曝光的时间不一样，用接线触发。
+
 ## 安全
 
 - 这个版本**不加密**，密码和数据在网线上都是明文。只在设备专用的网络里用，不要接到办公网或互联网；“从哪里能连”填接 PLC
   那块网卡的 IP，比“全部网口”好。
-- “不登录的客户端”设成能写工件编号，这个网络里的任何设备就都能写，只在 PLC 不方便用密码登录时用。
-- 客户端只能写 `NextPartId`，不能开始、停止运行，也不能改流程。
+- “不登录的客户端”设成能写，这个网络里的任何设备就都能写工件编号、触发拍照，只在 PLC 不方便用密码登录时用。
+- 客户端只能写 `NextPartId` 和 `Trigger`，不能开始、停止运行，也不能改流程。
 - 登录会记进审计日志，客户端一栏写 `opcua`。
 
 ## 看状态
@@ -159,8 +191,9 @@ PLC 不支持 OPC UA 时用 [Modbus TCP](io-modbus-tcp.md)（那边是视觉主�
 | 连不上，被拒绝 | 服务没启动，OPC UA 没打开或者没启动起来（看“对接”页），或者端口写错 |
 | 提示安全策略不支持 | 客户端选了加密，改成 `None` |
 | `BadIdentityTokenRejected`、`BadUserAccessDenied` | “不登录的客户端”设成了不能连，又没登录；用户名、密码不对，或者输错太多次被锁住 |
-| 写编号返回 `BadUserAccessDenied` | 没登录，或者登录的账号是 `viewer` 角色 |
-| 写编号返回 `BadTypeMismatch` | 写的不是 String |
+| 写编号、触发号返回 `BadUserAccessDenied` | 没登录，或者登录的账号是 `viewer` 角色 |
+| 写编号、触发号返回 `BadTypeMismatch` | 编号写的不是 String，触发号写的不是 UInt32 |
+| 写触发号返回 `BadInvalidState` | 没拍，原因看 `TriggerResult`：4 是没在运行、相机没连上或者拍照方式不对，5 是上一件还没做完 |
 
 用 Python 的 [asyncua](https://pypi.org/project/asyncua/) 可以先不接 PLC 试一下（`pip install asyncua`，它是 LGPL，只在调试的电脑上
 用，不随产品发布）：
