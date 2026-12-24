@@ -1,0 +1,17 @@
+{
+  "schema_version": 2,
+  "name": "PP-OCRv6_small_det",
+  "task": "text_detect",
+  "architecture": "pp-ocrv6-det",
+  "license": "Apache-2.0",
+  "source": "https://huggingface.co/PaddlePaddle/PP-OCRv6_small_det_onnx",
+  "input_width": 4000,
+  "input_height": 4000,
+  "input_channels": 3,
+  "color": "bgr",
+  "resize": "keep_ratio",
+  "mean": [0.485, 0.456, 0.406],
+  "std": [0.229, 0.224, 0.225],
+  "onnx_opset": 14,
+  "classes": ["text"]
+}

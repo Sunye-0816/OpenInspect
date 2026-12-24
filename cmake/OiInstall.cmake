@@ -7,7 +7,8 @@
 #
 # 装出来的目录和编译目录里的 bin/ 一个样子，程序按编译目录里的样子找插件和 DLL：
 #   bin/              oi_cli、oi_station、oi_core；Windows 上还有它们要用的 vcpkg 的 DLL
-#   bin/plugins/      插件（oi_add_plugin）；Windows 上还有插件要用的 vcpkg 的 DLL；推理运行库在 onnxruntime/、openvino/
+#   bin/plugins/      插件（oi_add_plugin）；Windows 上还有插件要用的 vcpkg 的 DLL；推理运行库在 onnxruntime/、openvino/，
+#                     文字识别的模型在 ocr_models/（OI_WITH_OCR_MODELS=ON 时）
 #   ui/               界面（OI_INSTALL_UI_DIR，默认 ui/dist，先在 ui/ 里 npm run build；没有时不装）
 #   training/         训练工具和 uv，给 oi_station --training-tools（OI_WITH_TRAINING_TOOLS=ON 时）
 #   licenses/         OpenInspect 的 LICENSE、NOTICE，带进去的第三方组件的许可证全文，每个组件一个子目录
@@ -20,6 +21,7 @@
 #   openvino      infer.openvino 插件和 OpenVINO（cmake/OiOpenVINO.cmake）
 #   tensorrt      infer.tensorrt 插件，不带 NVIDIA 的运行库（cmake/OiTensorRT.cmake）
 #   training      训练工具和 uv（cmake/OiTrainingTools.cmake），只装在训练电脑上
+#   ocr           文字识别的模型（cmake/OiOcrModels.cmake）
 #
 # Windows：vcpkg 的 DLL 由 vcpkg 的 x_vcpkg_install_local_dependencies 按依赖找齐，装在用它的程序或插件旁边，
 # 和编译时 vcpkg 复制到编译目录里的一样。插件按完整路径加载（LOAD_WITH_ALTERED_SEARCH_PATH），先在插件自己的

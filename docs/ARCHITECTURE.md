@@ -298,6 +298,9 @@ Windows 的 Winsock 和 macOS、Linux 的 socket 写法不同，按 AGENTS.md �
   `inputs()`、`outputs()` 给出模型的张量名和形状，`-1` 表示动态维度。
 - `ModelSpec::options` 放后端专用的选项，键名写成 `<后端短名>.<选项>`（例如 `onnxruntime.intra_op_threads`）。
   后端只看自己前缀的键，自己前缀下不认识的键报错，所以同一个流程换后端时参数不用改。
+- `ModelSpec::static_shapes`（任务 037）给输入尺寸不固定的模型用，例如文字识别的图像宽度。TensorRT 只能编译固定尺寸，照这里给的形状
+  编译；OpenVINO 和 ONNX Runtime 不看它，照旧按 `infer()` 时实际的形状推理。算子加载后看 `inputs()` 里还有没有 `-1`，
+  没有就要按固定的尺寸准备输入。`infer.tensorrt` 还没接上它，尺寸不固定的模型仍然报错，由 037 后面的 PR 接。
 - 后端实例和算子实例一样不是线程安全的，每个流水线线程用自己的实例。宿主不卸载插件，后端实例可以比注册表活得久。
 - 所有方法都不抛异常；`Registry` 仍然会接住工厂函数抛出的异常，转成 `kInternal`。
 - **`infer.onnxruntime`**（`plugins/infer_onnxruntime/`，只在 `OI_WITH_ONNXRUNTIME=ON` 时编译，优先级 100）：兜底推理后端，只使用 CPU 执行提供器（`precision` 只支持 `"fp32"`，`device` 只支持 `"auto"` 和 `"cpu"`）。支持的元素类型为 `float`、`double`、`int8`、`uint8`、`int16`、`uint16`、`int32`、`int64`、`bool`（`float` 输入零拷贝，整型输入先四舍五入再转换，`bool` 按非零转换，输出统一转成 `float`）；支持的专用选项为 `onnxruntime.intra_op_threads`（非负整数，0 表示默认值）和 `onnxruntime.graph_optimization`（`disable`、`basic`、`extended`、`all`，默认 `all`）。插件不链接 ONNX Runtime，运行库与许可证文件放在插件旁的 `onnxruntime/` 目录，进程首次使用时先设置 `ORT_DISABLE_TELEMETRY=1` 关闭遥测，再通过 `oi/platform.h` 按完整路径加载。
@@ -366,16 +369,16 @@ Windows 的 Winsock 和 macOS、Linux 的 socket 写法不同，按 AGENTS.md �
 |---|---|---|
 | `schema_version` | 是 | 格式版本，必须是 2；读取时先看它，版本不对直接报错 |
 | `name`、`architecture` | 是 | 模型名、模型结构（例如 `rf-detr-medium`），都不能为空；算子用 `architecture` 确认输出格式 |
-| `task` | 是 | `detect`、`segment`、`anomaly` 或 `classify` |
+| `task` | 是 | `detect`、`segment`、`anomaly`、`classify`、`text_detect`（找文字行）或 `text_recognize`（读一行文字） |
 | `license` | 是 | 权重的 SPDX 许可证表达式；随产品发布的模型只能用 `dependencies.json` 里已批准的权重 |
 | `source` | 否 | 权重来源，默认空 |
-| `input_width`、`input_height` | 是 | 模型输入尺寸，1~16384 的整数 |
+| `input_width`、`input_height` | 是 | 模型输入尺寸，1~16384 的整数；`text_detect` 是长、宽的上限，`text_recognize` 的宽是上限 |
 | `input_channels`、`color` | 否 | 默认 3 和 `"rgb"`；`"bgr"` 也是 3 通道，`"gray"` 必须配 1 通道 |
-| `resize` | 否 | 目前只有 `"stretch"`（默认） |
+| `resize` | 文字任务必填 | 由 `task` 决定：`text_detect` 是 `"keep_ratio"`，`text_recognize` 是 `"fit_height"`，其余是 `"stretch"`（默认） |
 | `mean`、`std` | 否 | 每个通道一个数，默认 ImageNet 的值；`std` 必须为正 |
-| `classes` | 检测、分割、分类必填 | 按类别槽位排列的类别名，至少有一个不为空 |
+| `classes` | 除 `anomaly` 外必填 | 按类别槽位排列的类别名，至少有一个不为空；`text_recognize` 是字表，见下 |
 | `max_detections` | 否 | 检测、分割最多取多少个结果再按阈值过滤，默认 0（不限制） |
-| `onnx_opset` | 否 | 默认 17，不能小于 17 |
+| `onnx_opset` | 否 | 默认 17，不能小于 17；两种文字任务直接用发布方给的 ONNX，不能小于 11 |
 | `evaluation_only` | 否 | `true` 表示只能用来开发测试，不能交付（例如官方预训练权重转出的模型），默认 `false`；算子不看它，由界面标出来。只在为 `true` 时写进文件，加这个键以前的版本照样能读别的模型 |
 
 不认识的键直接报错，防止拼错的键被悄悄忽略。
@@ -389,11 +392,15 @@ Windows 的 Winsock 和 macOS、Linux 的 socket 写法不同，按 AGENTS.md �
    4 通道图去掉第 4 个通道。
 3. 缩放（`"stretch"`）：不保持长宽比，直接缩放到 `input_width × input_height`。双线性、像素中心对齐、不做抗锯齿，
    即 OpenCV 的 `INTER_LINEAR`，与 rfdetr 推理时的 `antialias=False` 一致。先转成浮点再缩放，结果更接近 PyTorch。
+   文字任务的两种缩放也用 `INTER_LINEAR`：
+   - `"keep_ratio"`：保持长宽比，长边由算子定，不超过 `input_width`、`input_height`，两边再各取最近的 32 的倍数。
+   - `"fit_height"`：高缩放到 `input_height`，宽按同一比例、不超过 `input_width`，右边不够的在归一化之后补 0。
 4. 按模型的通道顺序算 `(x - mean[c]) / std[c]`，排成 NCHW 的 float32。
 
 **类别槽位**：`classes[i]` 是模型第 `i` 个类别输出的名字。空字符串表示这个槽位不用，落在上面的结果不报告。
 rfdetr 的 COCO 预训练模型有 91 个槽位，槽位号就是 COCO 的类别 ID（1~90，中间有空号，槽位 0 不用）；
 用从 0 开始的连续类别 ID 训练的模型，最后一个槽位是没训练过的“无目标”槽位，也写成空字符串。
+`text_recognize` 的 `classes` 是字表：每个槽位一个字，槽位 0 是空字符串（CTC 的空白），一个字连着出现、中间没有空白时只算一个。
 
 **`max_detections`**：DETR 类检测模型（RF-DETR）的后处理先把所有（查询，类别）组合按得分从高到低排序
 （得分相同按展平后的下标从小到大），取前 `max_detections` 个，再按阈值过滤。一个查询可以在多个类别上都留下结果。
@@ -1264,6 +1271,7 @@ start msedge --kiosk http://127.0.0.1:8640/ --edge-kiosk-type=fullscreen
 | `bin/` | `oi_cli`、`oi_station`、`oi_core`；Windows 上还有它们要用的 vcpkg 的 DLL | `core` |
 | `bin/plugins/` | 插件；Windows 上还有插件要用的 vcpkg 的 DLL | 插件的 `COMPONENT`，默认 `core` |
 | `bin/plugins/onnxruntime/`、`bin/plugins/openvino/` | 推理运行库和它们的许可证，和编译目录里一样 | `onnxruntime`、`openvino` |
+| `bin/plugins/ocr_models/<模型>/` | 文字识别的模型 PP-OCRv6（`model.onnx`、`model.json`）；打开 `OI_WITH_OCR_MODELS` 才有 | `ocr` |
 | `training/` | 训练工具 `oi_tools/` 和 uv，给 `oi_station --training-tools`；打开 `OI_WITH_TRAINING_TOOLS` 才有 | `training` |
 | `ui/` | 界面：`OI_INSTALL_UI_DIR`（默认 `ui/dist`）里的文件，没编译界面时不装 | `core` |
 | `licenses/` | 许可证全文，每个组件一个子目录（见下） | 跟着各自的文件 |
@@ -1272,7 +1280,7 @@ start msedge --kiosk http://127.0.0.1:8640/ --edge-kiosk-type=fullscreen
   文件都在，测试程序、`bin/test_plugins/` 和导入库没装进去，装好的 `oi_cli` 能加载装好的全部插件（推理后端是
   available），装好的 `oi_station --help` 能运行。
 - 组件：`core` 是核心、两个程序、其余插件、界面和许可证；`camera` 是 `acquire.aravis` 和 Aravis、GLib 等 DLL；
-  `onnxruntime`、`openvino` 是推理后端插件和运行库；`training` 是训练工具，只装在训练电脑上。安装包按组件取（`cmake --install ... --component camera`）。
+  `onnxruntime`、`openvino` 是推理后端插件和运行库；`training` 是训练工具，只装在训练电脑上；`ocr` 是文字识别的模型。安装包按组件取（`cmake --install ... --component camera`）。
   同一个 DLL 可能几个组件都有（例如 OpenCV 和 zlib 的 DLL，用它们的插件分在不同组件里），装的是同一个文件。
   Windows 的导入库（`.lib`）在组件 `devel`，默认不装。
 - Windows：vcpkg 的 DLL 由 vcpkg 的 `x_vcpkg_install_local_dependencies` 按每个程序、插件实际用到的找齐，装在它旁边，
@@ -1287,7 +1295,7 @@ start msedge --kiosk http://127.0.0.1:8640/ --edge-kiosk-type=fullscreen
   命令行工具、vcpkg-cmake：Windows 上它们和要带的包装在 vcpkg 的同一个目录里。
 - 安装包的版本就是根 `CMakeLists.txt` 里 `project()` 的版本（现在 0.1.0）。
 - 打包工作流 `.github/workflows/package.yml`：手动触发、打 `v*` 标签、PR 改了 `packaging/` 等打包文件时，在
-  windows-latest 上编 Release（相机、ONNX Runtime、OpenVINO、训练工具都打开），先装一遍整套目录检查（装好的 `oi_cli` 加载全部
+  windows-latest 上编 Release（相机、ONNX Runtime、OpenVINO、训练工具、文字识别的模型都打开），先装一遍整套目录检查（装好的 `oi_cli` 加载全部
   插件、两个推理后端 available、用模拟相机 `Fake_1` 跑 3 件），再调 `packaging/windows/build_installer.ps1` 打安装包，
   用 `.github/scripts/test_installer.ps1` 在这台机器上静默安装、覆盖安装、加装“模型训练”并把训练环境真的装一遍
   （处理器版，从 PyPI 下载约 440 MB）、卸载、装到带空格和中文的目录再卸载，逐项检查服务、接口、防火墙、开始菜单、数据目录权限。安装包上传为 artifact；打标签时附到一个草稿 Release 上。

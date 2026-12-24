@@ -23,6 +23,8 @@ option(OI_WITH_TENSORRT
   "Build the TensorRT for RTX inference backend (downloads NVIDIA's SDK, see AGENTS.md)" OFF)
 option(OI_WITH_TRAINING_TOOLS
   "Install the training tools and uv for oi_station --training-tools (downloads uv, see AGENTS.md)" OFF)
+option(OI_WITH_OCR_MODELS
+  "Ship the PP-OCRv6 text recognition models (downloads about 176 MB, see AGENTS.md)" OFF)
 
 set(CMAKE_RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/bin)
 set(CMAKE_LIBRARY_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/bin)
@@ -86,6 +88,11 @@ endif()
 # 装训练环境要用的训练工具和 uv，只在打安装包时打开（cmake/OiTrainingTools.cmake）。
 if(OI_WITH_TRAINING_TOOLS)
   include(OiTrainingTools)
+endif()
+
+# 文字识别的模型 PP-OCRv6：配置时下载并校验 SHA256，放到插件旁边，只在打安装包或要用真模型试时打开（cmake/OiOcrModels.cmake）。
+if(OI_WITH_OCR_MODELS)
+  include(OiOcrModels)
 endif()
 
 if(OI_BUILD_PLUGINS)

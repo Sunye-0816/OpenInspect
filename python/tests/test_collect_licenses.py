@@ -278,6 +278,21 @@ def test_error_reporting_collects_all_problems(tmp_path: Path) -> None:
     assert "empty license directory: 'licenses/nlohmann_json'" in joined
 
 
+def test_vendored_licenses_can_ship(tmp_path: Path) -> None:
+    """third_party/ 下每个带许可证的目录都会装进安装包，登记表里要有，而且是能随程序发的。"""
+    stage = tmp_path / "stage"
+    names = []
+    for lic in sorted((REPO_ROOT / "third_party").glob("*/LICENSE*")):
+        if lic.is_file():
+            names.append(lic.parent.name)
+            _write_file(stage / f"licenses/{lic.parent.name}/{lic.name}", lic.read_bytes())
+    assert "pp-ocrv6" in names
+
+    text, errors = collect_notices("0.1.0", [stage], DEFAULT_REGISTRY)
+    assert errors == []
+    assert text is not None and "PP-OCRv6 models" in text
+
+
 def test_vcpkg_dll_check(tmp_path: Path) -> None:
     registry = _write_registry(tmp_path / "deps.json", _sample_registry())
     vcpkg = tmp_path / "vcpkg_installed"

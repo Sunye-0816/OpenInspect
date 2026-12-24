@@ -20,9 +20,9 @@
 namespace oi {
 namespace {
 
-const std::set<std::string> kTasks = {"detect", "segment", "anomaly", "classify"};
+const std::set<std::string> kTasks = {"detect",   "segment",     "anomaly",
+                                      "classify", "text_detect", "text_recognize"};
 const std::set<std::string> kColors = {"rgb", "bgr", "gray"};
-const std::set<std::string> kResizes = {"stretch"};
 const std::set<std::string> kKeys = {"name",           "task",           "architecture",
                                      "license",        "source",         "input_width",
                                      "input_height",   "input_channels", "color",
@@ -103,6 +103,13 @@ Status readStrings(const json::Value& root, const char* key, std::vector<std::st
     return Status::Ok();
 }
 
+// 每种任务只有一种缩放方式。
+std::string resizeOf(const std::string& task) {
+    if (task == "text_detect") return "keep_ratio";
+    if (task == "text_recognize") return "fit_height";
+    return "stretch";
+}
+
 // 内容检查，与 Python 的 ModelMeta.validate 一一对应。
 Status validate(const ModelMeta& m) {
     if (m.schema_version != kModelMetaSchemaVersion) {
@@ -110,8 +117,10 @@ Status validate(const ModelMeta& m) {
                        " (expected " + std::to_string(kModelMetaSchemaVersion) + ")");
     }
     if (kTasks.count(m.task) == 0) {
-        return invalid("task must be one of detect, segment, anomaly, classify; got \"" + m.task +
-                       "\"");
+        return invalid(
+            "task must be one of detect, segment, anomaly, classify, text_detect, text_recognize; "
+            "got \"" +
+            m.task + "\"");
     }
     if (m.name.empty()) return invalid("name must not be empty");
     if (m.architecture.empty()) return invalid("architecture must not be empty");
@@ -125,8 +134,9 @@ Status validate(const ModelMeta& m) {
                        "\" needs input_channels = " + std::to_string(expected_channels) + ", got " +
                        std::to_string(m.input_channels));
     }
-    if (kResizes.count(m.resize) == 0) {
-        return invalid("resize must be \"stretch\"; got \"" + m.resize + "\"");
+    if (m.resize != resizeOf(m.task)) {
+        return invalid("task \"" + m.task + "\" needs resize \"" + resizeOf(m.task) + "\"; got \"" +
+                       m.resize + "\"");
     }
     if (m.mean.size() != static_cast<std::size_t>(m.input_channels) ||
         m.stddev.size() != static_cast<std::size_t>(m.input_channels)) {
@@ -135,13 +145,19 @@ Status validate(const ModelMeta& m) {
     for (double s : m.stddev) {
         if (!(s > 0.0)) return invalid("std values must be positive");
     }
-    if (m.onnx_opset < 17) return invalid("ONNX opset must be >= 17");
+    const int min_opset = m.task == "text_detect" || m.task == "text_recognize" ? 11 : 17;
+    if (m.onnx_opset < min_opset) {
+        return invalid("ONNX opset must be >= " + std::to_string(min_opset));
+    }
     if (m.task != "anomaly") {
         bool any_class = false;
         for (const auto& c : m.classes) any_class = any_class || !c.empty();
         if (!any_class) {
             return invalid("task \"" + m.task + "\" needs at least one non-empty class name");
         }
+    }
+    if (m.task == "text_recognize" && !m.classes.front().empty()) {
+        return invalid("the first class of task \"text_recognize\" must be empty (the CTC blank)");
     }
     return Status::Ok();
 }
