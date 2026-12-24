@@ -11,6 +11,16 @@ set_target_properties(oi_geom_fit PROPERTIES
   CXX_VISIBILITY_PRESET hidden
   VISIBILITY_INLINES_HIDDEN ON)
 
+# oi::modbus_tcp：Modbus TCP 客户端（oi/modbus_tcp.h），只依赖核心，总是编译。
+add_library(oi_modbus_tcp STATIC src/modbus_tcp.cpp)
+add_library(oi::modbus_tcp ALIAS oi_modbus_tcp)
+target_include_directories(oi_modbus_tcp PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)
+target_link_libraries(oi_modbus_tcp PUBLIC oi::core)
+set_target_properties(oi_modbus_tcp PROPERTIES
+  POSITION_INDEPENDENT_CODE ON
+  CXX_VISIBILITY_PRESET hidden
+  VISIBILITY_INLINES_HIDDEN ON)
+
 # 下面的目标依赖 OpenCV 或 Eigen，只在 OI_WITH_OPENCV=ON 时编译。
 if(OI_WITH_OPENCV)
   # oi::cv_bridge：oi::Image 与 cv::Mat 零拷贝互转，只有头文件。
