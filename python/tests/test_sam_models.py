@@ -118,6 +118,28 @@ def test_find_matches_the_official_processor(models: tuple[Any, Any, Any]) -> No
     assert [m.score for m in found] == pytest.approx(scores, abs=1e-5)
 
 
+def test_find_by_words_matches_the_official_processor(models: tuple[Any, Any, Any]) -> None:
+    """自动标只给英文词，不给框。"""
+    official, ours, image = models
+    processor = transformers.Sam3Processor(
+        transformers.Sam3ImageProcessor(size={"height": SIZE, "width": SIZE}),
+        sam_models._clip_tokenizer(),
+    )
+    features = ours.encode(image)
+    for words in ("screw hole", "scratch"):
+        inputs = processor(images=image, text=words, return_tensors="pt")
+        with torch.inference_mode():
+            out = official.detector_model(
+                pixel_values=inputs.pixel_values,
+                input_ids=inputs.input_ids,
+                attention_mask=inputs.attention_mask,
+            )
+        (expected,) = processor.post_process_instance_segmentation(out, threshold=0.0)
+        scores = sorted((float(s) for s in expected["scores"]), reverse=True)
+        found = ours.find(features, [], [], words, 0.0)
+        assert [m.score for m in found] == pytest.approx(scores, abs=1e-5)
+
+
 def test_weights_of_another_model(models: tuple[Any, Any, Any]) -> None:
     with pytest.raises(sam_models.BadWeightsError):
         sam_models.Sam2("sam2.1-tiny", {"a": torch.zeros(1)}, "cpu")

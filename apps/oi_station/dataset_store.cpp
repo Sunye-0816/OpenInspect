@@ -450,6 +450,15 @@ Status DatasetStore::saveLabels(const std::string& name, const std::string& text
     return replaceFileDurably((dir / kInfoFile).u8string(), json.dump(2) + "\n");
 }
 
+Status DatasetStore::saveSuggestions(const std::string& name, const std::string& text) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    fs::path dir;
+    if (!findNamedDir(fs::u8path(dir_), name, &dir)) {
+        return Status(StatusCode::kNotFound, "no such dataset: " + name);
+    }
+    return replaceFileDurably((dir / kSuggestionsFile).u8string(), text);
+}
+
 Status DatasetStore::saveCheck(const std::string& name, const std::string& fingerprint, bool ok,
                                const Json& result, const std::string& coco_dir) {
     fs::path dir;

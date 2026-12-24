@@ -71,6 +71,7 @@ add_library(oi_station_server STATIC
   integration_config.cpp
   label_document.cpp
   label_store.cpp
+  label_suggestions.cpp
   lock_manager.cpp
   mes_client.cpp
   mes_sender.cpp
