@@ -419,6 +419,15 @@ if(TARGET oi_plugin_anomaly_dinomaly)
   add_test(NAME oi_anomaly_dinomaly_tests COMMAND oi_anomaly_dinomaly_tests)
 endif()
 
+if(TARGET oi_plugin_read_ocr)
+  add_executable(oi_read_ocr_tests opencv/test_read_ocr.cpp)
+  target_link_libraries(oi_read_ocr_tests PRIVATE oi::core oi::cv_bridge opencv_imgproc)
+  add_dependencies(oi_read_ocr_tests oi_plugin_read_ocr)
+  target_compile_definitions(oi_read_ocr_tests PRIVATE
+    OI_READ_OCR_PLUGIN_PATH="$<TARGET_FILE:oi_plugin_read_ocr>")
+  add_test(NAME oi_read_ocr_tests COMMAND oi_read_ocr_tests)
+endif()
+
 # oi_cli：PGM/PPM 读取和 bench 统计的单元测试，以及用示例插件跑 oi_cli run/bench（检查退出码和输出）。
 if(TARGET oi_cli_netpbm)
   add_executable(oi_netpbm_tests cli/test_netpbm.cpp)

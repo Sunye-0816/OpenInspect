@@ -34,6 +34,11 @@ if(OI_WITH_OPENCV)
   add_library(oi::cv_imgio ALIAS oi_cv_imgio)
   target_link_libraries(oi_cv_imgio INTERFACE oi::cv_bridge opencv_imgcodecs)
 
+  # oi::text_region：读码、读文字共用的搜索区域和结果排序（oi/text_region.h）、读参数（oi/op_params.h）。只有头文件。
+  add_library(oi_text_region INTERFACE)
+  add_library(oi::text_region ALIAS oi_text_region)
+  target_link_libraries(oi_text_region INTERFACE oi::cv_bridge opencv_imgproc)
+
   # oi::edge_core：卡尺一维边缘提取（矩形与圆弧采样，oi/edge_core.h），依赖 OpenCV。
   # 静态库，位置无关、符号默认隐藏，链接进插件后不会从插件导出。
   add_library(oi_edge_core STATIC src/edge_core.cpp)

@@ -31,7 +31,7 @@ int g_failures = 0;
 const std::set<std::string> kSideEffectOps = {"io.modbus_tcp"};
 // 有可选值、但要模型才能 init() 的算子：跳过可选值的检查。别的算子 init() 不过算失败。
 const std::set<std::string> kNeedsModelOps = {"detect.rf_detr", "segment.rf_detr",
-                                              "anomaly.dinomaly"};
+                                              "anomaly.dinomaly", "read.ocr", "read.ocr_fixtured"};
 
 void checkLabel(const std::string& label, const std::string& what) {
     if (label.empty()) std::cerr << "  missing label: " << what << "\n";
