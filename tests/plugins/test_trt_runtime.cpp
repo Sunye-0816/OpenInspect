@@ -110,8 +110,10 @@ void testOpen() {
 void testCompile() {
     const auto runtime = open();
     if (!runtime) return;
-    const auto compile = [&](const Bytes& model, std::string* engine, bool turing = false) {
-        const Status st = runtime->compile(text(model), turing, engine);
+    using Shapes = std::vector<std::vector<std::int64_t>>;
+    const auto compile = [&](const Bytes& model, std::string* engine, bool turing = false,
+                             const Shapes& shapes = {}) {
+        const Status st = runtime->compile(text(model), shapes, turing, engine);
         if (!st.ok()) std::cerr << "  " << st.message() << "\n";
         return st;
     };
@@ -141,14 +143,19 @@ void testCompile() {
                                   {makeTensorValueInfo("y", kOnnxFloat, {DimSpec::Static(2)})}),
                         &engine);
     CHECK(st.code() == StatusCode::kInvalidArgument && contains(st.message(), "NoSuchOperator"));
-    st = compile(
-        makeModel(
-            "shape", {makeNode("n", "Relu", {"x"}, {"y"})}, {},
-            {makeTensorValueInfo("x", kOnnxFloat, {DimSpec::Static(1), DimSpec::Dynamic("W")})},
-            {makeTensorValueInfo("y", kOnnxFloat, {DimSpec::Static(1), DimSpec::Dynamic("W")})}),
-        &engine);
-    CHECK(st.code() == StatusCode::kInvalidArgument && contains(st.message(), "'x'"));
-    st = runtime->compile("not a model", false, &engine);
+    // 除了批大小还有不固定的尺寸：要照 ModelSpec::static_shapes 填，个数对不上的当作没给。
+    const Bytes any_width = makeModel(
+        "shape", {makeNode("n", "Relu", {"x"}, {"y"})}, {},
+        {makeTensorValueInfo("x", kOnnxFloat, {DimSpec::Dynamic("N"), DimSpec::Dynamic("W")})},
+        {makeTensorValueInfo("y", kOnnxFloat, {DimSpec::Dynamic("N"), DimSpec::Dynamic("W")})});
+    for (const Shapes& shapes : {Shapes{}, Shapes{{1, 2, 3}}, Shapes{{1, 0}}}) {
+        st = compile(any_width, &engine, false, shapes);
+        CHECK(st.code() == StatusCode::kInvalidArgument && contains(st.message(), "'x'"));
+    }
+    std::string wide;
+    CHECK(compile(any_width, &engine, false, {{1, 320}}).ok());
+    CHECK(compile(any_width, &wide, false, {{1, 640}}).ok() && wide != engine);
+    st = runtime->compile("not a model", {}, false, &engine);
     CHECK(st.code() == StatusCode::kInvalidArgument && !st.message().empty());
 }
 

@@ -308,12 +308,19 @@ Status TensorRtBackend::loadModel(const ModelSpec& spec) {
     st = readModel(spec.onnx_path, &onnx);
     if (!st.ok()) return st;
 
-    // 引擎由模型和运行库的版本决定，RTX 30 系列以后的显卡通用，GTX 16、RTX 20 系列另有一份；
-    // 临时编译的显卡程序还跟显卡和驱动有关。
+    // 引擎由模型、编译时用的尺寸和运行库的版本决定。RTX 30 系列以后的显卡通用，
+    // GTX 16、RTX 20 系列另有一份。临时编译的显卡程序还跟显卡和驱动有关。
     const bool turing = device->architecture == tensorrt::kTuring;
     const EngineCache cache(cache_dir);
+    std::string shapes_key;
+    for (const auto& shape : spec.static_shapes) {
+        shapes_key += shapes_key.empty() ? "shapes=" : ",";
+        for (const std::int64_t dim : shape) shapes_key += "x" + std::to_string(dim);
+    }
+    if (!shapes_key.empty()) shapes_key += ";";
     const std::string engine_key = std::string("engine;v1;") + (turing ? "turing;" : "") +
-                                   "runtime=" + runtime_->version() + ";model=" + fingerprint(onnx);
+                                   shapes_key + "runtime=" + runtime_->version() +
+                                   ";model=" + fingerprint(onnx);
     const std::string kernels_key = "kernels;" + engine_key + ";gpu=" + device->name +
                                     ";arch=" + std::to_string(device->architecture) +
                                     ";driver=" + runtime_->driverVersion();
@@ -325,7 +332,7 @@ Status TensorRtBackend::loadModel(const ModelSpec& spec) {
     // 存着的用不了时（比如 NVIDIA 改了格式），扔掉重新编译一次。
     for (bool from_cache : {cached || !kernels.empty(), false}) {
         if (engine.empty()) {
-            st = runtime_->compile(onnx, turing, &engine);
+            st = runtime_->compile(onnx, spec.static_shapes, turing, &engine);
             if (!st.ok())
                 return {st.code(), "cannot compile '" + spec.onnx_path + "': " + st.message()};
             cache.write(engine_key, engine);
