@@ -30,12 +30,12 @@ std::vector<Stripes> findStripes(const cv::Mat& gray, std::size_t limit);
 cv::Mat cropStripes(const cv::Mat& gray, const Stripes& s, double margin, double scale,
                     cv::Matx23d& to_source);
 
-// upright 是 cropStripes
-// 的结果：上下两行段的明暗变化对得上才是条。金属纹理连成的条纹对不上，早点扔掉省时间。
+// 上下两行段的明暗变化对得上才是条。金属纹理连成的条纹对不上，早点扔掉省时间。
+// upright 是 cropStripes 的结果。
 bool looksLikeBars(const cv::Mat& upright);
 
-// 从 start 那一行往两边找，把上下边界找准：findStripes
-// 只准到一个小格，上下挨着的几条码还会连成一块。
+// 从 start 那一行往两边找，把上下边界找准。
+// findStripes 只准到一个小格，上下挨着的几条码还会连成一块。
 Stripes refineHeight(const cv::Mat& gray, const Stripes& rough, const cv::Point2d& start);
 
 // upright 是 cropStripes 的结果：把条纹的明暗拉开到 0~255，外面的压平；两头连着图边的深色涂白，当作

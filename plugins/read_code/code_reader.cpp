@@ -452,6 +452,17 @@ private:
         });
     }
 
+    // 还没去掉的（不小于 0 的）格子的中位数：底纹有多厉害。
+    static double medianLeft(const cv::Mat& dev) {
+        std::vector<float> left;
+        std::copy_if(dev.begin<float>(), dev.end<float>(), std::back_inserter(left),
+                     [](float v) { return v >= 0.0f; });
+        if (left.empty()) return 0.0;
+        const auto middle = left.begin() + static_cast<std::ptrdiff_t>(left.size() / 2);
+        std::nth_element(left.begin(), middle, left.end());
+        return *middle;
+    }
+
     // 灰度变化多的地方，二维码只会在这里面。只处理这些地方，比处理整张图快，也更容易找到。
     // 变化有最厉害处的三分之一就算，标准差超过 max_deviation 的总算。白标签、工件的边、印的字变化比
     // 点阵码厉害得多，所以找到一批就去掉，在剩下的里面再找：剩下的要明显比这张图的底纹厉害才算。
@@ -466,17 +477,16 @@ private:
         cv::multiply(f, f, square);
         cv::resize(square, mean2, grid, 0, 0, cv::INTER_AREA);
         cv::blur(mean2 - mean.mul(mean), dev, {3, 3});
-        std::vector<float> sorted(dev.begin<float>(), dev.end<float>());
-        const auto middle = sorted.begin() + static_cast<std::ptrdiff_t>(sorted.size() / 2);
-        std::nth_element(sorted.begin(), middle, sorted.end());
-        const double texture = *middle;
-
         std::vector<cv::Rect> found;
         for (int round = 0; round < kBusyRounds; ++round) {
             double top = 0.0;
             cv::minMaxLoc(dev, nullptr, &top);
-            if (round > 0 && top < kOverTexture * texture) break;
-            const double floor = round == 0 ? 4.0 : std::max(4.0, 0.5 * kOverTexture * texture);
+            double floor = 4.0;
+            if (round > 0) {
+                const double texture = medianLeft(dev);
+                if (top < kOverTexture * texture) break;
+                floor = std::max(floor, 0.5 * kOverTexture * texture);
+            }
             const double limit =
                 std::min(std::max(0.12 * top, floor), max_deviation * max_deviation);
             cv::Mat mask, labels, stats, centroids;
@@ -496,7 +506,7 @@ private:
                       [](const cv::Rect& a, const cv::Rect& b) { return a.area() > b.area(); });
             if (some.size() > 12) some.resize(12);
             found.insert(found.end(), some.begin(), some.end());
-            dev.setTo(0.0, mask);
+            dev.setTo(-1.0, mask);
         }
         return found;
     }
