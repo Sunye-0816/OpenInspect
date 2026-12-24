@@ -91,9 +91,9 @@ test("选文件夹上传，自动检查；有问题的说明在哪，补上文�
     );
     await expect(dialog.getByLabel("名字")).toHaveValue("零件A");
     // 换一种用途：要 good 子文件夹。
-    await dialog.getByLabel("良品图（缺陷检测）").check();
+    await dialog.getByLabel("缺陷检测（良品图，不用标）").check();
     await expect(dialog.getByRole("alert")).toContainText("good");
-    await dialog.getByLabel("标好的图（检测、分割）").check();
+    await dialog.getByLabel("检测、分割（目标要标出来）").check();
     await dialog.getByRole("button", { name: "上传" }).click();
     await expect(dialog).toBeHidden();
 
