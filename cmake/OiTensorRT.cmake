@@ -25,9 +25,11 @@ set(_oi_trt_site "https://developer.nvidia.com/downloads/trt/rtx_sdk/secure/1.8%
 set(_oi_trt_file_win-x64 TensorRT-RTX-1.8.2.18-Windows-amd64-cuda-12.9-Release-external.zip)
 set(_oi_trt_sha256_win-x64 f1e2ba67abad790869d185911f7984c2ec0b8722ead1214876a91fb0c69c9bba)
 set(_oi_trt_libs_win-x64 bin/tensorrt_rtx_1_8.dll bin/tensorrt_onnxparser_rtx_1_8.dll)
+set(_oi_trt_lib_patterns_win-x64 "*tensorrt_rtx_*.dll" "*tensorrt_onnxparser_rtx_*.dll")
 set(_oi_trt_file_linux-x64 TensorRT-RTX-1.8.2.18-Linux-x86_64-cuda-12.9-Release-external.tar.zst)
 set(_oi_trt_sha256_linux-x64 838815f3a6583846b17cb41ee011f3e0589f4c3f494f9c37d9a1e1234cd5cecb)
 set(_oi_trt_libs_linux-x64 lib/libtensorrt_rtx.so.1 lib/libtensorrt_onnxparser_rtx.so.1)
+set(_oi_trt_lib_patterns_linux-x64 "*/lib/libtensorrt_rtx.so*" "*/lib/libtensorrt_onnxparser_rtx.so*")
 
 set(OI_TENSORRT_DOWNLOAD_DIR "${CMAKE_BINARY_DIR}/_deps/tensorrt" CACHE PATH
     "Directory where the TensorRT for RTX SDK is downloaded and extracted")
@@ -96,11 +98,10 @@ else()
       file(RENAME "${_oi_trt_archive}.part" "${_oi_trt_archive}")
     endif()
 
-    # 只取头文件和测试要用的运行库，不要示例程序和 Python 包。
+    # 只取头文件和测试要用的运行库，不要示例程序和 Python 包。写了哪个模式就必须取到文件，所以两个平台分开写。
     file(REMOVE_RECURSE "${_oi_trt_dir}")
     file(ARCHIVE_EXTRACT INPUT "${_oi_trt_archive}" DESTINATION "${_oi_trt_dir}"
-         PATTERNS "*/include/*" "*tensorrt_rtx_*.dll" "*tensorrt_onnxparser_rtx_*.dll"
-                  "*libtensorrt_rtx.so*" "*libtensorrt_onnxparser_rtx.so*")
+         PATTERNS "*/include/*" ${_oi_trt_lib_patterns_${_oi_trt_platform}})
     file(WRITE "${_oi_trt_stamp}" "${_oi_trt_sha256}")
   endif()
 endif()
