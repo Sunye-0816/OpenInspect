@@ -2775,15 +2775,15 @@ bool StationServer::Impl::lockIdle(Response& res, AuditRecord* record,
         std::lock_guard<std::mutex> lock(replay_mutex);
         replaying = !replay.is_null() && replay["state"] == "running";
     }
-    const bool stopped = run.state() == RunState::kStopped;
-    if (stopped && (!trying->owns_lock() || replaying)) {
+    const bool idle = run.state() == RunState::kStopped;
+    if (idle && (!trying->owns_lock() || replaying)) {
         failReplace(res,
                     {409, "FailedPrecondition", "busy", "another try, replay or check is running"},
                     record);
         return false;
     }
-    if (stopped) *edit = std::unique_lock<std::mutex>(edit_mutex);
-    if (!stopped || run.state() != RunState::kStopped) {
+    if (idle) *edit = std::unique_lock<std::mutex>(edit_mutex);
+    if (!idle || run.state() != RunState::kStopped) {
         failReplace(
             res,
             {409, "FailedPrecondition", "running", "stop the run before changing GPU acceleration"},
