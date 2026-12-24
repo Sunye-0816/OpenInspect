@@ -1,6 +1,6 @@
-# 不碰显卡的部分（参数检查、数据转换、存编译结果）不依赖 NVIDIA 的东西，总是编译，用假的显卡接口测试
-# （tests/plugins/test_infer_tensorrt.cpp）。
-add_library(oi_infer_tensorrt_impl STATIC engine_cache.cpp tensorrt_backend.cpp)
+# 不用 NVIDIA 开发包的部分：参数检查、数据转换、存编译结果，还有显卡驱动自带的接口（运行时加载）。总是编译，用假的显卡接口、
+# 假的驱动测试（tests/plugins/test_infer_tensorrt.cpp、test_cuda_driver.cpp）。
+add_library(oi_infer_tensorrt_impl STATIC cuda_driver.cpp engine_cache.cpp tensorrt_backend.cpp)
 target_include_directories(oi_infer_tensorrt_impl PUBLIC
   ${CMAKE_CURRENT_SOURCE_DIR} ${CMAKE_CURRENT_SOURCE_DIR}/../common/include)
 target_link_libraries(oi_infer_tensorrt_impl PUBLIC oi::core)
@@ -8,3 +8,7 @@ set_target_properties(oi_infer_tensorrt_impl PROPERTIES
   POSITION_INDEPENDENT_CODE ON
   CXX_VISIBILITY_PRESET hidden
   VISIBILITY_INLINES_HIDDEN ON)
+if(MSVC)
+  # cuda_driver.cpp 用 std::getenv 找系统目录，MSVC 会报 C4996。
+  target_compile_definitions(oi_infer_tensorrt_impl PRIVATE _CRT_SECURE_NO_WARNINGS)
+endif()
