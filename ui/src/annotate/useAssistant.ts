@@ -72,6 +72,7 @@ export function useAssistant(task: AssistantTask | null): Assistant {
     const [picked, setPicked] = useState<string | null>(rememberedModel);
     const [refused, setRefused] = useState<string | null>(null); // 没开成的原因
     const [polls, setPolls] = useState(0); // 加一就再等一会儿看一次
+    const [tries, setTries] = useState(0); // 一开始就没连上时，加一从头来
     const asked = useRef(0); // 只认最后一次的回复
 
     const settle = useCallback(async (call: () => Promise<{ assistant: AssistantStatus }>) => {
@@ -124,7 +125,7 @@ export function useAssistant(task: AssistantTask | null): Assistant {
         return () => {
             cancelled = true;
         };
-    }, [task, refresh, launch]);
+    }, [task, refresh, launch, tries]);
 
     useEffect(() => {
         if (task === null || status === null || status.state === "off") return;
@@ -148,7 +149,11 @@ export function useAssistant(task: AssistantTask | null): Assistant {
         error: refused ?? (status?.error ? failureText(status.error) : null),
         start(wanted) {
             const next = wanted ?? model;
-            if (status === null || next === null || next === open?.model) return;
+            if (status === null || weights === null) {
+                if (refused !== null) setTries((n) => n + 1);
+                return;
+            }
+            if (next === null || next === open?.model) return;
             if (wanted !== undefined) {
                 setPicked(wanted);
                 rememberModel(wanted);

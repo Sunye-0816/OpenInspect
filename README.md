@@ -8,7 +8,7 @@ Licensed under Apache-2.0; every dependency permits closed-source commercial use
 
 > 状态：v0.1.0，开发中。已有核心框架、14 个插件（GigE 相机、标定换算、形状匹配、卡尺、找线找圆、几何测量、
 > RF-DETR 检测和分割、Dinomaly 缺陷检测、按个数和面积判定、ONNX Runtime、OpenVINO 和 TensorRT for RTX 推理后端、
-> Modbus TCP 输出，加一个示例插件）、检测服务 `oi_station`、网页界面（能搭流程、训练和转换模型）、运行记录、
+> Modbus TCP 输出，加一个示例插件）、检测服务 `oi_station`、网页界面（能搭流程、标注图片、训练和转换模型）、运行记录、
 > [OPC UA](docs/io-opcua.md) 和 [MES](docs/io-mes-http.md) 对接、Windows 安装包。TensorRT 后端还没在
 > 真的 NVIDIA 显卡上试过。
 
@@ -27,7 +27,7 @@ Windows：`cmake --preset windows-msvc`，其余见 [AGENTS.md](AGENTS.md) 第 8
 
 - [AGENTS.md](AGENTS.md)：开发约定（架构、目录、分支/PR、代码风格、许可证红线）
 - [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)：核心框架说明
-- [docs/train-models.md](docs/train-models.md)：用自己的图片训练检测、分割和缺陷检测模型
+- [docs/train-models.md](docs/train-models.md)：用自己的图片标注、训练检测、分割和缺陷检测模型
 - [docs/prepare-models.md](docs/prepare-models.md)：下载、转换权重，把模型放到工控机上用
 - [docs/gpu-acceleration.md](docs/gpu-acceleration.md)：让模型在工控机的 NVIDIA 显卡上跑，装、检查、现场排查
 - [third_party/dependencies.json](third_party/dependencies.json)：第三方组件和许可证登记表

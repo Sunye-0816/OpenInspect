@@ -210,15 +210,7 @@ test("别人先改过同一张图、断线：改动不丢，也不悄悄盖掉�
     await expect(status(page)).toHaveText("已存");
 
     // 另一个人也标了这张。
-    const url = `${site.station.url()}api/v1/training/datasets/${encodeURIComponent("零件A")}/labels?path=1.png`;
-    const headers = { Authorization: `Bearer ${site.token}` };
-    const { revision } = (await (await fetch(url, { headers })).json()) as { revision: string };
-    const other = await fetch(url, {
-        method: "PUT",
-        headers: { ...headers, "Content-Type": "application/json", "If-Match": `"${revision}"` },
-        body: JSON.stringify({ width: WIDTH, height: HEIGHT, objects: [] }),
-    });
-    expect(other.status).toBe(200);
+    await site.putLabels("1.png", []);
     await drag(page, [300, 100], [400, 200]);
     await expect(page.getByRole("alert")).toContainText("别人刚改过这张图");
     await page.keyboard.press("d"); // 没定以前不翻走
@@ -254,4 +246,69 @@ test("传上来的标注没检查过：说明要先检查；坏图也说明", as
     expect(
         existsSync(path.join(site.station.trainingDir, "datasets", "yolo", "files", "1.txt")),
     ).toBe(true);
+});
+
+test("别人先标了这张，自己这边删光：不悄悄清掉别人的", async ({ page }) => {
+    await site.createDataset({ "1.png": PART });
+    await site.openAnnotate(page);
+    await addClass(page, "孔");
+    await page.getByRole("button", { name: "画框" }).click();
+    await drag(page, [100, 100], [200, 200]);
+    await expect(status(page)).toHaveText("已存");
+    await site.putLabels("1.png", [{ class_id: 1, box: [300, 300, 50, 50] }]);
+    await page.getByRole("button", { name: "删除第 1 个目标" }).click();
+    await expect(page.getByRole("alert")).toContainText("别人刚改过这张图");
+    expect(site.objectsOf("1.png")).toEqual(["孔 框"]);
+    await page.getByRole("button", { name: "用别人的" }).click();
+    await expect(page.getByRole("alert")).toHaveCount(0);
+    await expect(objects(page)).toHaveText(["孔框"]);
+    expect(site.saved().annotations[0]!.bbox).toEqual([300, 300, 50, 50]);
+});
+
+test("鼠标还按着就翻了图、删了目标：这一下不算，不会改到别的上面", async ({ page }) => {
+    await site.createDataset({ "1.png": PART, "2.png": PART });
+    await site.openAnnotate(page);
+    await addClass(page, "孔");
+    await site.putLabels("2.png", [{ class_id: 1, box: [300, 300, 50, 50] }]);
+    const press = async (from: [number, number], to: [number, number], key: string) => {
+        await page.mouse.move(...(await at(page, ...from)));
+        await page.mouse.down();
+        await page.mouse.move(...(await at(page, ...to)), { steps: 3 });
+        await page.keyboard.press(key);
+    };
+    const release = async () => {
+        await page.mouse.move(...(await at(page, 500, 400)));
+        await page.mouse.up();
+    };
+    const current = page.locator('.annotate-list [aria-current="true"]');
+    const loaded = expect(page.getByTestId("annotate-image"));
+
+    // 画框画到一半翻到下一张。
+    await page.getByRole("button", { name: "画框" }).click();
+    await press([100, 100], [200, 200], "d");
+    await expect(current).toContainText("2.png");
+    await loaded.toHaveAttribute("data-image", `${WIDTH}x${HEIGHT}`);
+    await release();
+    await expect(objects(page)).toHaveCount(1);
+
+    // 挪到一半按 Delete：后面那个不跟着动。
+    await drag(page, [100, 100], [200, 200]);
+    await expect(objects(page)).toHaveCount(2);
+    await page.keyboard.press("v");
+    await press([325, 325], [335, 335], "Delete");
+    await release();
+    await expect(objects(page)).toHaveCount(1);
+    await expect(status(page)).toHaveText("已存");
+    expect(site.saved().annotations.map((a) => a.bbox.map(Math.round))).toEqual([
+        [100, 100, 100, 100],
+    ]);
+});
+
+test("在输入框里连按 Esc：不会把标注页关掉", async ({ page }) => {
+    await site.createDataset({ "1.png": PART });
+    await site.openAnnotate(page);
+    await page.getByLabel("新类别的名字").fill("孔");
+    for (let i = 0; i < 3; i++) await page.keyboard.press("Escape");
+    await expect(page.getByLabel("新类别的名字")).toHaveValue("孔");
+    await expect(page.getByTestId("annotate-image")).toBeVisible();
 });

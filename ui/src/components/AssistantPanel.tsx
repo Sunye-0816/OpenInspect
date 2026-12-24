@@ -44,7 +44,7 @@ export function AssistantPanel({ assist }: { assist: Assist }) {
                     {state === "off" ? (
                         <button
                             type="button"
-                            disabled={model === null}
+                            disabled={model === null && error === null}
                             onClick={() => assistant.start()}
                         >
                             打开

@@ -15,6 +15,7 @@ import {
     classNames,
     classResults,
     countText,
+    type ProblemImage,
     problemImages,
     problemText,
     sizeText,
@@ -23,6 +24,7 @@ import {
 import "../models.css";
 import { saveBlob } from "../saveBlob";
 import { formatNumber, timeText } from "../text";
+import { AnnotatePage } from "./AnnotatePage";
 import { ConfirmDialog } from "./ConfirmDialog";
 import { ImportModelDialog } from "./ImportModelDialog";
 
@@ -97,14 +99,16 @@ function AnomalyResults({ result, suggested }: AnomalyProps) {
 interface DetailProps {
     model: ModelInfo;
     canEdit: boolean;
+    canAnnotate: boolean;
     onDeleted(): void;
 }
 
-function ModelPanel({ model, canEdit, onDeleted }: DetailProps) {
+function ModelPanel({ model, canEdit, canAnnotate, onDeleted }: DetailProps) {
     const [detail, setDetail] = useState<ModelDetail | null>(null);
     const [error, setError] = useState<string | null>(null);
     const [busy, setBusy] = useState<string | null>(null);
     const [confirming, setConfirming] = useState(false);
+    const [annotating, setAnnotating] = useState<ProblemImage["place"]>(null); // 正在标哪张
 
     useEffect(() => {
         let cancelled = false;
@@ -214,10 +218,25 @@ function ModelPanel({ model, canEdit, onDeleted }: DetailProps) {
             {problems.length > 0 && (
                 <details className="problem-images">
                     <summary>有漏检、误报的验证图（{problems.length} 张）</summary>
+                    {canAnnotate && problems.some((p) => p.place !== null) && (
+                        <p className="param-note">
+                            常常是标漏了或者标错了：点图的名字看它的标注，改好以后重新检查、再训练。
+                        </p>
+                    )}
                     <ul>
                         {problems.slice(0, MAX_PROBLEM_IMAGES).map((p) => (
-                            <li key={p.image}>
-                                {p.image}
+                            <li key={p.place?.path ?? p.image}>
+                                {canAnnotate && p.place !== null ? (
+                                    <button
+                                        type="button"
+                                        className="problem-image"
+                                        onClick={() => setAnnotating(p.place)}
+                                    >
+                                        {p.place.path}
+                                    </button>
+                                ) : (
+                                    p.image
+                                )}
                                 <span>
                                     {p.missed.length > 0 && `漏 ${countText(p.missed)} `}
                                     {p.falseAlarms.length > 0 && `误报 ${countText(p.falseAlarms)}`}
@@ -252,6 +271,13 @@ function ModelPanel({ model, canEdit, onDeleted }: DetailProps) {
                     </button>
                 </div>
             )}
+            {annotating !== null && (
+                <AnnotatePage
+                    dataset={annotating.dataset}
+                    first={annotating.path}
+                    onClose={() => setAnnotating(null)}
+                />
+            )}
             {confirming && (
                 <ConfirmDialog
                     title={`删除模型“${model.name}”？`}
@@ -270,11 +296,12 @@ function ModelPanel({ model, canEdit, onDeleted }: DetailProps) {
 
 interface Props {
     canEdit: boolean;
+    canAnnotate: boolean; // 装了训练环境，数据集在这台电脑上
     selected: string | null; // 选中的模型的名字
     onSelect(name: string | null): void;
 }
 
-export function ModelsView({ canEdit, selected, onSelect }: Props) {
+export function ModelsView({ canEdit, canAnnotate, selected, onSelect }: Props) {
     const { models, error, reload } = useModels();
     const [importing, setImporting] = useState(false);
     const current = models?.find((m) => m.name === selected);
@@ -369,6 +396,7 @@ export function ModelsView({ canEdit, selected, onSelect }: Props) {
                             key={`${current.name}\n${current.time}`}
                             model={current}
                             canEdit={canEdit}
+                            canAnnotate={canAnnotate}
                             onDeleted={() => {
                                 onSelect(null);
                                 reload();

@@ -141,3 +141,25 @@ test("标注页开着时自动标做完了：这张空着的马上看得到，�
     expect(site.objectsOf("1.png")).toEqual(["孔 框"]);
     await expect(page.getByTestId("annotate-progress")).toHaveText("已标 1 / 2 张");
 });
+
+test("一直按着回车：只确认看过的这一张", async ({ page }) => {
+    site.station.addAnnotatorWeights("sam3");
+    await site.createDataset({ "1.png": PART, "2.png": PART, "3.png": PART });
+    await site.openAnnotate(page);
+    await addClass(page, "孔");
+    const found = [[100, 100, 80, 80]];
+    willFind({ "1.png": found, "2.png": found, "3.png": found });
+    const prompts = [{ class_id: 1, text: "hole" }];
+    await site.station.startJob({ kind: "prelabel", dataset: "零件A", prompts }, site.token);
+    await expect(banner(page)).toContainText("自动标出 1 个目标");
+    await page.getByRole("button", { name: "适应窗口" }).focus();
+    await page.getByTestId("annotate-image").click({ position: { x: 5, y: 5 } });
+    await page.keyboard.down("Enter");
+    await expect(current(page)).toContainText("2.png");
+    await expect(banner(page)).toBeVisible();
+    for (let i = 0; i < 5; i++) await page.keyboard.down("Enter"); // 自动重复的
+    await page.keyboard.up("Enter");
+    await expect(page.getByTestId("annotate-progress")).toHaveText("已标 1 / 3 张，待确认 2 张");
+    await page.keyboard.press("Enter");
+    await expect(current(page)).toContainText("3.png");
+});

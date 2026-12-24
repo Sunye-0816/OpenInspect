@@ -10,7 +10,7 @@ from typing import Any
 import pytest
 
 from oi_tools import dataset_check as dc
-from oi_tools.detection_data import LabelError, load_coco
+from oi_tools.detection_data import DetectionDataset, LabeledImage, LabelError, load_coco
 
 
 @pytest.fixture(autouse=True)
@@ -126,6 +126,47 @@ def test_coco_problems_name_the_image(tmp_path: Path) -> None:
         ("bad_label_file", "result.json", None),
         ("size_mismatch", "images/5.png", None),
     ]
+
+
+def coco_of(names: list[str]) -> str:
+    images = [
+        {"id": n, "file_name": name, "width": 200, "height": 100} for n, name in enumerate(names)
+    ]
+    boxes = [
+        {"id": n, "image_id": n, "category_id": 1, "bbox": [0, 0, 9, 9]} for n in range(len(names))
+    ]
+    return coco(images, boxes)
+
+
+@pytest.mark.parametrize("folder", ["{old}/", "../../old/", "images/../images/", "D:\\old\\"])
+def test_coco_images_are_looked_up_inside_the_dataset(tmp_path: Path, folder: str) -> None:
+    """标注软件写的路径指到数据集外面，那边也真有同名的图：还是用数据集里的。"""
+    names = [f"{n}.png" for n in range(1, 6)]
+    write(tmp_path / "old", dict.fromkeys(names, "10x10"))
+    prefix = folder.format(old=(tmp_path / "old").as_posix())
+    files = {f"images/{name}": "200x100" for name in names}
+    files["annotations.json"] = coco_of([prefix + name for name in names])
+    result = check(write(tmp_path / "data" / "files", files), tmp_path / "coco")
+    assert (result["ok"], result["problems"]) == (True, [])
+    written = json.loads((tmp_path / "coco" / dc.COCO_FILE).read_text(encoding="utf-8"))
+    assert [image["file_name"] for image in written["images"]] == [f"images/{n}" for n in names]
+
+
+def test_coco_entries_for_the_same_image_are_reported(tmp_path: Path) -> None:
+    files = {f"images/{n}.png": "200x100" for n in (1, 2, 3)}
+    files["annotations.json"] = coco_of(["cam1/1.png", "cam2/1.png", "2.png", "3.png"])
+    result = check(write(tmp_path / "files", files))
+    assert places(result) == [("bad_label_file", "annotations.json", None)]
+    assert "images/1.png" in result["problems"][0]["message"]
+
+
+def test_written_file_names_are_those_on_disk(tmp_path: Path) -> None:
+    """Windows 不分大小写：标注里写 a.PNG 也打得开 A.png，写出来的要是真的文件名。"""
+    root = write(tmp_path / "files", {"images/件A.png": "200x100"})
+    image = LabeledImage(root / "Images" / "件a.PNG", ())
+    dc._write_coco(DetectionDataset(["孔"], [image]), [(200, 100)], root, tmp_path / "coco")
+    written = json.loads((tmp_path / "coco" / dc.COCO_FILE).read_text(encoding="utf-8"))
+    assert written["images"][0]["file_name"] == "images/件A.png"
 
 
 @pytest.mark.parametrize(

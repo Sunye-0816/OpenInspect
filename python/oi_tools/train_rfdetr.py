@@ -89,6 +89,8 @@ class DataSplit(NamedTuple):
     train: list[LabeledImage]
     val: list[LabeledImage]
     notes: list[str]  # 要告诉用户的事
+    # 验证图来自界面里的哪个数据集、它的图片放在哪；界面按它从报告打开那张图的标注。
+    val_source: tuple[str, Path] | None = None
 
 
 def validate_args(args: argparse.Namespace) -> None:
@@ -329,8 +331,12 @@ def build_report(
     classes: Sequence[str],
     val_images: Sequence[LabeledImage],
     matches: Sequence[metrics.ImageMatches],
+    source: tuple[str, Path] | None = None,
 ) -> dict[str, Any]:
-    """验证集的结果：建议阈值、各类别的漏检误报、几个阈值下的取舍、有问题的图。"""
+    """验证集的结果：建议阈值、各类别的漏检误报、几个阈值下的取舍、有问题的图。
+
+    source 同 DataSplit.val_source，有的话写上数据集的名字和图在里面的路径。
+    """
     suggested = metrics.suggest_threshold(matches)
     threshold = 0.5 if suggested is None else suggested
     problems = []
@@ -344,7 +350,10 @@ def build_report(
                     "false_alarms": [classes[c] for c in false_alarms],
                 }
             )
+            if source is not None:
+                problems[-1]["path"] = image.path.relative_to(source[1]).as_posix()
     return {
+        **({} if source is None else {"val_dataset": source[0]}),
         "suggested_threshold": suggested,
         "threshold": threshold,
         "classes": metrics.class_table(matches, classes, threshold),
@@ -436,7 +445,7 @@ def train(args: argparse.Namespace) -> dict[str, Any]:
 def train_on(split: DataSplit, args: argparse.Namespace, hooks: TrainingHooks) -> dict[str, Any]:
     """用分好的数据训练，args.data 只用来起名字；别的同 train()，args 要先过 validate_args。"""
     class_name, resolution = validate_variant(args.variant)
-    classes, train_images, val_images, notes = split
+    classes, train_images, val_images, notes, val_source = split
     hooks.stage("prepare")
     _safe_print(format_dataset(classes, train_images, val_images))
     for note in notes:
@@ -520,7 +529,9 @@ def train_on(split: DataSplit, args: argparse.Namespace, hooks: TrainingHooks) -
         "val_images": len(val_images),
         "train_seconds": round(seconds, 1),
         "notes": notes,
-        **build_report(classes, val_images, evaluate_onnx(export_dir, meta, val_images)),
+        **build_report(
+            classes, val_images, evaluate_onnx(export_dir, meta, val_images), val_source
+        ),
     }
     (export_dir / "train_report.json").write_text(
         json.dumps(report, indent=2, ensure_ascii=False) + "\n", encoding="utf-8"
