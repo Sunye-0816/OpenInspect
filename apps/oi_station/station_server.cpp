@@ -29,6 +29,7 @@
 #include "api_json.h"
 #include "audit_log.h"
 #include "auth.h"
+#include "base64.h"
 #include "config_files.h"
 #include "entry_name.h"
 #include "event_hub.h"
@@ -52,6 +53,7 @@
 #include "recorder.h"
 #include "run_manager.h"
 #include "sample_store.h"
+#include "secure_web.h"
 #include "station_log.h"
 #include "time_text.h"
 #include "training_service.h"
@@ -152,6 +154,16 @@ void sendError(Response& res, const ApiError& e) {
     Json body = errorBody(e.code, e.reason, e.message);
     if (!e.node.empty()) body["error"]["node"] = e.node;
     sendJson(res, e.http_status, body);
+}
+
+// 请求是不是从加密的端口来的（3.29）。
+bool isSecure(const Request& req) {
+#if defined(CPPHTTPLIB_OPENSSL_SUPPORT)
+    return req.ssl != nullptr;
+#else
+    (void)req;
+    return false;
+#endif
 }
 
 const ApiError kNoDataDir = {409, "FailedPrecondition", "", "the service has no data directory"};
@@ -565,11 +577,21 @@ struct StationServer::Impl {
           fonts((fs::u8path(options.station_file).parent_path() / "fonts").u8string()),
           training(trainingOptions()),
           acceleration(accelerationOptions()),
-          acceleration_check(checkOptions()) {
+          acceleration_check(checkOptions()),
+          secure_web(secureWebOptions()) {
         if (!options.data_dir.empty()) {
             audit = std::make_unique<AuditLog>(options.data_dir, AuditLog::kDefaultMaxBytes,
                                                options.clock);
         }
+    }
+
+    SecureWebOptions secureWebOptions() {
+        SecureWebOptions s;
+        s.data_dir = options.data_dir;
+        s.extra_names = options.allowed_hosts;
+        s.configure = [this](httplib::Server& server) { configure(server); };
+        s.clock = options.clock;
+        return s;
     }
 
     static AuthOptions authOptionsFor(const StationServerOptions& o) {
@@ -781,6 +803,9 @@ struct StationServer::Impl {
     std::mutex acceleration_mutex;
     std::string acceleration_state;
     AccelerationCheck acceleration_check;
+    // 加密的端口（3.29）。最后构造：它的请求线程要用上面的一切。
+    std::mutex https_mutex;  // 一次只改一样
+    SecureWeb secure_web;
     std::string started_at;
     int port = 0;
     bool started = false;
@@ -791,12 +816,19 @@ struct StationServer::Impl {
     }
 
     void setup();
+    // 给一个 HTTP 服务器挂上全部资源、检查和上限。加密和不加密的端口各调用一次。
+    void configure(httplib::Server& server);
     void addRoute(const std::string& method, const std::string& pattern, Access access,
                   Handler handler, Body body = Body::kJson);
     const Route* findRoute(const Request& req) const;
     std::vector<std::string> methodsForPath(const std::string& path) const;
     // 没有这个资源（404），或者有但不能用这个方法（405）。
     void sendNoSuchResource(const Request& req, Response& res) const;
+    bool isLocal(const std::string& client) const {
+        return options.is_local ? options.is_local(client) : isLoopbackAddress(client);
+    }
+    // 3.10：设了别的电脑只能用加密连接时，转走或者拒绝不加密的请求。处理好了返回 true。
+    bool refusePlainHttp(const Request& req, Response& res) const;
     Identity identify(const Request& req);
     bool authorize(const Route& route, const Request& req, Response& res, Identity* who);
     void dispatch(std::size_t index, const Request& req, Response& res);
@@ -855,6 +887,14 @@ struct StationServer::Impl {
     bool recordImage(Response&, std::int64_t, Json*, Image*);
     void getRecords(const Request&, Response&, const Identity&);
     void getRecord(const Request&, Response&, const Identity&);
+    void getHttps(const Request& req, Response& res, const Identity& who);
+    void putHttps(const Request& req, Response& res, const Identity& who);
+    void postHttpsCertificate(const Request& req, Response& res, const Identity& who);
+    // 改加密设置以前的检查：这个版本有加密、有数据目录，正文是 JSON 对象。不行时写好错误返回
+    // false。
+    bool parseHttpsBody(const Request& req, Response& res, Json* body);
+    // 改好了：写审计日志，推 config_changed，返回现在的状态。
+    void finishHttps(Response& res, const Identity& who, AuditRecord* record);
     void getSamples(const Request& req, Response& res, const Identity& who);
     void postSample(const Request& req, Response& res, const Identity& who);
     void getSampleImage(const Request& req, Response& res, const Identity& who);
@@ -1025,13 +1065,8 @@ void StationServer::Impl::setup() {
     addRoute("GET", "/api/v1/samples/:sample/image", Access::kViewer, &Impl::getSampleImage);
     addRoute("GET", "/api/v1/samples/:sample/region", Access::kViewer, &Impl::getSampleRegion);
     addRoute("DELETE", "/api/v1/samples/:sample", Access::kEngineer, &Impl::deleteSample);
-    // 边收边写盘，要用 HTTP 库的另一种处理函数，所以不走 addRoute。
-    routes.push_back({"POST", "/api/v1/uploads", Access::kEngineer, nullptr, Body::kUpload});
-    http.Post("/api/v1/uploads",
-              [this](const Request& req, Response& res, const httplib::ContentReader& reader) {
-                  // pre_request_handler 通过了才会走到这里，身份一定在。
-                  postUpload(req, res, *res.user_data.get<Identity>(kIdentityKey), reader);
-              });
+    // 边收边写盘，要用 HTTP 库的另一种处理函数，见 configure()。
+    addRoute("POST", "/api/v1/uploads", Access::kEngineer, nullptr, Body::kUpload);
     addRoute("DELETE", "/api/v1/uploads/:upload", Access::kEngineer, &Impl::deleteUpload);
     addRoute("GET", "/api/v1/models", Access::kViewer, &Impl::getModels);
     addRoute("POST", "/api/v1/models", Access::kEngineer, &Impl::postModel);
@@ -1090,20 +1125,49 @@ void StationServer::Impl::setup() {
     // WebSocket 在 hello 里查令牌（浏览器的 WebSocket 不能带 Authorization 头），握手本身不用登录。
     // 不升级的 GET 返回 400。
     addRoute("GET", kEventsPath, Access::kPublic, &Impl::getEvents);
-    http.WebSocket(kEventsPath, [this](const Request& req, httplib::ws::WebSocket& ws) {
+    addRoute("GET", "/api/v1/https", Access::kViewer, &Impl::getHttps);
+    addRoute("PUT", "/api/v1/https", Access::kAdmin, &Impl::putHttps);
+    addRoute("POST", "/api/v1/https/certificate", Access::kAdmin, &Impl::postHttpsCertificate);
+
+    configure(http);
+}
+
+void StationServer::Impl::configure(httplib::Server& server) {
+    for (std::size_t index = 0; index < routes.size(); ++index) {
+        const Route& route = routes[index];
+        if (route.body == Body::kUpload) {
+            server.Post(route.pattern, [this](const Request& req, Response& res,
+                                              const httplib::ContentReader& reader) {
+                // pre_request_handler 通过了才会走到这里，身份一定在。
+                postUpload(req, res, *res.user_data.get<Identity>(kIdentityKey), reader);
+            });
+            continue;
+        }
+        auto fn = [this, index](const Request& req, Response& res) { dispatch(index, req, res); };
+        if (route.method == "GET") {
+            server.Get(route.pattern, fn);
+        } else if (route.method == "POST") {
+            server.Post(route.pattern, fn);
+        } else if (route.method == "PUT") {
+            server.Put(route.pattern, fn);
+        } else if (route.method == "DELETE") {
+            server.Delete(route.pattern, fn);
+        }
+    }
+    server.WebSocket(kEventsPath, [this](const Request& req, httplib::ws::WebSocket& ws) {
         serveEvents(req, ws);
     });
-    http.set_websocket_ping_interval(kPingIntervalSec);
-    http.set_websocket_max_missed_pongs(kMaxMissedPongs);
-    http.set_websocket_max_message_length(kMaxClientMessageBytes);
+    server.set_websocket_ping_interval(kPingIntervalSec);
+    server.set_websocket_max_missed_pongs(kMaxMissedPongs);
+    server.set_websocket_max_message_length(kMaxClientMessageBytes);
 
     // 正文的上限按资源在 authorize 里先查 Content-Length（见 Body），这里只是兜底。
-    http.set_payload_max_length(kMaxUploadBytes);
+    server.set_payload_max_length(kMaxUploadBytes);
 
     // 同一个端口不能被第二个进程绑上：macOS、Linux 上 cpp-httplib 默认用的 SO_REUSEPORT
     // 允许两个进程 同时监听（Linux 还会把连接分给两边），Windows 上的 SO_REUSEADDR
     // 允许别的程序抢端口。
-    http.set_socket_options([](socket_t sock) {
+    server.set_socket_options([](socket_t sock) {
 #if defined(_WIN32)
         httplib::set_socket_opt(sock, SOL_SOCKET, SO_EXCLUSIVEADDRUSE, 1);
 #else
@@ -1113,13 +1177,14 @@ void StationServer::Impl::setup() {
 
     // 3.10：每个请求（包括静态文件和找不到的路径）先查 Host 头，挡 DNS 重绑定。然后是 3.9：有界面
     // 目录时，不在 /api/ 下的 GET 直接给界面的文件，不用登录。
-    http.set_pre_routing_handler([this](const Request& req, Response& res) {
+    server.set_pre_routing_handler([this](const Request& req, Response& res) {
         if (!isAllowedHost(req.get_header_value("Host"), options.allowed_hosts)) {
             sendError(res,
                       {403, "PermissionDenied", "host_not_allowed",
                        "Host must be an IP address, localhost or a host name allowed at startup"});
             return HandlerResponse::Handled;
         }
+        if (refusePlainHttp(req, res)) return HandlerResponse::Handled;
         if (!options.ui_dir.empty() && (req.method == "GET" || req.method == "HEAD") &&
             !isApiPath(req.path)) {
             serveUiFile(req, res);
@@ -1138,7 +1203,7 @@ void StationServer::Impl::setup() {
 
     // 找到资源以后、读正文以前检查身份和 Content-Type，被拒的请求不用先收下正文。查好的身份交给
     // 资源的处理函数（dispatch），一个请求只查一次令牌。
-    http.set_pre_request_handler([this](const Request& req, Response& res) {
+    server.set_pre_request_handler([this](const Request& req, Response& res) {
         const Route* route = findRoute(req);
         if (route == nullptr) return HandlerResponse::Unhandled;
         if (route->pattern == kEventsPath && !checkEventsHandshake(req, res)) {
@@ -1151,7 +1216,7 @@ void StationServer::Impl::setup() {
     });
 
     // 资源自己没写正文的错误（找不到资源、HTTP 库拒绝的请求）都换成第 1 节的错误格式。
-    http.set_error_handler([this](const Request& req, Response& res) {
+    server.set_error_handler([this](const Request& req, Response& res) {
         if (!res.body.empty()) return HandlerResponse::Unhandled;
         if (res.status == 404) {
             sendNoSuchResource(req, res);
@@ -1162,7 +1227,7 @@ void StationServer::Impl::setup() {
         return HandlerResponse::Handled;
     });
 
-    http.set_exception_handler([](const Request& req, Response& res, std::exception_ptr ep) {
+    server.set_exception_handler([](const Request& req, Response& res, std::exception_ptr ep) {
         std::string what = "unknown exception";
         try {
             std::rethrow_exception(ep);
@@ -1175,24 +1240,27 @@ void StationServer::Impl::setup() {
     });
 
     // 第 1 节：返回都不让缓存。
-    http.set_post_routing_handler(
+    server.set_post_routing_handler(
         [](const Request&, Response& res) { res.set_header("Cache-Control", "no-store"); });
 }
 
 void StationServer::Impl::addRoute(const std::string& method, const std::string& pattern,
                                    Access access, Handler handler, Body body) {
     routes.push_back({method, pattern, access, handler, body});
-    const std::size_t index = routes.size() - 1;
-    auto fn = [this, index](const Request& req, Response& res) { dispatch(index, req, res); };
-    if (method == "GET") {
-        http.Get(pattern, fn);
-    } else if (method == "POST") {
-        http.Post(pattern, fn);
-    } else if (method == "PUT") {
-        http.Put(pattern, fn);
-    } else if (method == "DELETE") {
-        http.Delete(pattern, fn);
+}
+
+bool StationServer::Impl::refusePlainHttp(const Request& req, Response& res) const {
+    if (!secure_web.httpsOnly() || isSecure(req) || isLocal(req.remote_addr)) return false;
+    if ((req.method == "GET" || req.method == "HEAD") && !isApiPath(req.path)) {
+        // 307：以后管理员改回来时，浏览器不会记着旧的。
+        res.set_redirect(httpsUrl(req.get_header_value("Host"), secure_web.httpsPort(), req.target),
+                         307);
+        return true;
     }
+    sendError(res, {403, "PermissionDenied", "https_required",
+                    "other computers must use https:// on port " +
+                        std::to_string(secure_web.httpsPort())});
+    return true;
 }
 
 const StationServer::Impl::Route* StationServer::Impl::findRoute(const Request& req) const {
@@ -1229,7 +1297,7 @@ void StationServer::Impl::sendNoSuchResource(const Request& req, Response& res) 
 Identity StationServer::Impl::identify(const Request& req) {
     Identity who;
     who.client = req.remote_addr;
-    who.local = options.is_local ? options.is_local(who.client) : isLoopbackAddress(who.client);
+    who.local = isLocal(who.client);
     if (!req.has_header("Authorization")) {
         if (who.local) who.access = Access::kViewer;
         return who;
@@ -3867,7 +3935,7 @@ bool StationServer::Impl::checkEventsHandshake(const Request& req, Response& res
     // 3.10：带了 Origin 头（浏览器总会带）时要同源，挡别的网站的页面借浏览器连本机的服务。
     if (req.has_header("Origin") &&
         !isAllowedOrigin(req.get_header_value("Origin"), req.get_header_value("Host"),
-                         options.allowed_origins)) {
+                         isSecure(req), options.allowed_origins)) {
         sendError(res, {403, "PermissionDenied", "origin_not_allowed",
                         "the page's origin differs from the service (allow it at startup with "
                         "--allow-origin)"});
@@ -3885,8 +3953,7 @@ void StationServer::Impl::serveEvents(const Request& req, httplib::ws::WebSocket
     HttplibEventSocket socket(ws);
     EventClient client;
     client.address = req.remote_addr;
-    client.local =
-        options.is_local ? options.is_local(client.address) : isLoopbackAddress(client.address);
+    client.local = isLocal(client.address);
     hub.serve(socket, client);
 }
 
@@ -4015,6 +4082,141 @@ void StationServer::Impl::postIntegrationMesTest(const Request& req, Response& r
     sendJson(res, 200, result);
 }
 
+void StationServer::Impl::getHttps(const Request&, Response& res, const Identity&) {
+    sendJson(res, 200, secure_web.toJson());
+}
+
+bool StationServer::Impl::parseHttpsBody(const Request& req, Response& res, Json* body) {
+    if (!tlsSupported()) {
+        sendError(res,
+                  {409, "FailedPrecondition", "not_supported", "this build has no encryption"});
+        return false;
+    }
+    if (options.data_dir.empty()) {
+        sendError(res, kNoDataDir);
+        return false;
+    }
+    *body = Json::parse(req.body, nullptr, false);
+    if (body->is_object()) return true;
+    sendError(res, {400, "InvalidArgument", "", "the body must be a JSON object"});
+    return false;
+}
+
+void StationServer::Impl::finishHttps(Response& res, const Identity& who, AuditRecord* record) {
+    writeAudit(*record);
+    hub.configChanged("https", {}, "", who.user, now());
+    sendJson(res, 200, secure_web.toJson());
+}
+
+void StationServer::Impl::putHttps(const Request& req, Response& res, const Identity& who) {
+    std::lock_guard<std::mutex> edit(https_mutex);
+    Json body;
+    if (!parseHttpsBody(req, res, &body)) return;
+    HttpsConfig next;
+    Status st = parseHttpsConfig(body, &next);
+    if (!st.ok()) {
+        sendStatus(res, st);
+        return;
+    }
+    AuditRecord record = auditRecord(who, "https.replace", secure_web.configPath());
+    record.detail["enabled"] = next.enabled;
+    record.detail["port"] = next.port;
+    record.detail["http"] = body["http"];
+    st = secure_web.apply(next);
+    if (!st.ok()) {
+        failReplace(res, errorFor(st), &record);
+        return;
+    }
+    finishHttps(res, who, &record);
+}
+
+void StationServer::Impl::postHttpsCertificate(const Request& req, Response& res,
+                                               const Identity& who) {
+    std::lock_guard<std::mutex> edit(https_mutex);
+    Json body;
+    if (!parseHttpsBody(req, res, &body)) return;
+    const ApiError bad_body = {400, "InvalidArgument", "",
+                               "the body must have either 'generate' or 'import'"};
+    const bool generate = body.contains("generate");
+    if (generate == body.contains("import")) {
+        sendError(res, bad_body);
+        return;
+    }
+    const Json options_json = body[generate ? "generate" : "import"];
+    if (!options_json.is_object()) {
+        sendError(res, bad_body);
+        return;
+    }
+    // 取一个字符串，没写时为空；写了别的类型时 *ok 为 false。
+    bool ok = true;
+    const auto text = [&options_json, &ok](const char* key) {
+        const auto it = options_json.find(key);
+        if (it == options_json.end() || it->is_null()) return std::string();
+        ok = ok && it->is_string();
+        return it->is_string() ? it->get<std::string>() : std::string();
+    };
+    AuditRecord record = auditRecord(who, "https.certificate", "");
+    record.detail["source"] = generate ? "generated" : "imported";
+    std::string reason;
+    Status st;
+    if (generate) {
+        std::vector<std::string> names;
+        const auto it = options_json.find("names");
+        if (it == options_json.end()) {
+            const Json suggested = secure_web.toJson()["suggested_names"];
+            for (const auto& name : suggested) names.push_back(name.get<std::string>());
+            if (names.empty()) names.push_back("localhost");
+        } else if (it->is_array()) {
+            for (const auto& name : *it) {
+                ok = ok && name.is_string();
+                if (name.is_string()) names.push_back(name.get<std::string>());
+            }
+        } else {
+            ok = false;
+        }
+        if (!ok) {
+            sendError(res,
+                      {400, "InvalidArgument", "bad_names", "'names' must be a list of texts"});
+            return;
+        }
+        st = secure_web.generate(std::move(names), &reason);
+    } else {
+        const std::string password = text("password");
+        CertificateAndKey pem;
+        if (options_json.contains("pkcs12")) {
+            // 浏览器给的 Base64 带着补齐用的 '='。
+            std::string encoded = text("pkcs12");
+            while (!encoded.empty() && encoded.back() == '=') encoded.pop_back();
+            std::vector<std::uint8_t> bytes;
+            if (!ok || !decodeBase64(encoded, Base64Alphabet::kStandard, &bytes)) {
+                sendError(res, {400, "InvalidArgument", "bad_certificate",
+                                "'pkcs12' must be the file in Base64"});
+                return;
+            }
+            st = importPkcs12(std::string(bytes.begin(), bytes.end()), password, now(), &pem,
+                              &reason);
+        } else {
+            const std::string certificate = text("certificate");
+            const std::string private_key = text("private_key");
+            if (!ok) {
+                sendError(res, bad_body);
+                return;
+            }
+            st = importPemCertificate(certificate, private_key, password, now(), &pem, &reason);
+        }
+        if (st.ok()) st = secure_web.setCertificate(pem, "imported");
+    }
+    if (!st.ok()) {
+        failReplace(res, errorFor(st, reason), &record);
+        return;
+    }
+    if (const auto certificate = secure_web.certificate()) {
+        record.target = certificate->sha256;
+        record.detail["names"] = stringsJson(certificate->names);
+    }
+    finishHttps(res, who, &record);
+}
+
 // OPC UA 的登录：用同一份账号，不用令牌。库不给客户端的地址，失败次数都算在 "opcua" 上。
 bool StationServer::Impl::loginOpcUa(const std::string& user, const std::string& password,
                                      UserAccount* account) {
@@ -4103,6 +4305,8 @@ Status StationServer::start(const std::string& address, int port) {
     impl_->hub.start();
     Impl* sweeper_impl = impl_.get();
     impl_->lock_sweeper = std::thread([sweeper_impl] { sweeper_impl->sweepLocks(); });
+    // 在 http:// 开始接请求以前：设了别的电脑只能用加密连接的，第一个请求就要查。
+    impl_->secure_web.start(address, bound);
     Impl* impl = impl_.get();
     impl_->thread = std::thread([impl] { impl->http.listen_after_bind(); });
     impl_->http.wait_until_ready();
@@ -4124,6 +4328,7 @@ void StationServer::stop() {
     impl_->integration.stopTests();
     // HTTP 库停下时，WebSocket 连接都用 1001 断开；等处理请求的线程都退出了才返回。
     impl_->http.stop();
+    impl_->secure_web.stop();
     if (impl_->thread.joinable()) impl_->thread.join();
     {
         std::lock_guard<std::mutex> edit(impl_->edit_mutex);

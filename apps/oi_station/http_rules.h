@@ -16,10 +16,15 @@ namespace station {
 bool isAllowedHost(const std::string& host_header, const std::vector<std::string>& extra_names);
 
 // WebSocket 握手的 Origin 头是否允许（3.10）：主机和端口和 Host 头相同（同源；Origin 没写端口时
-// http 按 80、https 按 443，Host 头没写端口时按 80），或者和 extra_origins 里的某一项相同（完整写法
-// "http://主机:端口"，不分大小写，结尾的 '/' 不算）。用来挡别的网站的页面连本机的服务。
-bool isAllowedOrigin(const std::string& origin, const std::string& host_header,
+// http 按 80、https 按 443，Host 头没写端口时按这个连接加不加密（secure）算），或者和 extra_origins
+// 里的某一项相同（完整写法 "http://主机:端口"，不分大小写，结尾的 '/'
+// 不算）。用来挡别的网站的页面连本机的服务。
+bool isAllowedOrigin(const std::string& origin, const std::string& host_header, bool secure,
                      const std::vector<std::string>& extra_origins);
+
+// 转到加密的端口时的完整地址：主机用 Host 头里的，去掉原来的端口。target
+// 是请求行里的路径和查询参数。
+std::string httpsUrl(const std::string& host_header, int port, const std::string& target);
 
 // 客户端地址是不是本机：127.0.0.0/8、::1，以及映射到 IPv6 的 ::ffff:127.x.x.x。
 bool isLoopbackAddress(const std::string& address);

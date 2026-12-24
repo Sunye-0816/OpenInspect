@@ -1024,6 +1024,20 @@ if(TARGET oi_station_server)
     add_test(NAME oi_station_users_tests COMMAND oi_station_users_tests)
     set_tests_properties(oi_station_users_tests PROPERTIES TIMEOUT 300)
 
+    # 网页和接口的加密（任务 039）：证书的生成和导入，加密的端口，别的电脑只能用加密连接。不带 OpenSSL
+    # 编译时只查接口写明这个版本不带加密。
+    add_executable(oi_station_https_tests oi_station/test_https.cpp)
+    target_link_libraries(oi_station_https_tests PRIVATE oi_station_server)
+    if(WIN32)
+      target_link_libraries(oi_station_https_tests PRIVATE advapi32)
+    endif()
+    add_dependencies(oi_station_https_tests oi_plugin_example_threshold)
+    target_compile_definitions(oi_station_https_tests PRIVATE
+      OI_TEST_PLUGIN_PATH="$<TARGET_FILE:oi_plugin_example_threshold>"
+      OI_CLI_TEST_DATA_DIR="${CMAKE_CURRENT_SOURCE_DIR}/data/cli")
+    add_test(NAME oi_station_https_tests COMMAND oi_station_https_tests)
+    set_tests_properties(oi_station_https_tests PROPERTIES TIMEOUT 300)
+
     # OPC UA 服务器（任务 029）：用 open62541 自带的客户端。
     add_executable(oi_station_opcua_tests oi_station/test_opcua.cpp)
     target_link_libraries(oi_station_opcua_tests PRIVATE oi_station_server oi_open62541)

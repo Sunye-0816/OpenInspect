@@ -162,7 +162,7 @@ bool isAllowedHost(const std::string& host_header, const std::vector<std::string
     return false;
 }
 
-bool isAllowedOrigin(const std::string& origin, const std::string& host_header,
+bool isAllowedOrigin(const std::string& origin, const std::string& host_header, bool secure,
                      const std::vector<std::string>& extra_origins) {
     const std::string wanted = trimTrailingSlash(origin);
     for (const auto& extra : extra_origins) {
@@ -180,14 +180,26 @@ bool isAllowedOrigin(const std::string& origin, const std::string& host_header,
     } else {
         return false;  // 包括 "null"（本地文件、沙箱里的页面）
     }
+    // 加密的连接只收加密的网页。反过来，不加密的连接上来了 https 的网页，是前面有一台解密的代理。
+    if (secure && default_port != 443) return false;
     std::string origin_host;
     int origin_port = 0;
     std::string host;
     int port = 0;
     return splitAuthority(origin.substr(authority_begin), default_port, &origin_host,
                           &origin_port) &&
-           splitAuthority(host_header, 80, &host, &port) && origin_host == host &&
+           splitAuthority(host_header, secure ? 443 : 80, &host, &port) && origin_host == host &&
            origin_port == port;
+}
+
+std::string httpsUrl(const std::string& host_header, int port, const std::string& target) {
+    std::string host;
+    int unused = 0;
+    if (!splitAuthority(host_header, 80, &host, &unused)) host = "localhost";
+    std::string url = "https://" + host;
+    if (port != 443) url += ":" + std::to_string(port);
+    // 请求行里的路径一定以 '/' 开头；不是的话（代理用的完整地址、"*"）回首页。
+    return url + (target.empty() || target.front() != '/' ? "/" : target);
 }
 
 bool isLoopbackAddress(const std::string& address) {

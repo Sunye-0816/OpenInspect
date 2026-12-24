@@ -373,7 +373,7 @@ void EventHub::configChanged(const std::string& what, const std::vector<std::str
     j["what"] = what;
     j["stations"] = Json::array();
     for (const auto& s : stations) j["stations"].push_back(s);
-    j["revision"] = revision;
+    j["revision"] = revision.empty() ? Json(nullptr) : Json(revision);
     j["by"] = by.empty() ? Json(nullptr) : Json(by);
     push(std::move(e));
 }
