@@ -57,6 +57,7 @@ OpenInspect 是一套开源的机器视觉标准检测软件：C++17 核心框�
 | 分割 | RF-DETR-Seg（官方预训练权重只用于开发测试，不随产品发布） | | Apache-2.0 |
 | 缺陷 | Dinomaly2（预览版期间先用 anomalib 的 Dinomaly） | PatchCore | Apache-2.0 |
 | 读码（一维码、二维码） | ZXing-C++，外面加找斜条码、点阵码的步骤 | | Apache-2.0 AND BSD-3-Clause |
+| 文字识别 | PP-OCRv6（百度官方 ONNX，随产品发布） | 自研字模匹配（固定字体） | Apache-2.0、本仓库 |
 | 测量与判定 | 自研规则引擎 | | 本仓库 |
 | 推理后端 | 有 NVIDIA 显卡（GTX 16、RTX 20 系列以后）用 TensorRT for RTX，否则 OpenVINO，兜底 ONNX Runtime | | 见 dependencies.json |
 
@@ -82,7 +83,7 @@ OpenInspect 是一套开源的机器视觉标准检测软件：C++17 核心框�
 | `core/src/license_policy.cpp` + `third_party/license_policy.json` | 许可证白名单（两处必须一致） |
 | `third_party/dependencies.json` | 第三方组件登记表 |
 | `python/oi_tools/model_meta.py` + `core/include/oi/model_meta.h` | `model.json` 格式，C++ 和 Python 共用（两处必须一致） |
-| `AGENTS.md`、`CLAUDE.md`、`.github/`、根 `CMakeLists.txt`、`vcpkg.json`、`cmake/OiOnnxRuntime.cmake`、`cmake/OiOpenVINO.cmake`、`cmake/OiTensorRT.cmake`、`cmake/OiAravis.cmake`、`cmake/OiInstall.cmake`、`cmake/OiTrainingTools.cmake`、`cmake/vcpkg-triplets/` | 协作规则、CI、构建和安装规则、ONNX Runtime、OpenVINO、TensorRT for RTX 和 uv 的版本和 SHA256、LGPL 库的链接方式 |
+| `AGENTS.md`、`CLAUDE.md`、`.github/`、根 `CMakeLists.txt`、`vcpkg.json`、`cmake/OiOnnxRuntime.cmake`、`cmake/OiOpenVINO.cmake`、`cmake/OiTensorRT.cmake`、`cmake/OiAravis.cmake`、`cmake/OiInstall.cmake`、`cmake/OiTrainingTools.cmake`、`cmake/OiOcrModels.cmake`、`cmake/vcpkg-triplets/` | 协作规则、CI、构建和安装规则、ONNX Runtime、OpenVINO、TensorRT for RTX、uv 和文字识别模型的版本和 SHA256、LGPL 库的链接方式 |
 | `docs/api/service-api.md` | 检测服务 `oi_station` 的 HTTP 和 WebSocket 接口，服务和界面共用 |
 | `ui/package.json`、`ui/package-lock.json`、`ui/.npmrc` | 界面的 npm 依赖和版本（同 `vcpkg.json`：加依赖、升版本都单独提契约 PR） |
 
@@ -104,13 +105,13 @@ OpenInspect 是一套开源的机器视觉标准检测软件：C++17 核心框�
 | `tests/` | C++ 测试（零依赖的迷你框架，退出码 = 失败数） |
 | `third_party/` | 许可证策略、依赖登记表、需要直接带源码的第三方代码 |
 | `tools/` | 脚本：`check_licenses.py` 等 |
-| `cmake/` | 构建和安装规则：插件和第三方库的 CMake 函数、ONNX Runtime、OpenVINO、TensorRT for RTX、Aravis、训练工具的接入，vcpkg 三元组 |
+| `cmake/` | 构建和安装规则：插件和第三方库的 CMake 函数、ONNX Runtime、OpenVINO、TensorRT for RTX、Aravis、训练工具、文字识别模型的接入，vcpkg 三元组 |
 | `packaging/` | 安装包。`windows/`：NSIS 安装程序、加账号脚本和示例工位 |
 | `docs/` | `ARCHITECTURE.md`、Windows 安装指南 `install-windows.md`、模型准备指南 `prepare-models.md`、对接说明 `io-modbus-tcp.md`、`io-plc-trigger.md`、`io-opcua.md`（PLC）和 `io-mes-http.md`（MES）、决策记录 `adr/`、任务单 `tasks/`、检测服务接口 `api/` |
 | `models/` | 只放说明。模型文件不提交 |
 
 插件命名：`<层>.<算法>`，如 `acquire.aravis`、`locate.shape_match`、`detect.rf_detr`、`segment.rf_detr`、
-`anomaly.dinomaly`、`read.code`、`judge.detections`、`judge.text`、`infer.openvino`、`io.modbus_tcp`。目录名用下划线：`plugins/locate_shape_match/`。
+`anomaly.dinomaly`、`read.code`、`read.ocr`、`judge.detections`、`judge.text`、`infer.openvino`、`io.modbus_tcp`。目录名用下划线：`plugins/locate_shape_match/`。
 
 ## 5. 任务怎么分
 
@@ -311,6 +312,14 @@ npm run e2e             # 端到端测试：起 build/dev 里的 oi_station，�
 - 训练环境里装哪些包写死在 `python/oi_tools/training_packages.json`（版本、大小、SHA256），用
   `python3 tools/update_training_packages.py` 按 `python/pyproject.toml` 生成，不手改。
 - `python/oi_tools` 里训练程序要用的文件只放 `.py` 和 `.json`，别的不会装出去。
+
+**文字识别的模型（PP-OCRv6）**：打开 `OI_WITH_OCR_MODELS=ON` 后，配置时 `cmake/OiOcrModels.cmake` 从百度在 Hugging Face 上的官方仓库
+下载 6 个 ONNX（约 176 MB）、校验 SHA256，和 `third_party/pp-ocrv6/` 里的 `model.json` 一起放到 `bin/plugins/ocr_models/<模型>/`
+（组件 `ocr`）。打安装包、要用真模型试的时候才打开；测试用很小的假模型，不需要它。
+
+- 模型文件不提交。Max 只批准了这 6 个文件（下载验证、随产品发布），换别的版本或模型要重新问。
+- 离线编译：把 `<模型>.onnx` 放进 `-DOI_OCR_MODELS_DOWNLOAD_DIR=<目录>`。升级版本：改 `cmake/OiOcrModels.cmake` 的提交号和 SHA256，
+  用 `python3 tools/make_ocr_model_meta.py` 重新生成 `model.json`，同时更新 `third_party/dependencies.json`，单独提契约 PR。
 
 **装出来（`cmake --install`）**：`cmake --install <编译目录> --prefix <目录>`（Visual Studio 这类多配置生成器再加
 `--config Release`）得到和编译目录里 `bin/` 一样的程序目录，外加 `ui/` 和 `licenses/`。Windows 安装包从这里取文件。

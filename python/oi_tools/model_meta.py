@@ -15,9 +15,12 @@ from pathlib import Path
 from typing import Any
 
 SCHEMA_VERSION = 2
-TASKS = ("detect", "segment", "anomaly", "classify")
+TASKS = ("detect", "segment", "anomaly", "classify", "text_detect", "text_recognize")
 COLORS = ("rgb", "bgr", "gray")
-RESIZES = ("stretch",)
+# 每种任务只有一种缩放方式，没列出来的任务是 "stretch"。
+_RESIZE_OF = {"text_detect": "keep_ratio", "text_recognize": "fit_height"}
+# 直接用发布方给的 ONNX 的任务，opset 可以低一些。
+_MIN_OPSET = {"text_detect": 11, "text_recognize": 11}
 _MAX_INPUT_SIZE = 16384
 _MAX_COUNT = 1_000_000
 
@@ -37,7 +40,7 @@ class ModelMeta:
     input_channels: int = 3
     source: str = ""                # 权重来源（下载地址、预训练和训练数据），可为空
     color: str = "rgb"              # COLORS 中的一项；"gray" 对应 1 通道
-    resize: str = "stretch"         # 不保持长宽比，双线性缩放，像素中心对齐、不抗锯齿
+    resize: str = "stretch"         # 缩放方式，由 task 决定，见 oi/model_meta.h
     mean: list[float] = field(default_factory=lambda: [0.485, 0.456, 0.406])
     std: list[float] = field(default_factory=lambda: [0.229, 0.224, 0.225])
     # 按模型输出的类别槽位排列，下标就是槽位号；空字符串表示这个槽位不用，落在上面的结果不报告。
@@ -77,8 +80,9 @@ class ModelMeta:
         if self.input_channels != expected_channels:
             raise ValueError(f"color {self.color!r} needs input_channels = {expected_channels}, "
                              f"got {self.input_channels}")
-        if self.resize not in RESIZES:
-            raise ValueError(f"resize must be one of {RESIZES}, got {self.resize!r}")
+        resize = _RESIZE_OF.get(self.task, "stretch")
+        if self.resize != resize:
+            raise ValueError(f"task {self.task!r} needs resize {resize!r}, got {self.resize!r}")
         for name in ("mean", "std"):
             values = getattr(self, name)
             if not isinstance(values, list) or not all(
@@ -93,12 +97,16 @@ class ModelMeta:
             raise ValueError("classes must be a list of strings")
         if not _is_int(self.max_detections) or not 0 <= self.max_detections <= _MAX_COUNT:
             raise ValueError(f"max_detections must be an integer in [0, {_MAX_COUNT}]")
-        if not _is_int(self.onnx_opset) or self.onnx_opset < 17:
-            raise ValueError("ONNX opset must be >= 17")
+        min_opset = _MIN_OPSET.get(self.task, 17)
+        if not _is_int(self.onnx_opset) or self.onnx_opset < min_opset:
+            raise ValueError(f"ONNX opset must be >= {min_opset}")
         if not isinstance(self.evaluation_only, bool):
             raise ValueError("evaluation_only must be true or false")
         if self.task != "anomaly" and not any(self.classes):
             raise ValueError(f"task {self.task!r} needs at least one non-empty class name")
+        if self.task == "text_recognize" and self.classes[0]:
+            raise ValueError("the first class of task 'text_recognize' must be empty "
+                             "(the CTC blank)")
 
     def save(self, path: str | Path) -> None:
         self.validate()

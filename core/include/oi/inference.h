@@ -44,6 +44,10 @@ struct ModelSpec {
     // "tensorrt.cache_dir"。后端只看自己前缀的键：自己前缀下不认识的键 load() 返回
     // kInvalidArgument，别的前缀的键忽略。这样同一个流程换后端时不用改参数。
     std::map<std::string, std::string> options;
+    // 模型的输入除了批大小还有别的不固定的尺寸（例如 OCR 的图像宽度）、而后端只支持固定尺寸
+    // （TensorRT）时，用这里给的形状：每个输入一项，顺序和模型文件一致，全是正数。支持不固定尺寸的后端
+    // 不看它，照旧按 infer() 时实际的形状推理，所以加载后要看 inputs() 里还有没有 -1。
+    std::vector<std::vector<std::int64_t>> static_shapes;
 };
 
 // 后端的元数据，Registry::addBackend 用它查重和检查许可证。

@@ -143,6 +143,66 @@ void testDefaults() {
     CHECK(meta.task == "anomaly" && meta.classes.empty());
 }
 
+// 文字检测、文字识别（任务 037）：缩放方式由任务决定，可以用 opset 11 起的 ONNX，字表的槽位 0
+// 是空白。
+void testText() {
+    oi::ModelMeta meta;
+    const Fields detect = {{"task", "\"text_detect\""},
+                           {"resize", "\"keep_ratio\""},
+                           {"classes", "[\"text\"]"},
+                           {"onnx_opset", "11"}};
+    CHECK(oi::parseModelMeta(modelJson(detect), &meta).ok());
+    CHECK(meta.task == "text_detect" && meta.resize == "keep_ratio" && meta.onnx_opset == 11);
+
+    const Fields recognize = {{"task", "\"text_recognize\""},
+                              {"resize", "\"fit_height\""},
+                              {"classes", "[\"\", \"A\", \"中\", \" \"]"},
+                              {"onnx_opset", "11"}};
+    CHECK(oi::parseModelMeta(modelJson(recognize), &meta).ok());
+    CHECK(meta.classes.size() == 4 && meta.classes[2] == "中" && meta.classes[3] == " ");
+
+    // 把 fields 里的一个键换成别的值；不给值时去掉这个键。
+    const auto with = [](Fields fields, const std::string& key, const std::string& value) {
+        const auto it = std::find_if(fields.begin(), fields.end(),
+                                     [&](const auto& f) { return f.first == key; });
+        if (value.empty()) {
+            fields.erase(it);
+        } else {
+            it->second = value;
+        }
+        return modelJson(fields);
+    };
+    expectInvalid(with(detect, "resize", "\"stretch\""), "needs resize \"keep_ratio\"");
+    expectInvalid(with(detect, "resize", "\"fit_height\""), "needs resize \"keep_ratio\"");
+    expectInvalid(with(detect, "resize", ""), "needs resize \"keep_ratio\"");
+    expectInvalid(with(detect, "onnx_opset", "10"), "opset must be >= 11");
+    expectInvalid(with(recognize, "resize", "\"keep_ratio\""), "needs resize \"fit_height\"");
+    expectInvalid(with(recognize, "classes", "[\"A\", \"B\"]"), "CTC blank");
+    expectInvalid(with(recognize, "classes", "[\"\"]"), "non-empty class name");
+}
+
+// 随程序带的 PP-OCRv6 的 model.json。
+void testOcrModels() {
+    for (const std::string tier : {"tiny", "small", "medium"}) {
+        const std::string dir = std::string(OI_OCR_META_DIR) + "/PP-OCRv6_" + tier;
+        oi::ModelMeta det;
+        oi::Status st = oi::loadModelMetaFile(dir + "_det/model.json", &det);
+        if (!st.ok()) std::cerr << st.message() << "\n";
+        CHECK(st.ok());
+        CHECK(det.task == "text_detect" && det.name == "PP-OCRv6_" + tier + "_det");
+        CHECK(det.color == "bgr" && det.license == "Apache-2.0");
+
+        oi::ModelMeta rec;
+        st = oi::loadModelMetaFile(dir + "_rec/model.json", &rec);
+        if (!st.ok()) std::cerr << st.message() << "\n";
+        CHECK(st.ok());
+        CHECK(rec.task == "text_recognize" && rec.name == "PP-OCRv6_" + tier + "_rec");
+        CHECK(rec.input_height == 48 && rec.color == "bgr");
+        CHECK(rec.classes.size() == (tier == "tiny" ? 6906u : 18710u));
+        CHECK(rec.classes.front().empty() && rec.classes.back() == " ");
+    }
+}
+
 void testInvalid() {
     expectInvalid("{\"name\": \"demo\"", "line");  // JSON 语法错误带位置
     expectInvalid("[]", "must be a JSON object");
@@ -162,7 +222,7 @@ void testInvalid() {
     expectInvalid(modelJson({{"input_channels", "5"}}), "\"input_channels\" must be an integer");
     expectInvalid(modelJson({{"color", "\"gray\""}}), "needs input_channels = 1");
     expectInvalid(modelJson({{"color", "\"rgba\""}}), "color must be one of");
-    expectInvalid(modelJson({{"resize", "\"letterbox\""}}), "resize must be");
+    expectInvalid(modelJson({{"resize", "\"letterbox\""}}), "needs resize \"stretch\"");
     expectInvalid(modelJson({{"mean", "[0.5, 0.5]"}}), "mean/std length");
     expectInvalid(modelJson({{"std", "[0.2, 0.0, 0.2]"}}), "std values must be positive");
     expectInvalid(modelJson({{"mean", "[0.5, \"a\", 0.5]"}}), "finite numbers");
@@ -216,6 +276,8 @@ void testFiles() {
 int main() {
     testSample();
     testDefaults();
+    testText();
+    testOcrModels();
     testInvalid();
     testFiles();
     std::cout << (g_failures == 0 ? "all tests passed" : "FAILED") << " (" << g_failures

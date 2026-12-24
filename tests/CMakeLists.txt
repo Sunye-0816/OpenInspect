@@ -85,7 +85,8 @@ add_test(NAME oi_calibration_tests COMMAND oi_calibration_tests)
 add_executable(oi_model_meta_tests core/test_model_meta.cpp)
 target_link_libraries(oi_model_meta_tests PRIVATE oi::core)
 target_compile_definitions(oi_model_meta_tests PRIVATE
-  OI_TEST_DATA_DIR="${CMAKE_CURRENT_SOURCE_DIR}/data")
+  OI_TEST_DATA_DIR="${CMAKE_CURRENT_SOURCE_DIR}/data"
+  OI_OCR_META_DIR="${PROJECT_SOURCE_DIR}/third_party/pp-ocrv6")
 add_test(NAME oi_model_meta_tests COMMAND oi_model_meta_tests)
 
 # 工位文件（oi/station.h）的解析。
@@ -1196,6 +1197,8 @@ foreach(file IN LISTS OI_OPENVINO_RUNTIME_FILES)
   get_filename_component(name "${file}" NAME)
   list(APPEND oi_install_ov_files "${name}")
 endforeach()
+# 文字识别的模型，没打开 OI_WITH_OCR_MODELS 时为空。
+set(oi_install_ocr_files ${OI_OCR_MODEL_FILES})
 set(oi_install_not_installed lib bin/test_plugins "bin/oi_core_tests${CMAKE_EXECUTABLE_SUFFIX}")
 # 用 vcpkg 编时，带进去的 vcpkg 包的许可证也要在（cmake/OiInstall.cmake 按 dependencies.json 挑）。
 set(oi_install_vcpkg_licenses)
@@ -1206,8 +1209,8 @@ if(DEFINED VCPKG_INSTALLED_DIR AND OI_WITH_ARAVIS)
   list(APPEND oi_install_vcpkg_licenses aravis glib)
 endif()
 # add_test 的参数按分号拆开，列表改用 | 分隔，check_install.cmake 再换回来。
-foreach(var oi_install_plugin_files oi_install_ort_files oi_install_ov_files oi_install_not_installed
-            oi_install_vcpkg_licenses)
+foreach(var oi_install_plugin_files oi_install_ort_files oi_install_ov_files oi_install_ocr_files
+            oi_install_not_installed oi_install_vcpkg_licenses)
   string(REPLACE ";" "|" ${var} "${${var}}")
 endforeach()
 add_test(NAME oi_install_tree COMMAND ${CMAKE_COMMAND}
@@ -1220,6 +1223,7 @@ add_test(NAME oi_install_tree COMMAND ${CMAKE_COMMAND}
   "-DPLUGINS=${oi_install_plugin_files}"
   "-DORT_FILES=${oi_install_ort_files}"
   "-DOV_FILES=${oi_install_ov_files}"
+  "-DOCR_FILES=${oi_install_ocr_files}"
   "-DNOT_INSTALLED=${oi_install_not_installed}"
   "-DVCPKG_LICENSES=${oi_install_vcpkg_licenses}"
   -P ${CMAKE_CURRENT_SOURCE_DIR}/install/check_install.cmake)
