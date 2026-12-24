@@ -360,7 +360,7 @@ void AccelerationCheck::runSteps(const CheckRequest& request) {
             Status(StatusCode::kUnavailable, reason == "no_gpu" ? "no NVIDIA GPU or driver found"
                                              : reason == "driver_too_old"
                                                  ? "the driver " + gpu.driver + " is too old"
-                                                 : gpu.name + " is older than the RTX 30 series"),
+                                                 : gpu.name + " is older than the GTX 16 series"),
             reason};
     });
     step("runtime", [&] {

@@ -37,7 +37,7 @@ constexpr double kMinDriver = 576.57;
 #else
 constexpr double kMinDriver = 575.51;
 #endif
-constexpr double kMinCompute = 8.6;  // RTX 30 系列
+constexpr double kMinCompute = 7.5;  // GTX 16、RTX 20 系列
 constexpr std::chrono::seconds kGpuMaxAge{10};
 // 解开以后大约是下载的几倍。
 constexpr std::uint64_t kDiskPerDownload = 3;

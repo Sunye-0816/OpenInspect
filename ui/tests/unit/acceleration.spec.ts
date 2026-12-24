@@ -24,7 +24,7 @@ function station(...backends: string[]): StationRun {
 }
 
 test("状态怎么说", () => {
-    const gpu = { name: "RTX 2060", driver: "591.44", problem: "not_supported" } as const;
+    const gpu = { name: "GTX 1080", driver: "591.44", problem: "not_supported" } as const;
     const cases: [Partial<Acceleration>, string, string][] = [
         [{ state: "on" }, "ok", "在显卡上跑"],
         [{ state: "off", check_needed: true }, "off", "先在下面选一个模型做显卡检查"],
@@ -33,7 +33,7 @@ test("状态怎么说", () => {
         [{ state: "outdated" }, "warn", "要装新版本的运行库"],
         [{ state: "broken" }, "warn", "要重新装"],
         [{ state: "no_gpu", gpu: null }, "warn", "没有找到 NVIDIA 显卡"],
-        [{ state: "no_gpu", gpu }, "warn", "RTX 2060 太旧"],
+        [{ state: "no_gpu", gpu }, "warn", "GTX 1080 太旧，要 GTX 16、RTX 20 系列"],
         [
             { state: "no_gpu", gpu: { ...gpu, problem: "driver_too_old" } },
             "warn",

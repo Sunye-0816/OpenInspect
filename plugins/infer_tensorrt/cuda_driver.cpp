@@ -24,7 +24,7 @@ constexpr int kErrorNoDevice = 100;
 constexpr int kAttributeComputeCapabilityMajor = 75;
 constexpr int kAttributeComputeCapabilityMinor = 76;
 
-constexpr int kFirstSupportedArchitecture = 86;  // RTX 30 系列
+constexpr int kFirstSupportedArchitecture = 75;  // GTX 16、RTX 20 系列
 
 }  // namespace
 

@@ -62,7 +62,7 @@ function gpuProblem({ gpu }: Acceleration): string {
         case "driver_too_old":
             return `${gpu.name} 的驱动 ${gpu.driver} 太旧，到 NVIDIA 网站更新驱动以后再来。`;
         case "not_supported":
-            return `${gpu.name} 太旧，要 RTX 30 系列或者更新的显卡。`;
+            return `${gpu.name} 太旧，要 GTX 16、RTX 20 系列或者更新的显卡。`;
         default:
             return "没有找到 NVIDIA 显卡：看看显卡插好没有、驱动装了没有。";
     }
@@ -108,7 +108,7 @@ export const STEP_STATE_TEXT: Record<GpuCheckStep["state"], string> = {
 const REASON_TEXT: Record<string, string> = {
     no_gpu: "没有找到 NVIDIA 显卡。看看显卡插好没有、驱动装了没有",
     driver_too_old: "驱动太旧，到 NVIDIA 网站更新驱动以后再检查",
-    not_supported: "这块显卡太旧，要 RTX 30 系列或者更新的",
+    not_supported: "这块显卡太旧，要 GTX 16、RTX 20 系列或者更新的",
     runtime_missing: "还没装这个版本的运行库，请管理员先装",
     runtime_broken: "运行库的文件坏了，请管理员重新装",
     gpu_not_accessible: "找到了显卡，但是检测服务用不了它。重启电脑再试，还不行就重装显卡驱动",

@@ -47,6 +47,12 @@ public:
     virtual Status takeKernels(std::string* kernels) = 0;
 };
 
+// GTX 16、RTX 20 系列（代号 Turing，计算能力 7.5）。TensorRT for RTX 在它们上不支持 32
+// 位浮点的矩阵乘法
+// （https://docs.nvidia.com/deeplearning/tensorrt-rtx/latest/getting-started/support-matrix.html），
+// 模型要单独编译一份。
+constexpr int kTuringArchitecture = 75;
+
 // 加载好的 TensorRT 运行库。线程安全。
 class IGpuRuntime {
 public:
@@ -56,8 +62,9 @@ public:
     virtual std::string driverVersion() const = 0;  // 显卡驱动支持的 CUDA 版本
     virtual const std::vector<tensorrt::Device>& devices() const = 0;
 
-    // 把 ONNX 模型编译成引擎，对所有支持的显卡通用，不需要显卡。动态的批大小固定成 1。
-    virtual Status compile(const std::string& onnx, std::string* engine) = 0;
+    // 把 ONNX 模型编译成引擎，不需要显卡。动态的批大小固定成 1。turing 为 false 时，RTX 30
+    // 系列以后的显卡通用；为 true 时只给 GTX 16、RTX 20 系列用，矩阵乘法改用 16 位浮点。
+    virtual Status compile(const std::string& onnx, bool turing, std::string* engine) = 0;
 
     // 把引擎加载到显卡上。kernels 是以前 takeKernels 得到的，没有就给空字符串。
     virtual Status load(const std::string& engine, const std::string& kernels, int device,

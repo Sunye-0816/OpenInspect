@@ -71,7 +71,7 @@ Status chooseDevice(const std::vector<tensorrt::Device>& devices, int index,
         if (!device.supported) {
             return {StatusCode::kUnavailable, "GPU " + std::to_string(index) + " (" + device.name +
                                                   ") is not supported; infer.tensorrt needs a "
-                                                  "GeForce RTX 30 series or newer GPU"};
+                                                  "GeForce GTX 16 series or newer GPU"};
         }
         *out = &device;
         return Status::Ok();
@@ -79,7 +79,7 @@ Status chooseDevice(const std::vector<tensorrt::Device>& devices, int index,
     return {StatusCode::kUnavailable,
             index >= 0 ? "GPU " + std::to_string(index) + " not found (" +
                              std::to_string(devices.size()) + " NVIDIA GPU(s) present)"
-                       : "no NVIDIA GPU of the GeForce RTX 30 series or newer found"};
+                       : "no NVIDIA GPU of the GeForce GTX 16 series or newer found"};
 }
 
 Status readModel(const std::string& path_utf8, std::string* data) {
@@ -243,7 +243,7 @@ BackendInfo TensorRtBackend::info() const {
     info.name = "infer.tensorrt";
     info.version = "0.1.0";
     info.license = "Apache-2.0 AND LicenseRef-NVIDIA-TensorRT-RTX";
-    info.summary = "TensorRT for RTX inference on NVIDIA GPUs (GeForce RTX 30 series and newer)";
+    info.summary = "TensorRT for RTX inference on NVIDIA GPUs (GeForce GTX 16 series and newer)";
     info.priority = 300;
     return info;
 }
@@ -308,10 +308,12 @@ Status TensorRtBackend::loadModel(const ModelSpec& spec) {
     st = readModel(spec.onnx_path, &onnx);
     if (!st.ok()) return st;
 
-    // 引擎由模型和运行库的版本决定，对所有显卡通用；临时编译的显卡程序还跟显卡和驱动有关。
+    // 引擎由模型和运行库的版本决定，RTX 30 系列以后的显卡通用，GTX 16、RTX 20 系列另有一份；
+    // 临时编译的显卡程序还跟显卡和驱动有关。
+    const bool turing = device->architecture == kTuringArchitecture;
     const EngineCache cache(cache_dir);
-    const std::string engine_key =
-        "engine;v1;runtime=" + runtime_->version() + ";model=" + fingerprint(onnx);
+    const std::string engine_key = std::string("engine;v1;") + (turing ? "turing;" : "") +
+                                   "runtime=" + runtime_->version() + ";model=" + fingerprint(onnx);
     const std::string kernels_key = "kernels;" + engine_key + ";gpu=" + device->name +
                                     ";arch=" + std::to_string(device->architecture) +
                                     ";driver=" + runtime_->driverVersion();
@@ -323,7 +325,7 @@ Status TensorRtBackend::loadModel(const ModelSpec& spec) {
     // 存着的用不了时（比如 NVIDIA 改了格式），扔掉重新编译一次。
     for (bool from_cache : {cached || !kernels.empty(), false}) {
         if (engine.empty()) {
-            st = runtime_->compile(onnx, &engine);
+            st = runtime_->compile(onnx, turing, &engine);
             if (!st.ok())
                 return {st.code(), "cannot compile '" + spec.onnx_path + "': " + st.message()};
             cache.write(engine_key, engine);
