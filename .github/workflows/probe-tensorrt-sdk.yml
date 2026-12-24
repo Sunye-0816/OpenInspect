@@ -1,0 +1,36 @@
+# 临时的，只在这个分支上跑，合并前删掉。
+# Max 2026-12-24 批准：从 NVIDIA 官网下载 TensorRT for RTX 开发包，只记校验值和文件清单，不上传、不缓存。
+name: probe-tensorrt-sdk
+
+on:
+  push:
+    branches: [claude/033-tensorrt-build]
+    paths: [.github/workflows/probe-tensorrt-sdk.yml]
+
+permissions: {}
+
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        file:
+          - TensorRT-RTX-1.8.2.18-Windows-amd64-cuda-12.9-Release-external.zip
+          - TensorRT-RTX-1.8.2.18-Linux-x86_64-cuda-12.9-Release-external.tar.zst
+    steps:
+      - name: 下载，记校验值和文件清单
+        shell: bash
+        env:
+          FILE: ${{ matrix.file }}
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP"
+          curl -fL --retry 3 -sS -o sdk -w 'final: %{url_effective}\nstatus: %{http_code}\ntype: %{content_type}\nbytes: %{size_download}\nseconds: %{time_total}\n' \
+            "https://developer.nvidia.com/downloads/trt/rtx_sdk/secure/1.8%20GA/$FILE"
+          sha256sum sdk
+          case "$FILE" in
+            *.zip) unzip -l sdk ;;
+            *) tar --zstd -tvf sdk ;;
+          esac
