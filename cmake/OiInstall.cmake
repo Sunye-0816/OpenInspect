@@ -18,6 +18,7 @@
 #   camera        相机驱动插件 acquire.aravis，以及它要用的 Aravis、GLib 等 DLL
 #   onnxruntime   infer.onnxruntime 插件和 ONNX Runtime（cmake/OiOnnxRuntime.cmake）
 #   openvino      infer.openvino 插件和 OpenVINO（cmake/OiOpenVINO.cmake）
+#   tensorrt      infer.tensorrt 插件，不带 NVIDIA 的运行库（cmake/OiTensorRT.cmake）
 #   training      训练工具和 uv（cmake/OiTrainingTools.cmake），只装在训练电脑上
 #
 # Windows：vcpkg 的 DLL 由 vcpkg 的 x_vcpkg_install_local_dependencies 按依赖找齐，装在用它的程序或插件旁边，
