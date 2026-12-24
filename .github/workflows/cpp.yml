@@ -129,7 +129,7 @@ jobs:
         uses: actions/cache/restore@v4
         with:
           path: ${{ env.VCPKG_DEFAULT_BINARY_CACHE }}
-          key: ${{ env.OI_VCPKG_CACHE }}-${{ runner.os }}-${{ runner.arch }}-${{ env.OI_RUNNER_IMAGE }}-${{ hashFiles('vcpkg.json', 'cmake/vcpkg-triplets/*.cmake') }}
+          key: ${{ env.OI_VCPKG_CACHE }}-${{ runner.os }}-${{ runner.arch }}-${{ env.OI_RUNNER_IMAGE }}-${{ hashFiles('vcpkg.json', 'cmake/vcpkg-triplets/*.cmake', 'cmake/vcpkg-ports/**') }}
           restore-keys: |
             ${{ env.OI_VCPKG_CACHE }}-${{ runner.os }}-${{ runner.arch }}-${{ env.OI_RUNNER_IMAGE }}-
             ${{ env.OI_VCPKG_FALLBACK }}-${{ runner.os }}-${{ runner.arch }}-${{ env.OI_RUNNER_IMAGE }}-
@@ -145,10 +145,10 @@ jobs:
       - name: Install Ninja
         if: runner.os != 'Windows'
         run: ${{ runner.os == 'macOS' && 'brew install ninja' || 'sudo apt-get update && sudo apt-get install -y ninja-build' }}
-      # GLib 编译时 vcpkg 要先编 gettext 的命令行工具（只在编译机上运行），它需要 bison。
-      - name: Install bison
+      # 都只在编译机上运行：GLib 编译时 vcpkg 要先编 gettext 的命令行工具，它需要 bison；libusb 的配置脚本用 autotools 生成。
+      - name: Install bison and autotools
         if: matrix.group == 'cpp-camera' && runner.os == 'Linux'
-        run: sudo apt-get install -y bison
+        run: sudo apt-get install -y bison autoconf autoconf-archive automake libtool
       - run: cmake --preset ${{ env.OI_PRESET }}
       # 没有完全命中时（新镜像、vcpkg.json 改了、第一次），只留这次配置用到的包再存起来，免得旧编译器的包越积越多。
       # vcpkg 的安装记录（vcpkg_installed/vcpkg 下的 status 和 updates/）里每个包有一行 Abi，二进制包就是 <Abi>.zip。

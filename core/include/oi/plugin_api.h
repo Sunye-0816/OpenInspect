@@ -21,7 +21,7 @@
 // 6：Detection 加了 mask_x、mask_y 和 contours，mask 改为只截取目标所在的那一块（分割，任务 027）。
 // 7：Detection 加了 text（读码、OCR，任务 036）。
 // 8：ModelSpec 加了 static_shapes（文字识别的模型输入宽度不固定，任务 037）。
-#define OI_PLUGIN_ABI_VERSION 8
+#define OI_PLUGIN_ABI_VERSION 9
 
 // 插件内的写法：
 //   OI_PLUGIN_EXPORT int oi_plugin_abi_version() { return OI_PLUGIN_ABI_VERSION; }

@@ -3,10 +3,14 @@
 //
 // 检查 vcpkg 编译的 Aravis 在本平台上能用（cmake/OiAravis.cmake 的 oi::aravis）：
 // 1. 版本是 0.8；
-// 2. Aravis 和 GLib 是动态库（LGPL 只能动态链接，AGENTS.md 第 1 节第 3 条）；
-// 3. 用 Aravis 自带的模拟相机（Fake 接口，不需要真相机和网络）连续取几帧，检查尺寸和数据长度。
+// 2. Aravis、GLib 和 libusb 是动态库（LGPL 只能动态链接，AGENTS.md 第 1 节第 3 条）；
+// 3. Windows、Linux 上带 USB3 Vision（没有 USB 相机也没有 USB 口时照样能查找）；
+// 4. 用 Aravis 自带的模拟相机（Fake 接口，不需要真相机和网络）连续取几帧，检查尺寸和数据长度。
 // 退出码 = 失败的检查数。
 #include <arv.h>
+#if ARAVIS_HAS_USB
+#include <libusb.h>
+#endif
 
 #include <cstddef>
 #include <iostream>
@@ -71,6 +75,31 @@ void testDynamicLinkage() {
         CHECK(!glib.empty());
         CHECK(glib != self);
     }
+
+#if ARAVIS_HAS_USB
+    // libusb_error_name() 返回 libusb 库里的静态字符串。
+    const std::string libusb = oi::modulePath(libusb_error_name(LIBUSB_ERROR_ACCESS));
+    std::cout << "libusb module: " << libusb << "\n";
+    CHECK(!libusb.empty());
+    CHECK(libusb != self);
+#endif
+}
+
+void testUsb3Vision() {
+    bool found = false;
+    for (unsigned int i = 0; i < arv_get_n_interfaces(); ++i) {
+        const char* id = arv_get_interface_id(i);
+        if (id != nullptr && std::string(id) == "USB3Vision") found = true;
+    }
+    CHECK(found == (ARAVIS_HAS_USB != 0));
+#if ARAVIS_HAS_USB
+    const libusb_version* version = libusb_get_version();
+    std::cout << "libusb " << version->major << "." << version->minor << "." << version->micro
+              << "\n";
+#elif !defined(__APPLE__)
+    CHECK(!"Aravis was built without USB3 Vision");
+#endif
+    arv_update_device_list();
 }
 
 void testFakeCamera() {
@@ -132,6 +161,7 @@ void testFakeCamera() {
 int main() {
     testVersion();
     testDynamicLinkage();
+    testUsb3Vision();
     testFakeCamera();
     arv_shutdown();
     if (g_failures == 0) std::cout << "all Aravis runtime checks passed\n";
