@@ -1,13 +1,19 @@
 // Copyright 2026 The OpenInspect Authors
 // SPDX-License-Identifier: Apache-2.0
 //
-// “对接”页（接口文档 3.16）：OPC UA 和 MES 现在的状态，谁都能看；设置只有管理员能改，存了马上生效，不用停检测。
+// “对接”页（接口文档 3.16）：OPC UA、MES 和 PLC 触发拍照现在的状态，谁都能看；设置只有管理员能改，存了马上生效，不用停检测。
 // 请求头的值（口令）存进去以后读不出来，只显示“已保存”。
 
 import { type ReactNode, useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import { api } from "../api/client";
 import { ApiError, describeError } from "../api/errors";
-import type { IntegrationConfig, IntegrationState, MesTestResult } from "../api/types";
+import type {
+    IntegrationConfig,
+    IntegrationState,
+    MesTestResult,
+    PlcStation,
+    StationRun,
+} from "../api/types";
 import { type IntegrationItem, integrationItems } from "../integration";
 import "../integration.css";
 import {
@@ -22,6 +28,7 @@ import {
     type IntegrationForm,
     keepsSaved,
     type ListenMode,
+    plcRegisters,
     sameForm,
     testContentOf,
     testProblems,
@@ -32,6 +39,7 @@ import { ConfirmDialog } from "./ConfirmDialog";
 
 interface Props {
     isAdmin: boolean;
+    stations: readonly StationRun[] | null; // 工位文件里的工位；还没读到时为 null
     authPaused: boolean; // 登录失效，改动留着，等重新登录
     reloadKey: number; // 重新连上服务、有人改了对接设置就加一
     // 有没有没保存的改动（离开这一页时要确认）。
@@ -81,6 +89,60 @@ function MesStatus({ state }: { state: IntegrationState }) {
                     发到 {mes.url}，收下 {mes.sent} 条
                     {mes.last_sent_at !== null && `，最近一条 ${timeText(mes.last_sent_at)}`}
                 </p>
+            )}
+        </StatusLine>
+    );
+}
+
+// 告诉 PLC 的结果（docs/io-plc-trigger.md）。
+const PLC_RESULT_TEXT = [
+    "没有判定",
+    "OK",
+    "NG",
+    "流程出错",
+    "没拍：没在运行、相机没连上或者拍照方式不对",
+    "没拍：上一件还没做完",
+    "拍了，没收到图",
+];
+
+function plcResultText(s: PlcStation): string {
+    if (s.number === null) return "—";
+    if (s.number === 0) return "等触发号";
+    if (s.done !== s.number) return s.captured === s.number ? "拍完了，正在检测" : "正在拍";
+    return PLC_RESULT_TEXT[s.result] ?? String(s.result);
+}
+
+function PlcStatus({ state }: { state: IntegrationState }) {
+    const item = integrationItems(state).find((i) => i.key === "plc") ?? null;
+    const { plc } = state;
+    return (
+        <StatusLine item={item}>
+            {plc !== null && (
+                <>
+                    <p className="link-detail">地址 {plc.address}</p>
+                    <table className="plc-stations" data-testid="plc-stations">
+                        <thead>
+                            <tr>
+                                <th>工位</th>
+                                <th>触发号</th>
+                                <th>做完的</th>
+                                <th>结果</th>
+                                <th>时间</th>
+                            </tr>
+                        </thead>
+                        <tbody>
+                            {plc.stations.map((s) => (
+                                <tr key={s.station}>
+                                    <td>{s.station}</td>
+                                    <td>{s.number ?? "—"}</td>
+                                    <td>{s.done}</td>
+                                    <td>{plcResultText(s)}</td>
+                                    <td>{s.time === null ? "—" : timeText(s.time).slice(11)}</td>
+                                </tr>
+                            ))}
+                        </tbody>
+                    </table>
+                </>
             )}
         </StatusLine>
     );
@@ -184,7 +246,7 @@ const LISTEN_TEXT: Record<ListenMode, string> = {
 const ANONYMOUS_TEXT: Record<Anonymous, string> = {
     none: "不能连",
     read: "只能读",
-    write: "能读，也能写工件编号",
+    write: "能读，也能写工件编号、触发拍照",
 };
 
 const EQUALS_TEXT: Record<EqualsType, string> = {
@@ -240,7 +302,7 @@ function OpcUaFields(props: {
                 label="不登录的客户端"
                 value={value.anonymous}
                 options={ANONYMOUS_TEXT}
-                note="登录用的账号和这个网页一样，工程师和管理员能写工件编号"
+                note="登录用的账号和这个网页一样，工程师和管理员能写工件编号、触发拍照"
                 onChange={(anonymous) => set({ anonymous })}
             />
             <TextField
@@ -378,6 +440,151 @@ function MesFields(props: {
     );
 }
 
+// 哪些工位由 PLC 触发。勾上的排在后面，不动前面工位的寄存器。
+function PlcStations(props: {
+    value: IntegrationForm["plc"];
+    stations: readonly StationRun[] | null;
+    problem?: string;
+    onChange(stations: string[]): void;
+}) {
+    const { value, stations } = props;
+    const known = (stations ?? []).map((s) => s.id);
+    const ids = [...known, ...value.stations.filter((id) => !known.includes(id))];
+    return (
+        <fieldset className="link-headers" aria-label="由 PLC 触发的工位">
+            <legend>由 PLC 触发的工位</legend>
+            {ids.map((id) => {
+                const index = value.stations.indexOf(id);
+                const registers = index < 0 ? null : plcRegisters(value, index);
+                const station = stations?.find((s) => s.id === id);
+                return (
+                    <div key={id} className="plc-station" data-testid={`plc-station-${id}`}>
+                        <Switch
+                            label={id}
+                            checked={index >= 0}
+                            onChange={(checked) =>
+                                props.onChange(
+                                    checked
+                                        ? [...value.stations, id]
+                                        : value.stations.filter((s) => s !== id),
+                                )
+                            }
+                        />
+                        {registers !== null && (
+                            <span className="link-detail">
+                                触发号 {registers.command}，状态 {registers.status[0]}~
+                                {registers.status[1]}
+                            </span>
+                        )}
+                        {index >= 0 && stations !== null && station === undefined && (
+                            <p className="plc-warn">工位文件里没有这个工位</p>
+                        )}
+                        {index >= 0 && station?.trigger === "camera" && (
+                            <p className="plc-warn">
+                                这个工位不是等信号拍照的，PLC 给信号也不拍。到“流程”页改“拍照方式”。
+                            </p>
+                        )}
+                    </div>
+                );
+            })}
+            {stations?.length === 0 && <p className="link-note">工位文件里没有工位。</p>}
+            {props.problem !== undefined && (
+                <p className="link-note integration-error">{props.problem}</p>
+            )}
+        </fieldset>
+    );
+}
+
+function PlcFields(props: {
+    value: IntegrationForm["plc"];
+    stations: readonly StationRun[] | null;
+    problems: FormProblems;
+    onChange(value: IntegrationForm["plc"]): void;
+}) {
+    const { value, problems } = props;
+    const set = (changes: Partial<IntegrationForm["plc"]>) =>
+        props.onChange({ ...value, ...changes });
+    const [more, setMore] = useState(false);
+    const moreWrong = [problems.unitId, problems.pollMs, problems.plcTimeoutMs].some(
+        (p) => p !== undefined,
+    );
+    return (
+        <>
+            <Switch
+                label="从 PLC 收拍照信号"
+                checked={value.enabled}
+                onChange={(enabled) => set({ enabled })}
+            />
+            <TextField
+                label="PLC 的 IP"
+                value={value.host}
+                problem={problems.plcHost}
+                placeholder="192.168.1.10"
+                note="PLC 要打开 Modbus TCP 服务器"
+                onChange={(host) => set({ host })}
+            />
+            <TextField
+                label="端口"
+                value={value.port}
+                problem={problems.plcPort}
+                onChange={(port) => set({ port })}
+            />
+            <TextField
+                label="触发号起始寄存器"
+                value={value.commandAddress}
+                problem={problems.commandAddress}
+                note="PLC 写，一个工位一个。从 0 数：手册里的 40101 填 100"
+                onChange={(commandAddress) => set({ commandAddress })}
+            />
+            <TextField
+                label="状态起始寄存器"
+                value={value.statusAddress}
+                problem={problems.statusAddress}
+                note="软件写。第一个是心跳，后面一个工位四个：能不能触发、拍完的号、结果、做完的号"
+                onChange={(statusAddress) => set({ statusAddress })}
+            />
+            <PlcStations
+                value={value}
+                stations={props.stations}
+                problem={problems.plcStations}
+                onChange={(stations) => set({ stations })}
+            />
+            <details
+                className="param-more"
+                open={more || moreWrong}
+                onToggle={(e) => {
+                    // 里面有填错的就一直展开着。
+                    if (moreWrong) e.currentTarget.open = true;
+                    else setMore(e.currentTarget.open);
+                }}
+            >
+                <summary>更多</summary>
+                <div className="plc-more">
+                    <TextField
+                        label="单元标识"
+                        value={value.unitId}
+                        problem={problems.unitId}
+                        note="大部分 PLC 不检查；经过网关转 RTU 时填从站号"
+                        onChange={(unitId) => set({ unitId })}
+                    />
+                    <TextField
+                        label="多久读一次（毫秒）"
+                        value={value.pollMs}
+                        problem={problems.pollMs}
+                        onChange={(pollMs) => set({ pollMs })}
+                    />
+                    <TextField
+                        label="一次最多等多久（毫秒）"
+                        value={value.timeoutMs}
+                        problem={problems.plcTimeoutMs}
+                        onChange={(timeoutMs) => set({ timeoutMs })}
+                    />
+                </div>
+            </details>
+        </>
+    );
+}
+
 function TestResult({ result }: { result: MesTestResult }) {
     const text = {
         accepted: `MES 收下了，用了 ${result.elapsed_ms} 毫秒`,
@@ -397,7 +604,8 @@ function TestResult({ result }: { result: MesTestResult }) {
 
 type Busy = "save" | "test" | null;
 
-export function IntegrationView({ isAdmin, authPaused, reloadKey, onDirtyChange }: Props) {
+export function IntegrationView(props: Props) {
+    const { isAdmin, stations, authPaused, reloadKey, onDirtyChange } = props;
     const state = useIntegration(reloadKey, true);
     // 服务上的设置；管理员才读。
     const [config, setConfig] = useState<IntegrationConfig | null>(null);
@@ -562,7 +770,7 @@ export function IntegrationView({ isAdmin, authPaused, reloadKey, onDirtyChange 
             {broken !== null && (
                 <p className="run-error" role="alert" data-testid="config-error">
                     integration.json 有错：{broken}。
-                    {state?.config_error != null && "OPC UA 和 MES 都没打开。"}
+                    {state?.config_error != null && "OPC UA、MES 和 PLC 触发都没打开。"}
                     {editable && "填好以后保存，就换成新的。"}
                 </p>
             )}
@@ -616,6 +824,20 @@ export function IntegrationView({ isAdmin, authPaused, reloadKey, onDirtyChange 
                                 </button>
                                 {testResult !== null && <TestResult result={testResult} />}
                             </div>
+                        </fieldset>
+                    )}
+                </section>
+                <section className="link-card" aria-label="PLC 触发拍照">
+                    <h3>PLC 触发拍照（Modbus TCP）</h3>
+                    {state !== null && <PlcStatus state={state} />}
+                    {editable && (
+                        <fieldset className="link-fields" disabled={locked}>
+                            <PlcFields
+                                value={form.plc}
+                                stations={stations}
+                                problems={problems}
+                                onChange={(plc) => change({ ...form, plc })}
+                            />
                         </fieldset>
                     )}
                 </section>

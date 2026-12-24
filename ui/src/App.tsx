@@ -479,6 +479,7 @@ export function App() {
                         <IntegrationView
                             key={editEpoch}
                             isAdmin={me.role === "admin"}
+                            stations={run?.stations ?? null}
                             authPaused={authPaused}
                             reloadKey={integrationKey}
                             onDirtyChange={handleDirtyChange}

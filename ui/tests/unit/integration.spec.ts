@@ -53,6 +53,19 @@ test("OPC UA：连着几个客户端，没启动起来时给原因", () => {
     });
 });
 
+test("PLC：连着、正在连、连不上", () => {
+    const plc = { address: "10.0.0.2:502", connected: true, error: null, stations: [] };
+    const item = (fields: Partial<NonNullable<IntegrationState["plc"]>>) =>
+        integrationItems({ ...OFF, plc: { ...plc, ...fields } })[0];
+    expect(item({})).toMatchObject({ key: "plc", level: "ok", detail: "10.0.0.2:502" });
+    expect(item({ connected: false })).toMatchObject({ level: "warn", text: "正在连接 PLC" });
+    expect(item({ connected: false, error: "timeout" })).toMatchObject({
+        level: "error",
+        text: "PLC 连不上，正在重试",
+        detail: "timeout",
+    });
+});
+
 test("MES：正在发的几条不算积压，拒收和重试都提醒", () => {
     const last_error = { time: "2026-12-23T10:00:00+08:00", record: 7, message: "HTTP 503" };
     expect(mes({})).toBe("ok MES 正常");
