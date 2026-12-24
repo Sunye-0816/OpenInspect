@@ -181,6 +181,8 @@ test("没有数据集时说先加；没做成的说明怎么办，改了参数�
     await dialog(page).getByRole("button", { name: "取消" }).click();
 
     await station.addDataset("零件B", { ...BOXES, has_polygons: true }, token);
+    const other = [{ name: "脏污", objects: 9, images: 9 }];
+    await station.addDataset("验证图", { ...BOXES, has_polygons: true, classes: other }, token);
     station.setTrainingScript([{ write: "dinov2-small.safetensors", text: "weights" }, DONE]);
     await station.startJob({ kind: "fetch_weights", weights: "dinov2-small" }, token);
     await expect(bar(page)).toContainText("下载权重 dinov2-small");
@@ -201,6 +203,12 @@ test("没有数据集时说先加；没做成的说明怎么办，改了参数�
     await dialog(page).getByLabel("分割（画轮廓）").check();
     await dialog(page).getByLabel("尺寸").selectOption("seg-small");
     await dialog(page).getByLabel("轮数").fill("30");
+    // 单独选的验证数据集里有训练集没有的类别：开始以前就说。
+    await dialog(page).getByText("更多参数").click();
+    await dialog(page).getByLabel("验证用的图").selectOption("验证图");
+    await dialog(page).getByRole("button", { name: "开始训练" }).click();
+    await expect(dialog(page).getByRole("alert")).toContainText("里有“脏污”");
+    await dialog(page).getByLabel("验证用的图").selectOption("");
     await dialog(page).getByRole("button", { name: "开始训练" }).click();
     await expect(detail(page)).toContainText("批大小");
     await expect(page.getByTestId("trainings")).toContainText("没做成");

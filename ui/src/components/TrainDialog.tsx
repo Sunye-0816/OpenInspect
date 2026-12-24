@@ -27,6 +27,7 @@ import {
     nextModelName,
     optionsFor,
     trainProblem,
+    valDatasetProblem,
 } from "../training";
 import { updateJob } from "../trainingJob";
 import { ConfirmDialog } from "./ConfirmDialog";
@@ -117,6 +118,9 @@ export function TrainDialog({ env, runState, from, onStarted, onCancel }: Props)
     const options = usable.some((d) => d.name === pickedOptions.val_dataset)
         ? pickedOptions
         : { ...pickedOptions, val_dataset: null };
+    const valDataset = anomaly
+        ? undefined
+        : usable.find((d) => d.name === options.val_dataset && d.name !== dataset);
     const name = typedName ?? (dataset === "" ? "" : nextModelName(dataset, models ?? []));
     const running = runState !== null && runState !== "stopped";
     const dinov2 = initialWeights(weights, task, variant);
@@ -177,7 +181,10 @@ export function TrainDialog({ env, runState, from, onStarted, onCancel }: Props)
         e.preventDefault();
         const wrong =
             trainProblem(request) ??
-            (task === "segment" && boxesOnly ? "这个数据集只标了框，训练分割要标轮廓" : null);
+            (task === "segment" && boxesOnly ? "这个数据集只标了框，训练分割要标轮廓" : null) ??
+            (chosen !== undefined && valDataset !== undefined
+                ? valDatasetProblem(task, chosen, valDataset)
+                : null);
         setError(wrong);
         if (wrong !== null) return;
         if (running) setConfirming(true);

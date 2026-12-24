@@ -8,6 +8,7 @@ import type { ParamInfo } from "../api/types";
 import { useModels } from "../modelList";
 import { modelAt, problemText, relativePath, taskText } from "../models";
 import "../models.css";
+import { formatNumber } from "../text";
 
 interface Props {
     task: string;
@@ -67,7 +68,7 @@ export function ModelPicker(props: Props) {
             )}
             {suggested !== null && threshold !== null && (
                 <p className="model-threshold">
-                    建议阈值 {suggested}
+                    建议阈值 {formatNumber(suggested)}
                     <button
                         type="button"
                         disabled={!editable || threshold.value === suggested}

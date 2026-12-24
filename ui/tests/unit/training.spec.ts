@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import { expect, test } from "@playwright/test";
-import type { ModelInfo, TrainingJob, TrainRequest } from "../../src/api/types";
+import type { DatasetInfo, ModelInfo, TrainingJob, TrainRequest } from "../../src/api/types";
 import {
     continuable,
     curve,
@@ -19,6 +19,7 @@ import {
     optionsFor,
     progressText,
     trainProblem,
+    valDatasetProblem,
 } from "../../src/training";
 
 function job(more: Partial<TrainingJob>): TrainingJob {
@@ -92,6 +93,7 @@ test("没做成的原因：认识的写怎么办，不认识的照原样", () =>
     expect(failed("out_of_memory")).toContain("批大小");
     expect(failed("new_reason")).toBe("没做成：boom");
     expect(failed(undefined)).toBe("没做成：boom");
+    expect(failed("dataset_invalid")).toContain("数据集用不了：boom。");
     expect(jobFailure(job({ state: "interrupted" }))).toContain("重新开始");
 });
 
@@ -164,6 +166,37 @@ test("训练的参数：范围和服务一样", () => {
             expect(trainProblem({ ...request, options }), `${key}=${value}`).not.toBeNull();
         }
     }
+});
+
+test("单独选的验证数据集：类别、标法要和训练的对得上", () => {
+    const labeled = (classes: Record<string, number>, has_polygons = true): DatasetInfo => ({
+        name: "零件A",
+        kind: "labeled",
+        labeled_here: false,
+        state: "ready",
+        size_bytes: 1,
+        time: "2026-12-24T10:20:00.000+08:00",
+        summary: {
+            images: 20,
+            good_images: 1,
+            has_polygons,
+            classes: Object.entries(classes).map(([name, objects]) => ({
+                name,
+                objects,
+                images: 1,
+            })),
+        },
+        problem_count: 0,
+    });
+    const train = labeled({ 划痕: 9, 压伤: 5 });
+    expect(valDatasetProblem("segment", train, labeled({ 划痕: 3 }))).toBeNull();
+    // 只在类别表里、没有标过的不算。
+    expect(valDatasetProblem("detect", train, labeled({ 划痕: 3, 脏污: 0 }))).toBeNull();
+    expect(valDatasetProblem("detect", train, labeled({ 划痕: 3, 脏污: 1, scratch: 2 }))).toContain(
+        "“脏污”、“scratch”",
+    );
+    expect(valDatasetProblem("detect", train, labeled({ 划痕: 3 }, false))).toBeNull();
+    expect(valDatasetProblem("segment", train, labeled({ 划痕: 3 }, false))).toContain("轮廓");
 });
 
 test("每种任务只带自己的选项；权重按任务和尺寸找", () => {
