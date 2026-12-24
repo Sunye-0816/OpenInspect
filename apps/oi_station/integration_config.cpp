@@ -23,6 +23,8 @@ constexpr const char* kFormat = "openinspect.integration";
 constexpr int kMinTimeoutMs = 100;
 constexpr int kMaxTimeoutMs = 60000;
 constexpr int kMaxMeasurements = 1000;
+// 状态一块要能一次写完（Modbus 一次最多写 123 个寄存器）：1 + 30 × 4 = 121。
+constexpr std::size_t kMaxPlcStations = 30;
 
 Status invalid(const std::string& message) { return Status(StatusCode::kInvalidArgument, message); }
 
@@ -222,7 +224,77 @@ Status parseOpcUa(const Json& j, OpcUaConfig* out) {
     return Status::Ok();
 }
 
-// 一段（opcua、mes）。关掉的也要写对，只是 *out 为空。
+// 整数，在 min 到 max 之间。fallback 为空时必须写。
+Status parseInt(const Json& section, const std::string& where, const char* key, int min, int max,
+                std::optional<int> fallback, int* out) {
+    if (!section.contains(key) && fallback) {
+        *out = *fallback;
+        return Status::Ok();
+    }
+    if (!section.contains(key) || !section[key].is_number_integer() || section[key] < min ||
+        section[key] > max)
+        return invalid("'" + where + key + "' must be " + (fallback ? "" : "given as ") +
+                       "an integer from " + std::to_string(min) + " to " + std::to_string(max));
+    *out = section[key].get<int>();
+    return Status::Ok();
+}
+
+bool isStationId(const std::string& id) {
+    return !id.empty() && !(id[0] >= '0' && id[0] <= '9') &&
+           std::all_of(id.begin(), id.end(), [](char c) { return isAlnum(c) || c == '_'; });
+}
+
+Status parsePlc(const Json& j, PlcConfig* out) {
+    Status st = checkKeys(j,
+                          {"enabled", "host", "port", "unit_id", "command_address",
+                           "status_address", "stations", "poll_ms", "timeout_ms"},
+                          "plc.");
+    if (!st.ok()) return st;
+    if (j.contains("host") && j["host"].is_string()) out->host = j["host"].get<std::string>();
+    if (out->host.empty() || !std::all_of(out->host.begin(), out->host.end(), [](char c) {
+            return isAlnum(c) || c == '-' || c == '.' || c == '_' || c == ':' || c == '%';
+        }))
+        return invalid("'plc.host' must be given as an IP address or a host name");
+    int poll_ms = 0;
+    int timeout_ms = 0;
+    st = parseInt(j, "plc.", "port", 1, 65535, 502, &out->port);
+    if (st.ok()) st = parseInt(j, "plc.", "unit_id", 0, 255, 1, &out->unit_id);
+    if (st.ok()) st = parseInt(j, "plc.", "command_address", 0, 65535, {}, &out->command_address);
+    if (st.ok()) st = parseInt(j, "plc.", "status_address", 0, 65535, {}, &out->status_address);
+    if (st.ok()) st = parseInt(j, "plc.", "poll_ms", 5, 1000, 20, &poll_ms);
+    if (st.ok()) st = parseInt(j, "plc.", "timeout_ms", 100, 10000, 1000, &timeout_ms);
+    if (!st.ok()) return st;
+    out->poll = std::chrono::milliseconds(poll_ms);
+    out->timeout = std::chrono::milliseconds(timeout_ms);
+
+    const Status bad_stations = invalid("'plc.stations' must be a list of 1 to " +
+                                        std::to_string(kMaxPlcStations) + " different station ids");
+    if (!j.contains("stations") || !j["stations"].is_array() || j["stations"].empty() ||
+        j["stations"].size() > kMaxPlcStations)
+        return bad_stations;
+    for (const auto& item : j["stations"]) {
+        const std::string id = item.is_string() ? item.get<std::string>() : "";
+        if (!isStationId(id) ||
+            std::find(out->stations.begin(), out->stations.end(), id) != out->stations.end())
+            return bad_stations;
+        out->stations.push_back(id);
+    }
+    // 两块都不能超出 65535，也不能重叠：重叠时软件写回的状态会被当成新的触发号。
+    const int command_end = out->command_address + static_cast<int>(out->stations.size());
+    const int status_end = out->status_address + 1 + 4 * static_cast<int>(out->stations.size());
+    if (command_end > 65536)
+        return invalid("'plc.command_address': the registers of all stations must fit below 65536");
+    if (status_end > 65536)
+        return invalid("'plc.status_address': the registers of all stations must fit below 65536");
+    if (out->command_address < status_end && out->status_address < command_end)
+        return invalid("the registers at 'plc.command_address' (" +
+                       std::to_string(command_end - out->command_address) +
+                       ") and 'plc.status_address' (" +
+                       std::to_string(status_end - out->status_address) + ") must not overlap");
+    return Status::Ok();
+}
+
+// 一段（opcua、mes、plc）。关掉的也要写对，只是 *out 为空。
 template <typename T>
 Status parseSection(const Json& root, const std::string& name, Status (*parse)(const Json&, T*),
                     std::optional<T>* out) {
@@ -263,6 +335,12 @@ bool operator==(const OpcUaConfig& a, const OpcUaConfig& b) {
            a.max_measurements == b.max_measurements;
 }
 
+bool operator==(const PlcConfig& a, const PlcConfig& b) {
+    return a.host == b.host && a.port == b.port && a.unit_id == b.unit_id &&
+           a.command_address == b.command_address && a.status_address == b.status_address &&
+           a.stations == b.stations && a.poll == b.poll && a.timeout == b.timeout;
+}
+
 void hideHeaderValues(Json* content) {
     if (findHeaders(*content) == nullptr) return;
     for (auto& value : (*content)["mes"]["headers"]) value = nullptr;
@@ -293,7 +371,7 @@ Status parseIntegrationConfig(const std::string& json_text, IntegrationConfig* o
         return invalid(textPosition(json_text, e.byte) + ": not valid JSON");
     }
     if (!root.is_object()) return invalid("the top level must be a JSON object");
-    Status st = checkKeys(root, {"format", "version", "device", "opcua", "mes"}, "");
+    Status st = checkKeys(root, {"format", "version", "device", "opcua", "mes", "plc"}, "");
     if (!st.ok()) return st;
     if (!root.contains("format") || root["format"] != kFormat)
         return invalid("'format' must be \"" + std::string(kFormat) + "\"");
@@ -307,6 +385,7 @@ Status parseIntegrationConfig(const std::string& json_text, IntegrationConfig* o
     config.device = root["device"].get<std::string>();
     st = parseSection(root, "opcua", &parseOpcUa, &config.opcua);
     if (st.ok()) st = parseSection(root, "mes", &parseMes, &config.mes);
+    if (st.ok()) st = parseSection(root, "plc", &parsePlc, &config.plc);
     if (!st.ok()) return st;
     *out = std::move(config);
     return Status::Ok();

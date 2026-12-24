@@ -1,12 +1,13 @@
 // Copyright 2026 The OpenInspect Authors
 // SPDX-License-Identifier: Apache-2.0
 //
-// 对接（docs/api/service-api.md 3.16）：按 integration.json 开关 OPC UA 服务器和 MES
-// 推送，运行中也能换
-// 设置。运行中的事、写好的记录都先到这里，再转给开着的那几样；换的时候工位线程不用等。
+// 对接（docs/api/service-api.md 3.16）：按 integration.json 开关 OPC UA 服务器、MES 推送和从 PLC 收
+// 拍照信号，运行中也能换设置。运行中的事、写好的记录都先到这里，再转给开着的那几样；换的时候工位
+// 线程不用等。
 #pragma once
 
 #include <chrono>
+#include <cstdint>
 #include <functional>
 #include <memory>
 #include <mutex>
@@ -18,6 +19,7 @@
 #include "mes_client.h"
 #include "mes_sender.h"
 #include "opcua_server.h"
+#include "plc_link.h"
 #include "run_manager.h"
 #include "users_file.h"
 
@@ -35,6 +37,8 @@ struct IntegrationOptions {
     std::function<std::optional<Role>(const UserAccount& account)> current_role;
     // 工位下一件的工件编号（3.15）。
     std::function<PartIds&()> part_ids;
+    // 给一个工位一次拍照信号（3.27）。
+    std::function<cli::TriggerReply(const std::string& station, std::uint64_t* trigger_id)> trigger;
     std::function<std::chrono::system_clock::time_point()> clock;  // 空时用系统时钟
 };
 
@@ -72,12 +76,16 @@ public:
                  std::chrono::system_clock::time_point time) override;
     void onCamera(const cli::CameraEvent& event, const std::string& station_state,
                   std::chrono::system_clock::time_point time) override;
+    void onTrigger(const cli::TriggerEvent& event,
+                   std::chrono::system_clock::time_point time) override;
 
 private:
     void restartOpcUa(const IntegrationConfig& config);
     void restartMes(const IntegrationConfig& config);
+    void restartPlc(const IntegrationConfig& config);
     std::shared_ptr<OpcUaServer> opcua() const;
     std::shared_ptr<MesSender> mes() const;
+    std::shared_ptr<PlcLink> plc() const;
 
     const IntegrationOptions options_;
     std::mutex apply_mutex_;    // 一次只换一份设置，也保护 config_
@@ -88,6 +96,7 @@ private:
     std::string error_;
     std::shared_ptr<OpcUaServer> opcua_;
     std::shared_ptr<MesSender> mes_;
+    std::shared_ptr<PlcLink> plc_;
     std::shared_ptr<MesClient> testing_;  // 正在发测试消息的
     bool tests_stopped_ = false;
 };
