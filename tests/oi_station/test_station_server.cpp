@@ -91,7 +91,7 @@ public:
     }
 };
 
-// 能找到两台相机。
+// 能找到两台能用的相机，还有一台接上了但是打不开。
 class TwoCamerasDriver final : public FakeDriverBase {
 public:
     oi::CameraDriverInfo info() const override { return driverInfo("acquire.fake_two"); }
@@ -100,6 +100,8 @@ public:
         out->clear();
         out->push_back(device("1", "sim", ""));
         out->push_back(device("2", "gige", "192.168.1.20"));
+        out->push_back(device("3", "usb3", ""));
+        out->back().problem = oi::Status(oi::StatusCode::kFailedPrecondition, "no WinUSB driver");
         return oi::Status::Ok();
     }
 };
@@ -509,12 +511,17 @@ void testCameras(httplib::Client& cli) {
     Json& two = j["drivers"][2];
     CHECK(two["name"] == "acquire.fake_two");
     CHECK(two["available"] == true && two["error"].is_null());
-    CHECK(two["cameras"].is_array() && two["cameras"].size() == 2);
-    if (two["cameras"].is_array() && two["cameras"].size() == 2) {
+    CHECK(two["cameras"].is_array() && two["cameras"].size() == 3);
+    if (two["cameras"].is_array() && two["cameras"].size() == 3) {
         Json& cam = two["cameras"][1];
         CHECK(cam["id"] == "2" && cam["vendor"] == "Fake" && cam["model"] == "M-2" &&
               cam["serial"] == "S-2" && cam["transport"] == "gige" &&
               cam["address"] == "192.168.1.20");
+        CHECK(cam.contains("problem") && cam["problem"].is_null());
+        Json& unusable = two["cameras"][2];
+        CHECK(unusable["transport"] == "usb3" && unusable["address"] == "");
+        CHECK(unusable["problem"]["code"] == "FailedPrecondition" &&
+              unusable["problem"]["message"] == "no WinUSB driver");
     }
 }
 

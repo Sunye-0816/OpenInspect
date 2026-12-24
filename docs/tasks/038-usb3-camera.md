@@ -1,10 +1,10 @@
 # 038 支持 USB3 相机，在界面里选相机
 
 - 负责人：claude（路线图第 7 项“较小的扩展”，项目协调按前几项的分工安排；Max 可以改）
-- 分支：按顺序三个 PR，后一个等前一个合并
-  1. `claude/project-thread-vwmd10`：本任务单和 [契约]
-  2. `claude/038-usb3`：相机插件、服务接口、安装包和说明书
-  3. `claude/038-ui`：界面
+- 分支：按顺序三个 PR，后一个等前一个合并，都用分支 `claude/project-thread-vwmd10`
+  1. 本任务单和 [契约]
+  2. 相机插件、服务接口、安装包和说明书
+  3. 界面
 - 依赖：任务 017（`acquire.aravis`）、022（`oi_station`）、025（Windows 安装包）
 
 ## 目标
@@ -61,24 +61,25 @@ Aravis 本来就支持 USB3 Vision，打开它的 `usb` 特性就行，多一个
 
 ## 要做
 
-### 1. [契约]（`claude/project-thread-vwmd10`）
+### 1. [契约]
 
 - `vcpkg.json`、`cmake/vcpkg-ports/aravis`、`cmake/vcpkg-triplets`、`cmake/OiAravis.cmake`、CI 的缓存键：Aravis 带 USB3，libusb 编成动态库。
 - `third_party/dependencies.json`：登记 libusb。
 - `core/include/oi/camera.h`：`CameraDeviceInfo` 加 `problem`（为什么打不开）；`OI_PLUGIN_ABI_VERSION` 8 → 9。
 - `docs/api/service-api.md` 3.3：相机加 `problem`。只加字段，接口版本不变。
 
-### 2. 相机插件和服务（`claude/038-usb3`）
+### 2. 相机插件和服务
 
 - `acquire.aravis`：上面的“找相机”和“拔掉和插上”；接口 3.3 输出 `problem`；`oi_cli cameras` 也写出来。
 - 测试：写一个假的 libusb，里面是一台模拟的 USB3 Vision 相机（控制、取图都按协议来），不用真相机就能测找、打开、取图、触发、
-  丢帧、拔掉再插、被占用、没驱动、读不到描述符的设备。Windows 和 Linux 上都跑。
+  丢帧、拔掉再插、被占用、没驱动、读不到描述符的设备、处理器占满时取图。Windows 和 Linux 上都跑。
 - 安装包的相机组件带上 `libusb-1.0.dll`，名字从“GigE 相机”改成“工业相机”；`docs/install-windows.md` 写怎么换驱动、怎么换回来。
 
-### 3. 界面（`claude/038-ui`）
+### 3. 界面
 
 - 流程页加“相机”按钮：列出找到的相机，写明接口、IP、序列号、哪个工位在用；选一台，存进工位文件，曝光、触发这些设置不动。
-  找不到的相机可以手写 IP 或编号。
+  找不到的相机可以手写 IP 或编号。选别的工位在用的相机就对调。
+- 换成另一台相机时，原来写的参数（宽高、曝光等）可以一起去掉；从模拟相机换过来时默认去掉，真相机没有那些参数会开不了。
 - 用不了的相机选不了，写明原因和怎么办。
 
 ## 不做

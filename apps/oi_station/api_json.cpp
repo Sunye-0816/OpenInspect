@@ -267,6 +267,7 @@ Json camerasToJson(const Registry& registry) {
                     c["serial"] = dev.serial;
                     c["transport"] = dev.transport;
                     c["address"] = dev.address;
+                    c["problem"] = dev.problem.ok() ? Json(nullptr) : statusToJson(dev.problem);
                     cameras.push_back(std::move(c));
                 }
             } else {

@@ -157,6 +157,9 @@ int runCamerasCommand(const std::vector<std::string>& args) {
                       << "  model=" << orDash(dev.model) << "  serial=" << orDash(dev.serial)
                       << "  transport=" << orDash(dev.transport)
                       << "  address=" << orDash(dev.address) << "\n";
+            if (!dev.problem.ok()) {
+                std::cout << "      cannot be opened now: " << dev.problem.message() << "\n";
+            }
         }
     }
     return had_error ? kExitError : kExitOk;
