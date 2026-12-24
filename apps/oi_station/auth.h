@@ -162,7 +162,8 @@ private:
     mutable std::mutex mutex_;  // 保护下面的账号、令牌和失败次数
     UsersFile users_;
     bool users_valid_ = false;
-    std::string dummy_hash_;  // 名字不存在时算的哈希
+    bool unreadable_ = false;  // 上一次读账号文件时打不开
+    std::string dummy_hash_;   // 名字不存在时算的哈希
     FileStamp stamp_;
     TimePoint last_refresh_;
     std::vector<Session> sessions_;
