@@ -418,6 +418,12 @@ if(TARGET oi_plugin_anomaly_dinomaly)
   add_test(NAME oi_anomaly_dinomaly_tests COMMAND oi_anomaly_dinomaly_tests)
 endif()
 
+if(TARGET oi_code_reader)
+  add_executable(oi_code_reader_tests opencv/test_code_reader.cpp)
+  target_link_libraries(oi_code_reader_tests PRIVATE oi_code_reader opencv_imgproc)
+  add_test(NAME oi_code_reader_tests COMMAND oi_code_reader_tests)
+endif()
+
 # oi_cli：PGM/PPM 读取和 bench 统计的单元测试，以及用示例插件跑 oi_cli run/bench（检查退出码和输出）。
 if(TARGET oi_cli_netpbm)
   add_executable(oi_netpbm_tests cli/test_netpbm.cpp)
