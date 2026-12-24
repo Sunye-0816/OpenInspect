@@ -325,7 +325,7 @@
 - 字段对应 `CameraDeviceInfo`。每次调用都用一个新的驱动实例重新查找（`enumerate()`），可能要几秒；运行中也可以调。
 - `transport`：`gige`（网口）、`usb3`，模拟相机是 `sim`。`address` 是网口相机的 IP，没有时为空字符串。
 - `problem`：`null` 表示能用（本服务正开着的也是 `null`）。否则是 `{"code": ..., "message": ...}`，相机找到了但是现在打不开：
-  `FailedPrecondition` 是系统里的驱动或权限不对（Windows 上 USB3 相机没装 WinUSB 驱动），`Unavailable` 是被别的程序占着。
+  `FailedPrecondition` 是系统里的驱动或权限不对（Windows 上 USB3 相机没装 WinUSB 驱动），`Unavailable` 是被别的程序占着，其它的看 `message`。
 - 驱动不可用时 `available` 为 `false`、`cameras` 为空；查找出错时 `error` 为 `{"code": ..., "message": ...}`。
 
 ### 3.4 工位文件

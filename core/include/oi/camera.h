@@ -44,7 +44,8 @@ struct CameraDeviceInfo {
     // 让人知道相机接上了、差什么：
     // - kFailedPrecondition：系统里的驱动或权限不对，例如 Windows 上 USB3 相机没装 WinUSB 驱动，
     //   Linux 上没有读写这个 USB 设备的权限；
-    // - kUnavailable：被别的程序占着。
+    // - kUnavailable：被别的程序占着；
+    // - 其它：别的原因，看 message。
     // 驱动查不出来时写 Ok，等 open() 报错。
     Status problem;
 };
