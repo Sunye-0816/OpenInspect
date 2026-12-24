@@ -21,13 +21,23 @@ import { type History, redo, undo } from "../flow/history";
 import { AnnotateCanvas, type Tool } from "./AnnotateCanvas";
 import { type ClassEdit, AnnotateClasses } from "./AnnotateClasses";
 import { classColor } from "../annotate/drawLabels";
-import { applySaved, type ImageFilter, sortImages, stepImage } from "../annotate/imageList";
+import {
+    applySaved,
+    type ImageFilter,
+    marksState,
+    sortImages,
+    stepImage,
+} from "../annotate/imageList";
 import { AnnotateImages } from "./AnnotateImages";
+import { AssistantPanel } from "./AssistantPanel";
+import { AssistBar } from "./AssistBar";
 import { ImageSource } from "../annotate/imageSource";
 import type { Marks } from "../annotate/labelSaver";
 import { makePolygon } from "../annotate/shapes";
+import { useAssist } from "../annotate/useAssist";
 import { errorText, useImageLabels } from "../annotate/useImageLabels";
 import { useCanvasView } from "../annotate/useView";
+import { useLatestJob } from "../trainingJob";
 import "../annotate.css";
 
 const TOOLS: { id: Tool; text: string; key: string; hint: string }[] = [
@@ -48,6 +58,18 @@ const TOOLS: { id: Tool; text: string; key: string; hint: string }[] = [
         text: "画轮廓",
         key: "P",
         hint: "沿着目标的边一个点一个点地点，回车、双击或者点回第一个点收尾，右键退回一个点，Esc 不画了。",
+    },
+    {
+        id: "assist",
+        text: "点选",
+        key: "S",
+        hint: "点一下目标，助手画出轮廓：少了再点一下补上，多了用右键（或按住 Alt）点掉，也能拖一个框住它；回车收下，Esc 不要了。目标小就先放大再点，轮廓更准。",
+    },
+    {
+        id: "find",
+        text: "找相同",
+        key: "F",
+        hint: "拖一个框住一个目标，助手把这张图里一样的都找出来：点一下去掉找错的，漏得多就再框一个样子；回车全部收下，Esc 不要了。",
     },
 ];
 
@@ -82,6 +104,7 @@ export function AnnotatePage({ dataset, onClose }: Props) {
     const view = useCanvasView(bitmap);
 
     const marks = history.present;
+    const suggested = marks.suggested !== undefined;
     const classes = useMemo(() => listing?.classes ?? [], [listing]);
     const names = useMemo(() => new Map(classes.map((c) => [c.id, c.name])), [classes]);
     // 选的类别删掉了，或者还没选过，就用第一个。
@@ -100,7 +123,7 @@ export function AnnotatePage({ dataset, onClose }: Props) {
         return list;
     }
 
-    // 从第一张没标的开始。
+    // 从第一张等着确认的、没标的开始。
     useEffect(() => {
         let cancelled = false;
         api.datasetImages(dataset).then(
@@ -109,7 +132,8 @@ export function AnnotatePage({ dataset, onClose }: Props) {
                 const list = sortImages(r);
                 setListing(list);
                 setPath(
-                    stepImage(list.images, "unlabeled", null, 1) ??
+                    stepImage(list.images, "suggested", null, 1) ??
+                        stepImage(list.images, "unlabeled", null, 1) ??
                         stepImage(list.images, "all", null, 1),
                 );
             },
@@ -133,6 +157,27 @@ export function AnnotatePage({ dataset, onClose }: Props) {
     useEffect(() => {
         if (bitmap !== null && next !== null) source.get(next).catch(() => undefined);
     }, [bitmap, next, source]);
+
+    const target = { dataset, path, image: bitmap, next };
+    const assist = useAssist(tool, classId, target, view, marks.objects);
+
+    // 开着标注页时，后台的自动标做完了：列表重新读，这张还空着就把标出来的拿来。
+    const { job } = useLatestJob();
+    const mine = job?.kind === "prelabel" && job.request["dataset"] === dataset;
+    const finished = mine && job.state === "done" ? job.id : null;
+    const known = useRef(finished);
+    const untouched = marksState(marks) === "unlabeled" && !assist.pending && draft.length === 0;
+    useEffect(() => {
+        if (finished === known.current) return;
+        known.current = finished;
+        if (finished === null) return;
+        readListing().then(
+            () => {
+                if (untouched) image.reload();
+            },
+            (e: unknown) => setPageError(errorText(e)),
+        );
+    });
 
     // 先把这张存好再做别的；没存上返回 false，留在这张。
     async function settled(): Promise<boolean> {
@@ -192,6 +237,24 @@ export function AnnotatePage({ dataset, onClose }: Props) {
         if (object !== null) add(object);
     }
 
+    function accept() {
+        if (assist.kept.length === 0 || assist.busy) return;
+        setObjects([...marks.objects, ...assist.kept]);
+        assist.clear();
+        canvas.current?.focus();
+    }
+
+    // 自动标的都对，收下，到下一张等着确认的。
+    function confirm() {
+        if (marks.suggested === undefined || listing === null) return;
+        setObjects([...marks.objects]);
+        canvas.current?.focus();
+        void open(
+            stepImage(listing.images, "suggested", path, 1) ??
+                stepImage(listing.images, "suggested", null, 1),
+        );
+    }
+
     function pick(id: Tool) {
         setTool(id);
         setDraft([]);
@@ -222,7 +285,10 @@ export function AnnotatePage({ dataset, onClose }: Props) {
 
     function keyDown(e: KeyboardEvent) {
         const target = e.target as HTMLElement;
-        if (target.closest("input") !== null || target.closest("dialog") !== dialog.current) return;
+        if (target.closest("dialog") !== dialog.current) return;
+        // 在输入框里打字、用键盘拖滑块时不当快捷键；滑块上的回车、Esc 还是收下、不要。
+        const slider = target.closest("input[type=range]") !== null;
+        if (slider ? !["Enter", "Escape"].includes(e.key) : target.closest("input, select")) return;
         const done = () => e.preventDefault();
         if (e.ctrlKey || e.metaKey) {
             if (e.code === "KeyZ") travel(e.shiftKey ? redo(history) : undo(history));
@@ -237,10 +303,15 @@ export function AnnotatePage({ dataset, onClose }: Props) {
         const numbered = classes[Number(digit ?? 0) - 1];
         if (e.key === "Escape") {
             if (draft.length > 0) setDraft([]);
+            else if (assist.pending) assist.clear();
             else if (selected !== null) setSelected(null);
             else setTool("select");
         } else if (e.key === "Enter" && draft.length > 0) finish();
+        else if (e.key === "Enter" && assist.pending) accept();
+        else if (e.key === "Enter" && suggested && !target.closest(".annotate-suggested"))
+            confirm();
         else if (e.key === "Backspace" && draft.length > 0) setDraft(draft.slice(0, -2));
+        else if (e.key === "Backspace" && assist.pending) assist.back();
         else if (e.key === "Delete" || e.key === "Backspace") {
             if (selected !== null) remove(selected);
         } else if (e.key === " " && target.closest("button") === null) setPanning(true);
@@ -256,7 +327,7 @@ export function AnnotatePage({ dataset, onClose }: Props) {
         done();
     }
 
-    const canMarkNone = bitmap !== null && marks.objects.length === 0;
+    const canMarkNone = bitmap !== null && (marks.objects.length === 0 || suggested);
     function markNone() {
         if (canMarkNone) image.change({ objects: [], none: !marks.none });
     }
@@ -379,6 +450,25 @@ export function AnnotatePage({ dataset, onClose }: Props) {
                     </button>
                 </p>
             )}
+            {suggested && bitmap !== null && (
+                <p className="annotate-suggested" data-testid="annotate-suggested">
+                    自动标出 {marks.objects.length}{" "}
+                    个目标，还没确认。都对就按回车；不对的直接改，改过就算确认了。
+                    <button type="button" className="primary" onClick={confirm}>
+                        确认，看下一张
+                    </button>
+                    <button
+                        type="button"
+                        onClick={() => {
+                            setSelected(null);
+                            setObjects([]);
+                            canvas.current?.focus();
+                        }}
+                    >
+                        都不要
+                    </button>
+                </p>
+            )}
             <div className="annotate-body">
                 <AnnotateImages
                     images={listing?.images ?? []}
@@ -387,24 +477,32 @@ export function AnnotatePage({ dataset, onClose }: Props) {
                     onFilter={setFilter}
                     onOpen={(p) => void open(p)}
                 />
-                <AnnotateCanvas
-                    ref={canvas}
-                    bitmap={bitmap}
-                    view={view}
-                    objects={marks.objects}
-                    names={names}
-                    tool={tool}
-                    classId={classId}
-                    selected={selected}
-                    draft={draft}
-                    panning={panning}
-                    onSelect={setSelected}
-                    onAdd={add}
-                    onChange={replace}
-                    onDraft={setDraft}
-                    onFinish={finish}
-                />
+                <div className="annotate-stage">
+                    <AnnotateCanvas
+                        ref={canvas}
+                        bitmap={bitmap}
+                        view={view}
+                        objects={marks.objects}
+                        suggested={marks.suggested}
+                        names={names}
+                        tool={tool}
+                        classId={classId}
+                        selected={selected}
+                        draft={draft}
+                        assist={assist.scene}
+                        panning={panning}
+                        onSelect={setSelected}
+                        onAdd={add}
+                        onChange={replace}
+                        onDraft={setDraft}
+                        onFinish={finish}
+                        onPoint={assist.point}
+                        onPromptBox={assist.box}
+                    />
+                    {assist.pending && <AssistBar assist={assist} onAccept={accept} />}
+                </div>
                 <aside className="annotate-side">
+                    {assist.tool !== null && <AssistantPanel assist={assist} />}
                     <AnnotateClasses
                         classes={classes}
                         current={classId}
@@ -427,7 +525,11 @@ export function AnnotatePage({ dataset, onClose }: Props) {
                                     >
                                         <i style={{ background: classColor(o.class_id) }} />
                                         <span>{names.get(o.class_id)}</span>
-                                        <small>{o.polygons.length > 0 ? "轮廓" : "框"}</small>
+                                        <small>
+                                            {marks.suggested !== undefined &&
+                                                `${Math.round((marks.suggested[i] ?? 0) * 100)}% `}
+                                            {o.polygons.length > 0 ? "轮廓" : "框"}
+                                        </small>
                                     </button>
                                     <button
                                         type="button"

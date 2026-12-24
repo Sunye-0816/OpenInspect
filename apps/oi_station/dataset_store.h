@@ -5,6 +5,7 @@
 //   dataset.json  种类，新建时写；在界面里标过以后记下来
 //   files/        传上来的图片和标注，原样放着；在界面里标过的，标注只有 annotations.json 一份
 //   original-labels/  在界面里标以前的标注文件
+//   suggestions.json  自动标出来、等人确认的（label_suggestions.h）
 //   check.json    检查的结果（检查由训练程序做），和检查时文件的样子（几个、多大、最新的时间）
 //   coco/         检查通过后训练程序写的统一格式，训练时读这个
 // 每次都现看磁盘：检查以后文件又变了（界面传的、直接拷进去的都算），就回到“还没检查”。
@@ -46,6 +47,7 @@ public:
     static constexpr std::size_t kMaxFiles = 20000;
     // 界面里标的都存在 files/ 的这个文件里，COCO 格式。
     static constexpr const char* kLabelsFile = "annotations.json";
+    static constexpr const char* kSuggestionsFile = "suggestions.json";
 
     // dir 是 datasets/ 目录（UTF-8 路径），不用先建好。max_files 只有测试会改。
     explicit DatasetStore(std::string dir, std::size_t max_files = kMaxFiles);
@@ -83,6 +85,9 @@ public:
     // 换掉 kLabelsFile。第一次时把原来的标注文件都挪到 original-labels/，再记下 labeled_here。中途
     // 断电也不会丢标注，再存一次就接着做完。
     Status saveLabels(const std::string& name, const std::string& text);
+
+    // 换掉 kSuggestionsFile。
+    Status saveSuggestions(const std::string& name, const std::string& text);
 
     // 记下一次检查的结果。fingerprint 是检查开始前的：检查时文件变了的话，结果不算数。
     // ok 为 false 时数据集是 "invalid"。coco_dir 是训练程序写好的统一格式，挪成数据集的

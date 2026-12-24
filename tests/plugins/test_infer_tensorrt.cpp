@@ -55,7 +55,7 @@ struct Fake {
     std::string kernels;                // 跑过一次以后能存下来的
     // 记下插件怎么调的
     int opens = 0, compiles = 0, loads = 0, runs = 0, last_device = -1;
-    std::string opened_dir, last_kernels;
+    std::string opened_dir, last_engine, last_kernels;
     bool warm_up_was_zero = true;
 } g_fake;
 
@@ -105,16 +105,17 @@ public:
     std::string version() const override { return g_fake.version; }
     std::string driverVersion() const override { return g_fake.driver; }
     const std::vector<trt::Device>& devices() const override { return g_fake.devices; }
-    Status compile(const std::string& onnx, std::string* engine) override {
+    Status compile(const std::string& onnx, bool turing, std::string* engine) override {
         ++g_fake.compiles;
         if (!g_fake.compile_status.ok()) return g_fake.compile_status;
-        *engine = "engine of " + onnx;
+        *engine = "engine of " + onnx + (turing ? " (turing)" : "");
         return Status::Ok();
     }
     Status load(const std::string& engine, const std::string& kernels, int device,
                 std::unique_ptr<IGpuModel>* model) override {
         ++g_fake.loads;
         CHECK(engine.rfind("engine of ", 0) == 0);
+        g_fake.last_engine = engine;
         g_fake.last_kernels = kernels;
         g_fake.last_device = device;
         if (!g_fake.load_statuses.empty()) {
@@ -244,7 +245,7 @@ void testRuntimeInstalledLater() {
 
 void testDevices() {
     Setup s;
-    const trt::Device old_gpu{0, "NVIDIA GeForce RTX 2060", 75, false};
+    const trt::Device old_gpu{0, "NVIDIA GeForce GTX 1080", 61, false};
     const trt::Device new_gpu{1, "NVIDIA GeForce RTX 5070", 120, true};
     trt::Probe probe;
 
@@ -268,7 +269,7 @@ void testDevices() {
         CHECK(g_fake.last_device == 1);
     }
     s.spec.device = "gpu:0";
-    CHECK(contains(s.load(s.spec).message(), "RTX 2060"));
+    CHECK(contains(s.load(s.spec).message(), "GTX 1080"));
     s.spec.device = "gpu:7";
     CHECK(s.load(s.spec).code() == StatusCode::kUnavailable);
     for (const char* device : {"cpu", "gpu:", "gpu:x", "gpu:-1", "gpu:1234", "GPU", ""}) {
@@ -386,15 +387,24 @@ void testEngineIsCached() {
     CHECK(s.load(s.spec).ok());
     CHECK(g_fake.compiles == 3 && g_fake.last_kernels.empty());
 
+    // GTX 16、RTX 20 系列另编一份，两份都存着
+    const trt::Device newer = g_fake.devices[0];
+    g_fake.devices[0] = {0, "NVIDIA GeForce RTX 2060", 75, true};
+    CHECK(s.load(s.spec).ok() && s.load(s.spec).ok());
+    CHECK(g_fake.compiles == 4 && g_fake.last_engine == "engine of weights 2 (turing)");
+    g_fake.devices[0] = newer;
+    CHECK(s.load(s.spec).ok());
+    CHECK(g_fake.compiles == 4 && g_fake.last_engine == "engine of weights 2");
+
     // 选项里可以另外指定目录；不给目录就不存
     oi::ModelSpec elsewhere = s.spec;
     elsewhere.options["tensorrt.cache_dir"] = (s.dir / "other").u8string();
     CHECK(s.load(elsewhere).ok() && s.load(elsewhere).ok());
-    CHECK(g_fake.compiles == 4);
+    CHECK(g_fake.compiles == 5);
     CHECK(!fs::is_empty(s.dir / "other"));
     elsewhere.options["tensorrt.cache_dir"] = "";
     CHECK(s.load(elsewhere).ok() && s.load(elsewhere).ok());
-    CHECK(g_fake.compiles == 6);
+    CHECK(g_fake.compiles == 7);
 }
 
 void testUnusableCacheIsRebuilt() {

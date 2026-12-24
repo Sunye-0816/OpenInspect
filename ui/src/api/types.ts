@@ -166,6 +166,8 @@ export interface StationRun {
     state: StationStateName;
     camera_message: string;
     total: StationStats;
+    // 用模型的节点这次运行实际用的推理后端；没在运行时为空。
+    backends: { node: string; backend: string }[];
 }
 
 export interface RunError {
@@ -327,6 +329,76 @@ export interface TrainingSetupCheck {
     network_error: string | null;
 }
 
+// 3.25 显卡加速。
+export interface Acceleration {
+    state: "unavailable" | "no_gpu" | "not_installed" | "outdated" | "broken" | "off" | "on";
+    error: { code: string; message: string } | null;
+    gpu: {
+        name: string;
+        driver: string;
+        problem: "driver_too_old" | "not_supported" | null;
+    } | null;
+    runtime: { version: string; installed_by: string; installed_at: string } | null;
+    package: {
+        version: string;
+        file: string;
+        size_bytes: number;
+        sha256: string;
+        urls: { source: DownloadSource; url: string }[];
+        license: { name: string; url: string };
+    } | null;
+    check_needed: boolean;
+    cache_bytes: number;
+}
+
+export interface GpuCheckRequest {
+    model?: string; // 不写时只看显卡能不能用
+    images?: { samples?: number[]; records?: number[] };
+    runs?: number;
+    minutes?: number;
+}
+export interface GpuCheckStep {
+    id: "gpu" | "runtime" | "compute" | "load" | "compare" | "speed";
+    state: "pending" | "running" | "ok" | "failed" | "skipped";
+    error: { code: string; reason?: string; message: string } | null;
+}
+export interface GpuCheckTiming {
+    mean: number;
+    p50: number;
+    p95: number;
+    max: number;
+}
+export interface GpuCheck {
+    id: number;
+    state: "running" | "passed" | "failed" | "cancelled";
+    request: GpuCheckRequest;
+    started_by: string;
+    started_at: string;
+    finished_at: string | null;
+    progress: { fraction: number; remaining_sec: number | null };
+    steps: GpuCheckStep[];
+    environment: {
+        service_version: string;
+        os: string;
+        gpu: string | null;
+        driver: string | null;
+        runtime: string | null;
+    } | null;
+    load: { compile_ms: number; cached_ms: number } | null;
+    // 检测、分割没有 max_map_diff；缺陷检测只有它和 max_score_diff。
+    compare: {
+        reference: string;
+        images: number;
+        generated: boolean;
+        targets: number | null;
+        unmatched: number | null;
+        max_box_diff_px: number | null;
+        max_score_diff: number | null;
+        max_map_diff: number | null;
+    } | null;
+    speed: { runs: number; gpu_ms: GpuCheckTiming; cpu_ms: GpuCheckTiming } | null;
+}
+
 // 3.20 数据集：标好的训练图片，或者良品图加可选的缺陷图。
 export type DatasetKind = "labeled" | "good_defect";
 export interface DatasetProblem {
@@ -384,7 +456,8 @@ export interface ImageLabels {
     revision: string;
     width: number | null;
     height: number | null;
-    objects: LabelObject[];
+    // score：自动标的有多大把握（0~1），人标的为 null。
+    objects: (LabelObject & { score: number | null })[];
 }
 
 // 3.24 标注助手。
@@ -428,7 +501,8 @@ export interface WeightsInfo {
 }
 
 // 3.22 训练任务：检查数据集、下载权重、转换、训练都是在后台跑的任务，同一时间只跑一个。
-export type TrainingJobKind = "check_dataset" | "fetch_weights" | "convert" | "train" | "install";
+export type TrainingJobKind =
+    "check_dataset" | "fetch_weights" | "convert" | "train" | "install" | "prelabel";
 export interface TrainingJob {
     id: number;
     kind: TrainingJobKind;
@@ -482,8 +556,18 @@ export interface TrainRequest {
     options: Partial<TrainOptions>;
 }
 
+// 自动标：没标的图都标一遍，结果等人确认。
+export interface PrelabelRequest {
+    kind: "prelabel";
+    dataset: string;
+    // 每个类别一个英文的叫法。
+    prompts: { class_id: number; text: string }[];
+    threshold: number;
+}
+
 export type TrainingJobRequest =
     | TrainRequest
+    | PrelabelRequest
     | { kind: "check_dataset"; dataset: string }
     | {
           kind: "fetch_weights";

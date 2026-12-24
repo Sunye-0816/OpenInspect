@@ -11,6 +11,8 @@ import { ApiError, describeError } from "../api/errors";
 export interface Marks {
     objects: readonly LabelObject[];
     none: boolean;
+    // 有它就是自动标的，人还没确认，不算标好；每个目标一个，有多大把握（0~1）。
+    suggested?: readonly number[];
 }
 
 export const NOT_LABELED: Marks = { objects: [], none: false };

@@ -47,6 +47,7 @@ void testGpus() {
     CHECK(stateWith({}) == std::make_pair(std::string("no_gpu"), Json(nullptr)));
     CHECK(stateWith({{"GTX 1080", "591.44", "", 6.1}}).second["problem"] == "not_supported");
     CHECK(stateWith({{"RTX 4060", "560.10", "", 8.9}}).second["problem"] == "driver_too_old");
+    CHECK(stateWith({{"GTX 1660", "591.44", "", 7.5}}).first == "not_installed");
     const auto two = stateWith({{"GTX 1080", "591.44", "", 6.1}, kRtx4060});
     CHECK(two.first == "not_installed" && two.second["name"] == kRtx4060.name &&
           two.second["problem"].is_null());

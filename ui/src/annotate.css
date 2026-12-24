@@ -58,6 +58,14 @@
     background: #fef2f2;
     color: var(--ng);
 }
+.annotate-suggested {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    margin: 0;
+    padding: 6px 12px;
+    background: #fffbeb;
+}
 .annotate-body {
     display: grid;
     grid-template-columns: 260px minmax(0, 1fr) 280px;
@@ -128,8 +136,69 @@
 .annotate-state.labeled {
     color: var(--ok);
 }
+.annotate-state.suggested {
+    color: #b45309;
+}
 .annotate-state.missing {
     color: var(--ng);
+}
+.annotate-stage {
+    position: relative;
+    display: grid;
+    min-width: 0;
+    min-height: 0;
+}
+.annotate-proposal {
+    position: absolute;
+    bottom: 12px;
+    left: 50%;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    width: max-content;
+    max-width: calc(100% - 24px);
+    padding: 6px 8px 6px 14px;
+    border-radius: 8px;
+    background: var(--panel);
+    box-shadow: 0 2px 12px rgb(0 0 0 / 40%);
+    transform: translateX(-50%);
+}
+.annotate-proposal button {
+    white-space: nowrap;
+}
+.annotate-proposal input {
+    width: 96px;
+}
+.annotate-proposal label {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    color: var(--muted);
+    font-size: 14px;
+    white-space: nowrap;
+}
+.annotate-assistant label {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    margin-top: 6px;
+}
+.annotate-assistant p {
+    margin: 6px 0 0;
+    color: var(--muted);
+    font-size: 14px;
+}
+.annotate-assistant p.error {
+    color: var(--ng);
+}
+.annotate-assistant-model {
+    display: flex;
+    gap: 4px;
+}
+.annotate-assistant select {
+    flex: 1;
+    min-width: 0;
+    min-height: 36px;
 }
 .annotate-canvas {
     position: relative;
@@ -176,7 +245,10 @@
     min-height: 36px;
     padding: 0 8px;
 }
-.annotate-side input {
+.annotate-assistant input {
+    flex: none;
+}
+.annotate-side form input {
     flex: 1;
     min-width: 0;
     padding: 0 8px;

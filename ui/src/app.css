@@ -290,6 +290,13 @@ main {
     color: var(--ng);
 }
 
+.run-note {
+    margin: 0;
+    padding: 8px 12px;
+    border-radius: 6px;
+    background: #dbeafe;
+}
+
 .integration {
     display: flex;
     gap: 8px 24px;
@@ -367,6 +374,19 @@ main {
     font-size: clamp(14px, 2.4cqh, 22px);
     text-overflow: ellipsis;
     white-space: nowrap;
+}
+
+.tile-head .device-label {
+    padding: 2px 8px;
+    border: 1px solid var(--line);
+    border-radius: 4px;
+    color: var(--muted);
+    white-space: nowrap;
+}
+
+.tile-head .device-label.warn {
+    border-color: var(--warn);
+    color: var(--warn);
 }
 
 .tile-head .station-id {

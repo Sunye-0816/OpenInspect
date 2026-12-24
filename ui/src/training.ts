@@ -129,6 +129,7 @@ const STAGE_TEXT: Record<string, string> = {
     download: "正在下载",
     install: "正在装包",
     train: "正在训练",
+    label: "正在自动标",
     export: "正在转换",
     evaluate: "正在验证图上算结果",
     verify: "正在检查",
@@ -175,7 +176,18 @@ export function jobTitle(job: TrainingJob): string {
             return `训练模型“${requested(job, "model")}”`;
         case "install":
             return "安装训练环境";
+        case "prelabel":
+            return `自动标“${requested(job, "dataset")}”`;
     }
+}
+
+// 做完的任务有什么要说的。
+export function jobResult(job: TrainingJob): string {
+    if (job.kind !== "prelabel") return "做完了";
+    const { images, objects } = job.result ?? {};
+    return images === 0
+        ? "什么都没找到。换一个英文叫法，或者把把握调低，再试一次"
+        : `在 ${images} 张图里找到 ${objects} 个目标。到“数据集”里点“标注”，一张一张确认`;
 }
 
 export function durationText(sec: number): string {
@@ -209,6 +221,9 @@ export function jobFailure(job: TrainingJob): string | null {
     const reason = job.error?.reason ?? "";
     if (job.kind === "install" && reason === "download_failed") {
         return "下载断了。再装一次会接着下；一直不行就换一个下载来源，或者填上网用的代理";
+    }
+    if (job.kind === "prelabel" && reason === "out_of_memory") {
+        return "显存或内存不够。关掉别的程序再试，还不行就换一台内存大的电脑";
     }
     return REASON_TEXT[reason] ?? `没做成：${job.error?.message ?? "原因不明"}`;
 }

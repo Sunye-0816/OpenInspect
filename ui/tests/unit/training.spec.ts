@@ -13,6 +13,7 @@ import {
     initialWeights,
     jobFailure,
     jobModel,
+    jobResult,
     jobTitle,
     nextModelName,
     optionsFor,
@@ -48,6 +49,9 @@ test("任务的名字", () => {
     expect(jobTitle(job({ kind: "check_dataset", request: { dataset: "零件A" } }))).toBe(
         "检查数据集“零件A”",
     );
+    expect(jobTitle(job({ kind: "prelabel", request: { dataset: "零件A" } }))).toBe(
+        "自动标“零件A”",
+    );
 });
 
 test("进度：知道什么写什么", () => {
@@ -60,6 +64,17 @@ test("进度：知道什么写什么", () => {
         "正在下载，5.0 MB",
     );
     expect(progressText(job({ stopping: true }))).toBe("正在提前结束");
+});
+
+test("自动标做完说找到几个，内存不够时不说批大小", () => {
+    const label = (more: Partial<TrainingJob>) => job({ kind: "prelabel", state: "done", ...more });
+    expect(jobResult(job({ state: "done" }))).toBe("做完了");
+    expect(jobResult(label({ result: { images: 12, objects: 30 } }))).toContain(
+        "在 12 张图里找到 30 个目标",
+    );
+    expect(jobResult(label({ result: { images: 0, objects: 0 } }))).toContain("什么都没找到");
+    const error = { code: "Internal", reason: "out_of_memory", message: "" };
+    expect(jobFailure(label({ state: "failed", error }))).not.toContain("批大小");
 });
 
 test("还要多久", () => {

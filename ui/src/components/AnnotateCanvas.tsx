@@ -1,13 +1,14 @@
 // Copyright 2026 The OpenInspect Authors
 // SPDX-License-Identifier: Apache-2.0
 //
-// 标注页中间的图：画框、点轮廓、选中目标拖动它或者它的点。滚轮按光标所在的地方缩放，按住空格或者中键拖动
-// 挪图。改完一步（松开鼠标、收尾）才告诉外面。
+// 标注页中间的图：画框、点轮廓、点选、选中目标拖动它或者它的点。滚轮按光标所在的地方缩放，按住空格或者中键
+// 拖动挪图。改完一步（松开鼠标、收尾）才告诉外面。
 
 import { type PointerEvent, type Ref, useEffect, useRef, useState } from "react";
 import type { LabelObject } from "../api/types";
 import { observeDeviceSize } from "../deviceSize";
-import { drawScene } from "../annotate/drawLabels";
+import type { Rect } from "../annotate/assist";
+import { drawScene, type Scene } from "../annotate/drawLabels";
 import {
     dragHandle,
     type Handle,
@@ -22,7 +23,7 @@ import {
 import type { CanvasView } from "../annotate/useView";
 import { toImage, toScreen } from "../annotate/view";
 
-export type Tool = "select" | "box" | "polygon";
+export type Tool = "select" | "box" | "polygon" | "assist" | "find";
 
 // 离多近算点中、挪多远才算拖动（CSS 像素）。
 const NEAR = 9;
@@ -39,17 +40,23 @@ interface Props {
     bitmap: ImageBitmap | null;
     view: CanvasView;
     objects: readonly LabelObject[];
+    suggested: readonly number[] | undefined; // 自动标的、还没确认：每个目标有多大把握
     names: ReadonlyMap<number, string>;
     tool: Tool;
     classId: number | null; // 新画的算哪个类别；null：还没有类别，不能画
     selected: number | null;
     draft: readonly number[]; // 多边形点过的点
+    // 用助手时：点过的点、拖的框，助手给的、还没收下的，和其中去掉的。
+    assist: Pick<Scene, "prompt" | "proposals" | "dropped">;
     panning: boolean; // 按着空格
     onSelect(index: number | null): void;
     onAdd(object: LabelObject): void;
     onChange(index: number, object: LabelObject): void;
     onDraft(points: number[]): void;
     onFinish(): void; // 多边形收尾
+    // 用助手的工具：点了一下（wanted 为 false 是点掉），拖了一个框。
+    onPoint(x: number, y: number, wanted: boolean): void;
+    onPromptBox(box: Rect): void;
 }
 
 export function AnnotateCanvas(props: Props) {
@@ -63,6 +70,7 @@ export function AnnotateCanvas(props: Props) {
     const [rubber, setRubber] = useState<LabelObject | null>(null);
     const [cursor, setCursor] = useState<[number, number] | null>(null);
     const [dragging, setDragging] = useState(false);
+    const assisting = tool === "assist" || tool === "find";
     const size: Size = bitmap ?? { width: 1, height: 1 };
     const image = (x: number, y: number) => toImage(view.view, view.box, x, y);
 
@@ -124,9 +132,11 @@ export function AnnotateCanvas(props: Props) {
                 bitmap,
                 objects: shown,
                 names,
+                suggested: props.suggested,
                 selected,
                 handles,
                 draft: classId === null || line === null ? null : { classId, ...line },
+                ...props.assist,
             },
             view.view,
             view.box,
@@ -144,12 +154,20 @@ export function AnnotateCanvas(props: Props) {
         return [e.clientX - (rect?.left ?? 0), e.clientY - (rect?.top ?? 0)];
     }
 
+    function point(x: number, y: number, wanted: boolean) {
+        const [ix, iy] = image(x, y);
+        const inside = ix >= 0 && iy >= 0 && ix < size.width && iy < size.height;
+        if (inside && classId !== null) props.onPoint(ix, iy, wanted);
+    }
+
     // 按下时要拖什么；不用拖的返回 null。
     function begin(e: PointerEvent, x: number, y: number): Drag | null {
         if (e.button === 1 || (e.button === 0 && panning)) return { kind: "pan" };
-        if (e.button !== 0) return null;
+        const unwanted = assisting && (e.button === 2 || (e.button === 0 && e.altKey));
+        if (unwanted) point(x, y, false);
+        if (e.button !== 0 || unwanted) return null;
         const [ix, iy] = image(x, y);
-        if (tool === "box") return classId === null ? null : { kind: "box" };
+        if (tool === "box" || assisting) return classId === null ? null : { kind: "box" };
         if (tool === "polygon") {
             if (classId === null) return null;
             const [fx, fy] = toScreen(view.view, view.box, draft[0] ?? 0, draft[1] ?? 0);
@@ -212,10 +230,12 @@ export function AnnotateCanvas(props: Props) {
         setDragging(false);
         setMoving(null);
         setRubber(null);
+        if (commit && !d.far && d.kind === "box" && assisting) point(d.x, d.y, true);
         if (!commit || !d.far || d.kind === "pan") return;
         const object = dragged(d, ...at(e));
         if (object === null) return;
-        if (d.kind === "box") props.onAdd(object);
+        if (d.kind === "box" && assisting) props.onPromptBox(object.box);
+        else if (d.kind === "box") props.onAdd(object);
         else props.onChange(d.index, object);
     }
 

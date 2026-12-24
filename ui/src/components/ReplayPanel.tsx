@@ -25,7 +25,7 @@ const states = {
 function problem(e: unknown) {
     if (!(e instanceof ApiError)) return "连接失败，请检查网络。";
     if (e.reason === "running") return "先停止运行。";
-    if (e.reason === "busy") return "正在试跑或重跑。";
+    if (e.reason === "busy") return "正在试跑、重跑或者做显卡检查。";
     if (e.status === 503) return "记录库不能用。";
     if (e.reason === "replay_not_found") return "服务重启过，结果没了。";
     return describeError(e);

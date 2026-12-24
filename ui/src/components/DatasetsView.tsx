@@ -6,7 +6,7 @@
 import { useEffect, useState } from "react";
 import { api } from "../api/client";
 import { ApiError, describeError } from "../api/errors";
-import type { DatasetInfo } from "../api/types";
+import type { DatasetInfo, RunStateName } from "../api/types";
 import {
     DATASET_KIND_TEXT,
     DATASET_STATE_TEXT,
@@ -20,6 +20,7 @@ import { updateJob } from "../trainingJob";
 import { AddDatasetDialog } from "./AddDatasetDialog";
 import { AnnotatePage } from "./AnnotatePage";
 import { ConfirmDialog } from "./ConfirmDialog";
+import { PrelabelDialog } from "./PrelabelDialog";
 
 const errorText = (e: unknown) => (e instanceof ApiError ? describeError(e) : "操作没成功");
 
@@ -27,11 +28,13 @@ interface PanelProps {
     dataset: DatasetInfo;
     blocked: string | null;
     onAnnotate(): void;
+    onPrelabel(): void;
     onAddFiles(): void;
     onDeleted(): void;
 }
 
-function DatasetPanel({ dataset, blocked, onAnnotate, onAddFiles, onDeleted }: PanelProps) {
+function DatasetPanel(props: PanelProps) {
+    const { dataset, blocked, onAnnotate, onPrelabel, onAddFiles, onDeleted } = props;
     const [detail, setDetail] = useState<DatasetInfo | null>(null);
     const [error, setError] = useState<string | null>(null);
     const [deleting, setDeleting] = useState(false);
@@ -141,9 +144,19 @@ function DatasetPanel({ dataset, blocked, onAnnotate, onAddFiles, onDeleted }: P
                     </button>
                 )}
                 {dataset.kind === "labeled" && (
-                    <button type="button" onClick={onAnnotate}>
-                        标注
-                    </button>
+                    <>
+                        <button type="button" onClick={onAnnotate}>
+                            标注
+                        </button>
+                        <button
+                            type="button"
+                            disabled={blocked !== null}
+                            title={blocked ?? "把没标的图先标一遍，你再一张一张确认"}
+                            onClick={onPrelabel}
+                        >
+                            自动标
+                        </button>
+                    </>
                 )}
                 <button type="button" disabled={checking} onClick={onAddFiles}>
                     补充文件
@@ -181,15 +194,17 @@ interface Props {
     phase: string;
     // 现在不能开始任务的原因，能开始时为 null。
     blocked: string | null;
+    runState: RunStateName | null;
 }
 
-export function DatasetsView({ phase, blocked }: Props) {
+export function DatasetsView({ phase, blocked, runState }: Props) {
     const [list, setList] = useState<DatasetInfo[] | null>(null);
     const [error, setError] = useState<string | null>(null);
     const [selected, setSelected] = useState<string | null>(null);
     // 正在添加（"new"）或者往哪个数据集里补文件。
     const [adding, setAdding] = useState<DatasetInfo | "new" | null>(null);
     const [annotating, setAnnotating] = useState<string | null>(null); // 正在标哪个数据集
+    const [prelabeling, setPrelabeling] = useState<string | null>(null); // 要自动标哪个
     const [loads, setLoads] = useState(0);
     const reload = () => setLoads((n) => n + 1);
     const current = list?.find((d) => d.name === selected);
@@ -287,6 +302,7 @@ export function DatasetsView({ phase, blocked }: Props) {
                             dataset={current}
                             blocked={blocked}
                             onAnnotate={() => setAnnotating(current.name)}
+                            onPrelabel={() => setPrelabeling(current.name)}
                             onAddFiles={() => setAdding(current)}
                             onDeleted={() => {
                                 setSelected(null);
@@ -305,6 +321,13 @@ export function DatasetsView({ phase, blocked }: Props) {
                         setAnnotating(null);
                         reload();
                     }}
+                />
+            )}
+            {prelabeling !== null && (
+                <PrelabelDialog
+                    dataset={prelabeling}
+                    runState={runState}
+                    onClose={() => setPrelabeling(null)}
                 />
             )}
             {adding !== null && (
