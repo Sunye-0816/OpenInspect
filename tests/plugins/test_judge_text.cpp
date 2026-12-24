@@ -163,9 +163,11 @@ void testCountAndRule(oi::IOperator& op) {
     rule["scope"] = std::string("any");
     CHECK(judge(op, rule, mixed).verdict("matched") == Verdict::kPass);
     CHECK(!judge(op, rule, {text("LOT-1")}).ok());
-    // 允许一条都没有时，“每一条都对”没有可判的，算过。
-    rule["scope"] = std::string("all");
+    // 允许一条都没有时，“每一条都对”没有可判的，结论未知；“至少一条对”还是没做到。
     rule["min_count"] = std::int64_t{0};
+    CHECK(judge(op, rule, {}).verdict("matched") == Verdict::kFail);
+    rule["scope"] = std::string("all");
+    CHECK(judge(op, rule, {}).verdict("matched") == Verdict::kUnknown);
     CHECK(judge(op, rule, {}).ok());
 }
 
@@ -194,6 +196,7 @@ void testOtherChecks(oi::IOperator& op) {
     CHECK(judge(op, unique, twice).at("repeated").value == 2.0);
     CHECK(judge(op, unique, {text("A1"), text("A2")}).ok());
     CHECK(judge(op, {}, twice).verdict("repeated") == Verdict::kUnknown);
+    CHECK(judge(op, unique, {}).verdict("repeated") == Verdict::kUnknown);
 }
 
 void testErrors(const oi::Registry& reg) {

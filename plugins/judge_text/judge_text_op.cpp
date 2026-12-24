@@ -157,6 +157,7 @@ private:
         const double repeated = count - static_cast<double>(different.size());
 
         // 没有打开的检查、没有内容可判的检查，结论是未知，不影响总判定；读不到由 count 判。
+        // 要“至少一条符合”时，一条都没读到也是不符合。
         const auto check = [](const char* name, double value, const char* unit, double lower,
                               double upper, bool on) {
             Measurement m{name, value, unit, lower, upper, Verdict::kUnknown};
@@ -168,7 +169,7 @@ private:
             check("count", count, "", static_cast<double>(min_count_),
                   max_count_ < 0 ? kUnlimited : static_cast<double>(max_count_), true),
             check("matched", judge_rule_ ? matched : kNaN, "", need_all_ ? count : 1.0, kUnlimited,
-                  judge_rule_),
+                  judge_rule_ && (any_text || !need_all_)),
             check("shortest", shortest, "", static_cast<double>(min_length_), kUnlimited,
                   min_length_ > 0 && any_text),
             check("longest", longest, "", 0.0,
@@ -176,7 +177,8 @@ private:
                   max_length_ > 0 && any_text),
             check("min_confidence", lowest, "", min_confidence_, 1.0,
                   min_confidence_ > 0.0 && any_text),
-            check("repeated", repeated, "", 0.0, no_duplicates_ ? 0.0 : kUnlimited, no_duplicates_),
+            check("repeated", repeated, "", 0.0, no_duplicates_ ? 0.0 : kUnlimited,
+                  no_duplicates_ && any_text),
         };
     }
 
