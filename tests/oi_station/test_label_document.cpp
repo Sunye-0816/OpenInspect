@@ -6,6 +6,7 @@
 // 2. 改类别：新加、改名、删掉、还在用的。
 // 3. 存成 COCO 再读回来；读检查数据集时写的统一格式；坏的文件。
 // 4. 版本号：变了的才变。
+#include <sstream>
 #include <string>
 #include <utility>
 #include <vector>
@@ -227,8 +228,20 @@ void testImport() {
 
     // 坏的：每次改坏一处。
     const auto rejects = [&](const std::string& pointer, const Json& value) {
+        // 一级一级往下找：直接用 json_pointer 取值，在苹果的 libc++ 上会碰到 json.hpp
+        // 里已弃用的比较函数，编不过。
         Json bad = coco;
-        bad[Json::json_pointer(pointer)] = value;
+        Json* at = &bad;
+        std::istringstream keys(pointer.substr(1));
+        for (std::string key; std::getline(keys, key, '/');) {
+            if (at->is_array()) {
+                const std::size_t index = std::stoul(key);
+                at = &at->at(index);
+            } else {
+                at = &at->at(key);
+            }
+        }
+        *at = value;
         LabelDocument out;
         return !LabelDocument::fromCoco(bad.dump(), &out, &own).ok() && out.images().empty();
     };
