@@ -6,6 +6,7 @@
 // 规则和 oi_cli live 一样。
 #pragma once
 
+#include <atomic>
 #include <chrono>
 #include <condition_variable>
 #include <cstddef>
@@ -64,10 +65,17 @@ public:
     // 相机事件，在工位线程或开始运行的线程里调用。station_state 是事件以后工位的状态（3.6）。
     virtual void onCamera(const cli::CameraEvent& event, const std::string& station_state,
                           std::chrono::system_clock::time_point time) = 0;
+    // 等信号拍照的工位上发生的事（3.27）。当场被拒绝的信号也在这里报：kMissed，trigger_id 为 0，在给
+    // 信号的线程里调用；其余在工位线程里调用。
+    virtual void onTrigger(const cli::TriggerEvent& /*event*/,
+                           std::chrono::system_clock::time_point /*time*/) {}
 };
 
 // "waiting"、"connected"、"disconnected"、"reconnect_error"（4.3 的 camera 消息）。
 const char* cameraEventName(cli::CameraEventKind kind);
+
+// "not_running"、"not_ready"、"busy"、"no_image"（4.3 的 trigger_missed 消息）。
+const char* triggerMissName(cli::TriggerMiss miss);
 
 // "pass"、"fail"、"none"、"error"（4.3 的 cycle 消息）。
 const char* cycleOutcomeName(cli::CycleOutcome outcome);
@@ -120,6 +128,10 @@ public:
     // 工位下一件的工件编号（3.15）。开始运行时清空。
     PartIds& partIds() { return part_ids_; }
 
+    // 给一个工位一次拍照信号（3.27），不等拍完。收下时 *trigger_id 是它的编号，结果从 listener 的
+    // onCycle 或者 onTrigger（kMissed）来。
+    cli::TriggerReply trigger(const std::string& station, std::uint64_t* trigger_id);
+
     RunState state() const;
     bool recordsAvailable() const { return store_.available(); }
 
@@ -159,6 +171,7 @@ private:
     const RunManagerOptions options_;
     RecordStore store_;
     PartIds part_ids_;
+    std::atomic<std::uint64_t> trigger_ids_{0};  // 最后一个收下的拍照信号的编号
 
     mutable std::mutex mutex_;
     std::condition_variable state_changed_;

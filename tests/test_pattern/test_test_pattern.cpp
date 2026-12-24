@@ -10,6 +10,7 @@
 #include <memory>
 #include <string>
 #include <thread>
+#include <utility>
 #include <vector>
 
 #include "oi/camera.h"
@@ -146,9 +147,9 @@ void testFeatures(oi::ICameraDriver& driver) {
     }
     CHECK(camera->setFeature("AcquisitionFrameRate", "12.5").ok());
     CHECK(camera->getFeature("AcquisitionFrameRate", &v).ok() && v == "12.5");
-    CHECK(camera->setFeature("ExposureTime", "1000").code() == StatusCode::kNotFound);
-    CHECK(camera->getFeature("ExposureTime", &v).code() == StatusCode::kNotFound);
-    CHECK(camera->executeCommand("TriggerSoftware").code() == StatusCode::kNotFound);
+    CHECK(camera->setFeature("Gain", "1").code() == StatusCode::kNotFound);
+    CHECK(camera->getFeature("Gain", &v).code() == StatusCode::kNotFound);
+    CHECK(camera->executeCommand("DeviceReset").code() == StatusCode::kNotFound);
     CHECK(camera->getFeature("Width", &v).ok() && v == "640");  // 失败的写入不改值
 
     oi::Frame frame;
@@ -257,6 +258,48 @@ void testTiming(oi::ICameraDriver& driver) {
 
 }  // namespace
 
+// 触发模式：软件触发一次出一帧，过了曝光时间才到；别的触发源没有人给信号，不出图。
+void testTrigger(oi::ICameraDriver& driver) {
+    auto camera = openCamera(driver, "pattern-6");
+    if (!camera) return;
+    setFeatures(*camera, 32, 32, "Mono8", "1000");
+    for (const auto& f : {std::pair<const char*, const char*>{"TriggerSelector", "FrameBurstStart"},
+                          {"TriggerMode", "on"},
+                          {"TriggerSource", "Line9"},
+                          {"ExposureTime", "0"}}) {
+        CHECK(camera->setFeature(f.first, f.second).code() == StatusCode::kInvalidArgument);
+    }
+    for (const auto& f : {std::pair<const char*, const char*>{"TriggerSelector", "FrameStart"},
+                          {"TriggerMode", "On"},
+                          {"TriggerSource", "Software"},
+                          {"ExposureTime", "30000"}}) {
+        std::string v;
+        CHECK(camera->setFeature(f.first, f.second).ok());
+        CHECK(camera->getFeature(f.first, &v).ok() && v == f.second);
+    }
+    oi::Frame frame;
+    CHECK(camera->executeCommand("TriggerSoftware").ok());  // 没在采集，不出图
+    CHECK(camera->start().ok());
+    CHECK(camera->grab(50, &frame).code() == StatusCode::kDeadlineExceeded);
+    const auto begin = std::chrono::steady_clock::now();
+    CHECK(camera->executeCommand("TriggerSoftware").ok());
+    CHECK(camera->executeCommand("TriggerSoftware").ok());
+    CHECK(camera->grab(5000, &frame).ok() && frame.frame_id == 1);
+    CHECK(std::chrono::steady_clock::now() - begin >= std::chrono::milliseconds(30));
+    CHECK(camera->grab(5000, &frame).ok() && frame.frame_id == 2);
+    CHECK(camera->grab(0, &frame).code() == StatusCode::kDeadlineExceeded);
+    // 重新开始采集，没到的那一帧作废。
+    CHECK(camera->executeCommand("TriggerSoftware").ok());
+    CHECK(camera->stop().ok() && camera->start().ok());
+    CHECK(camera->grab(60, &frame).code() == StatusCode::kDeadlineExceeded);
+    CHECK(camera->setFeature("TriggerSource", "Line1").ok());
+    CHECK(camera->executeCommand("TriggerSoftware").ok());
+    CHECK(camera->grab(60, &frame).code() == StatusCode::kDeadlineExceeded);
+    // 关掉触发，接着自己出图。
+    CHECK(camera->setFeature("TriggerMode", "Off").ok());
+    CHECK(camera->grab(5000, &frame).ok() && frame.frame_id == 1);
+}
+
 int main() {
     oi::Registry registry;
     oi::PluginLoader loader;
@@ -274,6 +317,7 @@ int main() {
         testMono8(*driver);
         testMono16AndBgr8(*driver);
         testTiming(*driver);
+        testTrigger(*driver);
     }
     if (g_failures == 0) std::cout << "all test_pattern checks passed\n";
     return g_failures;

@@ -680,6 +680,9 @@ struct StationServer::Impl {
             impl->hub.onCamera(event, station_state, time);
             impl->integration.onCamera(event, station_state, time);
         }
+        void onTrigger(const cli::TriggerEvent& event, TimePoint time) override {
+            impl->hub.onTrigger(event, time);
+        }
         Impl* impl;
     };
     Listeners listeners{this};
@@ -810,6 +813,7 @@ struct StationServer::Impl {
     void putFlow(const Request& req, Response& res, const Identity& who);
     void postFlowTry(const Request& req, Response& res, const Identity& who);
     void putPart(const Request& req, Response& res, const Identity& who);
+    void postTrigger(const Request& req, Response& res, const Identity& who);
     void getIntegration(const Request& req, Response& res, const Identity& who);
     void getIntegrationConfig(const Request& req, Response& res, const Identity& who);
     void putIntegrationConfig(const Request& req, Response& res, const Identity& who);
@@ -959,6 +963,7 @@ void StationServer::Impl::setup() {
              &Impl::getOrCancelReplay);
     addRoute("POST", "/api/v1/stations/:id/flow/try", Access::kEngineer, &Impl::postFlowTry);
     addRoute("PUT", "/api/v1/stations/:id/part", Access::kEngineer, &Impl::putPart);
+    addRoute("POST", "/api/v1/stations/:id/trigger", Access::kEngineer, &Impl::postTrigger);
     addRoute("POST", "/api/v1/stations/:id/flow/lock", Access::kEngineer, &Impl::postFlowLock);
     addRoute("DELETE", "/api/v1/stations/:id/flow/lock", Access::kEngineer, &Impl::deleteFlowLock);
     addRoute("GET", "/api/v1/integration", Access::kViewer, &Impl::getIntegration);
@@ -2615,6 +2620,38 @@ void StationServer::Impl::putPart(const Request& req, Response& res, const Ident
     j["station"] = station;
     j["part_id"] = part_id.empty() ? Json(nullptr) : Json(part_id);
     sendJson(res, 200, j);
+}
+
+void StationServer::Impl::postTrigger(const Request& req, Response& res, const Identity&) {
+    const std::string station = req.path_params.at("id");
+    std::uint64_t trigger_id = 0;
+    switch (run.trigger(station, &trigger_id)) {
+        case cli::TriggerReply::kAccepted:
+            sendJson(res, 200, {{"station", station}, {"trigger_id", trigger_id}});
+            return;
+        case cli::TriggerReply::kNoStation:
+            sendError(res, {404, "NotFound", "station_not_found",
+                            "no station '" + station + "' in the station file"});
+            return;
+        case cli::TriggerReply::kNotRunning:
+            sendError(res, {409, "FailedPrecondition", "not_running", "the run is not running"});
+            return;
+        case cli::TriggerReply::kNotCommand:
+            sendError(res,
+                      {409, "FailedPrecondition", "not_command",
+                       "station '" + station +
+                           "' does not wait for photo signals; set \"trigger\" of its camera to "
+                           "\"command\" in the station file"});
+            return;
+        case cli::TriggerReply::kNotReady:
+            sendError(res, {409, "FailedPrecondition", "not_ready",
+                            "the camera of station '" + station + "' is not connected"});
+            return;
+        case cli::TriggerReply::kBusy:
+            sendError(res, {409, "FailedPrecondition", "busy",
+                            "station '" + station + "' has not finished the previous part"});
+            return;
+    }
 }
 
 // 3.13 的查询只用独立只读连接；记录线程失败后即使文件还在，也不能返回过时的结果。

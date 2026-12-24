@@ -1,0 +1,140 @@
+// Copyright 2026 The OpenInspect Authors
+// SPDX-License-Identifier: Apache-2.0
+//
+// 拍照信号的接口（docs/api/service-api.md 3.27，任务 034）：真的服务加测试相机
+// acquire.test_pattern， 查接口的返回、WebSocket 的 cycle 和 trigger_missed 消息、GET /api/v1/run
+// 里的字段。等信号、丢旧图、 断线这些由 tests/cli/test_live_trigger.cpp 测。
+#include <chrono>
+#include <cstdint>
+#include <string>
+
+#include "run_test_support.h"
+#include "station_server.h"
+
+#ifndef OI_TEST_PATTERN_PLUGIN_PATH
+#error "OI_TEST_PATTERN_PLUGIN_PATH must be defined by CMake"
+#endif
+
+namespace {
+
+using namespace station_test;
+using namespace oi::station;
+
+Json patternStation(const std::string& id, const std::string& camera, const std::string& trigger,
+                    const std::string& exposure_us, int grab_timeout_ms) {
+    Json s = station(id, camera);
+    s["grab_timeout_ms"] = grab_timeout_ms;
+    s["cameras"][0]["driver"] = "acquire.test_pattern";
+    s["cameras"][0]["trigger"] = trigger;
+    s["cameras"][0]["features"] = Json::array(
+        {{{"name", "ExposureTime"}, {"value", exposure_us}}, {{"name", "Width"}, {"value", "64"}}});
+    return s;
+}
+
+void testTrigger() {
+    TempDir dir;
+    StationServerOptions opts;
+    opts.station_file = (dir.path / "station.json").u8string();
+    opts.data_dir = dir.path.u8string();
+    opts.users_file = (dir.path / "users.json").u8string();
+    writeUsersFile(dir.path / "users.json");
+    writeStationFile(dir.path / "station.json",
+                     {patternStation("top", "pattern-1", "command", "500000", 10000),
+                      patternStation("side", "pattern-2", "camera", "5000", 100),
+                      patternStation("dark", "pattern-3", "command", "5000000", 50),
+                      patternStation("off", "pattern-99", "command", "5000", 100)});
+    StationServer server(testRegistry(), opts);
+    CHECK(server.start("127.0.0.1", 0).ok());
+    httplib::Client cli("127.0.0.1", server.port());
+    const auto eng = bearer(loginToken(cli, "zhang"));
+    const auto viewer = bearer(loginToken(cli, "wang"));
+    const auto shoot = [&](const std::string& id, const httplib::Headers& who) {
+        return cli.Post("/api/v1/stations/" + id + "/trigger", who);
+    };
+    const auto stations = [&] { return parseBody(cli.Get("/api/v1/run", viewer))["stations"]; };
+
+    auto ws = connectEvents(server.port());
+    CHECK(ws->connect());
+    CHECK(ws->send(R"({"type": "hello", "subscribe": {"stations": ["top", "dark", "off"]}})"));
+    CHECK(nextMessageOfType(*ws, "welcome")["run"]["stations"][0]["trigger"] == "command");
+    const auto missed = [&](const std::string& id, const Json& trigger_id, const char* reason) {
+        const Json m = nextMessageOfType(*ws, "trigger_missed");
+        CHECK(m["station"] == id);
+        CHECK(m["trigger_id"] == trigger_id);
+        CHECK(m["reason"] == reason);
+        CHECK(m["time"].is_string());
+    };
+
+    // 没在运行。
+    checkError(shoot("top", {}), 403, "PermissionDenied", "", "no token");
+    checkError(shoot("top", viewer), 403, "PermissionDenied", "", "viewer");
+    checkError(shoot("nope", eng), 404, "NotFound", "station_not_found", "unknown station");
+    checkError(shoot("top", eng), 409, "FailedPrecondition", "not_running", "stopped");
+    missed("top", nullptr, "not_running");
+    Json rows = stations();
+    CHECK(rows[0]["trigger"] == "command" && rows[0]["trigger_ready"] == false);
+    CHECK(rows[1]["trigger"] == "camera" && rows[1]["trigger_ready"].is_null());
+
+    // 一个信号一件。
+    CHECK(cli.Post("/api/v1/run/start", eng)->status == 200);
+    CHECK(waitUntil([&] { return stations()[0]["trigger_ready"] == true; }));
+    CHECK(stations()[1]["trigger_ready"].is_null());
+    CHECK(cli.Put("/api/v1/stations/top/part", eng, R"({"part_id": "A"})", "application/json"));
+    auto res = shoot("top", eng);
+    CHECK(res && res->status == 200);
+    CHECK(parseBody(res) == Json({{"station", "top"}, {"trigger_id", 1}}));
+    CHECK(cli.Put("/api/v1/stations/top/part", eng, R"({"part_id": "B"})", "application/json"));
+    checkError(shoot("top", eng), 409, "FailedPrecondition", "busy", "busy");
+    CHECK(stations()[0]["trigger_ready"] == false);
+    missed("top", nullptr, "busy");
+    Json cycle = nextMessageOfType(*ws, "cycle");
+    CHECK(cycle["station"] == "top" && cycle["seq"] == 1 && cycle["trigger_id"] == 1);
+    // 信号以后写的编号是下一件的。
+    CHECK(cycle["part_id"] == "A");
+    CHECK(waitUntil([&] { return stations()[0]["trigger_ready"] == true; }));
+    CHECK(shoot("top", eng)->status == 200);
+    cycle = nextMessageOfType(*ws, "cycle");
+    CHECK(cycle["seq"] == 2 && cycle["trigger_id"] == 2 && cycle["part_id"] == "B");
+
+    // 拍不成的几种。
+    checkError(shoot("side", eng), 409, "FailedPrecondition", "not_command", "free running");
+    checkError(shoot("off", eng), 409, "FailedPrecondition", "not_ready", "no camera");
+    missed("off", nullptr, "not_ready");
+    CHECK(waitUntil([&] { return stations()[2]["trigger_ready"] == true; }));
+    CHECK(shoot("dark", eng)->status == 200);
+    missed("dark", 3, "no_image");
+
+    CHECK(waitUntil([&] { return cyclesOf(parseBody(cli.Get("/api/v1/run")), 1) >= 3; }));
+    CHECK(cli.Post("/api/v1/run/stop", eng)->status == 200);
+    rows = stations();
+    CHECK(rows[0]["trigger_ready"] == false);
+    CHECK(rows[0]["total"]["cycles"] == 2 && rows[0]["total"]["missed_triggers"] == 1);
+    CHECK(rows[1]["total"]["missed_triggers"] == 0);
+    CHECK(rows[2]["total"]["cycles"] == 0 && rows[2]["total"]["missed_triggers"] == 1);
+    CHECK(rows[3]["total"]["missed_triggers"] == 1);
+    checkError(shoot("top", eng), 409, "FailedPrecondition", "not_running", "stopped again");
+
+    // 编号重新开始运行以后接着数。
+    CHECK(cli.Post("/api/v1/run/start", eng)->status == 200);
+    CHECK(waitUntil([&] { return stations()[0]["trigger_ready"] == true; }));
+    CHECK(parseBody(shoot("top", eng))["trigger_id"] == 4);
+    // 停止运行时正在拍的那一件也有答复。
+    CHECK(cli.Post("/api/v1/run/stop", eng)->status == 200);
+    missed("top", nullptr, "not_running");
+    missed("top", 4, "not_ready");
+
+    // 给信号不进审计日志。
+    for (const auto& entry : readAuditFile(dir.path / "audit.jsonl"))
+        CHECK(entry["action"].get<std::string>().find("trigger") == std::string::npos);
+    server.stop();
+}
+
+}  // namespace
+
+int main() {
+    oi::PluginLoader loader;
+    CHECK(loader.load(OI_TEST_PATTERN_PLUGIN_PATH, testRegistry()).ok());
+    RUN_TEST(testTrigger);
+    if (g_failures == 0) std::cout << "all trigger tests passed\n";
+    return g_failures == 0 ? 0 : 1;
+}
