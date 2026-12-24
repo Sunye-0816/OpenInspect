@@ -285,36 +285,5 @@ bool hasBarsOutside(const cv::Mat& gray, const Stripes& s, double from, double t
     return changes[0] > 3 || changes[1] > 3;
 }
 
-bool isEvenStripes(const cv::Mat& gray, const cv::Point2d (&corners)[4], int bars) {
-    // 从左到右、中间几行的平均，减去附近的平均。
-    const cv::Point2d left = 0.5 * (corners[0] + corners[3]);
-    const cv::Point2d right = 0.5 * (corners[1] + corners[2]);
-    const cv::Point2d down = corners[3] - corners[0];
-    const double length = cv::norm(right - left), height = cv::norm(down);
-    if (length < 2.0 * bars) return false;
-    const int cols = std::max(16 * bars, static_cast<int>(length));
-    const int rows = std::clamp(static_cast<int>(0.5 * height), 1, 15);
-    const cv::Point2d dx = (right - left) * (1.0 / cols);
-    const cv::Point2d dy = height > 0.0 ? down * (1.0 / height) : cv::Point2d();
-    const cv::Point2d origin = left + 0.5 * (down - dy * (rows - 1));
-    const cv::Matx23d to_source(dx.x, dy.x, origin.x, dx.y, dy.y, origin.y);
-    cv::Mat band, profile, around;
-    cv::warpAffine(gray, band, to_source, {cols, rows}, cv::INTER_LINEAR | cv::WARP_INVERSE_MAP,
-                   cv::BORDER_REPLICATE);
-    cv::reduce(band, profile, 0, cv::REDUCE_AVG, CV_32F);
-    const double pitch = cols / (bars - 0.5);
-    cv::blur(profile, around, {static_cast<int>(4.0 * pitch) | 1, 1});
-    profile -= around;
-    // 错开一条的距离再和自己比：等宽的条纹对得上。读出来的两头会差一点，距离也试几种。
-    double best = 0.0;
-    const int least = static_cast<int>(0.95 * pitch), most = static_cast<int>(1.05 * pitch) + 1;
-    for (int shift = least; shift <= most; ++shift) {
-        const cv::Mat a = profile.colRange(0, cols - shift), b = profile.colRange(shift, cols);
-        const double size = cv::norm(a) * cv::norm(b);
-        if (size > 0.0) best = std::max(best, a.dot(b) / size);
-    }
-    return best > 0.62;
-}
-
 }  // namespace code
 }  // namespace oi
