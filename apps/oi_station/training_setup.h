@@ -33,6 +33,7 @@ struct GpuInfo {
     std::string name, driver;
     // 为什么不能用来训练："driver_too_old"、"not_supported"（太旧的型号）；能用时为空
     std::string problem;
+    double compute = 0;  // 计算能力，例如 8.9；0 表示不知道
 };
 
 // nvidia-smi 的一行：“名字, 驱动版本, 计算能力”，太旧的驱动没有第三项。看不懂时返回 false。
@@ -51,8 +52,9 @@ Status checkDownloadSites(const std::string& source, const std::string& proxy);
 // Windows 上还要直接放在盘的根目录下，而且那个盘有权限管理（NTFS）：上一级目录要是别人能改名，
 // 就能把整个训练目录换掉，而服务是用系统账号运行里面的程序的。
 Status checkTrainingDir(const std::string& dir);
-// 建好训练目录，Windows 上只有系统、管理员和运行服务的账号能写，别人只能看。
-Status createTrainingDir(const std::string& dir);
+// 新建一个目录（已经有的空目录重新建），Windows
+// 上只有系统、管理员和运行服务的账号能写，别人只能看： 服务用系统账号运行、加载里面的文件。
+Status createProtectedDir(const std::string& dir);
 
 }  // namespace station
 }  // namespace oi

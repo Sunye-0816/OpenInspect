@@ -2,12 +2,16 @@
 // SPDX-License-Identifier: Apache-2.0
 #include "run_manager.h"
 
+#include <algorithm>
 #include <cmath>
 #include <deque>
 #include <iostream>
 #include <map>
 #include <utility>
+#include <variant>
 
+#include "config_files.h"
+#include "oi/select_backend.h"
 #include "oi/station.h"
 #include "station_log.h"
 #include "time_text.h"
@@ -49,8 +53,43 @@ Json stationJson(const std::string& id, const std::string& state, const std::str
     j["state"] = state;
     j["camera_message"] = camera_message;
     j["next_part_id"] = next_part_id.empty() ? Json(nullptr) : Json(next_part_id);
+    j["backends"] = Json::array();
     j["total"] = total;
     return j;
+}
+
+// 流程里用深度学习模型的节点各用哪个推理后端：参数里有 backend 的算子按 backend、device 选，和
+// 它们自己加载时的选法一样（oi/select_backend.h）。流程刚加载成功，读不出来时当作没有。
+Json usedBackends(const Registry& registry, const std::string& flow_path) {
+    Json backends = Json::array();
+    ConfigText text;
+    if (!readConfigText(flow_path, &text).ok()) return backends;
+    const Json flow = Json::parse(text.bytes, nullptr, false);
+    if (!flow.is_object() || !flow.contains("nodes")) return backends;
+    const std::vector<OperatorInfo> ops = registry.list();
+    for (const auto& node : flow["nodes"]) {
+        if (!node.is_object() || !node.contains("id") || !node.contains("op")) continue;
+        const auto op = std::find_if(ops.begin(), ops.end(), [&node](const OperatorInfo& info) {
+            return node["op"] == info.name;
+        });
+        if (op == ops.end()) continue;
+        const Json params = node.value("params", Json::object());
+        const auto text_param = [&](const char* name, std::string* value) {
+            for (const ParamDef& p : op->params) {
+                const auto* fallback = std::get_if<std::string>(&p.default_value);
+                if (p.name != name || fallback == nullptr) continue;
+                *value = params.value(name, *fallback);
+                return true;
+            }
+            return false;
+        };
+        std::string backend, device;
+        if (!text_param("backend", &backend) || !text_param("device", &device)) continue;
+        std::unique_ptr<IInferenceBackend> selected;
+        if (!selectBackend(registry, backend, device, &selected).ok()) continue;
+        backends.push_back({{"node", node["id"]}, {"backend", selected->info().name}});
+    }
+    return backends;
 }
 
 }  // namespace
@@ -149,7 +188,8 @@ struct RunManager::Session {
         std::string state = "stopped";
         bool has_camera_event = false;  // 收到过相机事件
         std::string camera_message;
-        std::deque<KeptFrame> frames;  // 旧的在前
+        Json backends = Json::array();  // 只在运行中有
+        std::deque<KeptFrame> frames;   // 旧的在前
     };
 
     std::string started_at;
@@ -313,7 +353,14 @@ Status RunManager::startSession(Session* session, const std::string& by) {
         return st;
     }
 
+    std::vector<Json> backends;
+    for (const auto& cfg : station_file.stations) {
+        backends.push_back(usedBackends(registry_, cfg.flow_path));
+    }
     std::lock_guard<std::mutex> lock(session->mutex);
+    for (std::size_t i = 0; i < backends.size(); ++i) {
+        session->stations[i].backends = std::move(backends[i]);
+    }
     session->saver = std::move(saver);
     session->runner = std::move(runner);
     // 相机在开始时打开了的工位，工位线程马上会发 connected；在这之前先算作运行中，
@@ -386,7 +433,10 @@ Status RunManager::stop(const std::string& by, bool* stopped_here) {
         session->final_stats = std::move(stats);
         session->final_saves = std::move(saves);
         session->finished = true;
-        for (auto& station : session->stations) station.state = "stopped";
+        for (auto& station : session->stations) {
+            station.state = "stopped";
+            station.backends = Json::array();
+        }
         session->runner.reset();
         session->saver.reset();
     }
@@ -508,6 +558,7 @@ Json RunManager::toJson() const {
         for (const auto& station : session->stations) {
             rows.push_back(stationJson(station.id, station.state, station.camera_message,
                                        part_ids_.next(station.id), nullptr));
+            rows.back()["backends"] = station.backends;
         }
         if (session->finished) {
             stats = session->final_stats;

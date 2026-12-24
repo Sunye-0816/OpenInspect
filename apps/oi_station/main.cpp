@@ -480,6 +480,7 @@ oi::Status startStation(const Options& opts, StationRuntime* runtime, std::strin
         // 训练用不了不影响检测。
         if (!tools_st.ok()) oi::station::logError("training tools: " + tools_st.message());
     }
+    server_options.acceleration = oi::station::findAccelerationPlugin(opts.plugin_dir);
     server_options.keep_frames = static_cast<std::size_t>(opts.keep_frames);
     if (oi::station::canSaveImages()) server_options.write_image = &oi::station::saveImageFile;
     const std::string ui_dir = server_options.ui_dir;
