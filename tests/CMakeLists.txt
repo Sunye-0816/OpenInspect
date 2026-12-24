@@ -210,6 +210,28 @@ if(TARGET oi_infer_tensorrt_impl)
   target_link_libraries(oi_infer_tensorrt_tests PRIVATE oi::core oi_infer_tensorrt_impl)
   add_test(NAME oi_infer_tensorrt_tests COMMAND oi_infer_tensorrt_tests)
   set_tests_properties(oi_infer_tensorrt_tests PROPERTIES TIMEOUT 120)
+
+  # 假的显卡驱动，放在单独的目录里。
+  add_library(oi_fake_cuda MODULE plugins/fake_cuda.cpp)
+  target_link_libraries(oi_fake_cuda PRIVATE oi::core)
+  set(oi_fake_cuda_dir ${CMAKE_BINARY_DIR}/bin/fake_cuda)
+  set_target_properties(oi_fake_cuda PROPERTIES
+    LIBRARY_OUTPUT_DIRECTORY ${oi_fake_cuda_dir}
+    RUNTIME_OUTPUT_DIRECTORY ${oi_fake_cuda_dir})
+  foreach(cfg Debug Release RelWithDebInfo MinSizeRel)
+    string(TOUPPER ${cfg} CFG)
+    set_target_properties(oi_fake_cuda PROPERTIES
+      LIBRARY_OUTPUT_DIRECTORY_${CFG} ${oi_fake_cuda_dir}
+      RUNTIME_OUTPUT_DIRECTORY_${CFG} ${oi_fake_cuda_dir})
+  endforeach()
+  add_executable(oi_cuda_driver_tests plugins/test_cuda_driver.cpp)
+  target_link_libraries(oi_cuda_driver_tests PRIVATE oi::core oi_infer_tensorrt_impl)
+  add_dependencies(oi_cuda_driver_tests oi_fake_cuda oi_plugin_example_threshold)
+  target_compile_definitions(oi_cuda_driver_tests PRIVATE
+    OI_FAKE_CUDA_PATH="$<TARGET_FILE:oi_fake_cuda>"
+    OI_TEST_PLUGIN_PATH="$<TARGET_FILE:oi_plugin_example_threshold>")
+  add_test(NAME oi_cuda_driver_tests COMMAND oi_cuda_driver_tests)
+  set_tests_properties(oi_cuda_driver_tests PROPERTIES TIMEOUT 120)
 endif()
 
 # calib.to_world 插件：只依赖核心，不带 OpenCV 也编译。
@@ -1011,6 +1033,16 @@ if(TARGET oi_station_server)
       OI_TEST_PLUGIN_PATH="$<TARGET_FILE:oi_plugin_example_threshold>"
       OI_CLI_TEST_DATA_DIR="${CMAKE_CURRENT_SOURCE_DIR}/data/cli")
     add_test(NAME oi_station_label_document_tests COMMAND oi_station_label_document_tests)
+
+    # 在界面里标注（接口文档 3.23）：标注怎么存。
+    add_executable(oi_station_labels_tests oi_station/test_labels.cpp)
+    target_link_libraries(oi_station_labels_tests PRIVATE oi_station_server)
+    add_dependencies(oi_station_labels_tests oi_plugin_example_threshold)
+    target_compile_definitions(oi_station_labels_tests PRIVATE
+      OI_TEST_PLUGIN_PATH="$<TARGET_FILE:oi_plugin_example_threshold>"
+      OI_CLI_TEST_DATA_DIR="${CMAKE_CURRENT_SOURCE_DIR}/data/cli")
+    add_test(NAME oi_station_labels_tests COMMAND oi_station_labels_tests)
+    set_tests_properties(oi_station_labels_tests PROPERTIES TIMEOUT 300)
 
     # 训练任务（接口文档 3.22）怎么跑、怎么存：JobRunner，用假的训练程序。
     add_executable(oi_station_jobs_tests oi_station/test_training_jobs.cpp)

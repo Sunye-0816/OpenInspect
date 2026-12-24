@@ -462,12 +462,15 @@ export interface ImageLabels {
 // 3.21 训练和转换能用的公开权重。
 export interface WeightsInfo {
     id: string;
-    // init 是训练的初始权重，convert 能直接转成模型。
-    use: "init" | "convert";
+    // init 是训练的初始权重，convert 能直接转成模型，annotate 是标注助手用的。
+    use: "init" | "convert" | "annotate";
     tasks: string[];
     variant: string | null;
     license: string;
     evaluation_only: boolean;
+    // 要自己向发布方申请、下载，再从文件导入；导入前要同意 license_url 上的许可证。
+    gated?: boolean;
+    license_url?: string;
     url: string; // 发布页
     download_url: string; // 要下的那个文件
     size_bytes: number | null;
@@ -537,6 +540,7 @@ export type TrainingJobRequest =
           weights: string;
           upload?: string;
           accept_evaluation_only: boolean;
+          accept_license?: boolean; // gated 的权重要写 true
       }
     | {
           kind: "convert";

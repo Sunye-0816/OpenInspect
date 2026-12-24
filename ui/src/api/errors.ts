@@ -135,9 +135,10 @@ const REASON_TEXT: Record<string, string> = {
     check_running: "正在做显卡检查，等它做完，或者到“模型”页取消",
     check_needed: "要先通过显卡检查才能打开",
     acceleration_unavailable: "显卡加速现在不能用",
-    license_not_accepted: "要先同意 NVIDIA 的许可协议",
     bad_runtime: "不是要的那个文件，或者没下完整，请重新下载",
     sample_not_found: "样图已经删了",
+    gated: "这个权重要自己申请、下载，再从文件导入",
+    license_not_accepted: "要先同意许可证",
     header_value_missing: "有请求头没填值",
     test_running: "上一条测试消息还没有结果",
 };

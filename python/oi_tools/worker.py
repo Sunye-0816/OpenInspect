@@ -100,7 +100,7 @@ def _finite(value: Any) -> Any:
     return value
 
 
-def _take_stdio() -> tuple[int, int]:
+def take_stdio() -> tuple[int, int]:
     """把标准输入、输出换成只有这里知道的两个文件描述符，返回它们。
 
     之后别的代码（包括 C 库和读图的子进程）往标准输出写的都进日志，读标准输入读到空的。Windows 上还
@@ -130,7 +130,7 @@ def _listen(fd: int, stop: threading.Event) -> None:
             stop.set()
 
 
-def _write_all(fd: int, data: bytes) -> None:
+def write_all(fd: int, data: bytes) -> None:
     while data:
         data = data[os.write(fd, data) :]
 
@@ -482,8 +482,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         print("usage: python -m oi_tools.worker <job file>", file=sys.stderr)
         return 2
     os.environ["TERM"] = "dumb"  # rfdetr 打印的表格不要带颜色代码，日志是给人看的
-    stdin, stdout = _take_stdio()
-    channel = Channel(lambda data: _write_all(stdout, data))
+    stdin, stdout = take_stdio()
+    channel = Channel(lambda data: write_all(stdout, data))
     threading.Thread(target=_listen, args=(stdin, channel.stop), daemon=True).start()
     return run(Path(arguments[0]), channel)
 
