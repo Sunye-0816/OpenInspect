@@ -53,6 +53,36 @@ inline const std::vector<std::string> kGs1 = {
     "##.####..##.#.#.", "##.#.#..##.#.#.#", "#.##...####.#.#.", "################",
 };
 
+// 任意内容的 EAN-13。digits 是 13 位数字，最后一位是校验位。
+inline std::string ean13Modules(const std::string& digits) {
+    // 左边奇数组的数字，1 是条；偶数组是它反色再倒过来，右边的是它反色。
+    static const char* const kOdd[10] = {"0001101", "0011001", "0010011", "0111101", "0100011",
+                                         "0110001", "0101111", "0111011", "0110111", "0001011"};
+    // 第一位数字不画出来，由左边六位各用哪一组表示：1 是偶数组。
+    static const char* const kParity[10] = {"000000", "001011", "001101", "001110", "010011",
+                                            "011001", "011100", "010101", "010110", "011010"};
+    const auto digit = [&](std::size_t i) { return static_cast<std::size_t>(digits[i] - '0'); };
+    const auto inverted = [](std::string s) {
+        for (char& c : s) c = c == '0' ? '1' : '0';
+        return s;
+    };
+    std::string bits = "101";
+    for (std::size_t i = 1; i <= 6; ++i) {
+        std::string s = kOdd[digit(i)];
+        if (kParity[digit(0)][i - 1] == '1') {
+            s = inverted(s);
+            std::reverse(s.begin(), s.end());
+        }
+        bits += s;
+    }
+    bits += "01010";
+    for (std::size_t i = 7; i <= 12; ++i) bits += inverted(kOdd[digit(i)]);
+    bits += "101";
+    std::replace(bits.begin(), bits.end(), '1', '#');
+    std::replace(bits.begin(), bits.end(), '0', '.');
+    return bits;
+}
+
 struct Drawing {
     cv::Point2d center{400.0, 300.0};
     double angle_deg = 0.0;     // 图像上看逆时针为正

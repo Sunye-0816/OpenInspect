@@ -248,6 +248,11 @@ private:
             // ITF 没有校验，条纹、纹理上常能读出两位、四位的假码。实际用的（箱码等）都在六位以上。
             if (r.text.empty() || (bit == kItf && r.text.size() < 6)) continue;
             if ((bit & kLinear) != 0 && !alignToStripes(r, bit == kItf, stripes)) continue;
+            // ZXing 不查 EAN-13 的护线是不是比数字窄，正好 30 条等宽的条纹（散热片、格栅）会当成
+            // EAN-13。
+            if (barcode.format() == BarcodeFormat::EAN13 && isEvenStripes(gray_, r.corners, 30)) {
+                continue;
+            }
             results.push_back(std::move(r));
         }
         return results;
