@@ -204,6 +204,14 @@ if(TARGET oi_plugin_infer_openvino)
   set_tests_properties(oi_infer_openvino_tests PROPERTIES TIMEOUT 120)
 endif()
 
+# infer.tensorrt 推理后端插件测试：用假的显卡接口，不需要 NVIDIA 显卡和运行库。
+if(TARGET oi_infer_tensorrt_impl)
+  add_executable(oi_infer_tensorrt_tests plugins/test_infer_tensorrt.cpp)
+  target_link_libraries(oi_infer_tensorrt_tests PRIVATE oi::core oi_infer_tensorrt_impl)
+  add_test(NAME oi_infer_tensorrt_tests COMMAND oi_infer_tensorrt_tests)
+  set_tests_properties(oi_infer_tensorrt_tests PROPERTIES TIMEOUT 120)
+endif()
+
 # calib.to_world 插件：只依赖核心，不带 OpenCV 也编译。
 if(TARGET oi_plugin_calib_to_world)
   add_executable(oi_calib_to_world_tests plugins/test_calib_to_world.cpp)

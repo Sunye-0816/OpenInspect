@@ -22,6 +22,7 @@
 #include "oi/model_input.h"
 #include "oi/model_meta.h"
 #include "oi/plugin_api.h"
+#include "oi/select_backend.h"
 
 namespace fs = std::filesystem;
 
@@ -231,7 +232,7 @@ public:
             }
 
             std::unique_ptr<oi::IInferenceBackend> backend;
-            st = registry->createBackend(backend_name, &backend);
+            st = oi::selectBackend(*registry, backend_name, device, &backend);
             if (!st.ok()) return st;
 
             oi::ModelSpec spec;
