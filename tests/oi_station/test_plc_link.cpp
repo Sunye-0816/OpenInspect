@@ -226,6 +226,7 @@ void testResults() {
         ++id;
     };
     next();
+    rig.event(TriggerEventKind::kMissed, 0, TriggerMiss::kNoImage);
     rig.cycle(id, oi::cli::CycleOutcome::kFail);
     CHECK(rig.waitDone(number) && rig.result() == 2);
     next();

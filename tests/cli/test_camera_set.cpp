@@ -90,7 +90,7 @@ int main() {
     CHECK(set.pairing()->max_offset_ms == 50 && set.pairing()->min_interval_ms == 150);
 
     // 早过了截止时间，驱动队列里的同伴仍能凑齐；连缺两张和多出一张。
-    t -= 5000 * ms;
+    t -= 2000 * ms;
     for (int i = 4; i <= 7; ++i) {
         cam[0].send(i, t + i * 200 * ms);
         if (i != 4 && i != 5) cam[1].send(i, t + i * 200 * ms);

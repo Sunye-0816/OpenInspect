@@ -243,7 +243,6 @@ CycleOutcome verdictOutcome(Verdict verdict) {
 
 struct LiveRunner::StationRuntime {
     StationConfig config;
-    std::string input_key;
     // 流程及其原文：工位线程在每件开始前短暂拿锁取走 shared_ptr 副本并登记 in_use，
     // 跑完流程立刻在锁内清掉，运行期间不持锁，保证高帧率下 swapFlow 也能及时排上。
     mutable std::mutex flow_mutex;
@@ -286,6 +285,7 @@ struct LiveRunner::StationRuntime {
     }
 
     mutable std::mutex stats_mutex;
+    std::optional<PairingStats> pairing;
     std::atomic<std::int64_t> finished_time_ns{0};
     std::int64_t interval_start_ns = 0;
     StatsBucket interval;
@@ -326,10 +326,9 @@ Status LiveRunner::init(const StationFile& station_file, const Registry& registr
             return cleanupAndFail(
                 {StatusCode::kInvalidArgument, "duplicate station id '" + cfg.id + "'"});
         }
-        if (cfg.cameras.size() != 1) {
-            return cleanupAndFail(
-                {StatusCode::kInvalidArgument,
-                 "station '" + cfg.id + "': this build cannot run several cameras in one station"});
+        if (cfg.cameras.empty() || cfg.cameras.size() > kMaxStationCameras) {
+            return cleanupAndFail({StatusCode::kInvalidArgument,
+                                   "station '" + cfg.id + "': expected 1 to 8 cameras"});
         }
         if (cfg.grab_timeout_ms <= 0) {
             return cleanupAndFail({StatusCode::kInvalidArgument,
@@ -366,10 +365,10 @@ Status LiveRunner::init(const StationFile& station_file, const Registry& registr
 
         st = checkStationInputs(cfg, rt->flow->inputs());
         if (!st.ok()) return cleanupAndFail(st);
-        rt->input_key = "input." + cam_cfg.input;
 
         rt->cameras = std::make_unique<CameraSet>(rt->config, stop_requested_);
         st = rt->cameras->init(registry, waiting_events);
+        rt->pairing = rt->cameras->pairing();
         if (!st.ok()) return cleanupAndFail(st);
 
         built.push_back(std::move(rt));
@@ -492,6 +491,7 @@ std::vector<StationStatsSnapshot> LiveRunner::takeIntervalStats() {
         const double elapsed_sec =
             end_ns > begin_ns ? static_cast<double>(end_ns - begin_ns) / 1e9 : 0.0;
         out.push_back(local.toSnapshot(rt->config.id, elapsed_sec));
+        out.back().multi = rt->config.cameras.size() > 1;
     }
     return out;
 }
@@ -514,6 +514,7 @@ std::vector<StationStatsSnapshot> LiveRunner::totalStats() const {
                                        ? static_cast<double>(end_ns - start_time_ns_) / 1e9
                                        : 0.0;
         out.push_back(local.toSnapshot(rt->config.id, elapsed_sec));
+        out.back().multi = rt->config.cameras.size() > 1;
     }
     return out;
 }
@@ -588,7 +589,8 @@ void LiveRunner::setReady(StationRuntime& rt, bool ready) {
     callbacks_.on_trigger_event(event);
 }
 
-void LiveRunner::missSignal(StationRuntime& rt, std::uint64_t trigger_id, TriggerMiss miss) {
+void LiveRunner::missSignal(StationRuntime& rt, std::uint64_t trigger_id, TriggerMiss miss,
+                            std::vector<std::string> missing) {
     {
         std::lock_guard<std::mutex> lock(rt.stats_mutex);
         ++rt.interval.missed_triggers;
@@ -600,7 +602,15 @@ void LiveRunner::missSignal(StationRuntime& rt, std::uint64_t trigger_id, Trigge
     event.kind = TriggerEventKind::kMissed;
     event.trigger_id = trigger_id;
     event.miss = miss;
+    event.missing = std::move(missing);
     callbacks_.on_trigger_event(event);
+}
+
+std::optional<PairingStats> LiveRunner::pairing(std::size_t index) const {
+    if (index >= stations_.size()) return {};
+    const auto& rt = *stations_[index];
+    std::lock_guard<std::mutex> lock(rt.stats_mutex);
+    return rt.pairing;
 }
 
 void LiveRunner::runStation(StationRuntime& rt) {
@@ -654,6 +664,10 @@ void LiveRunner::runStation(StationRuntime& rt) {
         emitCameraEvent({cfg.id, CameraEventKind::kDisconnected, false, reason});
     };
     auto notify = [&](const CameraEvent& ev) {
+        if (ev.kind == CameraEventKind::kDisconnected) {
+            stopSignals();
+            connected = false;
+        }
         if (ev.kind == CameraEventKind::kReconnectError) {
             std::lock_guard<std::mutex> lock(rt.stats_mutex);
             ++rt.interval.camera_error_count;
@@ -668,7 +682,31 @@ void LiveRunner::runStation(StationRuntime& rt) {
 
     Context ctx;
     FlowRunReport report;
-    Frame frame;
+    const bool multi = cfg.cameras.size() > 1;
+    bool warned = false;
+    std::uint64_t misses = 0;
+    auto next_log = SteadyClock::time_point::min();
+    auto logPairing = [&](const Part& part) {
+        if (!callbacks_.on_pairing_log) return;
+        const auto& stats = rt.cameras->pairing();
+        if (!warned && stats && stats->min_interval_ms &&
+            *stats->min_interval_ms < 2.0 * stats->window_ms) {
+            warned = true;
+            callbacks_.on_pairing_log("[" + cfg.id + "] minimum interval " +
+                                      std::to_string(*stats->min_interval_ms) +
+                                      " ms below twice pair window; reduce pair_window_ms");
+        }
+        if (part.missing.empty()) return;
+        ++misses;
+        if (SteadyClock::now() < next_log) return;
+        std::string msg = "[" + cfg.id + "] missed=" + std::to_string(misses) + " missing:";
+        for (auto& name : part.missing) msg += " " + name;
+        if (stats && part.spread_ms > stats->window_ms)
+            msg += " spread=" + std::to_string(part.spread_ms) + " ms";
+        callbacks_.on_pairing_log(msg);
+        next_log = SteadyClock::now() + std::chrono::seconds(1);
+        misses = 0;
+    };
 
     while (!stopRequested() && !reachedMaxCycles()) {
         if (!connected) {
@@ -680,12 +718,38 @@ void LiveRunner::runStation(StationRuntime& rt) {
             signal = rt.waitSignal();
             if (!signal) {
                 // 没有信号时来的帧不检测；也从这里发现相机断开了。
+                if (multi) {
+                    rt.cameras->drain(notify);
+                    continue;
+                }
                 const Status idle_st = rt.cameras->discard();
                 if (!idle_st.ok()) disconnectCamera(idle_st.message());
                 continue;
             }
             setReady(rt, false);
-            const Status shot_st = rt.cameras->grab(&frame);
+        }
+        Part part;
+        Frame single;
+        if (multi) {
+            if (!rt.cameras->take(part, notify)) continue;
+            {
+                std::lock_guard<std::mutex> lock(rt.stats_mutex);
+                rt.pairing = rt.cameras->pairing();
+                rt.interval.dropped_frames += rt.cameras->dropped();
+                rt.total.dropped_frames += rt.cameras->dropped();
+            }
+            logPairing(part);
+            if (!part.missing.empty()) {
+                const auto id = signal ? signal->id : 0;
+                signal.reset();
+                if (!rt.cameras->pairing()) rt.cameras->restartAll(notify);
+                if (on_command && connected) rt.setSlot(StationRuntime::Slot::kReady);
+                missSignal(rt, id, TriggerMiss::kNoImage, std::move(part.missing));
+                if (on_command && connected) setReady(rt, true);
+                continue;
+            }
+        } else if (on_command) {
+            const Status shot_st = rt.cameras->grab(&single);
             if (shot_st.code() == StatusCode::kDeadlineExceeded) {
                 if (stopRequested()) break;
                 // 没收到图。重新开始采集：迟到的图不能算到下一个信号上。
@@ -707,27 +771,28 @@ void LiveRunner::runStation(StationRuntime& rt) {
                 disconnectCamera(shot_st.message());
                 continue;
             }
-            if (callbacks_.on_trigger_event) {
-                TriggerEvent captured;
-                captured.station_id = cfg.id;
-                captured.kind = TriggerEventKind::kCaptured;
-                captured.trigger_id = signal->id;
-                callbacks_.on_trigger_event(captured);
-            }
         } else {
-            const Status grab_st = rt.cameras->grab(&frame);
+            const Status grab_st = rt.cameras->grab(&single);
             if (grab_st.code() == StatusCode::kDeadlineExceeded) continue;
             if (!grab_st.ok()) {
                 disconnectCamera(grab_st.message());
                 continue;
             }
         }
-        const auto dropped = rt.cameras->dropped();
+        if (on_command && callbacks_.on_trigger_event) {
+            TriggerEvent captured;
+            captured.station_id = cfg.id;
+            captured.kind = TriggerEventKind::kCaptured;
+            captured.trigger_id = signal->id;
+            callbacks_.on_trigger_event(captured);
+        }
+        auto& frame = multi ? part.images.front().frame : single;
+        const auto earliest = multi ? part.earliest_ns : frame.image.timestamp_ns;
+        const auto dropped = multi ? 0 : rt.cameras->dropped();
 
         std::string part_id;
         if (options_.take_part_id) {
-            part_id =
-                options_.take_part_id(cfg.id, signal ? signal->time_ns : frame.image.timestamp_ns);
+            part_id = options_.take_part_id(cfg.id, signal ? signal->time_ns : earliest);
         }
 
         // 5. 运行流程与总判定。
@@ -764,17 +829,20 @@ void LiveRunner::runStation(StationRuntime& rt) {
             FlowUseGuard flow_guard{&rt, &current};
 
             ctx.clear();
-            ctx.set(rt.input_key, frame.image);
+            if (multi) {
+                for (const auto& item : part.images)
+                    ctx.set("input." + item.input, item.frame.image);
+            } else
+                ctx.set("input." + cam_cfg.input, frame.image);
             report.nodes.clear();
             report.total_ms = 0.0;
             const Status flow_st = current->run(ctx, &report);
 
             const std::int64_t done_ns = steadyNowNs();
             latency_ms = report.total_ms;
-            if (frame.image.timestamp_ns > 0) {
-                latency_ms = done_ns >= frame.image.timestamp_ns
-                                 ? static_cast<double>(done_ns - frame.image.timestamp_ns) / 1e6
-                                 : 0.0;
+            if (earliest > 0) {
+                latency_ms =
+                    done_ns >= earliest ? static_cast<double>(done_ns - earliest) / 1e6 : 0.0;
             }
 
             if (flow_st.ok()) {
@@ -827,7 +895,10 @@ void LiveRunner::runStation(StationRuntime& rt) {
             result.error_message = std::move(error_msg);
             result.flow_ms = report.total_ms;
             result.latency_ms = latency_ms;
-            result.image = std::move(frame.image);
+            result.image = frame.image;
+            for (auto& item : part.images)
+                result.images.push_back({std::move(item.input), item.frame.frame_id, item.offset_ms,
+                                         std::move(item.frame.image)});
             result.outputs = std::move(outputs);
             callbacks_.on_cycle(result);
         } else {

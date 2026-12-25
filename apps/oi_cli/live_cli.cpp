@@ -123,6 +123,7 @@ std::string formatStatsBlock(const char* label, const std::vector<StationStatsSn
            << " NONE=" << s.none_count << " ERROR=" << s.error_count << ")"
            << "  rate=" << fmtFixed(s.rate_per_sec, 1) << "/s"
            << "  dropped=" << s.dropped_frames << "  reconnects=" << s.reconnect_count;
+        if (s.multi) os << "  missed=" << s.missed_triggers;
         if (s.camera_error_count > 0) {
             os << "  cam_err=" << s.camera_error_count;
         }
@@ -273,23 +274,25 @@ int runLiveCommand(const std::vector<std::string>& args) {
         }
     };
     callbacks.on_camera_event = [&printer](const CameraEvent& ev) {
+        const auto name = ev.input.empty() ? ev.station_id : ev.station_id + "/" + ev.input;
         switch (ev.kind) {
             case CameraEventKind::kWaiting:
-                printer.printLine("[" + ev.station_id + "] waiting for camera: " + ev.message);
+                printer.printLine("[" + name + "] waiting for camera: " + ev.message);
                 break;
             case CameraEventKind::kConnected:
-                printer.printLine("[" + ev.station_id + "] " +
+                printer.printLine("[" + name + "] " +
                                   (ev.is_reconnect ? "camera reconnected" : "camera connected"));
                 break;
             case CameraEventKind::kDisconnected:
-                printer.printLine("[" + ev.station_id + "] camera disconnected: " + ev.message);
+                printer.printLine("[" + name + "] camera disconnected: " + ev.message);
                 break;
             case CameraEventKind::kReconnectError:
-                printer.printLine("[" + ev.station_id + "] camera reconnect error: " + ev.message);
+                printer.printLine("[" + name + "] camera reconnect error: " + ev.message);
                 break;
         }
     };
 
+    callbacks.on_pairing_log = [&printer](const std::string& line) { printer.printLine(line); };
     LiveRunOptions run_opts;
     run_opts.max_cycles = static_cast<std::uint64_t>(cycles);
 
