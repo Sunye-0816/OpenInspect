@@ -119,6 +119,17 @@ Json sampleMessageHeader(const std::string& type, std::uint64_t sample, int x, i
     return j;
 }
 
+Json tuneMessageHeader(const std::string& station, const std::string& input, const Json& tune,
+                       const Image& pixels, const Image& source) {
+    Json j;
+    j["type"] = "image";
+    j["station"] = station;
+    if (!input.empty()) j["input"] = input;
+    j["tune"] = tune;
+    addPlacement(&j, 0, 0, pixels, source);
+    return j;
+}
+
 Image downscaleTo8Bit(const Image& source, int max_side) {
     if (source.empty() || max_side < 1) return Image{};
     if (source.channels != 1 && source.channels != 3 && source.channels != 4) return Image{};

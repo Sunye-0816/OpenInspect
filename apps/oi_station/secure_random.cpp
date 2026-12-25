@@ -57,5 +57,19 @@ Status secureRandomBytes(void* out, std::size_t size) {
     return Status::Ok();
 }
 
+Status secureRandomHex(std::size_t size, std::string* out) {
+    static constexpr char kHex[] = "0123456789abcdef";
+    std::string bytes(size, '\0');
+    const Status st = secureRandomBytes(&bytes[0], size);
+    if (!st.ok()) return st;
+    out->clear();
+    for (const char c : bytes) {
+        const auto b = static_cast<unsigned char>(c);
+        *out += kHex[b >> 4];
+        *out += kHex[b & 0x0F];
+    }
+    return Status::Ok();
+}
+
 }  // namespace station
 }  // namespace oi

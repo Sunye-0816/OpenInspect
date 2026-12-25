@@ -698,6 +698,8 @@ rfdetr 的 COCO 预训练模型有 91 个槽位，槽位号就是 COCO 的类别
 - 参数一律用 GenICam 标准特性名（SFNC）和字符串值读写，例如 `setFeature("ExposureTime", "5000")`、
   `setFeature("TriggerMode", "On")`、`executeCommand("TriggerSoftware")`。相机没有这个特性返回 `kNotFound`，
   值不对返回 `kInvalidArgument`，当前不可写（例如采集中改 `Width`）返回 `kFailedPrecondition`。
+- `getFeatureRange()` 取数值特性现在能设的上限、下限、步长和单位，“调曝光”（任务 042）拿它画滑块。它有默认实现（返回
+  `kFailedPrecondition`），驱动不会取范围时可以不写。
 - `start()` 之后反复调用 `grab(timeout_ms, &frame)`：
   - 超时返回 `kDeadlineExceeded`。触发模式下没有触发信号时这是正常情况，接着再调用即可；
   - 相机断开或者不再响应返回 `kUnavailable`，这时析构相机实例，重新 `open()`；
@@ -767,6 +769,8 @@ while (running) {
 - USB3 的一帧少了一截时，后面的数据会错位，Aravis 自己对不齐；插件发现以后停下再重新开始取图，帧号接着往后数，中间丢的帧
   看得出来。
 - 支持的像素格式：`Mono8`、`Mono10`/`12`/`14`/`16`、`Mono10p`/`Mono12p`、`Mono10Packed`/`Mono12Packed`（打包格式要求每行“宽 × 每像素位数”为 8 的倍数）、`BayerRG8`/`BayerGR8`/`BayerGB8`/`BayerBG8`（由 OpenCV 去马赛克为 BGR）、`RGB8`/`RGB8Packed`、`BGR8`/`BGR8Packed`。
+- `getFeatureRange()` 的步长只在相机的描述文件给这个特性写了 `Inc` 时才给：没写时 Aravis 拿后面那个寄存器的步长套换算公式，
+  公式里有加减、对数时是错的。换算公式递减的（寄存器越大增益越小），Aravis 给的上限、下限是反的，插件换回来。
 - `CameraOpenSpec::buffer_count` 为 0 时默认分配 8 个帧缓冲区；打开 GigE 相机后会自动调用 `arv_camera_gv_auto_packet_size` 协商包大小（协商失败不算错误）。
 - 现场注意：
   - 一台相机接一个网口，并在网卡上开启巨型帧（Jumbo Frames）；
@@ -780,7 +784,8 @@ while (running) {
 可以直接用这个目录当插件目录：
 
 - 相机 ID 是 `pattern-1` ~ `pattern-64`（`enumerate()` 只列前 4 台）；特性有 `Width`、`Height`、
-  `PixelFormat`（`Mono8`、`Mono16`、`BGR8`）和 `AcquisitionFrameRate`（默认每秒 10 帧）。
+  `PixelFormat`（`Mono8`、`Mono16`、`BGR8`）、`AcquisitionFrameRate`（默认每秒 10 帧），软件触发用的几个，和曝光、增益、
+  自动曝光、自动增益。图的亮度平时不变；`SceneLight` 设成 `Real` 时像真相机一样跟着曝光和增益变，演示“调曝光”用。
 - 图是暗的渐变加网格线，中间一行有个亮块从左往右走。亮块每 4 帧有一帧变大，配合
   `tests/data/cli/count_bright.json` 每 4 帧出一次 FAIL。示例工位文件：
 
@@ -1313,6 +1318,18 @@ oi_station D:/line1/station.json --plugins plugins --ui-dir ui --listen 0.0.0.0 
 - 每张图的标注、类别各有版本（内容的摘要）。存的时候带着读到的版本，对不上就是别人先改过，不会悄悄盖掉。每次都整份写到旁边再换上，
   断电不会留下半份。
 - 自动标出来、人还没确认的放在 `suggestions.json`，不在 `files/` 里，所以检查和训练都看不到。人存过一次就算确认，从里面去掉。
+
+**调曝光**（任务 042，接口文档 3.31，`camera_tuner.h`）：
+
+- `CameraTuner` 停着的时候打开工位的一台相机：和开始运行一样按顺序设 `features`，记下曝光、增益和触发现在的值，设成软件触发，
+  然后一次一次地拍。只改相机里的值，不碰工位文件；放开时改回记下的值。同一时间整个服务只调一台。
+- 触发按选择器记：软件触发会动 `AcquisitionStart`、`FrameBurstStart`、`FrameStart` 三个的 `TriggerMode`，都要改回去，不然接线触发的
+  相机换到厂商软件里就不对了。
+- 相机的事都在一个锁里做，拍的时候也拿着。要放开的（关掉、开始运行、服务退出）先把 `interrupts_` 加一，等图的循环每 20 毫秒
+  看一次，所以曝光再长也不用等拍完。
+- 打开时拿着 `edit_mutex`，和开始运行不会撞上；开始运行时先放开相机。网页关掉不会来说一声，所以 30 秒没有请求就由扫过期锁的那个
+  线程放开。
+- 相机断开时改不回原值，直接关掉；重新上电以后相机用的是它自己存的值，开始运行时再按工位文件设。
 
 **标注助手**（任务 032，接口文档 3.24，`annotation_assistant.h`、`oi_tools/annotator.py`）：
 

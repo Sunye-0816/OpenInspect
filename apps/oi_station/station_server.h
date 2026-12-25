@@ -59,6 +59,7 @@ struct StationServerOptions {
     Argon2Params password_hash;                           // 新密码的哈希用的参数
     std::chrono::seconds lock_lifetime{120};              // 锁多久没续期就失效（3.7）
     std::chrono::milliseconds lock_sweep_interval{1000};  // 多久查一次过期的锁
+    std::chrono::milliseconds camera_tune_idle{30000};  // 调曝光多久没有请求就放开相机（3.31）
     std::function<bool(const std::string& client)> is_local;  // 空时用 isLoopbackAddress
     std::function<void()> on_record_decode;  // 仅在实际解码记录图时调用
 };

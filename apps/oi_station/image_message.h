@@ -30,6 +30,11 @@ Json imageMessageHeader(const std::string& type, const std::string& station, std
 Json sampleMessageHeader(const std::string& type, std::uint64_t sample, int x, int y,
                          const Image& pixels, const Image& source);
 
+// 调曝光（3.31）拍的图的头：同 imageMessageHeader，只是没有 seq、frame_id。input 是几台相机的工位里
+// 哪台相机，一台的为空、不写。tune 是曝光、增益和亮度。
+Json tuneMessageHeader(const std::string& station, const std::string& input, const Json& tune,
+                       const Image& pixels, const Image& source);
+
 // 预览图和整张缩小图：取最小的整数 k，使 max(宽, 高) / k 向上取整后不超过 max_side；
 // 每 k × k 个像素取平均（右边、下边不满 k 的按实际个数平均），再换成 8 位：U8 四舍五入；
 // U16 先四舍五入再右移 8 位；F32 把 0~1 映射到 0~255，超出的截断，NaN 当 0。
