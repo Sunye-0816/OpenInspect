@@ -11,6 +11,7 @@
 #include <cstdint>
 #include <functional>
 #include <memory>
+#include <optional>
 #include <string>
 #include <utility>
 #include <vector>
@@ -68,6 +69,11 @@ struct CycleResult {
     std::vector<std::pair<std::string, Value>> outputs;
 };
 
+struct PairingStats {
+    int window_ms;
+    std::optional<double> max_offset_ms, min_interval_ms;
+};
+
 // 相机连接状态变化与相机级错误事件。
 enum class CameraEventKind {
     kWaiting,    // 启动时 open() 失败，等待相机上线并由工位线程按间隔重试
@@ -81,6 +87,7 @@ struct CameraEvent {
     CameraEventKind kind = CameraEventKind::kWaiting;
     bool is_reconnect = false;  // kConnected 时为 false 表示首次连接，true 表示断线后重连
     std::string message;        // 失败或断开原因（kConnected 时为空）
+    std::string input{};
 };
 
 // 一次拍照信号收没收下（LiveRunner::trigger）。
