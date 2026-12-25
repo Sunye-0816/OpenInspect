@@ -565,7 +565,7 @@ rfdetr 的 COCO 预训练模型有 91 个槽位，槽位号就是 COCO 的类别
 
 ## 缺陷检测（anomaly.dinomaly）
 
-`anomaly.dinomaly`（`plugins/anomaly_dinomaly/`，依赖 `oi::model_input`、`oi::cv_bridge` 与 `opencv_imgproc`，许可证 `Apache-2.0 AND Zlib`）是阶段二的无监督/单类缺陷检测算子：只用良品图即可训练，适合缺陷样本稀缺的产线。编译时不依赖 ONNX Runtime，运行前由宿主（`oi::Flow`）通过 `setHost()` 传入注册表，在 `init()` 中调用 `Registry::createBackend` 创建推理后端并加载模型。
+`anomaly.dinomaly`（`plugins/anomaly_dinomaly/`，界面名“缺陷检测”，依赖 `oi::model_input`、`oi::cv_bridge` 与 `opencv_imgproc`，许可证 `Apache-2.0 AND Zlib`）是阶段二的无监督/单类缺陷检测算子：只用良品图即可生成模型，适合缺陷样本稀缺的产线，同时支持 **Dinomaly**（`dinomaly-*`）与**良品比对 PatchCore**（`patchcore-*`）两种模型。编译时不依赖 ONNX Runtime，运行前由宿主（`oi::Flow`）通过 `setHost()` 传入注册表，在 `init()` 中调用 `Registry::createBackend` 创建推理后端并加载模型。
 
 - **训练与导出**：一般在界面的“模型”页里训练（见 [train-models.md](train-models.md)）。用命令行时，在训练机（需 Python 3.11+，安装 `python[anomaly]`）上运行：
 
@@ -577,7 +577,17 @@ rfdetr 的 COCO 预训练模型有 91 个槽位，槽位号就是 COCO 的类别
   - 编码器为带寄存器的 DINOv2（`timm/vit_{small,base,large}_patch14_reg4_dinov2.lvd142m`，Apache-2.0），首次训练由 `timm` 自动下载到缓存；导出的模型包含 DINOv2 权重，许可证为 `Apache-2.0`。
   - 工具已将 Dinomaly 默认的 `Resize(448) + CenterCrop(392)` 改为“直接拉伸到 `S × S`、不裁剪、不抗锯齿”，覆盖图像边缘并与 C++ `oi::model_input` 预处理保持一致。
   - 优先按 opset 17 导出单文件 `model.onnx`（不含外部权重文件），若不支持自动回退到 opset 18 并写入 `model.json`；同时在 `--out` 目录生成 `train_report.json`（含验证集分数、AUROC/F1 与建议阈值 `suggested_threshold`）。
-- **`model.json` 约定**：与 `model.onnx` 同目录，格式版本 2。`task` 为 `"anomaly"`、`architecture` 为 `"dinomaly-small"` / `"dinomaly-base"` / `"dinomaly-large"`、`color` 为 `"rgb"`、`resize` 为 `"stretch"`、`classes` 为 `[]`、`max_detections` 为 `0`；**`mean` 为 `[0.0, 0.0, 0.0]`、`std` 为 `[1.0, 1.0, 1.0]`**（ImageNet 归一化已包含在导出的 ONNX 图内，C++ 只做 0~1 换算与拉伸，不再归一化）。`init()` 校验上述字段及 `oi::evaluateLicense(license)`（被拒返回 `kPermissionDenied`），并按输出名查找 `pred_score`（`[1|-1]`）和 `anomaly_map`（`[1|-1, 1, h, w]`），忽略 `pred_label`、`pred_mask` 等其它输出。
+- **良品比对（PatchCore，`patchcore-small`）**：适合良品只有十几张、现场换型要求几分钟出模型的场景。用命令行时运行：
+
+  ```sh
+  python3 -m oi_tools.train_patchcore --good <良品目录> --out <输出目录> \
+      [--defect <缺陷目录>] [--size 392] [--batch-size 8] [--seed 0] [--device auto] [--encoder-weights <文件>]
+  ```
+
+  - **做法**：复用与 Dinomaly small 相同的 DINOv2 带寄存器编码器（`timm/vit_small_patch14_reg4_dinov2.lvd142m`，Apache-2.0），不训练权重，提取每张良品各 14×14 小块的 384 维单位长度特征建特征库；总数超过 `10000` 时用 anomalib 的 `KCenterGreedy` 采样保留 `10000` 个。检测时对每块求与库里最像特征的余弦距离 `1 − cos`，整图原始分取距离最大的 **3 块**的平均，热力图由各块距离双线性放大到 `S × S` 得到。编码器、特征库、打分和归一化合并导出为单文件 `model.onnx`（固定批大小 1，不含 `NonZero`/`Loop`/`If`，导出后用 ONNX Runtime 与 PyTorch 逐样校验误差不超过 `1e-3`）。
+  - **阈值与归一化**：不切分验证集；给第 `i` 张良品打分时只和库里其余良品的特征比（留一法），图像阈值取 `θ = 1.2 × 良品留一法最高原始分`、像素阈值取 `1.2 × 良品单块最大距离`（两者下限 `1e-6`）。归一化直接用 `min = 0`、`max = 2θ`（即 `raw / (2θ)` 裁到 `[0, 1]`，`0.5` 即阈值，不用 anomalib 的 `PostProcessor`）；有缺陷图时用于计算 `metrics` 与 `suggested_threshold`。
+  - **适用边界（短处）**：良品比对只判断“这一块像不像良品上的某一块”，不管空间位置，因此**少一个孔、漏装一个件**（缺失位置呈平坦底面，良品上各处都有类似平块）**查不出来**。这类缺件/少孔检查应改用目标检测数个数（`detect.rf_detr` 加 `judge.detections`）。
+- **`model.json` 约定**：与 `model.onnx` 同目录，格式版本 2。`task` 为 `"anomaly"`、`architecture` 为 `"dinomaly-small"` / `"dinomaly-base"` / `"dinomaly-large"` 或 `"patchcore-small"`、`color` 为 `"rgb"`、`resize` 为 `"stretch"`、`classes` 为 `[]`、`max_detections` 为 `0`；**`mean` 为 `[0.0, 0.0, 0.0]`、`std` 为 `[1.0, 1.0, 1.0]`**（ImageNet 归一化已包含在导出的 ONNX 图内，C++ 只做 0~1 换算与拉伸，不再归一化）。`init()` 校验上述字段及 `oi::evaluateLicense(license)`（被拒返回 `kPermissionDenied`），并按输出名查找 `pred_score`（`[1|-1]`）和 `anomaly_map`（`[1|-1, 1, h, w]`），忽略 `pred_label`、`pred_mask` 等其它输出。
 - **参数**：
   - `model_path`（必填字符串）：`model.onnx` 路径（按流程文件所在目录解析相对路径）；
   - `backend`（字符串，默认 `"auto"`）：传给 `Registry::createBackend` 的后端名；

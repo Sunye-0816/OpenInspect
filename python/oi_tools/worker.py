@@ -24,7 +24,7 @@ from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
-from oi_tools import dataset_check, train_dinomaly, training_env, weight_download
+from oi_tools import anomaly_common, dataset_check, train_dinomaly, training_env, weight_download
 from oi_tools.detection_data import DetectionDataset, load_coco
 from oi_tools.export_rfdetr import (
     UnsafeCheckpointError,
@@ -351,7 +351,7 @@ class _DetectionProgress(TrainingHooks):
         return self._channel.stop.is_set()
 
 
-class _AnomalyProgress(train_dinomaly.StepHooks):
+class _AnomalyProgress(anomaly_common.StepHooks):
     def __init__(self, channel: Channel) -> None:
         self._channel = channel
         fractions = {"train": 0.02, "evaluate": 0.9, "export": 0.95}

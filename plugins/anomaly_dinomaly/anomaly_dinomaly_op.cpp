@@ -1,9 +1,9 @@
 // Copyright 2026 The OpenInspect Authors
 // SPDX-License-Identifier: Apache-2.0
 //
-// Dinomaly 缺陷检测插件 anomaly.dinomaly：通过宿主注册表获取推理后端（编译时不依赖 ONNX
-// Runtime）， 复用 oi::model_input 按 model.json 约定预处理图像，按输出名读取 pred_score 和
-// anomaly_map， 输出 AnomalyResult、double 分数与进入总判定的 Measurement。
+// Dinomaly / PatchCore 缺陷检测插件 anomaly.dinomaly：通过宿主注册表获取推理后端（编译时不依赖
+// ONNX Runtime），复用 oi::model_input 按 model.json 约定预处理图像，按输出名读取 pred_score 和
+// anomaly_map，输出 AnomalyResult、double 分数与进入总判定的 Measurement。
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
@@ -13,6 +13,7 @@
 #include <limits>
 #include <memory>
 #include <string>
+#include <string_view>
 #include <utility>
 #include <variant>
 #include <vector>
@@ -29,12 +30,17 @@ namespace fs = std::filesystem;
 namespace {
 
 constexpr char kOpName[] = "anomaly.dinomaly";
-constexpr char kOpVersion[] = "0.2.0";
+constexpr char kOpVersion[] = "0.3.0";
 // OpenCV 在 macOS 和 Linux 上静态链接并携带 zlib，与 detect.rf_detr 保持一致。
 constexpr char kOpLicense[] = "Apache-2.0 AND Zlib";
-constexpr char kArchPrefix[] = "dinomaly-";
-constexpr std::size_t kArchPrefixLen = sizeof(kArchPrefix) - 1;
 constexpr std::int64_t kMaxHeatmapDim = 16384;
+
+bool isSupportedArchitecture(const std::string& arch) {
+    constexpr std::string_view kDinomaly = "dinomaly-";
+    constexpr std::string_view kPatchCore = "patchcore-";
+    return (arch.size() > kDinomaly.size() && arch.rfind(kDinomaly, 0) == 0) ||
+           (arch.size() > kPatchCore.size() && arch.rfind(kPatchCore, 0) == 0);
+}
 
 // 不常改的参数：界面的参数面板里默认收起。
 oi::ParamDef advancedParam(oi::ParamDef def) {
@@ -130,12 +136,13 @@ public:
     oi::OperatorInfo info() const override {
         oi::OperatorInfo i;
         i.name = kOpName;
-        i.label = "缺陷检测（Dinomaly）";
+        i.label = "缺陷检测";
         i.version = kOpVersion;
         i.license = kOpLicense;
         i.summary =
-            "Run an exported Dinomaly anomaly detection model via the host inference backend. "
-            "Reads model.json next to model_path and preprocesses U8/U16/F32 images with "
+            "Run an exported Dinomaly or PatchCore anomaly detection model via the host inference "
+            "backend. Reads model.json next to model_path (architecture starting with "
+            "\"dinomaly-\" or \"patchcore-\") and preprocesses U8/U16/F32 images with "
             "oi::model_input. Outputs a normalized image-level anomaly score in [0, 1] (0.5 is "
             "the training threshold; score > threshold yields FAIL, score <= threshold yields "
             "PASS), a single-channel F32 heatmap of size h x w in [0, 1] (0.5 is the pixel-level "
@@ -240,10 +247,10 @@ public:
                     return {oi::StatusCode::kInvalidArgument,
                             "model.json task must be \"anomaly\", got \"" + meta.task + "\""};
                 }
-                if (meta.architecture.size() <= kArchPrefixLen ||
-                    meta.architecture.rfind(kArchPrefix, 0) != 0) {
+                if (!isSupportedArchitecture(meta.architecture)) {
                     return {oi::StatusCode::kInvalidArgument,
-                            "model.json architecture must start with \"dinomaly-\", got \"" +
+                            "model.json architecture must start with \"dinomaly-\" or "
+                            "\"patchcore-\", got \"" +
                                 meta.architecture + "\""};
                 }
                 if (meta.resize != "stretch") {

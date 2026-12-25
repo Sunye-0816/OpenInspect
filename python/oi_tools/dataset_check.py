@@ -13,6 +13,7 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any
 
+from oi_tools.anomaly_common import MIN_GOOD_IMAGES
 from oi_tools.detection_data import (
     IMAGE_EXTENSIONS,
     DetectionDataset,
@@ -22,7 +23,6 @@ from oi_tools.detection_data import (
     load_dataset,
     split_images,
 )
-from oi_tools.train_dinomaly import MIN_GOOD_IMAGES
 from oi_tools.train_rfdetr import coco_dict
 
 MAX_PROBLEMS = 100  # 界面最多列这么多条，总数另外给

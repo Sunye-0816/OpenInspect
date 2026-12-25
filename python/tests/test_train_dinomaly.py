@@ -11,6 +11,7 @@ from pathlib import Path
 
 import pytest
 
+from oi_tools import anomaly_common as ac
 from oi_tools import train_dinomaly as td
 from oi_tools.export_rfdetr import TensorSpec
 from oi_tools.model_meta import SCHEMA_VERSION, ModelMeta
@@ -24,10 +25,12 @@ def test_import_without_optional_dependencies() -> None:
             "for mod in ('anomalib', 'torch', 'torchvision', 'onnx', 'onnxscript', "
             "'numpy', 'cv2', 'lightning'):",
             "    sys.modules[mod] = None",
+            "import oi_tools.anomaly_common as ac",
             "import oi_tools.train_dinomaly as m",
-            "assert 'small' in m.ENCODERS",
-            "out = m.preprocess_pixels([[255]], 1, depth='u8')",
+            "assert 'small' in ac.ENCODERS",
+            "out = ac.preprocess_pixels([[255]], 1, depth='u8')",
             "assert out == [[[1.0]], [[1.0]], [[1.0]]]",
+            "m.build_arg_parser().format_help()",
         ]
     )
     proc = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, check=False)
@@ -43,24 +46,24 @@ def test_import_without_optional_dependencies() -> None:
     ],
 )
 def test_validate_encoder_supported(encoder: str, expected_timm: str, expected_hf: str) -> None:
-    assert td.validate_encoder(encoder) == (expected_timm, expected_hf)
+    assert ac.validate_encoder(encoder) == (expected_timm, expected_hf)
 
 
 @pytest.mark.parametrize("encoder", ["", "tiny", "giant", "Small", "vit_small_patch14_reg4_dinov2"])
 def test_validate_encoder_rejects_unknown(encoder: str) -> None:
     with pytest.raises(ValueError, match="unsupported encoder"):
-        td.validate_encoder(encoder)
+        ac.validate_encoder(encoder)
 
 
 @pytest.mark.parametrize("size", [112, 224, 392, 518, 1008])
 def test_validate_size_valid(size: int) -> None:
-    assert td.validate_size(size) == size
+    assert ac.validate_size(size) == size
 
 
 @pytest.mark.parametrize("size", [0, -14, 98, 113, 256, 390, 1022, True, 392.0])
 def test_validate_size_invalid(size: object) -> None:
     with pytest.raises(ValueError, match="multiple of 14"):
-        td.validate_size(size)  # type: ignore[arg-type]
+        ac.validate_size(size)  # type: ignore[arg-type]
 
 
 def test_validate_train_params_errors() -> None:
@@ -114,27 +117,27 @@ def test_list_images_extensions_case_non_recursive_sorted_and_chinese(tmp_path: 
     sub.mkdir()
     (sub / "nested.png").write_bytes(b"stub")
 
-    found = td.list_images(img_dir)
+    found = ac.list_images(img_dir)
     assert [p.name for p in found] == sorted(expected_names)
 
 
 def test_list_good_and_defect_errors_and_split(tmp_path: Path) -> None:
     # 目录不存在。
     with pytest.raises(FileNotFoundError):
-        td.list_images(tmp_path / "does_not_exist")
+        ac.list_images(tmp_path / "does_not_exist")
 
     # 路径不是目录。
     not_a_dir = tmp_path / "file.png"
     not_a_dir.write_bytes(b"x")
     with pytest.raises(ValueError, match="not a directory"):
-        td.list_images(not_a_dir)
+        ac.list_images(not_a_dir)
 
     # 目录里没有受支持的图片。
     empty_dir = tmp_path / "empty"
     empty_dir.mkdir()
     (empty_dir / "note.txt").write_text("hi", encoding="utf-8")
     with pytest.raises(ValueError, match="no supported image files"):
-        td.list_images(empty_dir)
+        ac.list_images(empty_dir)
 
     # 良品少于 10 张报错。
     good_dir = tmp_path / "good"
@@ -142,11 +145,11 @@ def test_list_good_and_defect_errors_and_split(tmp_path: Path) -> None:
     for i in range(9):
         (good_dir / f"g_{i:02d}.png").write_bytes(b"stub")
     with pytest.raises(ValueError, match="at least 10"):
-        td.list_good_and_defect_images(good_dir)
+        ac.list_good_and_defect_images(good_dir)
 
     # 补到 10 张后通过，且按固定种子划分可复现、互不重叠。
     (good_dir / "g_09.png").write_bytes(b"stub")
-    good_imgs, defect_imgs = td.list_good_and_defect_images(good_dir, None)
+    good_imgs, defect_imgs = ac.list_good_and_defect_images(good_dir, None)
     assert len(good_imgs) == 10 and defect_imgs == []
 
     tr1, va1 = td.split_good_images(good_imgs, 0.2, seed=42)
@@ -160,7 +163,7 @@ def test_list_good_and_defect_errors_and_split(tmp_path: Path) -> None:
     bad_defect_dir = tmp_path / "empty_defect"
     bad_defect_dir.mkdir()
     with pytest.raises(ValueError, match="no supported image files"):
-        td.list_good_and_defect_images(good_dir, bad_defect_dir)
+        ac.list_good_and_defect_images(good_dir, bad_defect_dir)
 
 
 def test_preprocess_pixels_depths_and_channels_no_resize() -> None:
@@ -169,7 +172,7 @@ def test_preprocess_pixels_depths_and_channels_no_resize() -> None:
         [(51, 102, 153), (255, 0, 51)],
         [(0, 255, 102), (102, 51, 255)],
     ]
-    out_bgr = td.preprocess_pixels(bgr_u8, 2, 2, depth="u8", color_order="bgr")
+    out_bgr = ac.preprocess_pixels(bgr_u8, 2, 2, depth="u8", color_order="bgr")
     assert len(out_bgr) == 3 and len(out_bgr[0]) == 2 and len(out_bgr[0][0]) == 2
     assert math.isclose(out_bgr[0][0][0], 153 / 255.0, abs_tol=1e-7)  # R
     assert math.isclose(out_bgr[1][0][0], 102 / 255.0, abs_tol=1e-7)  # G
@@ -178,7 +181,7 @@ def test_preprocess_pixels_depths_and_channels_no_resize() -> None:
     assert math.isclose(out_bgr[2][0][1], 1.0, abs_tol=1e-7)
 
     # 2. U8 RGB 保持通道顺序。
-    out_rgb = td.preprocess_pixels(bgr_u8, 2, 2, depth="u8", color_order="rgb")
+    out_rgb = ac.preprocess_pixels(bgr_u8, 2, 2, depth="u8", color_order="rgb")
     assert math.isclose(out_rgb[0][0][0], 51 / 255.0, abs_tol=1e-7)
     assert math.isclose(out_rgb[1][0][0], 102 / 255.0, abs_tol=1e-7)
     assert math.isclose(out_rgb[2][0][0], 153 / 255.0, abs_tol=1e-7)
@@ -188,7 +191,7 @@ def test_preprocess_pixels_depths_and_channels_no_resize() -> None:
         [65535, 257 * 100],
         [257 * 100 + 256, 256],
     ]
-    out_u16 = td.preprocess_pixels(u16_gray, 2, 2, depth="u16")
+    out_u16 = ac.preprocess_pixels(u16_gray, 2, 2, depth="u16")
     for c in range(3):
         assert out_u16[c][0][0] == 1.0
         assert math.isclose(out_u16[c][0][1], 100 / 255.0, abs_tol=1e-12)
@@ -197,19 +200,19 @@ def test_preprocess_pixels_depths_and_channels_no_resize() -> None:
 
     # 4. 3D 单通道 [H][W][1] F32 原样复制成 3 通道。
     f32_1ch = [[(0.25,), (0.75,)]]
-    out_f32 = td.preprocess_pixels(f32_1ch, 2, 1, depth="f32")
+    out_f32 = ac.preprocess_pixels(f32_1ch, 2, 1, depth="f32")
     for c in range(3):
         assert out_f32[c][0] == [0.25, 0.75]
 
     # 5. 4 通道 BGRA / RGBA 去掉第 4 通道。
     bgra = [[(51, 102, 153, 200)]]
-    out_bgra = td.preprocess_pixels(bgra, 1, 1, depth="u8", color_order="bgr")
+    out_bgra = ac.preprocess_pixels(bgra, 1, 1, depth="u8", color_order="bgr")
     assert math.isclose(out_bgra[0][0][0], 153 / 255.0, abs_tol=1e-7)
     assert math.isclose(out_bgra[1][0][0], 102 / 255.0, abs_tol=1e-7)
     assert math.isclose(out_bgra[2][0][0], 51 / 255.0, abs_tol=1e-7)
 
     rgba = [[(51, 102, 153, 12)]]
-    out_rgba = td.preprocess_pixels(rgba, 1, 1, depth="u8", color_order="rgb")
+    out_rgba = ac.preprocess_pixels(rgba, 1, 1, depth="u8", color_order="rgb")
     assert math.isclose(out_rgba[0][0][0], 51 / 255.0, abs_tol=1e-7)
     assert math.isclose(out_rgba[1][0][0], 102 / 255.0, abs_tol=1e-7)
     assert math.isclose(out_rgba[2][0][0], 153 / 255.0, abs_tol=1e-7)
@@ -222,7 +225,7 @@ def test_preprocess_pixels_bilinear_resize_matches_hand_calculation() -> None:
         [0.0, 1.0],
         [0.5, 0.5],
     ]
-    out_up = td.preprocess_pixels(img_2x2, 4, 4, depth="f32")
+    out_up = ac.preprocess_pixels(img_2x2, 4, 4, depth="f32")
     expected_up = [
         [0.0, 0.25, 0.75, 1.0],
         [0.125, 0.3125, 0.6875, 0.875],
@@ -244,7 +247,7 @@ def test_preprocess_pixels_bilinear_resize_matches_hand_calculation() -> None:
         [255, 255, 0, 0],
     ]
     bgr_4x3 = [[(0, 51, r_grid[y][x]) for x in range(4)] for y in range(3)]
-    out_down = td.preprocess_pixels(bgr_4x3, 2, 2, depth="u8", color_order="bgr")
+    out_down = ac.preprocess_pixels(bgr_4x3, 2, 2, depth="u8", color_order="bgr")
 
     # 手算 R 通道（归一化浮点后插值）：
     r_f = [[v / 255.0 for v in row] for row in r_grid]
@@ -332,13 +335,13 @@ def _valid_dinomaly_io(
 def test_validate_onnx_io_passes_valid_specs() -> None:
     for batch in (1, -1, None, "batch_size"):
         inputs, outputs = _valid_dinomaly_io(392, batch=batch)
-        td.validate_onnx_io(inputs, outputs, 392, default_opset=17)
-        td.validate_onnx_io(inputs, list(reversed(outputs)), 392, default_opset=18)
+        ac.validate_onnx_io(inputs, outputs, 392, default_opset=17)
+        ac.validate_onnx_io(inputs, list(reversed(outputs)), 392, default_opset=18)
 
     # 只包含 pred_score 和 anomaly_map 两个必需输出时同样合法。
     inputs, outputs = _valid_dinomaly_io(224, batch=1)
     minimal_outputs = [o for o in outputs if o.name in ("pred_score", "anomaly_map")]
-    td.validate_onnx_io(inputs, minimal_outputs, 224, default_opset=17)
+    ac.validate_onnx_io(inputs, minimal_outputs, 224, default_opset=17)
 
 
 def test_validate_onnx_io_rejects_invalid_specs() -> None:
@@ -346,29 +349,29 @@ def test_validate_onnx_io_rejects_invalid_specs() -> None:
 
     # opset 过低。
     with pytest.raises(ValueError, match="opset >= 17"):
-        td.validate_onnx_io(inputs, outputs, 392, default_opset=14)
+        ac.validate_onnx_io(inputs, outputs, 392, default_opset=14)
     # 多于 1 个输入。
     with pytest.raises(ValueError, match="exactly 1 input"):
-        td.validate_onnx_io([*inputs, TensorSpec("extra", "float32", (1,))], outputs, 392, 17)
+        ac.validate_onnx_io([*inputs, TensorSpec("extra", "float32", (1,))], outputs, 392, 17)
     # 输入名不对。
     with pytest.raises(ValueError, match="input name 'input'"):
-        td.validate_onnx_io([TensorSpec("images", "float32", (1, 3, 392, 392))], outputs, 392, 17)
+        ac.validate_onnx_io([TensorSpec("images", "float32", (1, 3, 392, 392))], outputs, 392, 17)
     # 输入不是 float32。
     with pytest.raises(ValueError, match="must be float32"):
-        td.validate_onnx_io([TensorSpec("input", "float16", (1, 3, 392, 392))], outputs, 392, 17)
+        ac.validate_onnx_io([TensorSpec("input", "float16", (1, 3, 392, 392))], outputs, 392, 17)
     # 批大小为静态 2 或通道/尺寸不符。
     with pytest.raises(ValueError, match="shape mismatch"):
-        td.validate_onnx_io([TensorSpec("input", "float32", (2, 3, 392, 392))], outputs, 392, 17)
+        ac.validate_onnx_io([TensorSpec("input", "float32", (2, 3, 392, 392))], outputs, 392, 17)
     with pytest.raises(ValueError, match="shape mismatch"):
-        td.validate_onnx_io([TensorSpec("input", "float32", (1, 1, 392, 392))], outputs, 392, 17)
+        ac.validate_onnx_io([TensorSpec("input", "float32", (1, 1, 392, 392))], outputs, 392, 17)
     with pytest.raises(ValueError, match="shape mismatch"):
-        td.validate_onnx_io([TensorSpec("input", "float32", (1, 3, 448, 448))], outputs, 392, 17)
+        ac.validate_onnx_io([TensorSpec("input", "float32", (1, 3, 448, 448))], outputs, 392, 17)
 
     # 缺少 pred_score 或 anomaly_map。
     with pytest.raises(ValueError, match="pred_score"):
-        td.validate_onnx_io(inputs, [o for o in outputs if o.name != "pred_score"], 392, 17)
+        ac.validate_onnx_io(inputs, [o for o in outputs if o.name != "pred_score"], 392, 17)
     with pytest.raises(ValueError, match="anomaly_map"):
-        td.validate_onnx_io(inputs, [o for o in outputs if o.name != "anomaly_map"], 392, 17)
+        ac.validate_onnx_io(inputs, [o for o in outputs if o.name != "anomaly_map"], 392, 17)
 
     # pred_score 维度或类型不对。
     bad_score_2d = [
@@ -376,14 +379,14 @@ def test_validate_onnx_io_rejects_invalid_specs() -> None:
         TensorSpec("anomaly_map", "float32", (1, 1, 392, 392)),
     ]
     with pytest.raises(ValueError, match="pred_score"):
-        td.validate_onnx_io(inputs, bad_score_2d, 392, 17)
+        ac.validate_onnx_io(inputs, bad_score_2d, 392, 17)
 
     bad_score_dtype = [
         TensorSpec("pred_score", "float64", (1,)),
         TensorSpec("anomaly_map", "float32", (1, 1, 392, 392)),
     ]
     with pytest.raises(ValueError, match="pred_score"):
-        td.validate_onnx_io(inputs, bad_score_dtype, 392, 17)
+        ac.validate_onnx_io(inputs, bad_score_dtype, 392, 17)
 
     # anomaly_map 通道数、尺寸、维度或类型不对。
     for bad_map in (
@@ -394,33 +397,33 @@ def test_validate_onnx_io_rejects_invalid_specs() -> None:
         TensorSpec("anomaly_map", "float16", (1, 1, 392, 392)),
     ):
         with pytest.raises(ValueError, match="anomaly_map"):
-            td.validate_onnx_io(
+            ac.validate_onnx_io(
                 inputs, [TensorSpec("pred_score", "float32", (1,)), bad_map], 392, 17
             )
 
 
 def test_compute_image_metrics() -> None:
-    m_perfect = td.compute_image_metrics([0, 0, 1, 1], [0.1, 0.3, 0.7, 0.9])
+    m_perfect = ac.compute_image_metrics([0, 0, 1, 1], [0.1, 0.3, 0.7, 0.9])
     assert m_perfect["image_auroc"] == 1.0
     assert m_perfect["image_f1"] == 1.0
     assert m_perfect["false_negatives"] == 0
     assert m_perfect["false_positives"] == 0
 
     # 分数恰好等于 0.5 不判缺陷（与 pred_label 一致），但 AUROC 仍按排序计算。
-    m_tie = td.compute_image_metrics([0, 0, 1, 1], [0.2, 0.5, 0.5, 0.8])
+    m_tie = ac.compute_image_metrics([0, 0, 1, 1], [0.2, 0.5, 0.5, 0.8])
     assert math.isclose(m_tie["image_auroc"], 0.875, abs_tol=1e-12)
     assert math.isclose(m_tie["image_f1"], 2 / 3, abs_tol=1e-12)
     assert m_tie["false_negatives"] == 1
     assert m_tie["false_positives"] == 0
 
     with pytest.raises(ValueError, match="both good"):
-        td.compute_image_metrics([0, 0, 0], [0.1, 0.2, 0.3])
+        ac.compute_image_metrics([0, 0, 0], [0.1, 0.2, 0.3])
 
 
 def test_compute_suggested_threshold_and_cache_capacity() -> None:
     # 良品与缺陷原始分可分开：中点 (0.1 + 0.5)/2 = 0.3，
     # 换算为 (0.3 - 0.5)/(0.9 - 0.1) + 0.5 = 0.25。
-    thr = td.compute_suggested_threshold(
+    thr = ac.compute_suggested_threshold(
         good_raw_scores=[0.1, 0.05],
         defect_raw_scores=[0.5, 0.9],
         image_threshold=0.5,
@@ -430,7 +433,7 @@ def test_compute_suggested_threshold_and_cache_capacity() -> None:
     assert thr is not None and math.isclose(thr, 0.25, abs_tol=1e-12)
 
     # 归一化中点落到 <= 0 时裁到正下界 (0, 1]；超过 1 时裁到 1.0。
-    thr_low = td.compute_suggested_threshold(
+    thr_low = ac.compute_suggested_threshold(
         good_raw_scores=[0.1],
         defect_raw_scores=[0.5],
         image_threshold=0.5,
@@ -439,7 +442,7 @@ def test_compute_suggested_threshold_and_cache_capacity() -> None:
     )
     assert thr_low is not None and 0.0 < thr_low <= 1.0
 
-    thr_high = td.compute_suggested_threshold(
+    thr_high = ac.compute_suggested_threshold(
         good_raw_scores=[0.8],
         defect_raw_scores=[0.9],
         image_threshold=0.2,
@@ -450,7 +453,7 @@ def test_compute_suggested_threshold_and_cache_capacity() -> None:
 
     # 重叠、接触、缺少缺陷图或归一化参数无效时返回 None。
     assert (
-        td.compute_suggested_threshold(
+        ac.compute_suggested_threshold(
             good_raw_scores=[0.5],
             defect_raw_scores=[0.5],
             image_threshold=0.5,
@@ -460,7 +463,7 @@ def test_compute_suggested_threshold_and_cache_capacity() -> None:
         is None
     )
     assert (
-        td.compute_suggested_threshold(
+        ac.compute_suggested_threshold(
             good_raw_scores=[0.6],
             defect_raw_scores=[0.4],
             image_threshold=0.5,
@@ -470,7 +473,7 @@ def test_compute_suggested_threshold_and_cache_capacity() -> None:
         is None
     )
     assert (
-        td.compute_suggested_threshold(
+        ac.compute_suggested_threshold(
             good_raw_scores=[0.1],
             defect_raw_scores=[],
             image_threshold=0.5,
@@ -480,7 +483,7 @@ def test_compute_suggested_threshold_and_cache_capacity() -> None:
         is None
     )
     assert (
-        td.compute_suggested_threshold(
+        ac.compute_suggested_threshold(
             good_raw_scores=[0.1],
             defect_raw_scores=[0.5],
             image_threshold=0.5,
@@ -710,10 +713,10 @@ def test_preprocess_image_tensor_matches_pure_python() -> None:
                     arr = rng.random(size=shape, dtype=np_dtype)
 
                 for color_order in ("bgr", "rgb"):
-                    got_t = td.preprocess_image_tensor(arr, target_s, color_order=color_order)
+                    got_t = ac.preprocess_image_tensor(arr, target_s, color_order=color_order)
                     assert got_t.dtype == torch.float32
                     assert tuple(got_t.shape) == (3, target_s, target_s)
-                    want_list = td.preprocess_pixels(
+                    want_list = ac.preprocess_pixels(
                         arr.tolist(), target_s, depth=depth_name, color_order=color_order
                     )
                     want_arr = np.asarray(want_list, dtype=np.float32)
@@ -751,9 +754,9 @@ def test_load_and_preprocess_image_matches_pure_python_with_chinese_paths(
         assert ok
         file_path.write_bytes(encoded.tobytes())
 
-        got = td.load_and_preprocess_image(file_path, target_s).numpy()
+        got = ac.load_and_preprocess_image(file_path, target_s).numpy()
         want = np.asarray(
-            td.preprocess_pixels(arr.tolist(), target_s, depth=depth_name, color_order="bgr"),
+            ac.preprocess_pixels(arr.tolist(), target_s, depth=depth_name, color_order="bgr"),
             dtype=np.float32,
         )
         max_diff = float(np.max(np.abs(got - want)))
@@ -778,7 +781,7 @@ def test_load_and_preprocess_image_applies_exif_orientation(tmp_path: Path) -> N
     jpg_path = cn_dir / "方向测试_exif.jpg"
     pil_image.fromarray(raw_rgb, mode="RGB").save(jpg_path, format="JPEG", quality=98, exif=exif)
 
-    got_jpg = td.load_and_preprocess_image(jpg_path, 14).numpy()
+    got_jpg = ac.load_and_preprocess_image(jpg_path, 14).numpy()
     # 旋转后应为上亮（y=0..6）下暗（y=7..13），而非左亮右暗。
     assert float(got_jpg[:, :6, :].mean()) > 0.7
     assert float(got_jpg[:, 8:, :].mean()) < 0.25
@@ -790,7 +793,7 @@ def test_load_and_preprocess_image_applies_exif_orientation(tmp_path: Path) -> N
     )
     assert decoded is not None and decoded.shape[:2] == (32, 16)
     want_jpg = np.asarray(
-        td.preprocess_pixels(decoded.tolist(), 14, depth="u8", color_order="bgr"),
+        ac.preprocess_pixels(decoded.tolist(), 14, depth="u8", color_order="bgr"),
         dtype=np.float32,
     )
     assert float(np.max(np.abs(got_jpg - want_jpg))) <= 1e-6

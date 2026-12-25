@@ -236,8 +236,10 @@ void testInfo(const oi::Registry& reg) {
     if (!op) return;
     const oi::OperatorInfo info = op->info();
     CHECK(info.name == "anomaly.dinomaly");
-    CHECK(info.version == "0.2.0");
+    CHECK(info.label == "缺陷检测");
+    CHECK(info.version == "0.3.0");
     CHECK(info.license == "Apache-2.0 AND Zlib");
+    CHECK(contains(info.summary, "PatchCore"));
     CHECK(contains(info.summary, "0.5"));
     CHECK(contains(info.summary, "heatmap"));
     CHECK(info.inputs.size() == 1 && info.inputs[0].name == "image" &&
@@ -548,18 +550,46 @@ void testInitAndRunErrors(const oi::Registry& reg, const fs::path& root) {
     createAndInit(reg, {{"model_path", det_onnx}}, &st);
     CHECK(st.code() == oi::StatusCode::kInvalidArgument);
 
-    // architecture 不以 dinomaly- 开头或缺少后缀。
-    const std::string bad_arch =
-        writeModelDir(root / fs::u8path("错误_结构1"),
-                      makeMetaJson(4, 4, 3, "rgb", "[0,0,0]", "[1,1,1]", "anomaly", "patchcore-s"));
+    // patchcore-small 同样受支持，能正常初始化并推理。
+    {
+        const std::string pc_onnx = writeModelDir(
+            root / fs::u8path("正常_patchcore"),
+            makeMetaJson(4, 4, 3, "rgb", "[0,0,0]", "[1,1,1]", "anomaly", "patchcore-small"));
+        setFakeDinomaly(1, 3, 4, 4, 2, 2, 0.72f, {0.1f, 0.2f, 0.7f, 0.8f});
+        auto pc_op = createAndInit(reg, {{"model_path", pc_onnx}}, &st);
+        CHECK(st.ok());
+        if (st.ok()) {
+            oi::Context pc_ctx;
+            pc_ctx.set("in.image", oi::Image::allocate(4, 4, 3, oi::PixelDepth::kU8));
+            CHECK(pc_op->run(pc_ctx, {"in.image"}, {"r", "s", "m"}).ok());
+            const auto* s = pc_ctx.get<double>("s");
+            const auto* m = pc_ctx.get<std::vector<oi::Measurement>>("m");
+            CHECK(s != nullptr && near(*s, 0.72, 1e-6));
+            CHECK(m != nullptr && m->size() == 1 && (*m)[0].verdict == oi::Verdict::kFail);
+        }
+    }
+
+    // architecture 不以 dinomaly- 或 patchcore- 开头，或缺少后缀时报错并列出两种前缀。
+    const std::string bad_arch = writeModelDir(
+        root / fs::u8path("错误_结构1"),
+        makeMetaJson(4, 4, 3, "rgb", "[0,0,0]", "[1,1,1]", "anomaly", "efficientad-small"));
     createAndInit(reg, {{"model_path", bad_arch}}, &st);
-    CHECK(st.code() == oi::StatusCode::kInvalidArgument);
+    CHECK(st.code() == oi::StatusCode::kInvalidArgument && contains(st.message(), "dinomaly-") &&
+          contains(st.message(), "patchcore-"));
 
     const std::string empty_suffix =
         writeModelDir(root / fs::u8path("错误_结构2"),
                       makeMetaJson(4, 4, 3, "rgb", "[0,0,0]", "[1,1,1]", "anomaly", "dinomaly-"));
     createAndInit(reg, {{"model_path", empty_suffix}}, &st);
-    CHECK(st.code() == oi::StatusCode::kInvalidArgument);
+    CHECK(st.code() == oi::StatusCode::kInvalidArgument && contains(st.message(), "dinomaly-") &&
+          contains(st.message(), "patchcore-"));
+
+    const std::string empty_pc_suffix =
+        writeModelDir(root / fs::u8path("错误_结构3"),
+                      makeMetaJson(4, 4, 3, "rgb", "[0,0,0]", "[1,1,1]", "anomaly", "patchcore-"));
+    createAndInit(reg, {{"model_path", empty_pc_suffix}}, &st);
+    CHECK(st.code() == oi::StatusCode::kInvalidArgument && contains(st.message(), "dinomaly-") &&
+          contains(st.message(), "patchcore-"));
 
     // 许可证被拒 -> kPermissionDenied。
     const std::string agpl_onnx = writeModelDir(
