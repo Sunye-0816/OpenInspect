@@ -20,6 +20,7 @@ export function stationsOf(content: unknown): Fields[] {
     return (content.stations as unknown[]).filter(isRecord);
 }
 
+// 工位的全部相机，第一台是主相机。
 export function camerasOf(content: unknown, station: string): Fields[] {
     const cameras = stationsOf(content).find((s) => s.id === station)?.cameras;
     return Array.isArray(cameras) ? cameras.filter(isRecord) : [];
@@ -29,6 +30,7 @@ export function cameraOf(content: unknown, station: string, index = 0): Fields |
     return camerasOf(content, station)[index] ?? null;
 }
 
+// 相机的图进流程的哪个输入，也是界面上的相机名。没写时和服务一样当成 image。
 export function inputOf(camera: Fields) {
     return typeof camera.input === "string" ? camera.input : "image";
 }

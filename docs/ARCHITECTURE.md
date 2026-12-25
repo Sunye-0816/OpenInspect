@@ -1361,7 +1361,7 @@ React + TypeScript 写的网页（任务 023 起），用 Vite 编译成 `ui/dis
 | `ui/src/datasets.ts`、`ui/src/datasetUpload.ts` | 数据集：选的文件夹里哪些要传、检查出的问题怎么说；几个文件一起传，断了接着传 |
 | `ui/src/annotate/` | 标注页的逻辑：缩放和坐标（`view.ts`），改框和轮廓（`shapes.ts`），画到画布上（`drawLabels.ts`），读图和提前取下一张（`imageSource.ts`），自动存和别人先改过怎么办（`labelSaver.ts`），图片列表（`imageList.ts`），标注助手（`assist.ts` 和 `use*.ts`） |
 | `ui/src/captureMode.ts` | 拍照方式（连续出图、接线触发、等信号拍照）和工位文件里相机的参数互相换 |
-| `ui/src/cameraChoice.ts`、`ui/src/stationCamera.ts`、`ui/src/stationFileSave.ts` | 给工位换相机：认出是不是同一台、改工位文件；取工位文件里的相机；锁上、存、解开工位文件和没存上怎么说 |
+| `ui/src/cameraChoice.ts`、`ui/src/stationCamera.ts`、`ui/src/stationFileSave.ts` | 给工位配相机：认出是不是同一台、改工位文件（换、加、删、改名）；取工位文件里的相机；锁上、存、解开工位文件和没存上怎么说 |
 | `ui/src/integration.ts`、`ui/src/integrationForm.ts`、`ui/src/useIntegration.ts` | 对接：状态怎么说；对接页的表单和 `integration.json` 互相换、保存前的检查（和服务的一样）；每 2 秒读一次状态 |
 | `ui/src/https.ts`、`ui/src/useHttps.ts`、`ui/src/certificates.ts` | 网页加密：状态怎么说，存了以后页面要不要换地址；证书文件的 PEM、DER 互相换 |
 | `ui/src/accounts.ts` | 账号：角色能做什么，名字和新密码存之前的检查（和服务的一样） |
@@ -1392,6 +1392,10 @@ React + TypeScript 写的网页（任务 023 起），用 Vite 编译成 `ui/dis
 - 选相机（任务 038）：流程页上给每个工位选，列出接口 3.3 找到的网口和 USB3 相机，要先停止运行。只换工位文件里相机的 `driver` 和 `id`；
   原来写的 `features` 换相机时可以一起去掉（什么时候拍的几个留着），从模拟相机 `Fake_*` 换成真相机时默认去掉，真相机没有那些参数会
   开不了。选了别的工位在用的相机就对调。打不开的相机（`problem`）选不了，写明原因。工位文件里写的是 IP 时也认得出是列表里的哪一台。
+- 一个工位用几台相机（任务 040）：同一个对话框里加、删、改名、换主相机，一次改一台。按钮上只写相机名，编号写在下面，8 台不用滚动。
+  这个工位别的相机在用的那台选不了。新加的相机沿用第一台的拍照方式；原来是连续出图、没选过或者认不出来的，改成每 1000 毫秒定时拍一件。
+  新加的相机正被别的工位用着时要勾上确认，那个工位从工位文件里去掉，流程文件留着。版本号按有没有几台相机的工位写 2 或 1，删到一台时
+  去掉 `pair_window_ms`、恢复连续出图。
 - 拍照方式（任务 034）：在流程页每个工位选一种，存在工位文件里，要先停止运行。只动触发的几个参数（`TriggerMode`、
   `TriggerSource` 等）和 `trigger`，别的照原样；工位文件里手写了界面设不出来的组合时显示“没选过”。只在保存那一下锁工位文件。
   等信号拍照的工位，运行画面上工程师多一个“拍一张”按钮，“丢帧”换成“没拍成”，最近一次没拍成的原因写在格子下面，

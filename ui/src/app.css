@@ -2076,21 +2076,31 @@ main {
     display: flex;
     align-items: center;
     flex-wrap: wrap;
-    gap: 8px;
+    gap: 8px 20px;
 }
 .camera-list {
-    max-height: 132px;
-    overflow-y: auto;
+    column-gap: 8px;
     flex-shrink: 0;
     min-width: 0;
     padding: 8px;
     border: 1px solid var(--line);
     border-radius: 6px;
 }
+/* 一行至少放得下 4 台，8 台不用滚动。 */
 .camera-list button {
-    max-width: 100%;
+    max-width: calc(25% - 6px);
     overflow: hidden;
     text-overflow: ellipsis;
+    white-space: nowrap;
+}
+.camera-list p {
+    flex-basis: 100%;
+    overflow-wrap: anywhere;
+}
+.camera-leave {
+    display: flex;
+    align-items: center;
+    gap: 12px;
 }
 .camera-list button[aria-pressed="true"] {
     border-color: #1857a4;
@@ -2104,7 +2114,9 @@ main {
     gap: 6px;
 }
 .camera-actions input[type="checkbox"] {
-    width: auto;
+    width: 20px;
+    height: 20px;
+    margin: 0;
 }
 
 .camera-dialog form {

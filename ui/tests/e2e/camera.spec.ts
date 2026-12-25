@@ -295,6 +295,9 @@ for (const viewport of [
             await cameraButton(page).click();
             await dialog(page).getByLabel("Hikrobot MV-CS050-10UC").check();
             await expect(saveButton(page)).toBeInViewport({ ratio: 1 });
+            // 小屏幕上放不下的相机在列表里滚动，不能盖到下面的字上。
+            const below = dialog(page).getByText("IP 192.168.1.22");
+            if (viewport.height < 800) await expect(below).not.toBeInViewport();
             const name = `camera-${viewport.width}x${viewport.height}`;
             await page.screenshot({ path: testInfo.outputPath(`${name}-dialog.png`) });
             await saveButton(page).click();
@@ -375,3 +378,166 @@ test("添加别的工位的相机，确认后移除工位并统一为定时拍�
         await fake.dispose();
     }
 });
+
+// 工位 top 有几台相机，名字和编号由 cameras 给。
+function useCameras(fake: FakeStation, cameras: Record<string, string>) {
+    fake.setMulti(Object.keys(cameras));
+    fake.stationFile = {
+        revision: "fedcba9876543210",
+        content: {
+            format: "openinspect.station",
+            version: 2,
+            name: "一号线",
+            stations: [
+                {
+                    id: "top",
+                    flow: "flows/top.json",
+                    cameras: Object.entries(cameras).map(([input, id]) => ({
+                        input,
+                        driver: "acquire.aravis",
+                        id,
+                        trigger: "command",
+                    })),
+                },
+            ],
+        },
+    };
+}
+
+const cameraTab = (page: Page, name: string) =>
+    dialog(page)
+        .getByRole("group", { name: "工位相机" })
+        .getByRole("button", { name, exact: true });
+
+test("几台相机：标出这个工位别的相机在用哪台，不能选；没保存就点另一台先问一句", async ({
+    page,
+}) => {
+    const fake = await FakeStation.start(["top"]);
+    try {
+        fake.run.state = "stopped";
+        useCameras(fake, { top: BASLER.address, side: HIKROBOT.id });
+        const spare = {
+            ...BASLER,
+            id: "Basler-acA2440-20gm-24012399",
+            model: "spare",
+            serial: "24012399",
+            address: "192.168.1.29",
+        };
+        fake.cameraDrivers[0]!.cameras = [BASLER, HIKROBOT, spare];
+        await openFlow(page, fake);
+        await cameraButton(page).click();
+        await expect(cameraTab(page, "主 · top")).toHaveAttribute("aria-pressed", "true");
+        await expect(page.getByTestId("camera-id")).toHaveText(`top 是 ${BASLER.address}`);
+        const other = dialog(page).getByLabel("Hikrobot MV-CS050-10UC");
+        await expect(other).toBeDisabled();
+        await expect(other).toHaveAccessibleDescription(/这个工位的 side 在用/);
+
+        // 自己写编号也认得出来。
+        await dialog(page).getByLabel("自己写").check();
+        await dialog(page).getByLabel("相机的 IP 或编号").fill(HIKROBOT.id);
+        await expect(dialog(page)).toContainText("这个工位的 side 已经在用这台相机");
+        await expect(saveButton(page)).toBeDisabled();
+
+        await cameraTab(page, "side").click();
+        await expect(dialog(page).getByRole("alert")).toContainText("top 还没保存");
+        await expect(cameraTab(page, "主 · top")).toHaveAttribute("aria-pressed", "true");
+        await dialog(page).getByRole("button", { name: "放弃改动" }).click();
+        await expect(cameraTab(page, "side")).toHaveAttribute("aria-pressed", "true");
+        await expect(dialog(page).getByRole("alert")).toHaveCount(0);
+        await expect(other).toBeChecked();
+        await expect(dialog(page).getByLabel("Basler acA2440-20gm")).toBeDisabled(); // 写的是 IP
+
+        await dialog(page).getByLabel("Basler spare").check();
+        await dialog(page).getByLabel("设为主相机").check();
+        await saveButton(page).click();
+        await expect(dialog(page)).toHaveCount(0);
+        expect(fake.stationFileContent()).toMatchObject({
+            version: 2,
+            stations: [
+                {
+                    cameras: [
+                        { input: "side", id: spare.id, trigger: "command" },
+                        { input: "top", id: BASLER.address, trigger: "command" },
+                    ],
+                },
+            ],
+        });
+    } finally {
+        await fake.dispose();
+    }
+});
+
+test("添加相机：名字没写时只说明规则，写错了才变红", async ({ page }) => {
+    const fake = await FakeStation.start(["top"]);
+    try {
+        fake.run.state = "stopped";
+        useCameras(fake, { top: BASLER.id, side: HIKROBOT.id });
+        await openFlow(page, fake);
+        await cameraButton(page).click();
+        await cameraTab(page, "添加相机").click();
+        const name = dialog(page).getByLabel("相机名", { exact: true });
+        const wrong = dialog(page).locator(".error");
+        await expect(name).toHaveValue("");
+        await expect(name).toHaveAttribute("aria-invalid", "false");
+        await expect(dialog(page)).toContainText("只能用字母、数字和下划线");
+        await expect(wrong).toHaveCount(0);
+
+        await dialog(page).getByLabel("自己写").check();
+        await dialog(page).getByLabel("相机的 IP 或编号").fill("192.168.1.30");
+        await expect(saveButton(page)).toBeDisabled();
+        await name.fill("Side");
+        await expect(name).toHaveAttribute("aria-invalid", "true");
+        await expect(wrong).toHaveText("相机名重复，大小写不同也算同名。");
+        await name.fill("3号");
+        await expect(wrong).toContainText("相机名只能用字母、数字和下划线");
+        await expect(saveButton(page)).toBeDisabled();
+        await name.fill("back");
+        await expect(wrong).toHaveCount(0);
+        await saveButton(page).click();
+        await expect(cameraButton(page)).toHaveText("相机：3 台");
+    } finally {
+        await fake.dispose();
+    }
+});
+
+for (const viewport of [
+    { width: 1366, height: 768 },
+    { width: 1920, height: 1080 },
+]) {
+    test(`截图：8 台相机不用滚动 ${viewport.width}×${viewport.height}`, async ({
+        page,
+    }, testInfo) => {
+        const fake = await FakeStation.start(["top"]);
+        try {
+            fake.run.state = "stopped";
+            const names = ["top", "side_left", "side_right", "front_upper_label", "back"];
+            names.push("bottom", "corner_1", "corner_2");
+            const devices = names.map((_, i) => ({
+                ...BASLER,
+                id: `Basler-acA2440-20gm-2401234${i}`,
+                serial: `2401234${i}`,
+                address: `192.168.1.2${i}`,
+            }));
+            useCameras(fake, Object.fromEntries(names.map((name, i) => [name, devices[i]!.id])));
+            fake.cameraDrivers[0]!.cameras = [...devices, HIKROBOT];
+            await page.setViewportSize(viewport);
+            await openFlow(page, fake);
+            await cameraButton(page).click();
+            for (const name of names) {
+                const label = name === "top" ? "主 · top" : name;
+                await expect(cameraTab(page, label)).toBeInViewport({ ratio: 1 });
+            }
+            const add = cameraTab(page, "添加相机");
+            await expect(add).toBeInViewport({ ratio: 1 });
+            await expect(add).toBeDisabled(); // 最多 8 台
+            await cameraTab(page, "side_right").click();
+            await dialog(page).getByLabel("Hikrobot MV-CS050-10UC").check();
+            await cameraTab(page, "back").click(); // 多一行“还没保存”也放得下
+            await expect(saveButton(page)).toBeInViewport({ ratio: 1 });
+            const file = `camera-8-${viewport.width}x${viewport.height}.png`;
+            await page.screenshot({ path: testInfo.outputPath(file) });
+        } finally {
+            await fake.dispose();
+        }
+    });
+}
