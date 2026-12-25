@@ -23,6 +23,7 @@ from pathlib import Path
 from typing import Any, NamedTuple
 
 from oi_tools import detection_metrics as metrics
+from oi_tools.anomaly_common import DEVICES, _resolve_device, load_and_preprocess_image
 from oi_tools.detection_data import (
     DetectionDataset,
     LabeledImage,
@@ -47,7 +48,6 @@ from oi_tools.rfdetr_init import (
     reject_official_weights,
     write_dinov2_checkpoint,
 )
-from oi_tools.train_dinomaly import DEVICES, _resolve_device, load_and_preprocess_image
 
 OUTPUT_FILES: tuple[str, ...] = ("model.onnx", "model.json", "train_report.json", "checkpoint.pth")
 WORK_DIR_NAME = "training"  # 训练中的文件；成功后删掉，失败时留着，里面有已经训练出的检查点
