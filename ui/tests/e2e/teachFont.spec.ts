@@ -233,3 +233,51 @@ test("试跑占着时等一会儿；出错时说明，能再试；取消什么�
     expect(fake.fonts.size).toBe(0);
     await expect(page.getByTestId("flow-undo")).toBeDisabled();
 });
+
+test("教字模按读字节点的输入取样图，与试跑面板当前页签无关", async ({ page }) => {
+    fake.stationFile = {
+        revision: "fedcba9876543210",
+        content: {
+            version: 2,
+            stations: [
+                {
+                    id: "top",
+                    flow: "flows/top.json",
+                    cameras: [{ input: "image" }, { input: "side" }],
+                },
+            ],
+        },
+    };
+    fake.flows.set(
+        "top",
+        flowFile("top", {
+            ...FONT_FLOW,
+            inputs: [
+                { name: "image", type: "Image" },
+                { name: "side", type: "Image" },
+            ],
+            nodes: [{ ...FONT_FLOW.nodes[0], inputs: { image: "input.side" } }],
+        }),
+    );
+    fake.tryReply = (_station, body) => {
+        const result = read(body, ["LOT", "26"]);
+        result.nodes[0]!.input = "side";
+        return { status: 200, body: result };
+    };
+    const panel = await openReadNode(page, fake);
+    await page.getByTestId("flow-try-toggle").click();
+    await uploadSample(page);
+    await expect(page.getByLabel("image 样图")).toBeVisible();
+    const tabs = page.getByTestId("try-panel");
+    await tabs.getByRole("button", { name: "side", exact: true }).click();
+    await page
+        .getByTestId("try-file")
+        .setInputFiles({ name: "侧面.png", mimeType: "image/png", buffer: Buffer.from([4, 5]) });
+    await expect(page.getByLabel("side 样图").locator("option:checked")).toHaveText("侧面.png");
+    await tabs.getByRole("button", { name: "image", exact: true }).click();
+    await panel.getByRole("button", { name: "教字模…" }).click();
+    await expect(page.getByTestId("teach-image")).toHaveAttribute("data-shapes", "5");
+    expect(fake.tryRequests.at(-1)?.body.image).toEqual({ samples: { image: 1, side: 2 } });
+    expect(fake.imageReads).toContain("sample 2 4096");
+    expect(fake.imageReads).not.toContain("sample 1 4096");
+});

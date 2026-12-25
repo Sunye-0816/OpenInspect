@@ -390,6 +390,7 @@ export function FlowView(props: Props) {
             )}
             {graph !== null && file !== null && operators !== null && (
                 <FlowEditor
+                    cameraNames={cameraInputs(stations.content, selected)}
                     key={`${selected}\n${file.path}`}
                     station={selected}
                     recordId={selected === station ? props.recordId : undefined}
