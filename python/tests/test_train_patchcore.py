@@ -55,7 +55,8 @@ def test_validate_params_and_feature_memory_limit() -> None:
 
 
 def test_normalize_score_and_forbidden_onnx_ops() -> None:
-    assert tp.compute_thresholds([0.0, 0.0], 0.0) == (tp.MIN_THRESHOLD, tp.MIN_THRESHOLD)
+    with pytest.raises(ValueError, match="almost identical"):
+        tp.compute_thresholds([0.0, 1e-7], 1e-6)
     img_thr, pix_thr = tp.compute_thresholds([0.1, 0.25], 0.5)
     assert math.isclose(img_thr, 0.3, abs_tol=1e-12)
     assert math.isclose(pix_thr, 0.6, abs_tol=1e-12)
@@ -122,6 +123,41 @@ def test_build_model_meta_and_train_report_fields(tmp_path: Path) -> None:
         assert forbidden_key not in report
 
 
+def test_suggested_threshold_catches_obvious_defects() -> None:
+    """缺陷的原始分远高于 2θ（归一化后都是 1）时，建议阈值要小于 1，不然一张都查不出来。"""
+    theta = 0.066
+    raw = [("good", 0.03), ("good", 0.055), ("defect", 0.35), ("defect", 0.59)]
+    records = [
+        {
+            "filename": f"{i}.png",
+            "label": label,
+            "raw_score": score,
+            "score": tp.normalize_score(score, theta),
+        }
+        for i, (label, score) in enumerate(raw)
+    ]
+    report = tp.build_train_report(
+        anomalib_version="2.9.0",
+        torch_version="2.15.0",
+        size=392,
+        batch_size=8,
+        seed=0,
+        device="cpu",
+        onnx_opset=18,
+        good_count=10,
+        bank_size=7840,
+        val_defect_count=2,
+        train_time_sec=1.0,
+        image_threshold=theta,
+        pixel_threshold=0.1,
+        validation_records=records,
+    )
+    suggested = report["suggested_threshold"]
+    assert suggested == pytest.approx((0.055 / (2 * theta) + 1.0) / 2)
+    for record in records:
+        assert (record["score"] > suggested) == (record["label"] == "defect")
+
+
 def test_cli_validation_and_few_good_images(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -175,7 +211,11 @@ def test_select_memory_bank_caps_at_limit_and_is_reproducible() -> None:
 
     g = torch.Generator().manual_seed(42)
     feats = F.normalize(torch.randn(10, 64, 32, generator=g), dim=-1)  # 共 640 个特征
-    bank1, ids1 = tp.select_memory_bank(feats, bank_limit=120, seed=7, device="cpu")
+    picked: list[tuple[int, int]] = []
+    bank1, ids1 = tp.select_memory_bank(
+        feats, bank_limit=120, seed=7, device="cpu", on_picked=lambda *p: picked.append(p)
+    )
+    assert picked == [(100, 120), (120, 120)]
     bank2, ids2 = tp.select_memory_bank(feats, bank_limit=120, seed=7, device="cpu")
     assert tuple(bank1.shape) == (120, 32)
     assert tuple(ids1.shape) == (120,)
@@ -268,7 +308,8 @@ def test_end_to_end_random_encoder_export_and_reproducibility(
     )
 
     assert hooks1.stages == ["train", "evaluate", "export"]
-    assert hooks1.steps == [(4, 10), (8, 10), (10, 10)]
+    # 提特征每批报一次；挑特征折成 40 步，挑到 100 个和挑完时各报一次。
+    assert hooks1.steps == [(4, 50), (8, 50), (10, 50), (30, 50), (50, 50)]
     assert hooks1.losses == []
 
     for fname in ("model.onnx", "model.json", "train_report.json"):
@@ -309,6 +350,19 @@ def test_end_to_end_random_encoder_export_and_reproducibility(
     assert [s["score"] for s in report1["validation_samples"]] == pytest.approx(
         [s["score"] for s in report2["validation_samples"]], abs=1e-6
     )
+
+    # 良品全是同一张图：说清楚原因，不写出文件。
+    with pytest.raises(ValueError, match="almost identical"):
+        tp.train_on_images(
+            [good_paths[0]] * 10,
+            [],
+            tmp_path / "out_same",
+            data_label="synth",
+            size=size,
+            device="cpu",
+            encoder_weights=weights_path,
+        )
+    assert not (tmp_path / "out_same").exists()
 
     # ONNX Runtime 校验超差时不向输出目录写入任何文件。
     out_fail = tmp_path / "out_parity_fail"
