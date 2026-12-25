@@ -59,6 +59,9 @@ void testMultiHttp() {
     CHECK(ws->connect());
     CHECK(ws->send(R"({"type":"hello","subscribe":{"stations":["box"]}})"));
     CHECK(nextMessageOfType(*ws, "welcome")["run"]["stations"][0]["cameras"].size() == 2);
+    CHECK(client.Post("/api/v1/stations/box/trigger", eng)->status == 409);
+    auto stopped = nextMessageOfType(*ws, "trigger_missed");
+    CHECK(stopped["reason"] == "not_running" && stopped["missing"] == Json::array());
     CHECK(client.Post("/api/v1/run/start", eng)->status == 200);
     auto station = [&] { return parseBody(client.Get("/api/v1/run", eng)).at("stations").at(0); };
     CHECK(waitUntil([&] { return station()["trigger_ready"] == true; }));
@@ -123,6 +126,7 @@ void testTrigger() {
         CHECK(m["station"] == id);
         CHECK(m["trigger_id"] == trigger_id);
         CHECK(m["reason"] == reason);
+        CHECK(!m.contains("missing"));
         CHECK(m["time"].is_string());
     };
 
