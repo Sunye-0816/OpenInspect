@@ -13,6 +13,7 @@ import type {
     AssistantStatus,
     AssistantView,
     CameraDriverDevices,
+    CameraTune,
     DatasetImages,
     DatasetInfo,
     DatasetKind,
@@ -216,8 +217,8 @@ async function request<T>(
 }
 
 // 取二进制的图（第 5 节）并解开。格式不对时抛 ImageFormatError。
-async function requestImage(path: string): Promise<DecodedImage> {
-    const res = await send("GET", path, null, {}, "application/octet-stream");
+async function requestImage(path: string, method: "GET" | "POST" = "GET"): Promise<DecodedImage> {
+    const res = await send(method, path, null, {}, "application/octet-stream");
     let buffer: ArrayBuffer;
     try {
         buffer = await res.arrayBuffer();
@@ -240,6 +241,10 @@ async function requestFile(path: string, accept: string): Promise<Blob> {
 function datasetUrl(name: string, what: string, path?: string): string {
     const url = `/training/datasets/${encodeURIComponent(name)}/${what}`;
     return path === undefined ? url : `${url}?path=${encodeURIComponent(path)}`;
+}
+
+function tuneUrl(station: string, id: string): string {
+    return `/stations/${encodeURIComponent(station)}/camera/tune/${encodeURIComponent(id)}`;
 }
 
 // 名字放在查询参数里：它可以有 /，也可以是 ..。
@@ -283,6 +288,20 @@ export const api = {
         request<HttpsState>("POST", "/https/certificate", body),
     // 3.3 重新查找接着的相机，可能要几秒。
     cameras: () => request<{ drivers: CameraDriverDevices[] }>("GET", "/cameras"),
+    // 3.31：调曝光，要 engineer，要先停止运行。只改相机里的值，不改工位文件；放开时相机改回调之前的值。
+    // 编号不在了（开始运行过、太久没有请求）时 404 tune_gone。
+    openTune: (station: string, input: string | null) =>
+        request<CameraTune>(
+            "POST",
+            `/stations/${encodeURIComponent(station)}/camera/tune`,
+            input === null ? undefined : { input },
+        ),
+    setTune: (station: string, id: string, values: { exposure?: number; gain?: number }) =>
+        request<CameraTune>("PUT", tuneUrl(station, id), values),
+    // 拍一张。等不到图时 504 no_image，可以再要；相机断开时 503 camera_lost，这一次就没了。
+    tuneShot: (station: string, id: string, maxSide: number) =>
+        requestImage(`${tuneUrl(station, id)}/shot?max_side=${maxSide}`, "POST"),
+    closeTune: (station: string, id: string) => request<null>("DELETE", tuneUrl(station, id)),
     stationFile: () => request<StationFileInfo>("GET", "/station-file"),
     // 3.4、3.7：替换工位文件，要先锁定（规则同 lockFlow）。If-Match 带读到的版本：别人改过时 412
     // revision_mismatch；运行中 409 running。要 engineer。

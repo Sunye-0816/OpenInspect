@@ -5,7 +5,7 @@
 // 流程和别的工位共用时写明；流程文件不在、不是合法的 JSON、工位文件有错时说明原因。流程文件不在时工程师
 // 可以新建：给一个空流程（输入按工位的相机），第一次保存时建文件。有没保存的改动时换工位先确认。别人改了
 // 工位文件或流程（config_changed）、自己保存过时重新读；正在改时先不读，改完再读。工位的相机和拍照方式也在
-// 这里选，存在工位文件里（CameraDialog、CaptureDialog）。
+// 这里选，存在工位文件里（CameraDialog、CaptureDialog），曝光也在这里调（ExposureDialog）。
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { api } from "../api/client";
@@ -17,9 +17,11 @@ import { buildGraph } from "../flow/graph";
 import { cameraRefOf } from "../cameraChoice";
 import { CAPTURE_TEXT, captureOf } from "../captureMode";
 import { type MissingFlowMeta, missingFlowMeta } from "../flow/saveErrors";
+import { cameraOf } from "../stationCamera";
 import { CameraDialog } from "./CameraDialog";
 import { CaptureDialog } from "./CaptureDialog";
 import { ConfirmDialog } from "./ConfirmDialog";
+import { ExposureDialog } from "./ExposureDialog";
 import { FlowEditor } from "./FlowEditor";
 
 interface Props {
@@ -86,6 +88,7 @@ export function FlowView(props: Props) {
     const [switchTo, setSwitchTo] = useState<string | null>(null);
     const [captureOpen, setCaptureOpen] = useState(false);
     const [cameraOpen, setCameraOpen] = useState(false);
+    const [exposureOpen, setExposureOpen] = useState(false);
     const reportDirty = useCallback(
         (d: boolean) => {
             setDirty(d);
@@ -324,6 +327,16 @@ export function FlowView(props: Props) {
                         {cameraText}
                     </span>
                 )}
+                {canEdit && cameraOf(stations.content, selected) !== null && (
+                    <button
+                        type="button"
+                        disabled={editing || authPaused}
+                        title={editing ? "先点“完成”，不改流程了再调曝光" : undefined}
+                        onClick={() => setExposureOpen(true)}
+                    >
+                        调曝光
+                    </button>
+                )}
                 {file !== null && (
                     <>
                         {parsed?.ok === true && parsed.flow.name !== "" && (
@@ -421,6 +434,20 @@ export function FlowView(props: Props) {
                         markStale();
                     }}
                     onCancel={() => setCameraOpen(false)}
+                />
+            )}
+            {exposureOpen && (
+                <ExposureDialog
+                    key={stations.revision}
+                    station={selected}
+                    content={stations.content}
+                    revision={stations.revision}
+                    runState={runState}
+                    onSaved={() => {
+                        setExposureOpen(false);
+                        markStale();
+                    }}
+                    onCancel={() => setExposureOpen(false)}
                 />
             )}
             {switchTo !== null && (

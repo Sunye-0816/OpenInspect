@@ -238,6 +238,28 @@ export interface StationRun {
     flow_revision?: string | null;
 }
 
+// 3.31 调曝光：曝光或者增益。相机没写明上限、下限时为 null；step 为 0 表示连续。auto 不是 Off 时相机自己在调。
+export interface TuneItem {
+    feature: string;
+    value: number;
+    min: number | null;
+    max: number | null;
+    step: number;
+    unit: string;
+    auto_feature: string | null;
+    auto: string | null;
+}
+
+// 相机没有这一项时为 null。几台相机的工位才有 input。
+export interface CameraTune {
+    id: string;
+    station: string;
+    input?: string;
+    idle_sec: number;
+    exposure: TuneItem | null;
+    gain: TuneItem | null;
+}
+
 export interface RunError {
     code: string;
     message: string;

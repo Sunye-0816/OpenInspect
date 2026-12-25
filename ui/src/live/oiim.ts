@@ -10,6 +10,7 @@ export type ImageKind = "preview" | "image" | "region";
 
 // 样图的图（接口文档 3.12）头里没有 station、seq、frame_id，换成 sample（样图编号）：解出来 station 为空字符串，
 // seq、frame_id 为 0。别的图没有 sample。
+// 调曝光拍的图（3.31）也没有 seq、frame_id，解出来为 0，换成 tune。
 export interface ImageHeader {
     type: ImageKind;
     station: string;
@@ -18,6 +19,7 @@ export interface ImageHeader {
     frame_id: number;
     sample?: number;
     record?: number;
+    tune?: TuneShotInfo;
     x: number;
     y: number;
     width: number;
@@ -26,6 +28,14 @@ export interface ImageHeader {
     depth: SampleDepth;
     source_width: number;
     source_height: number;
+}
+
+// 拍完时相机里的曝光、增益（相机没有这一项时为 null），原图的平均亮度和过曝的像素占多少（0~1）。
+export interface TuneShotInfo {
+    exposure: number | null;
+    gain: number | null;
+    mean: number;
+    saturated: number;
 }
 
 export interface DecodedImage {
@@ -46,6 +56,17 @@ const MAX_SIDE = 65535;
 
 function isCount(v: unknown, min: number): v is number {
     return typeof v === "number" && Number.isSafeInteger(v) && v >= min;
+}
+
+function isTuneShotInfo(v: unknown): v is TuneShotInfo {
+    if (typeof v !== "object" || v === null) return false;
+    const t = v as Record<string, unknown>;
+    const number = (x: unknown) => typeof x === "number";
+    return (
+        [t.exposure, t.gain].every((x) => x === null || number(x)) &&
+        number(t.mean) &&
+        number(t.saturated)
+    );
 }
 
 function parseHeader(json: unknown): ImageHeader {
@@ -72,6 +93,13 @@ function parseHeader(json: unknown): ImageHeader {
     }
     if (h.input !== undefined && typeof h.input !== "string")
         throw new ImageFormatError("invalid camera input");
+    if (h.tune !== undefined) {
+        if (kind !== "image" || !isTuneShotInfo(h.tune)) {
+            throw new ImageFormatError("bad tune in the image header");
+        }
+        h.seq = 0;
+        h.frame_id = 0;
+    }
     if (typeof h.station !== "string") throw new ImageFormatError("image header has no station");
     for (const key of ["seq", "frame_id", "x", "y"]) {
         if (!isCount(h[key], 0)) throw new ImageFormatError(`bad ${key} in the image header`);

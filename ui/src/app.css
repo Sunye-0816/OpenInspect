@@ -2070,3 +2070,71 @@ main {
     color: white;
     border-color: #1857a4;
 }
+
+/* 调曝光的对话框（流程页）：左边画面，右边滑块。 */
+.confirm-dialog.exposure-dialog {
+    width: 1100px;
+}
+
+.tune-body {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 16px;
+}
+
+.tune-picture {
+    flex: 1 1 480px;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    height: 62vh;
+}
+
+.tune-brightness {
+    min-height: 1.5em;
+}
+
+.tune-controls {
+    flex: 0 1 300px;
+    display: flex;
+    flex-direction: column;
+    gap: 14px;
+    overflow-wrap: anywhere;
+}
+
+.tune-item {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+}
+
+.tune-value {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+}
+
+.tune-value input {
+    width: 9em;
+}
+
+.tune-item input[type="range"] {
+    width: 100%;
+    min-height: 32px;
+    margin: 0;
+}
+
+.tune-fix {
+    margin-top: 8px;
+}
+
+.tune-warn {
+    color: var(--warn);
+}
+
+.tune-problem {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 10px;
+}
