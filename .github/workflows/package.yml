@@ -152,7 +152,7 @@ jobs:
           [Console]::OutputEncoding = [Text.Encoding]::UTF8
           $stage = Join-Path $env:RUNNER_TEMP 'install-check'
           cmake --install build/windows-msvc-camera --config Release --prefix $stage
-          foreach ($name in 'acquire_aravis', 'infer_onnxruntime', 'infer_openvino', 'infer_tensorrt') {
+          foreach ($name in 'acquire_aravis', 'acquire_gentl', 'infer_onnxruntime', 'infer_openvino', 'infer_tensorrt') {
             $dll = Join-Path $stage "bin/plugins/oi_plugin_$name.dll"
             if (-not (Test-Path -LiteralPath $dll)) { throw "missing $dll" }
           }
