@@ -122,6 +122,9 @@ export function tryErrorOf(e: unknown): TryError {
             return plain("正在运行，不能试跑（会和产线抢 CPU、显卡）。先停止运行再试。");
         case "busy":
             return plain("别人正在试跑、重跑或者做显卡检查，同一时间只能跑一个。等一下再试。");
+        case "images_mismatch":
+        case "input_not_found":
+            return plain("这一件和现在的相机对不上，请重新选一件或为每台相机重选样图。");
         case "frame_gone":
             return plain("这一帧已经不在了（开始运行以后留着的帧会换掉），换一帧或者一张样图。");
         case "sample_not_found":
@@ -198,6 +201,7 @@ export function tryContent(content: Readonly<Record<string, unknown>>): Record<s
 
 // 试跑用的图在列表里的键，比较两次选的是不是同一张。
 export function imageKey(ref: TryImageRef): string {
+    if ("samples" in ref) return "samples:" + JSON.stringify(ref.samples);
     if ("record" in ref) return `record:${ref.record}`;
     return "frame" in ref ? `frame:${ref.frame}` : `sample:${ref.sample}`;
 }

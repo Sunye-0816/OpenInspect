@@ -37,7 +37,7 @@ export function TryOutputs({ result, info }: Props) {
     const label = (port: string) => info?.outputs.find((p) => p.name === port)?.label ?? port;
     return (
         <section className="try-outputs" aria-label="试跑结果" data-testid="try-outputs">
-            <h4>试跑结果</h4>
+            <h4>试跑结果{result.input ? " · " + result.input : ""}</h4>
             <p
                 className={`try-state try-${result.state}`}
                 title={result.state === "skipped" ? SKIPPED_TITLE : undefined}

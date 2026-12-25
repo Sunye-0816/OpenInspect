@@ -53,18 +53,19 @@ function textArea(shapes: readonly Shape[], width: number, height: number): Area
 interface Props {
     station: string;
     image: TryImage;
+    input?: string;
     chars: readonly FoundChar[];
     // 每个字现在写的是什么，和 chars 一一对应。
     texts: readonly string[];
 }
 
-export function TeachImage({ station, image, chars, texts }: Props) {
+export function TeachImage({ station, image, chars, texts, input }: Props) {
     const ref = useRef<HTMLCanvasElement>(null);
     const [picture, setPicture] = useState<DecodedImage | null>(null);
     const [error, setError] = useState<string | null>(null);
     useEffect(() => {
         let cancelled = false;
-        loadTryImage(station, image.ref, MAX_SIDE).then(
+        loadTryImage(station, image.ref, MAX_SIDE, input).then(
             (p) => {
                 if (!cancelled) setPicture(p);
             },
@@ -75,7 +76,7 @@ export function TeachImage({ station, image, chars, texts }: Props) {
         return () => {
             cancelled = true;
         };
-    }, [station, image]);
+    }, [station, image, input]);
     const source = useMemo(() => (picture === null ? null : imageCanvas(picture)), [picture]);
 
     useEffect(() => {

@@ -95,6 +95,7 @@ export function TeachFontDialog(props: Props) {
     }, [content, nodeId, fontPath, written]);
     const run = useTeachRun(station, image.ref, job);
     const fresh = run.done?.job === job;
+    const camera = run.done?.result.nodes.find((n) => n.id === nodeId)?.input;
     const lines = useMemo((): FoundChar[][] => {
         if (run.done === null) return [];
         return foundLines(run.done.result, nodeId, run.done.job.expected) ?? [];
@@ -174,7 +175,19 @@ export function TeachFontDialog(props: Props) {
                 <p className="teach-hint">
                     用的是试跑面板里选的图：{image.title}。要换图先关掉这个窗口，在试跑面板里选。
                 </p>
-                <TeachImage station={station} image={image} chars={chars} texts={texts} />
+                {(!image.multi || camera) && (
+                    <TeachImage
+                        key={camera}
+                        input={camera ?? undefined}
+                        station={station}
+                        image={image}
+                        chars={chars}
+                        texts={texts}
+                    />
+                )}
+                {image.multi && camera === null && (
+                    <p className="error">读字节点没有对应的单台相机，无法显示底图。</p>
+                )}
                 <label>
                     图上写的是什么（一行对一行，空格不算）
                     <textarea

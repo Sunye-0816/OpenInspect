@@ -25,6 +25,7 @@ import { type DecodedImage, toRgba } from "../live/oiim";
 import { MAX_SHAPES, overlayShapes, type Shape } from "../live/overlay";
 import { formatFixed, timeText } from "../text";
 import { loadTryImage, type TryImage } from "../tryImages";
+import { CameraTabs } from "./CameraTabs";
 import { TryImageView } from "./TryImageView";
 import { TryZoom } from "./TryZoom";
 import { ReplayPanel } from "./ReplayPanel";
@@ -44,6 +45,8 @@ export interface TryResultSnapshot {
 }
 
 interface Props {
+    inputs: string[]; // 工位文件里的相机名，顺序同文件
+    selectedNode?: string; // 画布上只选中一个节点时传它的 ID
     recordId?: number;
     station: string;
     // 正在改的流程。
@@ -78,6 +81,7 @@ interface Choice {
     title: string;
     tooltip: string;
     sample: SampleInfo | null;
+    sampleKeys?: string[]; // 多相机选样图时保留各张的编号和时间，重连后逐一核对
 }
 
 function choicesOf(frames: readonly FrameInfo[], samples: readonly SampleInfo[]): Choice[] {
@@ -103,6 +107,11 @@ function choicesOf(frames: readonly FrameInfo[], samples: readonly SampleInfo[])
             };
         }),
     ];
+}
+
+function samplesStillHere(prev: Choice, samples: SampleInfo[]) {
+    const keys = new Set(samples.map(sampleKey));
+    return (prev.sampleKeys ?? [prev.key]).every((key) => keys.has(key));
 }
 
 function sampleKey(s: SampleInfo): string {
@@ -148,6 +157,8 @@ function NodeLink(props: { node: string; onSelect(node: string): void; text?: st
 }
 
 export function TryPanel({
+    inputs,
+    selectedNode,
     recordId,
     station,
     content,
@@ -208,7 +219,40 @@ export function TryPanel({
         return list;
     }, [frames, samples, recordId]);
     const framesSettled = framesSettledFor === station;
-    const chosen = choices.find((c) => c.key === chosenKey) ?? null;
+    const multi = inputs.length > 1;
+    const [tab, setTab] = useState<string>();
+    const input = multi ? (tab && inputs.includes(tab) ? tab : inputs[0]) : undefined;
+    // 缩略图仍是一件的入口。样图按相机保存各自的选择，第一次选时各台可以共用同一张。
+    const [picks, setPicks] = useState(new Map<string, string>());
+    const base = choices.find((c) => c.key === chosenKey) ?? null;
+    const photos = choices.filter((c) => c.sample !== null);
+    const selectedPhotos = inputs.map(
+        (name) =>
+            photos.find((c) => c.key === picks.get(name)) ?? (base?.sample ? base : photos[0]),
+    );
+    const chosen: Choice | null =
+        multi && base?.sample
+            ? {
+                  ...base,
+                  key: JSON.stringify(inputs.map((name, i) => [name, selectedPhotos[i]!.key])),
+                  ref: {
+                      samples: Object.fromEntries(
+                          inputs.map((name, i) => [name, selectedPhotos[i]!.sample!.id]),
+                      ),
+                  },
+                  title: "整件样图",
+                  sampleKeys: selectedPhotos.map((c) => c!.key),
+              }
+            : base;
+    function choosePhoto(name: string, key: string) {
+        const next = new Map(inputs.map((id, i) => [id, selectedPhotos[i]?.key ?? key]));
+        next.set(name, key);
+        setPicks(next);
+        setTab(name);
+        setNeedReselect(false);
+        setNotice(null);
+        setChosenKey(key);
+    }
     const verifying =
         chosen === null
             ? verifyingFrames && verifyingSamples
@@ -226,17 +270,22 @@ export function TryPanel({
         [result, nodeKeys],
     );
 
+    const nodeInput = matchedNodes.find((n) => n.id === selectedNode)?.input;
+    useEffect(() => {
+        if (nodeInput) setTab(nodeInput);
+    }, [selectedNode, nodeInput]);
     // 图上画的结果：有东西可画的节点各一层，关掉的不画。
     const layers = useMemo(
         () =>
             matchedNodes.flatMap((n) => {
+                if (input !== undefined && n.input !== input) return [];
                 // 多读一个判断是否达到显示上限，原始数据不截断。
                 const shapes = overlayShapes(n.outputs, MAX_SHAPES + 1);
                 return shapes.length === 0
                     ? []
                     : [{ id: n.id, brief: outputBrief(n.outputs), shapes }];
             }),
-        [matchedNodes],
+        [matchedNodes, input],
     );
     const { shapes, limited } = useMemo(() => {
         const shapes: Shape[] = [];
@@ -369,15 +418,17 @@ export function TryPanel({
                 setVerifyingSamples(false);
                 setSamples(s.samples);
                 setSamplesError(null);
-                if (wasVerifying) {
+                if (wasVerifying || latest.current.chosen?.sampleKeys) {
                     const prev = latest.current.chosen;
                     if (
                         prev !== null &&
                         prev.sample !== null &&
-                        !choicesOf([], s.samples).some((c) => c.key === prev.key)
+                        !samplesStillHere(prev, s.samples)
                     ) {
                         clearExpiredSelection(
-                            "重新连上服务以后，刚才选的样图已经不在了，请重新选一张图。",
+                            wasVerifying
+                                ? "重新连上服务以后，刚才选的样图已经不在了，请重新选一张图。"
+                                : "选中的样图已经不在了，请重新选择整件样图。",
                         );
                     }
                 }
@@ -460,24 +511,31 @@ export function TryPanel({
     // 选的图：取大一点的显示，换了图结果就不算了，放大看的也关掉。
     const chosenRef = chosen?.ref ?? null;
     useEffect(() => {
-        setView(null);
-        setViewError(null);
         setResult(null);
         setError(null);
-        setZoomOpen(false);
         latest.current.onResult?.(null);
         latest.current.onFailedNode?.(null);
         lastAutoTarget.current = null;
+    }, [chosen?.key, station, refresh, recordId === undefined ? 0 : welcomeCount]);
+    // 换页签只换底图，不清空整件的结果，也不触发自动试跑。
+    useLayoutEffect(() => {
+        setView(null);
+        setViewError(null);
+        setZoomOpen(false);
         if (chosenRef === null || authPausedRef.current) return;
         let cancelled = false;
-        loadTryImage(station, chosenRef, VIEW_SIDE).then(
+        loadTryImage(station, chosenRef, VIEW_SIDE, input).then(
             (image) => {
                 if (!cancelled) setView(image);
             },
             (e: unknown) => {
                 if (cancelled) return;
                 if (!isGone(e)) {
-                    setViewError(`取图出错：${errorText(e)}`);
+                    setViewError(
+                        e instanceof ApiError && e.reason === "input_not_found"
+                            ? tryErrorOf(e).text
+                            : "取图出错：" + errorText(e),
+                    );
                     return;
                 }
                 // 说明原因，重新列一遍（会换成最新的一张）。
@@ -489,7 +547,7 @@ export function TryPanel({
             cancelled = true;
         };
         // chosenRef 每次渲染都是新对象，按键比较。
-    }, [chosenKey, station, refresh, recordId === undefined ? 0 : welcomeCount]);
+    }, [chosen?.key, input, station, refresh, recordId === undefined ? 0 : welcomeCount]);
 
     // 放大看时按长边不超过 maxSide 再取一次选的图。
     const loadChosen = useCallback(
@@ -497,9 +555,9 @@ export function TryPanel({
             const c = latest.current.chosen;
             return c === null
                 ? Promise.reject(new Error("没有选图"))
-                : loadTryImage(station, c.ref, maxSide);
+                : loadTryImage(station, c.ref, maxSide, input);
         },
-        [station],
+        [station, input],
     );
 
     const busy = useRef(false);
@@ -599,10 +657,10 @@ export function TryPanel({
     reportImage.current = onImage;
     useEffect(() => {
         reportImage.current?.(
-            chosen === null || verifying ? null : { ref: chosen.ref, title: chosen.title },
+            chosen === null || verifying ? null : { ref: chosen.ref, title: chosen.title, multi },
         );
         // chosen 每次渲染都是新对象，按键比较。
-    }, [chosen?.key, verifying]);
+    }, [chosen?.key, verifying, multi]);
     useEffect(() => () => reportImage.current?.(null), []);
 
     // 改了就试跑：流程（去掉 ui）或者图变了，停手半秒以后跑；刚打开、停止运行时也跑一次。
@@ -648,7 +706,8 @@ export function TryPanel({
                 const sample = await api.uploadSample(file, sampleName(file.name));
                 setSamples((list) => [sample, ...list.filter((s) => s.id !== sample.id)]);
                 setNeedReselect(false);
-                setChosenKey(sampleKey(sample));
+                if (input) choosePhoto(input, sampleKey(sample));
+                else setChosenKey(sampleKey(sample));
             } catch (e) {
                 setNotice(uploadErrorOf(e, file.name));
             } finally {
@@ -664,6 +723,9 @@ export function TryPanel({
         setNotice(null);
         try {
             await api.deleteSample(sample.id);
+            if (latest.current.chosen?.sampleKeys?.includes(sampleKey(sample))) {
+                clearExpiredSelection("选中的一张样图已删除，请重新选择整件样图。");
+            }
             setSamples((list) => list.filter((s) => s.id !== sample.id));
         } catch (e) {
             setNotice(`删样图 ${title} 出错：${errorText(e)}`);
@@ -850,12 +912,17 @@ export function TryPanel({
                                 type="button"
                                 className="try-choice"
                                 disabled={authPaused}
-                                aria-pressed={c.key === chosenKey}
+                                aria-pressed={
+                                    input && c.sample && base?.sample
+                                        ? selectedPhotos[inputs.indexOf(input)]?.key === c.key
+                                        : c.key === chosenKey
+                                }
                                 title={c.tooltip}
                                 onClick={() => {
                                     setNeedReselect(false);
                                     setNotice(null);
-                                    setChosenKey(c.key);
+                                    if (input && c.sample) choosePhoto(input, c.key);
+                                    else setChosenKey(c.key);
                                 }}
                                 data-key={c.key}
                             >
@@ -882,6 +949,29 @@ export function TryPanel({
                         </li>
                     ))}
                 </ul>
+            )}
+            {multi && (
+                <div className="camera-samples">
+                    {inputs.map((name, i) => (
+                        <label key={name}>
+                            {name} 样图
+                            <select
+                                disabled={authPaused || photos.length === 0}
+                                value={base?.sample ? selectedPhotos[i]?.key : ""}
+                                onChange={(e) => choosePhoto(name, e.target.value)}
+                            >
+                                <option value="" disabled>
+                                    {photos.length ? "选样图" : "请先上传样图"}
+                                </option>
+                                {photos.map((c) => (
+                                    <option key={c.key} value={c.key}>
+                                        {c.title}
+                                    </option>
+                                ))}
+                            </select>
+                        </label>
+                    ))}
+                </div>
             )}
             {listErrors.length > 0 && (
                 <p className="error" data-testid="try-list-error">
@@ -925,6 +1015,7 @@ export function TryPanel({
                     {error.detail !== null && <code>{error.detail}</code>}
                 </div>
             )}
+            <CameraTabs inputs={inputs} current={input} select={setTab} />
             {layerToggles}
             <TryImageView image={view} shapes={shapes} onZoom={() => setZoomOpen(true)} />
             {dropping && <div className="try-drop">松开鼠标，把图片传成样图</div>}
