@@ -153,11 +153,14 @@ void testErrors(const oi::Registry& registry) {
     CHECK(st.message().find("line 21: ValueError: 看不清") != std::string::npos);
     CHECK(runFlow(flow.get(), 20, &st) == 20.0);
 
-    flow = loadFlow(registry, R"("how": "loop", "timeout_ms": 1000)", &st);
+    flow = loadFlow(registry, R"("how": "loop")", &st);
     CHECK(runFlow(flow.get(), 13, &st) < 0);
     CHECK(st.code() == StatusCode::kDeadlineExceeded);
-    CHECK(st.message().find("line 22: run() took longer than 1000 ms") != std::string::npos ||
-          st.message().find("line 23: run() took longer than 1000 ms") != std::string::npos);
+    const bool says_line =
+        st.message().find("line 22: run() took longer than 2000 ms") != std::string::npos ||
+        st.message().find("line 23: run() took longer than 2000 ms") != std::string::npos;
+    CHECK(says_line);
+    if (!says_line) std::cerr << st.message() << "\n";
     CHECK(runFlow(flow.get(), 20, &st) == 20.0);
 
     flow = loadFlow(registry, R"("how": "abort", "timeout_ms": 5000)", &st);

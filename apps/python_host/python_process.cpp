@@ -103,7 +103,6 @@ void PythonProcess::onLine(const std::string& line) {
             return;
         } else if (type == "slow") {
             slow_ = parseProblem(message);
-            return;
         } else {
             reply_ = std::move(message);
         }
@@ -168,8 +167,9 @@ Status PythonProcess::wait(Clock::time_point deadline, Json* reply) {
                   "the Python process ended (exit code " + std::to_string(code) + ")");
 }
 
-std::optional<ScriptProblem> PythonProcess::slow() const {
-    std::lock_guard<std::mutex> lock(mutex_);
+std::optional<ScriptProblem> PythonProcess::slow(Clock::time_point deadline) {
+    std::unique_lock<std::mutex> lock(mutex_);
+    changed_.wait_until(lock, deadline, [this] { return slow_ || ended_; });
     return slow_;
 }
 

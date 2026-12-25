@@ -123,6 +123,10 @@ private:
         const std::uint8_t* in = openShared(message.at("in")) + spec.at("offset").get<int>();
         if (does("crash") && in[0] == 13) std::_Exit(3);
         if (does("hang") && in[0] == 13) {
+            if (does("says late")) {
+                const auto timeout = message.at("timeout_ms").get<int>();
+                std::this_thread::sleep_for(std::chrono::milliseconds(timeout + 50));
+            }
             say({{"id", message.at("id")}, {"type", "slow"}, {"line", 7}});
             hang();
         }
