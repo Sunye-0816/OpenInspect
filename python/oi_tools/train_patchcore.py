@@ -14,7 +14,7 @@ import random
 import sys
 import tempfile
 import time
-from collections.abc import Iterable, Sequence
+from collections.abc import Callable, Iterable, Sequence
 from pathlib import Path
 from typing import Any
 
@@ -27,10 +27,13 @@ FEATURE_DIM = 384
 BANK_LIMIT = 10000
 SCORE_PATCHES = 3  # 整图分数取距离最大的 3 块的平均
 THRESHOLD_MARGIN = 1.2  # 阈值取良品最高原始分的 1.2 倍
-MIN_THRESHOLD = 1e-6  # 良品全是同一张图时距离为 0，避免除以 0
+# 良品最高分低于它时，这些图几乎是同一张：阈值接近 0，什么图都会判成缺陷。
+MIN_GOOD_SCORE = 1e-3
 MAX_FEATURE_BYTES = 2 * 1024 * 1024 * 1024  # 全部良品特征总内存上限（2 GiB）
 PARITY_MAX_DIFF = 1e-3  # ONNX Runtime 与 PyTorch 的最大允许偏差
 PARITY_GOOD_SAMPLES = 4
+SAMPLING_REPORT_EVERY = 100  # 挑特征时每挑这么多个报一次进度
+SAMPLING_COST = 4  # 挑特征大约是提特征的几倍时间，只用来估进度
 FORBIDDEN_ONNX_OPS: frozenset[str] = frozenset({"NonZero", "Loop", "If"})
 
 
@@ -69,12 +72,16 @@ def validate_patchcore_params(
 def compute_thresholds(
     good_raw_scores: Sequence[float], max_good_patch_dist: float
 ) -> tuple[float, float]:
-    """按良品留一法最高分和单块最大距离的 1.2 倍定阈值，下限 1e-6 防止全相同良品除以 0。"""
+    """按良品留一法最高分和单块最大距离的 1.2 倍定阈值，良品几乎是同一张图时报错。"""
     if not good_raw_scores:
         raise ValueError("good_raw_scores must not be empty")
-    img_thr = max(MIN_THRESHOLD, THRESHOLD_MARGIN * max(float(s) for s in good_raw_scores))
-    pix_thr = max(MIN_THRESHOLD, THRESHOLD_MARGIN * float(max_good_patch_dist))
-    return img_thr, pix_thr
+    highest = max(float(s) for s in good_raw_scores)
+    if highest < MIN_GOOD_SCORE:
+        raise ValueError(
+            f"the good images are almost identical (highest score {highest:.2g}, "
+            f"at least {MIN_GOOD_SCORE} is needed); use photos of different parts"
+        )
+    return THRESHOLD_MARGIN * highest, THRESHOLD_MARGIN * float(max_good_patch_dist)
 
 
 def normalize_score(raw_score: float, threshold: float) -> float:
@@ -194,9 +201,11 @@ def build_train_report(
         scores = [float(r["score"]) for r in records]
         report["val_defect_raw_score_range"] = {"min": min(defect_raw), "max": max(defect_raw)}
         report["val_defect_score_range"] = {"min": min(defect_scores), "max": max(defect_scores)}
+        # 归一化分数最高是 1，算子只在分数大于阈值时判不合格。缺陷的原始分先截到 image_max，
+        # 不然缺陷很明显时建议阈值会算成 1，什么缺陷都查不出来。
         report["suggested_threshold"] = ac.compute_suggested_threshold(
             good_raw_scores=good_raw,
-            defect_raw_scores=defect_raw,
+            defect_raw_scores=[min(raw, image_max) for raw in defect_raw],
             image_threshold=image_threshold,
             image_min=0.0,
             image_max=image_max,
@@ -250,9 +259,17 @@ def _create_patchcore_net(
 
 
 def select_memory_bank(
-    good_features: Any, *, bank_limit: int = BANK_LIMIT, seed: int = 0, device: str = "cpu"
+    good_features: Any,
+    *,
+    bank_limit: int = BANK_LIMIT,
+    seed: int = 0,
+    device: str = "cpu",
+    on_picked: Callable[[int, int], None] | None = None,
 ) -> tuple[Any, Any]:
-    """拼接全部良品局部特征，超上限时用 KCenterGreedy 采样并保留各特征的来源图号。"""
+    """拼接全部良品局部特征，超上限时用 KCenterGreedy 采样并保留各特征的来源图号。
+
+    挑的时候隔一阵调用一次 on_picked(挑了几个, 一共挑几个)，挑完再调用一次。
+    """
     import numpy as np
     import torch
     from anomalib.models.components import KCenterGreedy
@@ -271,13 +288,26 @@ def select_memory_bank(
     if torch.cuda.is_available():
         torch.cuda.manual_seed_all(seed)
 
+    class ReportingSampler(KCenterGreedy):
+        """每挑一个特征会调用一次 get_new_idx，在这里数个数。"""
+
+        picked = 0
+
+        def get_new_idx(self) -> Any:
+            self.picked += 1
+            if on_picked is not None and self.picked % SAMPLING_REPORT_EVERY == 0:
+                on_picked(self.picked, bank_limit)
+            return super().get_new_idx()
+
     # KCenterGreedy 内部会写 -inf，只在 CUDA 上用显卡，其余设备固定在 CPU 上跑以保稳定可复现。
     work_flat = flat.to("cuda" if device == "cuda" else "cpu")
-    sampler = KCenterGreedy(embedding=work_flat, sampling_ratio=bank_limit / total)
+    sampler = ReportingSampler(embedding=work_flat, sampling_ratio=bank_limit / total)
     sampler.coreset_size = bank_limit  # 避免浮点截断少选 1 个
     indices = sampler.select_coreset_idxs()
     if len(indices) != bank_limit:
         raise RuntimeError(f"KCenterGreedy selected {len(indices)} features, expected {bank_limit}")
+    if on_picked is not None:
+        on_picked(bank_limit, bank_limit)
     idx_tensor = torch.tensor(indices, dtype=torch.int64)
     return flat[idx_tensor].contiguous(), image_ids[idx_tensor].contiguous()
 
@@ -311,7 +341,7 @@ def _extract_features(
     size: int,
     batch_size: int,
     device: str,
-    hooks: ac.StepHooks | None = None,
+    on_images: Callable[[int], None] | None = None,
 ) -> Any:
     """分批预处理并用编码器提取 L2 归一化局部特征，返回 CPU float32 张量 [N, 块数, D]。"""
     import torch
@@ -334,8 +364,8 @@ def _extract_features(
                 F.normalize(tokens[:, prefix:], dim=-1).to(device="cpu", dtype=torch.float32)
             )
             done += len(batch_paths)
-            if hooks is not None:
-                hooks.step_finished(done, total)
+            if on_images is not None:
+                on_images(done)
     return torch.cat(batches, dim=0).contiguous()
 
 
@@ -499,12 +529,20 @@ def train_on_images(
         start_time = time.perf_counter()
 
         hooks.stage("train")
+        # 进度按图数算：提特征一张算 1 步；特征多于上限要挑时，挑的过程折成 SAMPLING_COST 倍的步数。
+        num_good = len(good_images)
+        needs_sampling = num_good * (size // ac.SIZE_MULTIPLE) ** 2 > bank_limit
+        sampling_steps = num_good * SAMPLING_COST if needs_sampling else 0
+        total_steps = num_good + sampling_steps
         good_features = _extract_features(
-            encoder, good_images, size=size, batch_size=batch_size,
-            device=resolved_device, hooks=hooks,
+            encoder, good_images, size=size, batch_size=batch_size, device=resolved_device,
+            on_images=lambda done: hooks.step_finished(done, total_steps),
         )
         bank, bank_image_ids = select_memory_bank(
-            good_features, bank_limit=bank_limit, seed=seed, device=resolved_device
+            good_features, bank_limit=bank_limit, seed=seed, device=resolved_device,
+            on_picked=lambda done, total: hooks.step_finished(
+                num_good + sampling_steps * done // total, total_steps
+            ),
         )
 
         hooks.stage("evaluate")

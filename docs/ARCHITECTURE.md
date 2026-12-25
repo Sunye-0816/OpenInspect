@@ -585,7 +585,7 @@ rfdetr 的 COCO 预训练模型有 91 个槽位，槽位号就是 COCO 的类别
   ```
 
   - **做法**：复用与 Dinomaly small 相同的 DINOv2 带寄存器编码器（`timm/vit_small_patch14_reg4_dinov2.lvd142m`，Apache-2.0），不训练权重，提取每张良品各 14×14 小块的 384 维单位长度特征建特征库；总数超过 `10000` 时用 anomalib 的 `KCenterGreedy` 采样保留 `10000` 个。检测时对每块求与库里最像特征的余弦距离 `1 − cos`，整图原始分取距离最大的 **3 块**的平均，热力图由各块距离双线性放大到 `S × S` 得到。编码器、特征库、打分和归一化合并导出为单文件 `model.onnx`（固定批大小 1，不含 `NonZero`/`Loop`/`If`，导出后用 ONNX Runtime 与 PyTorch 逐样校验误差不超过 `1e-3`）。
-  - **阈值与归一化**：不切分验证集；给第 `i` 张良品打分时只和库里其余良品的特征比（留一法），图像阈值取 `θ = 1.2 × 良品留一法最高原始分`、像素阈值取 `1.2 × 良品单块最大距离`（两者下限 `1e-6`）。归一化直接用 `min = 0`、`max = 2θ`（即 `raw / (2θ)` 裁到 `[0, 1]`，`0.5` 即阈值，不用 anomalib 的 `PostProcessor`）；有缺陷图时用于计算 `metrics` 与 `suggested_threshold`。
+  - **阈值与归一化**：不切分验证集；给第 `i` 张良品打分时只和库里其余良品的特征比（留一法），图像阈值取 `θ = 1.2 × 良品留一法最高原始分`、像素阈值取 `1.2 × 良品单块最大距离`；良品几乎是同一张图（最高原始分不到 `0.001`）时报错，要求换不同工件的图。归一化直接用 `min = 0`、`max = 2θ`（即 `raw / (2θ)` 裁到 `[0, 1]`，`0.5` 即阈值，不用 anomalib 的 `PostProcessor`）；有缺陷图时用于计算 `metrics` 与 `suggested_threshold`；算建议阈值前先把缺陷的原始分截到 `2θ`，建议阈值因此总小于 `1`（算子只在分数大于阈值时判不合格）。
   - **适用边界（短处）**：良品比对只判断“这一块像不像良品上的某一块”，不管空间位置，因此**少一个孔、漏装一个件**（缺失位置呈平坦底面，良品上各处都有类似平块）**查不出来**。这类缺件/少孔检查应改用目标检测数个数（`detect.rf_detr` 加 `judge.detections`）。
 - **`model.json` 约定**：与 `model.onnx` 同目录，格式版本 2。`task` 为 `"anomaly"`、`architecture` 为 `"dinomaly-small"` / `"dinomaly-base"` / `"dinomaly-large"` 或 `"patchcore-small"`、`color` 为 `"rgb"`、`resize` 为 `"stretch"`、`classes` 为 `[]`、`max_detections` 为 `0`；**`mean` 为 `[0.0, 0.0, 0.0]`、`std` 为 `[1.0, 1.0, 1.0]`**（ImageNet 归一化已包含在导出的 ONNX 图内，C++ 只做 0~1 换算与拉伸，不再归一化）。`init()` 校验上述字段及 `oi::evaluateLicense(license)`（被拒返回 `kPermissionDenied`），并按输出名查找 `pred_score`（`[1|-1]`）和 `anomaly_map`（`[1|-1, 1, h, w]`），忽略 `pred_label`、`pred_mask` 等其它输出。
 - **参数**：
