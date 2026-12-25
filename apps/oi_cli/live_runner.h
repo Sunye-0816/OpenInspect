@@ -138,6 +138,7 @@ struct TriggerEvent {
     TriggerMiss miss = TriggerMiss::kNotReady;  // kMissed 时
     // 仅多相机工位的 kMissed、kNoImage 事件列出缺图的相机，按配置顺序排列。
     std::vector<std::string> missing{};
+    bool multi = false;  // 拒绝信号时也要区分单相机和多相机工位
 };
 
 // 单个工位在一段区间或全程内的统计快照（存图张数与丢弃张数由存图线程单独计）。

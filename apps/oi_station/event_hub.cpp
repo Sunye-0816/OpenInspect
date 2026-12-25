@@ -577,7 +577,7 @@ void EventHub::dispatch(Event& event, std::vector<std::shared_ptr<Connection>>& 
             j["station"] = t.station_id;
             j["trigger_id"] = t.trigger_id == 0 ? Json(nullptr) : Json(t.trigger_id);
             j["reason"] = triggerMissName(t.miss);
-            if (!t.missing.empty()) j["missing"] = t.missing;
+            if (t.multi || !t.missing.empty()) j["missing"] = t.missing;
             OutgoingMessage m;
             m.kind = OutgoingMessage::Kind::kCycle;
             m.station = t.station_id;

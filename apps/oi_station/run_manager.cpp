@@ -173,6 +173,7 @@ Json cycleImages(const std::vector<cli::CycleImage>& images) {
     }
     return j;
 }
+
 Json cycleFields(const cli::CycleResult& r, std::chrono::system_clock::time_point time) {
     Json j;
     j["time"] = formatLocalTime(time);
@@ -228,6 +229,7 @@ struct RunManager::Session {
         };
         std::vector<Camera> cameras;
         std::optional<cli::PairingStats> pairing;
+        // 按工位文件顺序建立多相机状态，单相机只记主输入。
         void configure(const StationConfig& cfg) {
             primary = cfg.cameras.front().input;
             if (cfg.cameras.size() < 2) return;
@@ -235,6 +237,7 @@ struct RunManager::Session {
             if (!waitsForCommand(cfg) && cfg.cameras.front().software_trigger_interval_ms == 0)
                 pairing = cli::PairingStats{cfg.pair_window_ms, {}, {}};
         }
+        // 相机事件只改对应输入，再汇总工位状态。
         void cameraEvent(const cli::CameraEvent& event) {
             has_camera_event = true;
             state = stationStateFor(event.kind);
@@ -247,6 +250,7 @@ struct RunManager::Session {
                 }
             aggregate();
         }
+        // 按最差状态汇总，原因按配置顺序取第一台离线的相机。
         void aggregate() {
             state = "running";
             camera_message.clear();
@@ -256,6 +260,7 @@ struct RunManager::Session {
                 if (state != "reconnecting") state = cam.state;
             }
         }
+        // 仅多相机工位返回相机列表和接线配对统计。
         void fields(Json& row, const std::optional<cli::PairingStats>& stats) const {
             if (cameras.empty()) return;
             for (auto& c : cameras)
@@ -561,12 +566,15 @@ Status RunManager::stop(const std::string& by, bool* stopped_here) {
 }
 
 cli::TriggerReply RunManager::trigger(const std::string& station, std::uint64_t* trigger_id) {
+    bool multi = false;
     std::shared_ptr<cli::LiveRunner> runner;
     {
         std::lock_guard<std::mutex> lock(mutex_);
         if (state_ == RunState::kRunning) {
             std::lock_guard<std::mutex> session_lock(session_->mutex);
             runner = session_->runner;
+            const auto* target = session_->find(station);
+            multi = target && !target->cameras.empty();
         }
     }
     cli::TriggerReply reply = cli::TriggerReply::kNoStation;
@@ -574,14 +582,19 @@ cli::TriggerReply RunManager::trigger(const std::string& station, std::uint64_t*
     if (reply == cli::TriggerReply::kNoStation) {
         // 没在运行：工位文件里有这个工位才算“没在运行”。
         StationFile file;
-        const bool known = !loadStationFile(options_.station_file, &file).ok() ||
-                           std::any_of(file.stations.begin(), file.stations.end(),
-                                       [&station](const auto& cfg) { return cfg.id == station; });
+        bool known = !loadStationFile(options_.station_file, &file).ok();
+        for (auto& cfg : file.stations)
+            if (cfg.id == station) {
+                known = true;
+                multi = cfg.cameras.size() > 1;
+                break;
+            }
         if (known) reply = cli::TriggerReply::kNotRunning;
     }
 
     cli::TriggerEvent missed;
     missed.station_id = station;
+    missed.multi = multi;
     missed.kind = cli::TriggerEventKind::kMissed;
     switch (reply) {
         case cli::TriggerReply::kAccepted:

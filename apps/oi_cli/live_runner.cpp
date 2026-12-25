@@ -603,6 +603,7 @@ void LiveRunner::missSignal(StationRuntime& rt, std::uint64_t trigger_id, Trigge
     event.trigger_id = trigger_id;
     event.miss = miss;
     event.missing = std::move(missing);
+    event.multi = rt.config.cameras.size() > 1;
     callbacks_.on_trigger_event(event);
 }
 
