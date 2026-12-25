@@ -16,36 +16,34 @@ namespace oi {
 namespace station {
 namespace {
 
-// 按 k × k 一块求和（每个输出行一次，按源图的行顺序读，对缓存友好），
-// 再用 finish 把每块的和换成 8 位。
-template <typename Sample, typename Sum, typename Finish>
+// 先沿行连续累加各列，避免逐像素整除。横向合并时跳过 alpha，末块按实际像素数换算。
+template <typename Sample, typename Sum, typename Column, typename Finish>
 void downscaleRows(const Image& src, int k, Image* out, Finish finish) {
     const std::size_t in_c = static_cast<std::size_t>(src.channels);
     const std::size_t out_c = static_cast<std::size_t>(out->channels);
-    std::vector<Sum> sums(static_cast<std::size_t>(out->width) * out_c);
+    std::vector<Column> columns(static_cast<std::size_t>(src.width) * in_c);
     for (int oy = 0; oy < out->height; ++oy) {
-        std::fill(sums.begin(), sums.end(), Sum{});
+        std::fill(columns.begin(), columns.end(), Column{});
         const int y0 = oy * k;
-        const int y1 = std::min(src.height, y0 + k);
+        const int y1 = y0 + std::min(src.height - y0, k);
         for (int y = y0; y < y1; ++y) {
             const std::uint8_t* row = src.data.get() + static_cast<std::size_t>(y) * src.stride;
-            for (int x = 0; x < src.width; ++x) {
-                Sum* dst = &sums[static_cast<std::size_t>(x / k) * out_c];
-                const std::uint8_t* px = row + static_cast<std::size_t>(x) * in_c * sizeof(Sample);
-                for (std::size_t c = 0; c < out_c; ++c) {
-                    Sample v;
-                    std::memcpy(&v, px + c * sizeof(Sample), sizeof(Sample));
-                    dst[c] += static_cast<Sum>(v);
-                }
+            for (std::size_t i = 0; i < columns.size(); ++i) {
+                Sample value;
+                std::memcpy(&value, row + i * sizeof(Sample), sizeof(Sample));
+                columns[i] += static_cast<Column>(value);
             }
         }
         std::uint8_t* dst_row = out->data.get() + static_cast<std::size_t>(oy) * out->stride;
         for (int ox = 0; ox < out->width; ++ox) {
-            const int block_w = std::min(src.width, (ox + 1) * k) - ox * k;
+            const int block_w = std::min(src.width - ox * k, k);
             const Sum count = static_cast<Sum>(block_w) * static_cast<Sum>(y1 - y0);
             for (std::size_t c = 0; c < out_c; ++c) {
                 const std::size_t i = static_cast<std::size_t>(ox) * out_c + c;
-                dst_row[i] = finish(sums[i], count);
+                Sum sum{};
+                const auto* begin = columns.data() + static_cast<std::size_t>(ox * k) * in_c + c;
+                for (int x = 0; x < block_w; ++x) sum += begin[static_cast<std::size_t>(x) * in_c];
+                dst_row[i] = finish(sum, count);
             }
         }
     }
@@ -132,13 +130,25 @@ Image downscaleTo8Bit(const Image& source, int max_side) {
         Image::allocate(out_w, out_h, source.channels == 4 ? 3 : source.channels, PixelDepth::kU8);
     switch (source.depth) {
         case PixelDepth::kU8:
-            downscaleRows<std::uint8_t, std::uint64_t>(source, k, &out, roundedMean);
+            // 每列最多累加 UINT32_MAX / 单个样本上限 行。
+            if (std::min(k, source.height) <= 16843009)
+                downscaleRows<std::uint8_t, std::uint64_t, std::uint32_t>(source, k, &out,
+                                                                          roundedMean);
+            else
+                downscaleRows<std::uint8_t, std::uint64_t, std::uint64_t>(source, k, &out,
+                                                                          roundedMean);
             break;
         case PixelDepth::kU16:
-            downscaleRows<std::uint16_t, std::uint64_t>(source, k, &out, roundedMean16);
+            // 每列最多累加 UINT32_MAX / 单个样本上限 行。
+            if (std::min(k, source.height) <= 65537)
+                downscaleRows<std::uint16_t, std::uint64_t, std::uint32_t>(source, k, &out,
+                                                                           roundedMean16);
+            else
+                downscaleRows<std::uint16_t, std::uint64_t, std::uint64_t>(source, k, &out,
+                                                                           roundedMean16);
             break;
         case PixelDepth::kF32:
-            downscaleRows<float, double>(source, k, &out, unitToByte);
+            downscaleRows<float, double, double>(source, k, &out, unitToByte);
             break;
     }
     return out;
