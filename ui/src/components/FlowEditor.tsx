@@ -23,6 +23,8 @@ import {
     flowOutputs,
     nodeIds,
     removeNodes,
+    alignInputs,
+    sameInputs,
     renameNode,
     resetParam,
     setFlowOutput,
@@ -62,6 +64,7 @@ const ARROW_MERGE_MS = 1000;
 
 interface Props {
     cameraNames: string[];
+    renames?: [string, string | null][];
     recordId?: number;
     station: string;
     file: FlowFileInfo;
@@ -389,13 +392,18 @@ export function FlowEditor(props: Props) {
     );
     useLeaveWarning(dirty);
 
-    async function begin() {
+    const syncInputs = (c: Json) => alignInputs(c, props.cameraNames, props.renames);
+    async function begin(sync = false) {
         if (!(await start()) || session !== null) return;
         // 先把自动排的位置写进内容：不然挪一个节点、连一条线，没写位置的节点会跟着重排。
         const base = setPositions(file.content as Json, placeNodes(graph), true);
         const tokens = new Map<string, number>();
         for (const id of nodeIds(base)) tokens.set(id, nextNodeToken.current++);
-        setSession({ original: base, history: startHistory({ content: base, tokens }) });
+        const history = startHistory<Snapshot>({ content: base, tokens });
+        setSession({
+            original: base,
+            history: sync ? record(history, { content: syncInputs(base), tokens }) : history,
+        });
     }
 
     async function end() {
@@ -698,6 +706,33 @@ export function FlowEditor(props: Props) {
 
     return (
         <>
+            {props.cameraNames.length > 0 &&
+                !sameInputs((content ?? file.content) as Json, props.cameraNames) && (
+                    <p className="flow-note" data-testid="camera-mismatch">
+                        图像输入和工位相机不一致。更新后请核对连线，再保存流程。
+                        {canEdit && (
+                            <button
+                                type="button"
+                                disabled={
+                                    session
+                                        ? !editable
+                                        : authPaused ||
+                                          rebound ||
+                                          otherHolder !== null ||
+                                          blockers.length > 0 ||
+                                          edit.state !== "off" ||
+                                          reloading
+                                }
+                                onClick={() => {
+                                    if (session) apply(syncInputs);
+                                    else void begin(true);
+                                }}
+                            >
+                                按相机更新输入
+                            </button>
+                        )}
+                    </p>
+                )}
             <div className="flow-edit-bar">
                 {(edit.state === "off" || edit.state === "acquiring") && (
                     <button

@@ -541,3 +541,72 @@ for (const viewport of [
         }
     });
 }
+
+test("改相机名后同步流程草稿，能撤销，点保存才写流程", async ({ page }) => {
+    const fake = await FakeStation.start(["top"]);
+    try {
+        fake.run.state = "stopped";
+        await openFlow(page, fake);
+        await cameraButton(page).click();
+        await dialog(page).getByLabel("相机名", { exact: true }).fill("surface");
+        await saveButton(page).click();
+        const update = page.getByRole("button", { name: "按相机更新输入" });
+        await update.click();
+        await expect(page.getByTestId("flow-save")).toBeEnabled();
+        expect(fake.stationFileSaves).toHaveLength(1);
+        expect(fake.flowSaves).toHaveLength(0);
+        await page.getByTestId("flow-undo").click();
+        await expect(update).toBeVisible();
+        await page.getByTestId("flow-redo").click();
+        await expect(update).toHaveCount(0);
+        await page.getByTestId("flow-save").click();
+        // 相机用例的假流程没有节点，沿用空流程的二次确认。
+        await page.getByTestId("flow-save-anyway").click();
+        await expect.poll(() => fake.flowSaves.length).toBe(1);
+        expect(fake.flowSaves[0]?.content).toMatchObject({
+            inputs: [{ name: "surface", type: "Image" }],
+        });
+    } finally {
+        await fake.dispose();
+    }
+});
+
+test("真服务用界面从一台配成两台、同步流程、试跑、运行和查看记录", async ({ page }) => {
+    const server = await TestStation.start([GRAY_STATION]);
+    try {
+        await page.goto(server.url());
+        await page.getByRole("button", { name: "登录" }).click();
+        await login(page, ENGINEER.name, ENGINEER.password);
+        await page.getByRole("button", { name: "流程", exact: true }).click();
+        await cameraButton(page).click();
+        await dialog(page).getByText("添加相机").click();
+        await dialog(page).getByLabel("相机名", { exact: true }).fill("side");
+        await dialog(page).getByLabel("OpenInspect TestPattern").nth(1).check();
+        await saveButton(page).click();
+        await page.getByRole("button", { name: "按相机更新输入" }).click();
+        await page.getByTestId("flow-try-toggle").click();
+        await page.getByTestId("try-file").setInputFiles({
+            name: "part.pgm",
+            mimeType: "image/x-portable-graymap",
+            buffer: Buffer.concat([Buffer.from("P5\n32 32\n255\n"), Buffer.alloc(1024, 40)]),
+        });
+        await expect(page.getByLabel("side 样图")).toBeVisible();
+        await page.getByTestId("try-run").click();
+        await expect(page.getByTestId("try-status")).toContainText("跑完了");
+        await expect(page.getByTestId("try-failed")).toHaveCount(0);
+        await page.getByTestId("flow-save").click();
+        await expect(page.getByTestId("flow-saved")).toBeVisible();
+        await page.getByTestId("flow-finish").click();
+        await page.getByRole("button", { name: "运行", exact: true }).click();
+        await page.getByRole("button", { name: "开始运行" }).click();
+        await expect(page.getByTestId("run-state")).toHaveText("运行中");
+        const preview = page.getByTestId("preview");
+        await expect(preview).toHaveCount(2);
+        await expect(preview.nth(1)).toHaveAttribute("data-seq", /^[1-9]/);
+        await page.getByRole("button", { name: "记录", exact: true }).click();
+        await page.locator("[data-record]").first().click();
+        await expect(page.locator(".record-detail")).toContainText("count.measurements");
+    } finally {
+        await server.dispose();
+    }
+});

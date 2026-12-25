@@ -95,6 +95,7 @@ export function FlowView(props: Props) {
     );
     // 正在改（FlowEditor 报的）；要重新读但正在改，先记着。loads 加一就重新读工位文件和流程。
     const [editing, setEditing] = useState(false);
+    const [renames, setRenames] = useState(new Map<string, [string, string | null][]>());
     const [stale, setStale] = useState(false);
     const staleRef = useRef(false);
     staleRef.current = stale;
@@ -376,6 +377,7 @@ export function FlowView(props: Props) {
             )}
             {graph !== null && file !== null && operators !== null && (
                 <FlowEditor
+                    renames={renames.get(selected)}
                     cameraNames={cameraInputs(stations.content, selected)}
                     key={`${selected}\n${file.path}`}
                     station={selected}
@@ -394,7 +396,14 @@ export function FlowView(props: Props) {
                     onRelogin={onRelogin}
                     onDirtyChange={reportDirty}
                     onEditingChange={handleEditingChange}
-                    onSaved={markStale}
+                    onSaved={() => {
+                        setRenames((prev) => {
+                            const next = new Map(prev);
+                            next.delete(selected);
+                            return next;
+                        });
+                        markStale();
+                    }}
                     onNeedsReload={markStale}
                     onSharedWithChange={setLiveSharedWith}
                     creating={file === blank}
@@ -421,7 +430,14 @@ export function FlowView(props: Props) {
                     content={stations.content}
                     revision={stations.revision}
                     runState={runState}
-                    onSaved={() => {
+                    onSaved={(rename) => {
+                        if (rename)
+                            setRenames((prev) =>
+                                new Map(prev).set(selected, [
+                                    ...(prev.get(selected) ?? []),
+                                    rename,
+                                ]),
+                            );
                         setCameraOpen(false);
                         markStale();
                     }}

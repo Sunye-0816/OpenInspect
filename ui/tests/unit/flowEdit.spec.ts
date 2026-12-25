@@ -8,6 +8,8 @@ import { expect, test } from "@playwright/test";
 import type { OperatorInfo, PortInfo } from "../../src/api/types";
 import {
     addNode,
+    alignInputs,
+    sameInputs,
     connect,
     connectionError,
     disconnect,
@@ -388,4 +390,42 @@ test("撤销、重做", () => {
     m = record(m, "p5");
     m = record(m, "p6", "arrow:1");
     expect(m.past).toEqual(["p0", "p3", "p4", "p5"]);
+});
+
+test("同步相机输入改草稿里的名称、线、输出和位置，原文件不动", () => {
+    const content = {
+        inputs: [
+            { name: "a", type: "Image" },
+            { name: "b", type: "Image" },
+        ],
+        nodes: [{ id: "op", inputs: { image: "input.a", extra: "input.b", more: "prev.out" } }],
+        outputs: ["input.a", "op.result"],
+        ui: { inputs: { a: { x: 3, y: 1 } } },
+    };
+    const next = alignInputs(
+        content,
+        ["b", "front"],
+        [
+            ["a", "top"],
+            ["top", "front"],
+        ],
+    );
+    expect(sameInputs(next, ["b", "front"])).toBe(true);
+    expect(next).toMatchObject({
+        nodes: [{ inputs: { image: "input.front", extra: "input.b", more: "prev.out" } }],
+        outputs: ["input.front", "op.result"],
+        ui: { inputs: { front: { x: 3, y: 1 } } },
+    });
+    expect(content.nodes[0]!.inputs.image).toBe("input.a");
+    const replaced = alignInputs(content, ["a", "side"], [["b", null]]);
+    expect(replaced.nodes).toEqual([{ id: "op", inputs: { image: "input.a", more: "prev.out" } }]);
+    const reopened = alignInputs(content, ["a", "front"]);
+    expect(reopened.nodes).toEqual([
+        { id: "op", inputs: { image: "input.a", extra: "input.front", more: "prev.out" } },
+    ]);
+    const one = alignInputs(content, ["a"]);
+    expect(one.nodes).toEqual([{ id: "op", inputs: { image: "input.a", more: "prev.out" } }]);
+    expect(alignInputs(one, ["main", "side"])).toMatchObject({
+        nodes: [{ inputs: { image: "input.main" } }],
+    });
 });

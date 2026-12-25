@@ -35,7 +35,7 @@ interface Props {
     content: unknown; // 工位文件的内容
     revision: string;
     runState: RunStateName | null; // 还不知道时为 null
-    onSaved(): void;
+    onSaved(rename?: [string, string | null]): void;
     onCancel(): void;
 }
 
@@ -213,7 +213,13 @@ export function CameraDialog({ station, content, revision, runState, onSaved, on
                       : { kind: "edit", primary },
             );
             await saveStationFile(next, revision);
-            onSaved();
+            onSaved(
+                remove
+                    ? [original, null]
+                    : !adding && input !== original
+                      ? [original, input]
+                      : undefined,
+            );
         } catch (err) {
             setError(saveError(err));
             setBusy(false);

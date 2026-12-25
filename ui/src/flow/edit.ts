@@ -344,3 +344,62 @@ export function setPositions(
     }
     return next;
 }
+
+// 工位文件已经先保存。这里仅改草稿，一次撤销能还原输入、连线和位置。
+export function sameInputs(content: Json, names: readonly string[]) {
+    return (
+        Array.isArray(content.inputs) &&
+        content.inputs.length === names.length &&
+        content.inputs.every(
+            (v: unknown, i: number) => isRecord(v) && v.name === names[i] && v.type === "Image",
+        )
+    );
+}
+
+export function alignInputs(
+    content: Json,
+    names: readonly string[],
+    changes: readonly [string, string | null][] = [],
+): Json {
+    if (!names.length || sameInputs(content, names)) return content;
+    const before = Array.isArray(content.inputs)
+        ? content.inputs.filter(isRecord).map((v) => String(v.name))
+        : [];
+    const rename = new Map<string, string>();
+    for (const key of before) {
+        const name =
+            before.length === 1
+                ? names[0]!
+                : changes.reduce<string | null>((n, [old, to]) => (n === old ? to : n), key);
+        if (name !== null && names.includes(name)) rename.set(key, name);
+    }
+    // 改名后重开页面时已没有本地改名记录。只有一对输入无法对应时才按改名处理。
+    const missing = before.filter((n) => !rename.has(n));
+    const added = names.filter((n) => ![...rename.values()].includes(n));
+    if (!changes.length && missing.length === 1 && added.length === 1)
+        rename.set(missing[0]!, added[0]!);
+    const source = (key: unknown) => {
+        if (typeof key !== "string" || !key.startsWith(INPUT_PREFIX)) return key;
+        const input = rename.get(key.slice(INPUT_PREFIX.length));
+        return input === undefined ? undefined : INPUT_PREFIX + input;
+    };
+    const next = mapNodes(content, (node) => {
+        if (!isRecord(node.inputs)) return node;
+        const inputs = Object.fromEntries(
+            Object.entries(node.inputs)
+                .map(([k, v]) => [k, source(v)])
+                .filter(([, v]) => v !== undefined),
+        );
+        return { ...node, inputs };
+    });
+    const out: Json = { ...next, inputs: names.map((name) => ({ name, type: "Image" })) };
+    if (Array.isArray(content.outputs))
+        out.outputs = content.outputs.map(source).filter((v) => v !== undefined);
+    if (isRecord(content.ui) && isRecord(content.ui.inputs)) {
+        const positions = Object.entries(content.ui.inputs)
+            .filter(([k]) => rename.has(k))
+            .map(([k, v]) => [rename.get(k)!, v]);
+        out.ui = { ...content.ui, inputs: Object.fromEntries(positions) };
+    }
+    return out;
+}
