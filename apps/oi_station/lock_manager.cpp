@@ -2,7 +2,6 @@
 // SPDX-License-Identifier: Apache-2.0
 #include "lock_manager.h"
 
-#include <cstdint>
 #include <utility>
 
 #include "secure_random.h"
@@ -10,22 +9,6 @@
 
 namespace oi {
 namespace station {
-
-namespace {
-
-bool generateLockId(std::string* out) {
-    std::uint8_t bytes[16];
-    if (!secureRandomBytes(bytes, sizeof(bytes)).ok()) return false;
-    static constexpr char kHex[] = "0123456789abcdef";
-    out->resize(sizeof(bytes) * 2);
-    for (std::size_t i = 0; i < sizeof(bytes); ++i) {
-        (*out)[2 * i] = kHex[bytes[i] >> 4];
-        (*out)[2 * i + 1] = kHex[bytes[i] & 0x0f];
-    }
-    return true;
-}
-
-}  // namespace
 
 const char* lockTargetName(LockTarget target) {
     return target == LockTarget::kStationFile ? "station_file" : "flow";
@@ -84,7 +67,7 @@ LockManager::Result LockManager::acquire(LockTarget target, const std::string& p
     }
     // 过期了还没被 sweep() 清掉的锁直接换成新的，推一次新锁就够了。
     std::string id;
-    if (!generateLockId(&id)) return Result::kInternal;
+    if (!secureRandomHex(16, &id).ok()) return Result::kInternal;
     if (i < entries_.size()) entries_.erase(entries_.begin() + static_cast<std::ptrdiff_t>(i));
     Entry e;
     e.info.id = std::move(id);

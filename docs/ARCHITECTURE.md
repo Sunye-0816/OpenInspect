@@ -1319,6 +1319,18 @@ oi_station D:/line1/station.json --plugins plugins --ui-dir ui --listen 0.0.0.0 
   断电不会留下半份。
 - 自动标出来、人还没确认的放在 `suggestions.json`，不在 `files/` 里，所以检查和训练都看不到。人存过一次就算确认，从里面去掉。
 
+**调曝光**（任务 042，接口文档 3.31，`camera_tuner.h`）：
+
+- `CameraTuner` 停着的时候打开工位的一台相机：和开始运行一样按顺序设 `features`，记下曝光、增益和触发现在的值，设成软件触发，
+  然后一次一次地拍。只改相机里的值，不碰工位文件；放开时改回记下的值。同一时间整个服务只调一台。
+- 触发按选择器记：软件触发会动 `AcquisitionStart`、`FrameBurstStart`、`FrameStart` 三个的 `TriggerMode`，都要改回去，不然接线触发的
+  相机换到厂商软件里就不对了。
+- 相机的事都在一个锁里做，拍的时候也拿着。要放开的（关掉、开始运行、服务退出）先把 `interrupts_` 加一，等图的循环每 20 毫秒
+  看一次，所以曝光再长也不用等拍完。
+- 打开时拿着 `edit_mutex`，和开始运行不会撞上；开始运行时先放开相机。网页关掉不会来说一声，所以 30 秒没有请求就由扫过期锁的那个
+  线程放开。
+- 相机断开时改不回原值，直接关掉；重新上电以后相机用的是它自己存的值，开始运行时再按工位文件设。
+
 **标注助手**（任务 032，接口文档 3.24，`annotation_assistant.h`、`oi_tools/annotator.py`）：
 
 - 用 Meta 的 SAM 2.1（Apache-2.0）和 SAM 3（SAM License），代码是 transformers 里的（Apache-2.0），训练环境里本来就有。SAM 3 按许可证规则

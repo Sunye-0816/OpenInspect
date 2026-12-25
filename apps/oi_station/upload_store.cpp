@@ -15,19 +15,6 @@ namespace {
 
 namespace fs = std::filesystem;
 
-Status randomId(std::string* out) {
-    unsigned char bytes[8];
-    const Status st = secureRandomBytes(bytes, sizeof(bytes));
-    if (!st.ok()) return st;
-    static const char kHex[] = "0123456789abcdef";
-    out->clear();
-    for (const unsigned char b : bytes) {
-        *out += kHex[b >> 4];
-        *out += kHex[b & 0x0F];
-    }
-    return Status::Ok();
-}
-
 void removeFile(const std::string& utf8_path) {
     std::error_code ignored;
     fs::remove(fs::u8path(utf8_path), ignored);
@@ -99,7 +86,7 @@ Status UploadStore::begin(const std::string& name, const std::string& user, std:
                           std::unique_ptr<Receiver>* out, std::string* reason) {
     reason->clear();
     Upload upload;
-    Status st = randomId(&upload.id);
+    Status st = secureRandomHex(8, &upload.id);
     if (!st.ok()) return st;
     upload.name = name;
     upload.uploaded_by = user;

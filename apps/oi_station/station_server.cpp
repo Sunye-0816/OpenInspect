@@ -32,6 +32,7 @@
 #include "audit_log.h"
 #include "auth.h"
 #include "base64.h"
+#include "camera_tuner.h"
 #include "config_files.h"
 #include "entry_name.h"
 #include "event_hub.h"
@@ -647,6 +648,7 @@ struct StationServer::Impl {
           locks(lockOptionsFor(options, &hub)),
           integration(integrationOptions()),
           run(registry, runOptions()),
+          tuner(registry, plugin_mutex, options.camera_tune_idle),
           uploads(uploadOptionsFor(options)),
           models((fs::u8path(options.station_file).parent_path() / "models").u8string()),
           fonts((fs::u8path(options.station_file).parent_path() / "fonts").u8string()),
@@ -859,6 +861,12 @@ struct StationServer::Impl {
     void notifyReplay();
     bool decodeRecord(std::int64_t, const std::string&, const Json&, Image*, std::string*,
                       bool use_cache = true);
+    // 调曝光（3.31）。打开时拿着 edit_mutex，开始运行时放开。
+    CameraTuner tuner;
+    void postTune(const Request& req, Response& res, const Identity& who);
+    void putTune(const Request& req, Response& res, const Identity& who);
+    void postTuneShot(const Request& req, Response& res, const Identity& who);
+    void deleteTune(const Request& req, Response& res, const Identity& who);
     // 运行记录的最近两张解码图，合计最多 256 MiB。
     struct RecordImage {
         std::int64_t id;
@@ -1140,6 +1148,12 @@ void StationServer::Impl::setup() {
     addRoute("POST", "/api/v1/stations/:id/flow/try", Access::kEngineer, &Impl::postFlowTry);
     addRoute("PUT", "/api/v1/stations/:id/part", Access::kEngineer, &Impl::putPart);
     addRoute("POST", "/api/v1/stations/:id/trigger", Access::kEngineer, &Impl::postTrigger);
+    addRoute("POST", "/api/v1/stations/:id/camera/tune", Access::kEngineer, &Impl::postTune);
+    addRoute("PUT", "/api/v1/stations/:id/camera/tune/:tune", Access::kEngineer, &Impl::putTune);
+    addRoute("DELETE", "/api/v1/stations/:id/camera/tune/:tune", Access::kEngineer,
+             &Impl::deleteTune);
+    addRoute("POST", "/api/v1/stations/:id/camera/tune/:tune/shot", Access::kEngineer,
+             &Impl::postTuneShot);
     addRoute("POST", "/api/v1/stations/:id/flow/lock", Access::kEngineer, &Impl::postFlowLock);
     addRoute("DELETE", "/api/v1/stations/:id/flow/lock", Access::kEngineer, &Impl::deleteFlowLock);
     addRoute("GET", "/api/v1/integration", Access::kViewer, &Impl::getIntegration);
@@ -1863,6 +1877,7 @@ Status StationServer::Impl::startRun(const Identity& who, bool auto_start, std::
     }
     training.stopAssistant();
     stopReplay();
+    tuner.closeAny();  // 3.31：把相机让给运行
     // 3.11：开始运行时放掉试跑留着的流程，带模型的流程不用在内存里放两份。
     releaseTriedFlow();
     if (run.state() == RunState::kStopped) {
@@ -1951,6 +1966,113 @@ void StationServer::Impl::getFrames(const Request& req, Response& res, const Ide
     Json body;
     body["frames"] = std::move(list);
     sendJson(res, 200, body);
+}
+
+void StationServer::Impl::postTune(const Request& req, Response& res, const Identity& who) {
+    std::string input;
+    if (hasBody(req)) {
+        const Json body = Json::parse(req.body, nullptr, false);
+        bool ok = body.is_object();
+        if (ok && body.contains("input")) {
+            ok = body["input"].is_string();
+            if (ok) input = body["input"].get<std::string>();
+            ok = ok && !input.empty();
+        }
+        if (!ok) {
+            sendError(res, {400, "InvalidArgument", "",
+                            "the body must be {\"input\": <the input of one of the station's "
+                            "cameras>} or empty"});
+            return;
+        }
+    }
+    std::lock_guard<std::mutex> edit(edit_mutex);  // 打开相机的时候不会开始运行
+    if (run.state() != RunState::kStopped) {
+        sendError(res, {409, "FailedPrecondition", "running",
+                        "stop the run before tuning a camera, it is using the cameras"});
+        return;
+    }
+    const std::string station = req.path_params.at("id");
+    FlowRef flow;
+    StationFile file;
+    ApiError error;
+    if (!findFlow(station, &flow, &file, &error)) {
+        sendError(res, error);
+        return;
+    }
+    const auto config = std::find_if(file.stations.begin(), file.stations.end(),
+                                     [&](const StationConfig& s) { return s.id == station; });
+    const std::vector<StationCamera>& cameras = config->cameras;
+    const auto camera =
+        input.empty() ? cameras.begin()
+                      : std::find_if(cameras.begin(), cameras.end(),
+                                     [&](const StationCamera& c) { return c.input == input; });
+    if (camera == cameras.end()) {
+        sendError(res, {404, "NotFound", "input_not_found",
+                        "station '" + station + "' has no camera for input '" + input + "'"});
+        return;
+    }
+    Json body;
+    std::string reason;
+    const Status st = tuner.open(*config, static_cast<std::size_t>(camera - cameras.begin()),
+                                 who.token, who.user, &body, &reason);
+    if (!st.ok()) {
+        sendStatus(res, st, reason);
+        return;
+    }
+    sendJson(res, 200, body);
+}
+
+void StationServer::Impl::putTune(const Request& req, Response& res, const Identity&) {
+    const Json body = Json::parse(req.body, nullptr, false);
+    std::optional<double> exposure;
+    std::optional<double> gain;
+    bool ok = body.is_object();
+    for (const auto& [key, value] :
+         {std::make_pair("exposure", &exposure), std::make_pair("gain", &gain)}) {
+        if (!ok || !body.contains(key)) continue;
+        ok = body[key].is_number();
+        if (ok) *value = body[key].get<double>();
+    }
+    if (!ok || (!exposure && !gain)) {
+        sendError(res, {400, "InvalidArgument", "",
+                        "the body must have exposure, gain or both, as numbers"});
+        return;
+    }
+    Json now_set;
+    std::string reason;
+    const Status st = tuner.set(req.path_params.at("tune"), exposure, gain, &now_set, &reason);
+    if (!st.ok()) {
+        sendStatus(res, st, reason);
+        return;
+    }
+    sendJson(res, 200, now_set);
+}
+
+void StationServer::Impl::postTuneShot(const Request& req, Response& res, const Identity&) {
+    int max_side = 0;
+    if (!parseMaxSide(req, res, &max_side)) return;
+    TuneShot shot;
+    std::string reason;
+    const Status st = tuner.shoot(req.path_params.at("tune"), &shot, &reason);
+    if (!st.ok()) {
+        sendStatus(res, st, reason);
+        return;
+    }
+    const auto optional = [](const std::optional<double>& v) { return v ? Json(*v) : Json(); };
+    const Brightness brightness = measureBrightness(shot.image);
+    Json tune;
+    tune["exposure"] = optional(shot.exposure);
+    tune["gain"] = optional(shot.gain);
+    tune["mean"] = brightness.mean;
+    tune["saturated"] = brightness.saturated;
+    sendDownscaled(res, shot.image, max_side, [&](const Image& pixels) {
+        return tuneMessageHeader(shot.station, shot.input, tune, pixels, shot.image);
+    });
+}
+
+void StationServer::Impl::deleteTune(const Request& req, Response& res, const Identity&) {
+    tuner.close(req.path_params.at("tune"));
+    res.status = 204;
 }
 
 bool StationServer::Impl::lookupFrame(const Request& req, Response& res, std::string* station,
@@ -4511,6 +4633,7 @@ void StationServer::Impl::sweepLocks() {
             return auth.check(token, &identity) == TokenCheck::kValid;
         });
         uploads.sweep();
+        tuner.sweep();
         training.flush();
         lock.lock();
     }
@@ -5050,6 +5173,7 @@ Status StationServer::startRun() {
 
 void StationServer::stop() {
     impl_->integration.stopTests();
+    impl_->tuner.shutdown();  // 正在拍的请求马上返回，不用等曝光完
     // HTTP 库停下时，WebSocket 连接都用 1001 断开；等处理请求的线程都退出了才返回。
     impl_->http.stop();
     impl_->secure_web.stop();

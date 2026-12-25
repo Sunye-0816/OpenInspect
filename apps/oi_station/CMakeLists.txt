@@ -79,6 +79,7 @@ add_library(oi_station_server STATIC
   audit_log.cpp
   auth.cpp
   base64.cpp
+  camera_tuner.cpp
   child_process.cpp
   config_files.cpp
   console_input.cpp
