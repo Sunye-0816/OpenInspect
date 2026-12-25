@@ -34,14 +34,14 @@
 #include <string>
 #include <vector>
 
+#include "fake_genicam.h"
+
 namespace {
 
+using namespace fake_genicam;
 using Clock = std::chrono::steady_clock;
 
 // 寄存器地址
-constexpr std::uint32_t kAbrmManufacturer = 0x0004;
-constexpr std::uint32_t kAbrmModel = 0x0044;
-constexpr std::uint32_t kAbrmSerial = 0x0144;
 constexpr std::uint32_t kAbrmResponseTime = 0x01CC;
 constexpr std::uint32_t kAbrmManifestAddress = 0x01D0;
 constexpr std::uint32_t kAbrmSbrmAddress = 0x01D8;
@@ -56,26 +56,11 @@ constexpr std::uint32_t kSirmReqPayload = kSirm + 0x08;
 constexpr std::uint32_t kSirmReqLeader = kSirm + 0x10;
 constexpr std::uint32_t kSirmReqTrailer = kSirm + 0x14;
 constexpr std::uint32_t kManifest = 0x3000;
-constexpr std::uint32_t kWidth = 0x4000;
-constexpr std::uint32_t kHeight = 0x4004;
-constexpr std::uint32_t kPixelFormat = 0x4008;
-constexpr std::uint32_t kPayloadSize = 0x400C;
-constexpr std::uint32_t kAcquisitionStart = 0x4010;
-constexpr std::uint32_t kAcquisitionStop = 0x4014;
-constexpr std::uint32_t kAcquisitionMode = 0x4018;
-constexpr std::uint32_t kFrameRate = 0x401C;  // float
-constexpr std::uint32_t kTriggerMode = 0x4020;
-constexpr std::uint32_t kTriggerSource = 0x4024;
-constexpr std::uint32_t kTriggerSoftware = 0x4028;
-constexpr std::uint32_t kExposureTime = 0x402C;  // float
-constexpr std::uint32_t kGainRegister = 0x4030;
-constexpr std::uint32_t kExposureAuto = 0x4034;
 constexpr std::uint32_t kXml = 0x8000;
 
 constexpr std::uint32_t kLeaderSize = 52;
 constexpr std::uint32_t kTrailerSize = 28;
 constexpr std::uint32_t kMaxTransfer = 1024;
-constexpr std::uint32_t kPixelFormatMono8 = 0x01080001;
 
 constexpr unsigned char kControlOut = 0x01;
 constexpr unsigned char kControlIn = 0x81;
@@ -86,99 +71,6 @@ constexpr int kDataInterface = 1;
 
 // 相机自己能存几帧，主机来不及收时多的丢掉。
 constexpr int kCameraFrames = 3;
-
-std::string integerNode(const std::string& name, std::uint32_t address, const char* access) {
-    return "<IntReg Name=\"" + name + "\" NameSpace=\"Standard\"><Address>" +
-           std::to_string(address) + "</Address><Length>4</Length><AccessMode>" + access +
-           "</AccessMode><pPort>Device</pPort><Sign>Unsigned</Sign>"
-           "<Endianess>LittleEndian</Endianess></IntReg>\n";
-}
-
-std::string commandNode(const std::string& name, std::uint32_t address) {
-    return "<Command Name=\"" + name + "\" NameSpace=\"Standard\"><pValue>" + name +
-           "Reg</pValue><CommandValue>1</CommandValue></Command>\n" +
-           integerNode(name + "Reg", address, "WO");
-}
-
-std::string enumNode(const std::string& name, std::uint32_t address,
-                     const std::vector<std::pair<std::string, std::uint32_t>>& entries) {
-    std::string out = "<Enumeration Name=\"" + name + "\" NameSpace=\"Standard\">";
-    for (const auto& entry : entries) {
-        out += "<EnumEntry Name=\"" + entry.first + "\" NameSpace=\"Standard\"><Value>" +
-               std::to_string(entry.second) + "</Value></EnumEntry>";
-    }
-    return out + "<pValue>" + name + "Reg</pValue></Enumeration>\n" +
-           integerNode(name + "Reg", address, "RW");
-}
-
-std::string stringNode(const std::string& name, std::uint32_t address) {
-    return "<StringReg Name=\"" + name + "\" NameSpace=\"Standard\"><Address>" +
-           std::to_string(address) +
-           "</Address><Length>64</Length><AccessMode>RO</AccessMode>"
-           "<pPort>Device</pPort></StringReg>\n";
-}
-
-std::string makeXml() {
-    std::string xml =
-        "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n"
-        "<RegisterDescription ModelName=\"FakeUsb\" VendorName=\"OpenInspect\" "
-        "StandardNameSpace=\"None\" SchemaMajorVersion=\"1\" SchemaMinorVersion=\"0\" "
-        "SchemaSubMinorVersion=\"1\" MajorVersion=\"1\" MinorVersion=\"0\" SubMinorVersion=\"0\" "
-        "ProductGuid=\"0\" VersionGuid=\"0\" "
-        "xmlns=\"http://www.genicam.org/GenApi/Version_1_0\">\n"
-        "<Category Name=\"Root\" NameSpace=\"Standard\">";
-    for (const char* name :
-         {"DeviceVendorName", "DeviceModelName", "DeviceSerialNumber", "Width", "Height",
-          "PixelFormat", "PayloadSize", "AcquisitionMode", "AcquisitionStart", "AcquisitionStop",
-          "AcquisitionFrameRate", "TriggerMode", "TriggerSource", "TriggerSoftware", "ExposureAuto",
-          "ExposureTime", "Gain", "GainRaw", "BlackLevel"}) {
-        xml += std::string("<pFeature>") + name + "</pFeature>";
-    }
-    xml += "</Category>\n";
-    xml += stringNode("DeviceVendorName", kAbrmManufacturer);
-    xml += stringNode("DeviceModelName", kAbrmModel);
-    xml += stringNode("DeviceSerialNumber", kAbrmSerial);
-    xml += integerNode("Width", kWidth, "RW");
-    xml += integerNode("Height", kHeight, "RW");
-    xml += enumNode("PixelFormat", kPixelFormat, {{"Mono8", kPixelFormatMono8}});
-    xml += integerNode("PayloadSize", kPayloadSize, "RO");
-    xml += enumNode("AcquisitionMode", kAcquisitionMode, {{"Continuous", 0}, {"SingleFrame", 1}});
-    xml += commandNode("AcquisitionStart", kAcquisitionStart);
-    xml += commandNode("AcquisitionStop", kAcquisitionStop);
-    xml += "<FloatReg Name=\"AcquisitionFrameRate\" NameSpace=\"Standard\"><Address>" +
-           std::to_string(kFrameRate) +
-           "</Address><Length>4</Length><AccessMode>RW</AccessMode><pPort>Device</pPort>"
-           "<Endianess>LittleEndian</Endianess></FloatReg>\n";
-    xml += enumNode("TriggerMode", kTriggerMode, {{"Off", 0}, {"On", 1}});
-    xml += enumNode("TriggerSource", kTriggerSource, {{"Line0", 0}, {"Software", 7}});
-    xml += commandNode("TriggerSoftware", kTriggerSoftware);
-    xml += enumNode("ExposureAuto", kExposureAuto, {{"Off", 0}, {"Once", 1}, {"Continuous", 2}});
-    // 曝光自己写着范围、步长和单位。
-    xml +=
-        "<Float Name=\"ExposureTime\" NameSpace=\"Standard\"><pValue>ExposureTimeReg</pValue>"
-        "<Min>20</Min><Max>1000000</Max><Inc>10</Inc><Unit>us</Unit></Float>\n"
-        "<FloatReg Name=\"ExposureTimeReg\" NameSpace=\"Custom\"><Address>" +
-        std::to_string(kExposureTime) +
-        "</Address><Length>4</Length><AccessMode>RW</AccessMode><pPort>Device</pPort>"
-        "<Endianess>LittleEndian</Endianess></FloatReg>\n";
-    // 增益（dB）由寄存器的整数换算，寄存器越大增益越小：范围要由公式倒过来算，步长没写。
-    xml +=
-        "<Float Name=\"Gain\" NameSpace=\"Standard\"><pValue>GainConverter</pValue>"
-        "<Unit>dB</Unit></Float>\n"
-        "<Converter Name=\"GainConverter\" NameSpace=\"Custom\">"
-        "<FormulaTo>(24 - FROM) * 10</FormulaTo><FormulaFrom>24 - TO * 0.1</FormulaFrom>"
-        "<pValue>GainRaw</pValue></Converter>\n"
-        "<Integer Name=\"GainRaw\" NameSpace=\"Standard\"><pValue>GainRegister</pValue>"
-        "<Min>0</Min><Max>240</Max><Inc>4</Inc></Integer>\n" +
-        integerNode("GainRegister", kGainRegister, "RW");
-    // 什么都没写的浮点数。
-    xml += "<FloatReg Name=\"BlackLevel\" NameSpace=\"Standard\"><Address>" +
-           std::to_string(kExposureTime) +
-           "</Address><Length>4</Length><AccessMode>RW</AccessMode><pPort>Device</pPort>"
-           "<Endianess>LittleEndian</Endianess></FloatReg>\n";
-    xml += "<Port Name=\"Device\" NameSpace=\"Standard\"/>\n</RegisterDescription>\n";
-    return xml;
-}
 
 // 一台插着的设备。
 struct Device {
@@ -220,13 +112,13 @@ struct Device {
     }
 
     void initRegisters() {
-        const std::string xml = makeXml();
+        const std::string xml = makeXml("FakeUsb", {{"Mono8", kPixelFormatMono8}});
         memory.assign(kXml + xml.size(), 0);
         std::memcpy(memory.data() + kXml, xml.data(), xml.size());
         write<std::uint32_t>(0x0000, 0x00010000);
-        writeText(kAbrmManufacturer, strings[0]);
-        writeText(kAbrmModel, strings[1]);
-        writeText(kAbrmSerial, strings[2]);
+        writeText(kVendorName, strings[0]);
+        writeText(kModelName, strings[1]);
+        writeText(kSerialNumber, strings[2]);
         write<std::uint32_t>(kAbrmResponseTime, 20);
         write<std::uint64_t>(kAbrmManifestAddress, kManifest);
         write<std::uint64_t>(kAbrmSbrmAddress, kSbrm);

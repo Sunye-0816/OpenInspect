@@ -1,6 +1,6 @@
 // Copyright 2026 The OpenInspect Authors
 // SPDX-License-Identifier: Apache-2.0
-#include "pixel_convert.h"
+#include "oi/camera_pixels.h"
 
 #include <cstring>
 #include <limits>
@@ -9,7 +9,7 @@
 #include "oi/cv_bridge.h"
 
 namespace oi {
-namespace acquire_aravis {
+namespace camera_pixels {
 namespace {
 
 bool mulOverflow(std::size_t a, std::size_t b, std::size_t* out) {
@@ -378,5 +378,26 @@ Status convertPixelBuffer(PixelFormat format, const std::uint8_t* src, std::size
     return {StatusCode::kInvalidArgument, "unsupported pixel format"};
 }
 
-}  // namespace acquire_aravis
+ImagePool::ImagePool(int buffer_count)
+    : max_slots_(static_cast<std::size_t>(buffer_count > 2 ? buffer_count : 4)) {}
+
+Image ImagePool::acquire(int width, int height, int channels, PixelDepth depth) {
+    for (Image& slot : slots_) {
+        if (slot.data && slot.data.use_count() == 1 && slot.width == width &&
+            slot.height == height && slot.channels == channels && slot.depth == depth) {
+            return slot;
+        }
+    }
+    Image fresh = Image::allocate(width, height, channels, depth);
+    for (Image& slot : slots_) {
+        if (slot.data && slot.data.use_count() == 1) {
+            slot = fresh;
+            return fresh;
+        }
+    }
+    if (slots_.size() < max_slots_) slots_.push_back(fresh);
+    return fresh;
+}
+
+}  // namespace camera_pixels
 }  // namespace oi

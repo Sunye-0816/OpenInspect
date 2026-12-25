@@ -1,19 +1,21 @@
 // Copyright 2026 The OpenInspect Authors
 // SPDX-License-Identifier: Apache-2.0
 //
-// 相机原始像素缓冲区到 oi::Image 的纯函数转换。
+// 相机原始像素缓冲区到 oi::Image 的转换，和交给调用方的图像怎么反复使用。相机驱动插件
+// （acquire.aravis、acquire.gentl）共用。CMake 目标 oi::camera_pixels。
 // 不依赖 Aravis，便于单元测试；仅 Bayer8 去马赛克使用 OpenCV（opencv_imgproc）。
 #pragma once
 
 #include <cstddef>
 #include <cstdint>
 #include <string>
+#include <vector>
 
 #include "oi/status.h"
 #include "oi/types.h"
 
 namespace oi {
-namespace acquire_aravis {
+namespace camera_pixels {
 
 enum class PixelFormat {
     kMono8,
@@ -53,5 +55,20 @@ Status validateDimensions(PixelFormat format, int width, int height, std::size_t
 Status convertPixelBuffer(PixelFormat format, const std::uint8_t* src, std::size_t src_size,
                           int width, int height, std::size_t src_stride, Image* dst);
 
-}  // namespace acquire_aravis
+// 反复使用已经分配好的图像，稳定运行时 grab() 不再新分配像素内存。不是线程安全的；交出去的图像在
+// ImagePool 析构以后仍然有效，可以在别的线程里释放。
+class ImagePool {
+public:
+    // buffer_count 是相机的帧缓冲区个数，池子里最多留这么多张（不到 3 个时留 4 张）。
+    explicit ImagePool(int buffer_count);
+
+    // 取一张没人在用、尺寸和格式都对的图像，没有就新分配一张。
+    Image acquire(int width, int height, int channels, PixelDepth depth);
+
+private:
+    std::size_t max_slots_;
+    std::vector<Image> slots_;
+};
+
+}  // namespace camera_pixels
 }  // namespace oi
