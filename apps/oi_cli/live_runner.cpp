@@ -250,8 +250,6 @@ struct LiveRunner::StationRuntime {
     std::shared_ptr<Flow> flow;
     std::string flow_text;
     const Flow* in_use = nullptr;
-    std::uint64_t flow_version = 1;
-    std::uint64_t in_use_version = 0;
     std::uint64_t started_seq = 0;
     std::unique_ptr<CameraSet> cameras;
     std::thread worker;
@@ -548,13 +546,11 @@ Status LiveRunner::swapFlow(std::size_t index, std::shared_ptr<Flow> next, std::
                 "station '" + rt.config.id + "': new flow inputs do not match the current flow"};
         }
         old_flow = std::move(rt.flow);
-        const std::uint64_t old_version = rt.flow_version;
         rt.flow = std::move(next);
         rt.flow_text = std::move(text);
-        ++rt.flow_version;
         next_seq = rt.started_seq + 1;
-        rt.flow_changed.wait(
-            lock, [&] { return rt.in_use_version != old_version && rt.in_use != old_flow.get(); });
+        // old_flow 还拿在手里，它的地址不会被别的流程用上，所以只比地址就够。
+        rt.flow_changed.wait(lock, [&] { return rt.in_use != old_flow.get(); });
     }
     if (from_seq != nullptr) *from_seq = next_seq;
     if (previous != nullptr) *previous = std::move(old_flow);
@@ -802,7 +798,6 @@ void LiveRunner::runStation(StationRuntime& rt) {
             std::lock_guard<std::mutex> lock(rt.flow_mutex);
             current = rt.flow;
             rt.in_use = current.get();
-            rt.in_use_version = rt.flow_version;
             rt.started_seq = seq + 1;
         }
         // 每条离开本段的路径都在锁内放掉 current 并清掉 in_use，再唤醒等待中的 swapFlow，
@@ -815,7 +810,6 @@ void LiveRunner::runStation(StationRuntime& rt) {
                     std::lock_guard<std::mutex> lock(runtime->flow_mutex);
                     flow_ref->reset();
                     runtime->in_use = nullptr;
-                    runtime->in_use_version = 0;
                 }
                 runtime->flow_changed.notify_all();
             }

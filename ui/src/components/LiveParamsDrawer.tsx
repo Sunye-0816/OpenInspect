@@ -18,7 +18,9 @@ import type {
 import {
     applyChangesToFlowContent,
     collectPendingChanges,
+    diskRevision,
     effectiveParamState,
+    type FlowConfigEvent,
     paramKey,
     pruneMatchingEdits,
     scanLiveParams,
@@ -39,26 +41,23 @@ import { ParamRow } from "./ParamRow";
 
 type Json = Record<string, unknown>;
 
-export interface FlowConfigEvent {
-    seq: number;
-    stations: string[];
-    revision: string | null;
-    by: string | null;
-}
-
 interface Props {
     station: StationRun;
     running: boolean;
     locks: readonly LockInfo[];
     flowConfigEvent: FlowConfigEvent | null;
     authPaused: boolean;
+    // 有没应用的改动、正在应用时告诉外面：这时关掉、换工位、换页面要先问或者先等。
+    onUnsavedChange(unsaved: boolean): void;
+    onBusyChange(busy: boolean): void;
     onClose(): void;
 }
 
 type FlowLoad =
     | { state: "loading" }
     | { state: "failed"; message: string }
-    | { state: "ready"; file: FlowFileInfo };
+    // seq：开始读的时候收到的最后一条 config_changed 的号，见 diskRevision()。
+    | { state: "ready"; file: FlowFileInfo; seq: number };
 
 interface LastApply {
     applied: FlowParamsApplied[];
@@ -84,6 +83,8 @@ export function LiveParamsDrawer({
     locks,
     flowConfigEvent,
     authPaused,
+    onUnsavedChange,
+    onBusyChange,
     onClose,
 }: Props) {
     const [operators, setOperators] = useState<ReadonlyMap<string, OperatorInfo> | null>(null);
@@ -97,8 +98,8 @@ export function LiveParamsDrawer({
     const [lastApply, setLastApply] = useState<LastApply | null>(null);
     const [externalNotice, setExternalNotice] = useState<string | null>(null);
 
-    // 自己这次应用产生的 revision，收到对应的 config_changed 推送时忽略。
-    const ownRevisionsRef = useRef<Set<string>>(new Set());
+    // 栏里这一份的 revision：推送里是同一个版本（自己应用的、已经重新读过的）就不用管。
+    const shownRevisionRef = useRef<string | null>(null);
     const applyingRef = useRef(false);
     const deferredEventRef = useRef<FlowConfigEvent | null>(null);
     // 刚应用完的新版本：在 GET /run 或 WS config_changed 刷回 station.flow_revision 之前不误报文件已改。
@@ -107,6 +108,8 @@ export function LiveParamsDrawer({
     editsRef.current = edits;
     const draftCountRef = useRef(0);
     draftCountRef.current = invalidCount + pendingCount;
+    const eventSeqRef = useRef(0);
+    eventSeqRef.current = flowConfigEvent?.seq ?? 0;
 
     const flowPath = flow.state === "ready" ? flow.file.path : null;
     const currentLock = flowPath === null ? null : flowLockOf(locks, flowPath);
@@ -121,11 +124,17 @@ export function LiveParamsDrawer({
         [],
     );
 
+    const showFile = useCallback((file: FlowFileInfo, seq: number) => {
+        shownRevisionRef.current = file.revision;
+        setFlow({ state: "ready", file, seq });
+    }, []);
+
     const loadFlow = useCallback(
         async (keepEdits: boolean): Promise<FlowFileInfo | null> => {
+            const seq = eventSeqRef.current;
             try {
                 const file = await api.flow(station.id);
-                setFlow({ state: "ready", file });
+                showFile(file, seq);
                 if (!keepEdits) {
                     setEdits(new Map());
                     setInputResetKey((n) => n + 1);
@@ -138,17 +147,18 @@ export function LiveParamsDrawer({
                 return null;
             }
         },
-        [station.id],
+        [station.id, showFile],
     );
 
     // 初次打开并行读取注册表和流程文件。
     useEffect(() => {
         let cancelled = false;
+        const seq = eventSeqRef.current;
         Promise.all([api.registry(), api.flow(station.id)]).then(
             ([reg, file]) => {
                 if (cancelled) return;
                 setOperators(new Map(reg.operators.map((o) => [o.name, o])));
-                setFlow({ state: "ready", file });
+                showFile(file, seq);
             },
             (e: unknown) => {
                 if (cancelled) return;
@@ -158,7 +168,7 @@ export function LiveParamsDrawer({
         return () => {
             cancelled = true;
         };
-    }, [station.id]);
+    }, [station.id, showFile]);
 
     // 读到流程文件后自动锁定一次。
     const autoLockedRef = useRef(false);
@@ -180,7 +190,7 @@ export function LiveParamsDrawer({
     const handleExternalFlowEvent = useCallback(
         (ev: FlowConfigEvent) => {
             if (!ev.stations.includes(station.id)) return;
-            if (ev.revision !== null && ownRevisionsRef.current.has(ev.revision)) return;
+            if (ev.revision !== null && ev.revision === shownRevisionRef.current) return;
             const hasUnsaved = editsRef.current.size > 0 || draftCountRef.current > 0;
             if (!hasUnsaved) {
                 setLastApply(null);
@@ -223,19 +233,39 @@ export function LiveParamsDrawer({
         [content, scan.groups, edits],
     );
 
+    // 磁盘上的文件和正在跑的不一样。别人用同一个接口改了、只是栏里这一份旧了的不算：不用停止运行。
+    const onDisk =
+        flow.state === "ready"
+            ? diskRevision(
+                  station.id,
+                  { revision: flow.file.revision, seq: flow.seq },
+                  flowConfigEvent,
+              )
+            : null;
     const staleRun =
         running &&
-        flow.state === "ready" &&
+        onDisk !== null &&
         station.flow_revision !== undefined &&
         station.flow_revision !== null &&
-        station.flow_revision !== flow.file.revision &&
-        flow.file.revision !== lastAppliedRevRef.current;
+        station.flow_revision !== onDisk &&
+        onDisk !== lastAppliedRevRef.current;
 
     const held = lock.edit.state === "held";
     const editable = held && !busy && !staleRun;
     const editedHasProblem = pendingItems.some((item) => item.problem !== null);
     const canApply = editable && pendingItems.length > 0 && invalidCount === 0 && !editedHasProblem;
-    const canDiscard = !busy && (pendingItems.length > 0 || invalidCount > 0 || pendingCount > 0);
+    const unsaved = pendingItems.length > 0 || invalidCount > 0;
+    const canDiscard = !busy && (unsaved || pendingCount > 0);
+
+    useEffect(() => onUnsavedChange(unsaved), [unsaved, onUnsavedChange]);
+    useEffect(() => onBusyChange(busy), [busy, onBusyChange]);
+    useEffect(
+        () => () => {
+            onUnsavedChange(false);
+            onBusyChange(false);
+        },
+        [onUnsavedChange, onBusyChange],
+    );
 
     function handleEdit(nodeId: string, def: OperatorInfo["params"][number], next: unknown) {
         setEdits((prev) => withParamEdit(prev, content, nodeId, def, next));
@@ -260,35 +290,35 @@ export function LiveParamsDrawer({
         setApplyError(null);
         applyingRef.current = true;
         deferredEventRef.current = null;
+        const seq = eventSeqRef.current;
         try {
             const saved = await api.putFlowParams(station.id, changes, flow.file.revision);
-            ownRevisionsRef.current.add(saved.revision);
             if (saved.applied.some((a) => a.station === station.id)) {
                 lastAppliedRevRef.current = saved.revision;
             }
             const nextContent = applyChangesToFlowContent(flow.file.content, changes);
-            setFlow({
-                state: "ready",
-                file: {
+            showFile(
+                {
                     ...flow.file,
                     revision: saved.revision,
                     shared_with: saved.shared_with,
                     content: nextContent,
                 },
-            });
+                seq,
+            );
             setEdits(new Map());
             setInputResetKey((n) => n + 1);
             setExternalNotice(null);
             setLastApply({ applied: saved.applied, revertChanges });
             const deferred = deferredEventRef.current as FlowConfigEvent | null;
             deferredEventRef.current = null;
-            if (deferred !== null && deferred.revision !== saved.revision) {
-                handleExternalFlowEvent(deferred);
-            }
+            if (deferred !== null) handleExternalFlowEvent(deferred);
         } catch (e) {
             const err = liveParamErrorOf(e);
             setApplyError(err);
             if (err.uncertain) {
+                // 上一次的“改回去”是相对上一次的值，这次要是改成了就不对了。
+                setLastApply(null);
                 // 连不上或超时，不知道有没有改成：重新读一遍流程确认，绝不自动重发。
                 const reloaded = await loadFlow(true);
                 if (reloaded !== null && isRecord(reloaded.content) && operators !== null) {
@@ -309,11 +339,6 @@ export function LiveParamsDrawer({
             applyingRef.current = false;
             setBusy(false);
         }
-    }
-
-    async function handleClose() {
-        await lock.finish();
-        onClose();
     }
 
     // 锁状态提示：别人锁着或锁丢了，留着改动并给“重新锁上”。
@@ -365,7 +390,8 @@ export function LiveParamsDrawer({
                     type="button"
                     className="live-params-close"
                     data-testid="live-params-close"
-                    onClick={() => void handleClose()}
+                    disabled={busy}
+                    onClick={onClose}
                 >
                     关闭
                 </button>

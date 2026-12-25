@@ -32,6 +32,29 @@ export interface LiveFlowScan {
     hasUnknownOperators: boolean;
 }
 
+// 一条 config_changed（what 为 flow）；seq 是界面自己按收到的先后编的号。
+export interface FlowConfigEvent {
+    seq: number;
+    stations: string[];
+    revision: string | null;
+    by: string | null;
+}
+
+// 磁盘上的流程文件现在是哪个版本：读到内容以后又收到别人改的推送时，以推送为准。readSeq 是开始读的时候
+// 收到的最后一条推送的号。拿它和工位正在跑的版本比，才知道是文件被人改过，还是只有栏里这一份旧了。
+export function diskRevision(
+    station: string,
+    read: { revision: string; seq: number },
+    event: FlowConfigEvent | null,
+): string {
+    const newer =
+        event !== null &&
+        event.seq > read.seq &&
+        event.revision !== null &&
+        event.stations.includes(station);
+    return newer ? event.revision! : read.revision;
+}
+
 // 按流程文件里的节点先后挑出有可改参数的节点；没有参数或全是 needs_stop 的节点不列。
 export function scanLiveParams(
     content: unknown,

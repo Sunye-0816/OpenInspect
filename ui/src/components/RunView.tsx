@@ -6,11 +6,13 @@
 import { useCallback, useEffect, useState, useSyncExternalStore } from "react";
 import { useAcceleration } from "../accelerationState";
 import type { LockInfo, RunState } from "../api/types";
+import type { FlowConfigEvent } from "../flow/liveParams";
 import { gridSize, outputLimit } from "../layout";
 import type { PreviewStore } from "../live/previewStore";
 import { type LiveStore, NO_LIVE } from "../live/stationLive";
+import { ConfirmDialog } from "./ConfirmDialog";
 import { IntegrationBar } from "./IntegrationBar";
-import { type FlowConfigEvent, LiveParamsDrawer } from "./LiveParamsDrawer";
+import { LiveParamsDrawer } from "./LiveParamsDrawer";
 import { StationTile } from "./StationTile";
 
 interface Props {
@@ -22,6 +24,8 @@ interface Props {
     locks: readonly LockInfo[];
     flowConfigEvent: FlowConfigEvent | null;
     authPaused: boolean;
+    // 调参数栏里有没应用的改动：换页面、退出登录前要先问。
+    onUnsavedChange(unsaved: boolean): void;
 }
 
 export function RunView({
@@ -33,10 +37,15 @@ export function RunView({
     locks,
     flowConfigEvent,
     authPaused,
+    onUnsavedChange,
 }: Props) {
     const snapshot = useSyncExternalStore(live.subscribe, live.getSnapshot);
     const { acceleration } = useAcceleration();
     const [paramsStation, setParamsStation] = useState<string | null>(null);
+    const [paramsUnsaved, setParamsUnsaved] = useState(false);
+    const [paramsBusy, setParamsBusy] = useState(false);
+    // 等确认丢掉改动：确认以后打开哪个工位的栏，station 为 null 是关掉。
+    const [leaveParams, setLeaveParams] = useState<{ station: string | null } | null>(null);
     // 工位列表（换行隔开）；还没读到运行状态时为 null。
     const stationKey = run === null ? null : run.stations.map((s) => s.id).join("\n");
 
@@ -60,10 +69,29 @@ export function RunView({
         }
     }, [canShoot, paramsStation, run]);
 
-    const toggleParams = useCallback((id: string) => {
-        setParamsStation((cur) => (cur === id ? null : id));
-    }, []);
-    const closeParams = useCallback(() => setParamsStation(null), []);
+    const reportUnsaved = useCallback(
+        (unsaved: boolean) => {
+            setParamsUnsaved(unsaved);
+            onUnsavedChange(unsaved);
+            if (!unsaved) setLeaveParams(null); // 栏已经收起来了（例如登录失效），不用再问
+        },
+        [onUnsavedChange],
+    );
+
+    // 换工位、关掉。正在应用时等它做完：现在解锁的话，可能没改成也没人看见。
+    const switchParams = useCallback(
+        (station: string | null) => {
+            if (paramsBusy) return;
+            if (paramsUnsaved) setLeaveParams({ station });
+            else setParamsStation(station);
+        },
+        [paramsBusy, paramsUnsaved],
+    );
+    const toggleParams = useCallback(
+        (id: string) => switchParams(paramsStation === id ? null : id),
+        [switchParams, paramsStation],
+    );
+    const closeParams = useCallback(() => switchParams(null), [switchParams]);
 
     if (run === null) return <p className="placeholder">正在读运行状态…</p>;
     if (run.stations.length === 0) {
@@ -118,10 +146,26 @@ export function RunView({
                         locks={locks}
                         flowConfigEvent={flowConfigEvent}
                         authPaused={authPaused}
+                        onUnsavedChange={reportUnsaved}
+                        onBusyChange={setParamsBusy}
                         onClose={closeParams}
                     />
                 )}
             </div>
+            {leaveParams !== null && activeStation !== null && (
+                <ConfirmDialog
+                    title={leaveParams.station === null ? "关掉调参数栏" : "换工位"}
+                    message={`工位 ${activeStation.id} 有参数改动还没应用，${
+                        leaveParams.station === null ? "关掉" : "换工位"
+                    }会丢掉这些改动。`}
+                    confirmText="丢掉改动"
+                    onConfirm={() => {
+                        setLeaveParams(null);
+                        setParamsStation(leaveParams.station);
+                    }}
+                    onCancel={() => setLeaveParams(null)}
+                />
+            )}
         </section>
     );
 }

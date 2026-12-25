@@ -9,6 +9,7 @@ import type { OperatorInfo, ParamInfo, RunState } from "../../src/api/types";
 import {
     applyChangesToFlowContent,
     collectPendingChanges,
+    diskRevision,
     effectiveParamState,
     paramKey,
     pruneMatchingEdits,
@@ -281,4 +282,14 @@ test("applyMessage 收到带 applied 的 config_changed 时更新工位 flow_rev
         by: "eng",
     });
     expect(next?.stations.map((s) => s.flow_revision)).toEqual(["rev-2", "rev-other"]);
+});
+
+test("diskRevision：读完以后又收到这个工位的推送才以推送为准", () => {
+    const read = { revision: "aaaa", seq: 3 };
+    const event = { seq: 4, stations: ["top"], revision: "bbbb", by: "zhang" };
+    expect(diskRevision("top", read, null)).toBe("aaaa");
+    expect(diskRevision("top", read, event)).toBe("bbbb");
+    expect(diskRevision("top", { ...read, seq: 4 }, event)).toBe("aaaa");
+    expect(diskRevision("side", read, event)).toBe("aaaa");
+    expect(diskRevision("top", read, { ...event, revision: null })).toBe("aaaa");
 });
