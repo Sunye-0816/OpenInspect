@@ -10,7 +10,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { api } from "../api/client";
 import { ApiError, describeError } from "../api/errors";
-import type { FlowFileInfo, LockInfo, OperatorInfo, RunStateName } from "../api/types";
+import type { FlowFileInfo, LockInfo, OperatorInfo, RunStateName, StationRun } from "../api/types";
 import { editProblems } from "../flow/edit";
 import { cameraInputs, newFlowContent, parseFlow, stationIds } from "../flow/flowFile";
 import { buildGraph } from "../flow/graph";
@@ -39,6 +39,7 @@ interface Props {
     locks: readonly LockInfo[];
     // 运行状态（WebSocket 推来的）；还不知道时为 null。
     runState: RunStateName | null;
+    runs?: StationRun[]; // 每个工位的运行情况，还不知道时没有
     // 工程师、管理员才能改；管理员能强制解开别人的锁。
     canEdit: boolean;
     isAdmin?: boolean;
@@ -414,6 +415,7 @@ export function FlowView(props: Props) {
             )}
             {captureOpen && (
                 <CaptureDialog
+                    pairing={props.runs?.find((s) => s.id === selected)?.pairing}
                     key={stations.revision}
                     station={selected}
                     content={stations.content}

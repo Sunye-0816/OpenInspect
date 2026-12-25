@@ -333,3 +333,134 @@ test("真服务：改成等信号拍照，点一次“拍一张”检测一件",
         await server.dispose();
     }
 });
+
+test("多相机配对窗口显示实测间隔，分别选择输入点，定时拍照同步间隔", async ({ page }) => {
+    const fake = await FakeStation.start(["top"]);
+    try {
+        fake.run.state = "stopped";
+        const s = fake.setMulti();
+        s.pairing = { window_ms: 50, max_offset_ms: 12.123456, min_interval_ms: 78.06 };
+        fake.stationFile = {
+            revision: "fedcba9876543210",
+            content: {
+                version: 2,
+                stations: [
+                    {
+                        id: "top",
+                        flow: "flows/top.json",
+                        cameras: ["top", "side"].map((input) => ({
+                            input,
+                            id: input,
+                            driver: "acquire.aravis",
+                            trigger: "command",
+                        })),
+                    },
+                ],
+            },
+        };
+        await openFlow(page, fake, "engineer");
+        await modeButton(page).click();
+        await dialog(page).getByLabel("接线触发", { exact: true }).check();
+        await expect(dialog(page)).toContainText(
+            "上次运行量到：几张图最多差 12.1 毫秒，两件最短隔 78.1 毫秒。建议窗口 13～39 毫秒。",
+        );
+        await expect(dialog(page)).toContainText("请调小配对窗口");
+        await dialog(page).getByLabel("配对窗口（毫秒）").fill("30");
+        await dialog(page).getByLabel("top 输入点").fill("Line2");
+        await expect(dialog(page).getByLabel("side 输入点")).toHaveValue("Line2");
+        await dialog(page).getByLabel("side 输入点").fill("Line 1"); // 多了空格，只标这一个
+        await expect(dialog(page).getByLabel("side 输入点")).toHaveAttribute(
+            "aria-invalid",
+            "true",
+        );
+        await expect(dialog(page).getByLabel("top 输入点")).toHaveAttribute(
+            "aria-invalid",
+            "false",
+        );
+        await expect(saveButton(page)).toBeDisabled();
+        await dialog(page).getByLabel("side 输入点").fill("Line1");
+        // 单独填过以后，改第一台时不跟着变，哪怕写到一半和它一样。
+        await dialog(page).getByLabel("top 输入点").fill("Line1");
+        await dialog(page).getByLabel("top 输入点").fill("Line12");
+        await expect(dialog(page).getByLabel("side 输入点")).toHaveValue("Line1");
+        await saveButton(page).click();
+        await expect(modeButton(page)).toContainText("接线触发");
+        await modeButton(page).click();
+        await expect(dialog(page).getByLabel("side 输入点")).toHaveValue("Line1");
+        await dialog(page).getByLabel("定时拍照", { exact: true }).check();
+        await dialog(page).getByLabel("拍照间隔（毫秒）").fill("620");
+        await saveButton(page).click();
+        await expect(modeButton(page)).toContainText("定时拍照");
+        expect(fake.stationFileContent()).toMatchObject({
+            stations: [
+                {
+                    cameras: [
+                        { software_trigger_interval_ms: 620 },
+                        { software_trigger_interval_ms: 620 },
+                    ],
+                },
+            ],
+        });
+    } finally {
+        await fake.dispose();
+    }
+});
+
+for (const viewport of [
+    { width: 1366, height: 768 },
+    { width: 1920, height: 1080 },
+]) {
+    test(`截图：8 台相机接线触发 ${viewport.width}×${viewport.height}`, async ({
+        page,
+    }, testInfo) => {
+        const fake = await FakeStation.start(["top"]);
+        try {
+            fake.run.state = "stopped";
+            const names = ["top", "side_left", "side_right", "front_upper_label", "back"];
+            names.push("bottom", "corner_1", "corner_2");
+            fake.setMulti(names).pairing = null; // 没用接线触发运行过
+            fake.stationFile = {
+                revision: "fedcba9876543210",
+                content: {
+                    version: 2,
+                    stations: [
+                        {
+                            id: "top",
+                            flow: "flows/top.json",
+                            cameras: names.map((input) => ({
+                                input,
+                                id: input,
+                                driver: "acquire.aravis",
+                                trigger: "command",
+                            })),
+                        },
+                    ],
+                },
+            };
+            await page.setViewportSize(viewport);
+            await openFlow(page, fake, "engineer");
+            await modeButton(page).click();
+            await dialog(page).getByLabel("接线触发", { exact: true }).check();
+            await expect(dialog(page)).toContainText("接线触发运行过一次以后才量得到");
+            await dialog(page).getByLabel("top 输入点").fill("Line1");
+            await expect(dialog(page).getByLabel("corner_2 输入点")).toHaveValue("Line1");
+            await dialog(page).getByLabel("back 输入点").fill("线1");
+            await expect(saveButton(page)).toBeInViewport({ ratio: 1 });
+            for (const name of names) {
+                const line = dialog(page).getByLabel(`${name} 输入点`);
+                await expect(line).toBeInViewport({ ratio: 1 });
+                const wrong = name === "back" ? "true" : "false";
+                await expect(line).toHaveAttribute("aria-invalid", wrong);
+            }
+            const file = `capture-8-${viewport.width}x${viewport.height}.png`;
+            await page.screenshot({ path: testInfo.outputPath(file) });
+            await dialog(page).getByLabel("定时拍照", { exact: true }).check();
+            await dialog(page).getByLabel("拍照间隔（毫秒）").fill("0");
+            await expect(dialog(page)).toContainText("写 1～3600000 的整数");
+            await expect(saveButton(page)).toBeDisabled();
+            await page.screenshot({ path: testInfo.outputPath(`timer-${file}`) });
+        } finally {
+            await fake.dispose();
+        }
+    });
+}

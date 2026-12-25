@@ -9,6 +9,7 @@ import {
     captureOf,
     droppedFeatures,
     isLineName,
+    pairingAdvice,
     withCapture,
 } from "../../src/captureMode";
 
@@ -157,4 +158,64 @@ test("没写过参数的：关触发放最前面，开触发放最后面，空�
 test("输入点的名字", () => {
     for (const ok of ["Line0", "Line1", "OptoIn_1"]) expect(isLineName(ok)).toBe(true);
     for (const bad of ["", "1", "Line 1", "Software", "线1"]) expect(isLineName(bad)).toBe(false);
+});
+
+test("多相机同拍，接线的输入点可不同，拍照方式不同时先让人选", () => {
+    const multi = {
+        version: 2,
+        stations: [
+            {
+                id: "box",
+                cameras: [
+                    { id: "a", input: "a", trigger: "command" },
+                    { id: "b", input: "b", software_trigger_interval_ms: 1000 },
+                ],
+            },
+        ],
+    };
+    expect(captureOf(multi, "box")).toBeNull();
+    const wired = withCapture(multi, "box", { ...WIRE, lines: ["Line2", "Line4"], windowMs: 28 });
+    expect(captureOf(wired, "box")).toEqual({
+        ...WIRE,
+        line: "Line2",
+        lines: ["Line2", "Line4"],
+        windowMs: 28,
+    });
+    const timed = withCapture(wired, "box", { ...COMMAND, mode: "timer", interval: 275 });
+    expect(captureOf(timed, "box")).toMatchObject({ mode: "timer", interval: 275 });
+    expect(timed).toEqual({
+        version: 2,
+        stations: [
+            {
+                id: "box",
+                cameras: [
+                    { id: "a", input: "a", software_trigger_interval_ms: 275 },
+                    { id: "b", input: "b", software_trigger_interval_ms: 275 },
+                ],
+            },
+        ],
+    });
+    expect(captureOf(withCapture(timed, "box", COMMAND), "box")).toEqual(COMMAND);
+});
+
+test("配对窗口填多少：没量到时说明，量到的留一位小数，太大时提醒", () => {
+    const pairing = (max: number | null, min: number | null) => ({
+        window_ms: 50,
+        max_offset_ms: max,
+        min_interval_ms: min,
+    });
+    const none = pairingAdvice(null, 50);
+    expect(none.tooWide).toBe(false);
+    expect(none.text).toContain("接线触发运行过一次以后才量得到");
+    expect(pairingAdvice(pairing(null, null), 50)).toEqual(none);
+    expect(pairingAdvice(pairing(12.123456, 480.25), 50)).toEqual({
+        text: "上次运行量到：几张图最多差 12.1 毫秒，两件最短隔 480.3 毫秒。建议窗口 13～240 毫秒。",
+        tooWide: false,
+    });
+    // 正好两倍不算太大；每次都没凑齐时只量得到间隔。
+    expect(pairingAdvice(pairing(null, 100), 50).tooWide).toBe(false);
+    const wide = pairingAdvice(pairing(null, 99), 50);
+    expect(wide.tooWide).toBe(true);
+    expect(wide.text).toMatch(/^上次运行量到：两件最短隔 99\.0 毫秒。窗口要/);
+    expect(pairingAdvice(pairing(40, 60), 50).text).toContain("没有合适的窗口");
 });

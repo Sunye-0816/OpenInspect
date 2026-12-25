@@ -1360,7 +1360,7 @@ React + TypeScript 写的网页（任务 023 起），用 Vite 编译成 `ui/dis
 | `ui/src/training.ts`、`ui/src/trainingJob.ts` | 训练任务：叫什么、做到哪、出错怎么说；最近一个任务，靠 `training_job` 推送更新 |
 | `ui/src/datasets.ts`、`ui/src/datasetUpload.ts` | 数据集：选的文件夹里哪些要传、检查出的问题怎么说；几个文件一起传，断了接着传 |
 | `ui/src/annotate/` | 标注页的逻辑：缩放和坐标（`view.ts`），改框和轮廓（`shapes.ts`），画到画布上（`drawLabels.ts`），读图和提前取下一张（`imageSource.ts`），自动存和别人先改过怎么办（`labelSaver.ts`），图片列表（`imageList.ts`），标注助手（`assist.ts` 和 `use*.ts`） |
-| `ui/src/captureMode.ts` | 拍照方式（连续出图、接线触发、等信号拍照）和工位文件里相机的参数互相换 |
+| `ui/src/captureMode.ts` | 拍照方式（连续出图、定时拍照、接线触发、等信号拍照）和工位文件里相机的参数互相换，配对窗口填多少合适 |
 | `ui/src/cameraChoice.ts`、`ui/src/stationCamera.ts`、`ui/src/stationFileSave.ts` | 给工位配相机：认出是不是同一台、改工位文件（换、加、删、改名）；取工位文件里的相机；锁上、存、解开工位文件和没存上怎么说 |
 | `ui/src/exposure.ts`、`ui/src/tuneLoop.ts` | 调曝光：滑块和值互相换算、写进工位文件、出错怎么说；打开相机、改值、拍一张来回的那一圈 |
 | `ui/src/integration.ts`、`ui/src/integrationForm.ts`、`ui/src/useIntegration.ts` | 对接：状态怎么说；对接页的表单和 `integration.json` 互相换、保存前的检查（和服务的一样）；每 2 秒读一次状态 |
@@ -1405,6 +1405,9 @@ React + TypeScript 写的网页（任务 023 起），用 Vite 编译成 `ui/dis
   `TriggerSource` 等）和 `trigger`，别的照原样；工位文件里手写了界面设不出来的组合时显示“没选过”。只在保存那一下锁工位文件。
   等信号拍照的工位，运行画面上工程师多一个“拍一张”按钮，“丢帧”换成“没拍成”，最近一次没拍成的原因写在格子下面，
   不管信号是谁给的；后来的信号做完一件就清掉。
+- 几台相机的拍照方式（任务 040）：对全部相机一起改，几台设得不一样时显示“没选过”，选了才统一。“连续出图”换成“定时拍照”，填间隔。
+  接线触发时每台相机填自己的输入点（没单独填过的跟着第一台），另外填配对窗口，旁边写上次运行量到的几张图最多差多少、两件最短隔多少和
+  建议值；间隔不到窗口两倍时，这里和运行画面都提醒调小。
 - 模型页（任务 030）：所有人能看列表和详情，工程师能导入、下载、删除。导入时一次选好 `model.onnx` 和 `model.json`（可以带
   `train_report.json`），两个 JSON 看内容分，不看文件名：浏览器会把重名的下载改成 `model (1).json`。先把文件传上去（3.17），
   再导入（3.18）；名字重了改个名字再点，传过的不重传。下载是一个个文件，文件名前面加模型名，几个模型下到一个文件夹里分得清。

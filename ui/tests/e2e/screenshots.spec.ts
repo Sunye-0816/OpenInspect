@@ -496,6 +496,10 @@ for (const viewport of VIEWPORTS)
                         message: "断线",
                     });
                     await expect(page.locator(".camera-cell").nth(1)).toContainText("断线");
+                    s.pairing = { window_ms: 50, min_interval_ms: 80.04, max_offset_ms: 8 };
+                    await expect(page.getByTestId("pair-warning")).toHaveText(
+                        "配对窗口 50 毫秒太大，两件最短只隔 80.0 毫秒，请调小。",
+                    );
                 } finally {
                     await fake.dispose();
                 }

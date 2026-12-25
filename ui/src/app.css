@@ -1943,6 +1943,44 @@ main {
     background: var(--panel);
 }
 
+.capture-wire input[aria-invalid="true"] {
+    border-color: var(--ng);
+}
+
+/* 几台相机的输入点一行放四个，8 台放两行。 */
+.capture-lines {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(108px, 1fr));
+    gap: 8px;
+    min-width: 0;
+    margin: 0;
+    padding: 0;
+    border: 0;
+}
+.capture-lines legend {
+    margin-bottom: 4px;
+    padding: 0;
+}
+.capture-lines input {
+    width: 100%;
+    min-width: 0;
+}
+.capture-lines span {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+/* 内容放不下时，“取消”“保存”停在窗口最下面。 */
+.camera-dialog .actions,
+.capture-dialog .actions {
+    position: sticky;
+    bottom: -24px; /* 连窗口下面的留白一起盖住 */
+    margin-bottom: -24px;
+    padding: 8px 0 24px;
+    background: var(--panel);
+}
+
 /* 选相机的按钮和对话框（流程页）。相机多的时候只滚中间的列表。 */
 .camera-pick {
     max-width: 24em;
@@ -2192,10 +2230,4 @@ main {
 }
 .camera-dialog .camera-choices {
     min-height: 112px;
-}
-.camera-dialog .actions {
-    position: sticky;
-    bottom: 0;
-    background: var(--panel);
-    padding-block: 4px;
 }
