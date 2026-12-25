@@ -2,7 +2,7 @@
   "format": "openinspect.station",
   "version": 1,
   "name": "示例工位（模拟相机）",
-  "description": "使用 Aravis 模拟相机 Fake_1，不接实体相机也能看到运行画面；接真实相机时请修改 cameras 配置和流程文件。",
+  "description": "使用 Aravis 模拟相机 Fake_1，不接实体相机也能看到运行画面；接真实相机时在界面的“流程”页点“相机”选。",
   "records": {
     "keep_days": 7,
     "image_keep_days": 7,
