@@ -27,12 +27,13 @@ struct TryRequest {
     bool use_frame = true;  // true：用留着的一帧 frame；false：用样图或运行记录
     std::uint64_t frame = 0;
     std::uint64_t sample = 0;
+    std::map<std::string, std::uint64_t> samples;
     std::int64_t record = 0;
     bool reload = false;
 };
 
-// 重跑传 records，和试跑共用 content、reload。试跑请求的 image 在 frame、sample 和 record
-// 中三选一。 content 为 null 和不带一样；外层不认识的字段不管（第 1 节）。不对时返回
+// 重跑传 records，和试跑共用 content、reload。试跑请求的 image 在 frame、sample、samples 和 record
+// 中四选一。 content 为 null 和不带一样；外层不认识的字段不管（第 1 节）。不对时返回
 // kInvalidArgument。
 Status parseTryRequest(const std::string& body, TryRequest* out, Json* records = nullptr);
 

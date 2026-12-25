@@ -847,16 +847,22 @@ struct StationServer::Impl {
     Json replay, replay_results;
     std::chrono::steady_clock::time_point next_replay_event{};
     void getOrCancelReplay(const Request&, Response&, const Identity&);
-    void startReplay(Response&, const std::string&, const std::string&, const RecordFilter&,
+    using Inputs = std::vector<std::string>;
+    void startReplay(Response&, const std::string&, const Inputs&, bool, const RecordFilter&,
                      const std::set<std::int64_t>&);
-    void runReplay(std::vector<ReplayInput>, std::string);
+    void runReplay(std::vector<ReplayInput>, Inputs, bool);
+    using Images = std::map<std::string, Image>;
+    bool decodePart(const ReplayInput& row, const Inputs& inputs, Images& images, std::string& why,
+                    bool cache);
+    static bool matches(const Inputs& inputs, const cli::SavedPart& files);
     void stopReplay();
     void notifyReplay();
     bool decodeRecord(std::int64_t, const std::string&, const Json&, Image*, std::string*,
                       bool use_cache = true);
-    // 运行记录的最近两张解码图，合计最多 256 MiB。
+    // 最近两件的解码图，按记录和相机缓存，合计最多 256 MiB。
     struct RecordImage {
         std::int64_t id;
+        std::string input;
         std::string file;
         fs::file_time_type stamp;
         std::uintmax_t bytes;
@@ -2904,8 +2910,30 @@ void StationServer::Impl::getOrCancelReplay(const Request& req, Response& res, c
 }
 
 // 在 edit_mutex 下选记录、启动线程。重跑线程不拿 edit_mutex，试跑和开始运行不能并发使用 tried。
+bool StationServer::Impl::matches(const Inputs& inputs, const cli::SavedPart& files) {
+    if (files.empty()) return inputs.size() == 1;
+    if (inputs.size() != files.size()) return false;
+    return std::all_of(inputs.begin(), inputs.end(), [&](auto& input) {
+        return std::any_of(files.begin(), files.end(),
+                           [&](auto& file) { return file.input == input; });
+    });
+}
+
+bool StationServer::Impl::decodePart(const ReplayInput& row, const Inputs& inputs, Images& images,
+                                     std::string& why, bool cache) {
+    if (row.files.empty())
+        return decodeRecord(row.id, row.path, row.image, &images[inputs.front()], &why, cache);
+    for (std::size_t i = 0; i < row.files.size(); ++i) {
+        auto& file = row.files[i];
+        if (!decodeRecord(row.id, file.path, row.images.at(i), &images[file.input], &why, cache))
+            return false;
+    }
+    return true;
+}
+
 void StationServer::Impl::startReplay(Response& res, const std::string& station,
-                                      const std::string& input, const RecordFilter& filter,
+                                      const Inputs& inputs, bool execute,
+                                      const RecordFilter& filter,
                                       const std::set<std::int64_t>& ids) {
     std::vector<ReplayInput> rows;
     const ApiError unavailable{503, "Unavailable", "records_unavailable",
@@ -2926,7 +2954,14 @@ void StationServer::Impl::startReplay(Response& res, const std::string& station,
                                    "record belongs to another station"});
     const int count = static_cast<int>(rows.size());
     rows.erase(std::remove_if(rows.begin(), rows.end(),
-                              [](const ReplayInput& row) {
+                              [&](const ReplayInput& row) {
+                                  if (!matches(inputs, row.files)) return true;
+                                  for (auto& file : row.files) {
+                                      std::error_code error;
+                                      if (!fs::is_regular_file(
+                                              fs::symlink_status(fs::u8path(file.path), error)))
+                                          return true;
+                                  }
                                   std::error_code ec;
                                   return row.path.empty() ||
                                          !fs::is_regular_file(
@@ -2952,7 +2987,7 @@ void StationServer::Impl::startReplay(Response& res, const std::string& station,
               {"error", nullptr}};
     if (total) {
         try {
-            replay_thread = std::thread(&Impl::runReplay, this, std::move(rows), input);
+            replay_thread = std::thread(&Impl::runReplay, this, std::move(rows), inputs, execute);
         } catch (const std::system_error& e) {
             replay["state"] = "failed";
             replay["finished_at"] = time;
@@ -2972,16 +3007,16 @@ void StationServer::Impl::notifyReplay() {
     hub.onReplay(replay);
 }
 
-void StationServer::Impl::runReplay(std::vector<ReplayInput> rows, std::string input) {
+void StationServer::Impl::runReplay(std::vector<ReplayInput> rows, Inputs inputs, bool execute) {
     try {
         for (const auto& row : rows) {
             {
                 std::lock_guard<std::mutex> lock(replay_mutex);
                 if (cancel_replay) break;
             }
-            Image image;
+            Images images;
             std::string why;
-            if (!decodeRecord(row.id, row.path, row.image, &image, &why, false)) {
+            if (!decodePart(row, inputs, images, why, false)) {
                 std::lock_guard<std::mutex> lock(replay_mutex);
                 --replay["total"].get_ref<Json::number_integer_t&>();
                 ++replay["skipped"].get_ref<Json::number_integer_t&>();
@@ -2991,9 +3026,9 @@ void StationServer::Impl::runReplay(std::vector<ReplayInput> rows, std::string i
             cli::CycleOutcome outcome = cli::CycleOutcome::kNone;
             Json error = nullptr;
             // 全部节点因副作用被去掉时没有流程可运行，判定为 none。
-            if (!input.empty()) {
+            if (execute) {
                 Context ctx;
-                ctx.set("input." + input, Value(image));
+                for (auto& item : images) ctx.set("input." + item.first, item.second);
                 FlowRunReport report;
                 auto st = tried.flow->run(ctx, &report);
                 if (st.ok())
@@ -3090,53 +3125,101 @@ void StationServer::Impl::postFlowTry(const Request& req, Response& res, const I
         // 不是合法的 JSON 时 content 为 discarded，什么都不去掉，加载时报行号列号。
         content = Json::parse(text, nullptr, false);
     }
-    Image image;  // 和留着的帧、样图共享缓冲区
+    Inputs inputs;
+    for (const auto& cfg : station_file.stations)
+        if (cfg.id == station)
+            for (const auto& cam : cfg.cameras) inputs.push_back(cam.input);
+    const bool multi = inputs.size() > 1;
+    Images images;
     Json image_json;
+    const ApiError mismatch{400, "InvalidArgument", "images_mismatch",
+                            "images do not match the station cameras"};
     if (batch) {
         filter.stations.insert(station);
     } else if (request.use_frame) {
         KeptFrame frame;
         if (run.findFrame(station, request.frame, &frame) != FrameLookup::kFound) {
-            sendError(res, {404, "NotFound", "frame_gone",
-                            "frame " + std::to_string(request.frame) + " of station '" + station +
-                                "' is no longer kept"});
-            return;
+            return sendError(res, {404, "NotFound", "frame_gone",
+                                   "frame " + std::to_string(request.frame) + " of station '" +
+                                       station + "' is no longer kept"});
         }
-        image = frame.image;
+        if (frame.images.empty())
+            images[inputs.front()] = frame.image;
+        else
+            for (auto& item : frame.images) images[item.input] = item.image;
         image_json["frame"] = request.frame;
     } else if (request.record) {
         Json row;
-        if (!recordImage(res, request.record, &row, &image)) return;
+        ReplayInput record{};
+        record.id = request.record;
+        if (!queryRecords(res, nullptr, request.record, &row, &record.path, &record.files)) return;
+        if (record.path.empty())
+            return sendError(res, {404, "NotFound", "image_gone", "no saved image"});
+        if (!matches(inputs, record.files)) return sendError(res, mismatch);
+        record.image = row.at("image");
+        if (multi) record.images = row.at("images");
+        std::string why;
+        if (!decodePart(record, inputs, images, why, true))
+            return sendError(res, {404, "NotFound", "image_gone", why});
         image_json["record"] = request.record;
     } else {
-        Sample sample;
-        if (!samples.find(request.sample, &sample)) {
-            sendError(res, {404, "NotFound", "sample_not_found",
-                            "sample " + std::to_string(request.sample) + " is not kept"});
-            return;
+        if (multi) {
+            if (request.samples.size() != inputs.size()) return sendError(res, mismatch);
+            for (auto& name : inputs)
+                if (!request.samples.count(name)) return sendError(res, mismatch);
+        } else {
+            if (!request.sample) return sendError(res, mismatch);
+            request.samples[inputs.front()] = request.sample;
+            image_json["sample"] = request.sample;
         }
-        image = sample.image;
-        image_json["sample"] = request.sample;
+        for (auto& entry : request.samples) {
+            Sample sample;
+            if (!samples.find(entry.second, &sample))
+                return sendError(res, {404, "NotFound", "sample_not_found",
+                                       "sample " + std::to_string(entry.second) + " is not kept"});
+            images[entry.first] = sample.image;
+        }
     }
-    const Json image_size = batch ? Json::object() : imageSizeJson(image);
-    for (const auto& item : image_size.items()) image_json[item.key()] = item.value();
+    if (!batch) {
+        if (images.size() != inputs.size()) return sendError(res, mismatch);
+        for (auto& input : inputs) {
+            if (!images.count(input)) return sendError(res, mismatch);
+            if (!multi) continue;
+            auto item = imageSizeJson(images.at(input));
+            item["input"] = input;
+            if (request.samples.count(input)) item["sample"] = request.samples.at(input);
+            image_json["images"].push_back(std::move(item));
+        }
+        image_json.update(imageSizeJson(images.at(inputs.front())));
+    }
 
     // 4. 去掉试跑时不运行的节点，加载（同一个工位、同样的原文时用留着的），检查输入。
     const OperatorIndex ops = operatorIndex(registry);
     const std::set<std::string> skipped = skippedNodes(content, ops);
+    auto nodes = [&](const FlowRunReport& report, const Context& ctx) {
+        auto result = tryNodesJson(content, skipped, report, ctx, ops);
+        if (multi) {
+            auto sources = outputInputs(content, registry.list());
+            for (auto& node : result) {
+                const auto& input = sources[node.at("id").get<std::string>()];
+                node["input"] = input.empty() ? Json(nullptr) : Json(input);
+            }
+        }
+        return result;
+    };
     std::string load_text = text;
     if (!skipped.empty()) {
         const Json kept = withoutNodes(content, skipped);
         if (kept.at("nodes").empty()) {
             // 全部节点都跳过：什么都不跑。
-            if (batch) return startReplay(res, station, "", filter, ids);
+            if (batch) return startReplay(res, station, inputs, false, filter, ids);
             Json body;
             body["image"] = std::move(image_json);
             body["reused"] = false;
             body["load_ms"] = 0.0;
             body["total_ms"] = 0.0;
             body["error"] = nullptr;
-            body["nodes"] = tryNodesJson(content, skipped, FlowRunReport{}, Context{}, ops);
+            body["nodes"] = nodes(FlowRunReport{}, Context{});
             sendJson(res, 200, body);
             return;
         }
@@ -3168,7 +3251,6 @@ void StationServer::Impl::postFlowTry(const Request& req, Response& res, const I
         tried.text = load_text;
         tried.flow = std::move(loaded);
     }
-    std::string input;  // 这个工位的相机放图的流程输入
     for (const auto& cfg : station_file.stations) {
         if (std::find(flow.stations.begin(), flow.stations.end(), cfg.id) == flow.stations.end()) {
             continue;
@@ -3178,13 +3260,12 @@ void StationServer::Impl::postFlowTry(const Request& req, Response& res, const I
             sendStatus(res, st, "inputs_mismatch");
             return;
         }
-        if (cfg.id == station) input = cfg.cameras.front().input;
     }
 
-    if (batch) return startReplay(res, station, input, filter, ids);
-    // 5. 把图放进流程唯一的输入，跑一次。
+    if (batch) return startReplay(res, station, inputs, true, filter, ids);
+    // 5. 一件的所有图一起放进流程，跑一次。
     Context ctx;
-    ctx.set(std::string("input.") + input, Value(image));
+    for (auto& item : images) ctx.set("input." + item.first, item.second);
     FlowRunReport report;
     const Status run_status = tried.flow->run(ctx, &report);
     Json body;
@@ -3193,7 +3274,7 @@ void StationServer::Impl::postFlowTry(const Request& req, Response& res, const I
     body["load_ms"] = load_ms;
     body["total_ms"] = report.total_ms;
     body["error"] = tryErrorJson(run_status, report);
-    body["nodes"] = tryNodesJson(content, skipped, report, ctx, ops);
+    body["nodes"] = nodes(report, ctx);
     sendJson(res, 200, body);
 }
 
@@ -3370,9 +3451,10 @@ bool StationServer::Impl::decodeRecord(std::int64_t id, const std::string& file,
     if (ec || bytes > 2 * kMaxSampleImageBytes) return gone("cannot read image file", true);
     // 每次重新查库和文件，命中时只共享像素，避免清理后仍能取到旧图。
     // 批量重跑只用一次，仍串行解码，但不读写记录页最近两张图的缓存。
+    const std::string input = expected.is_object() ? expected.value("input", "") : "";
     if (use_cache) {
         for (auto it = record_cache.begin(); it != record_cache.end(); ++it) {
-            if (it->id != id) continue;
+            if (it->id != id || it->input != input) continue;
             if (it->file == file && it->stamp == stamp && it->bytes == bytes) *image = it->image;
             record_cache.erase(it);
             break;
@@ -3395,11 +3477,23 @@ bool StationServer::Impl::decodeRecord(std::int64_t id, const std::string& file,
     } else if (dimensions != expected)
         return gone("image dimensions, channels or depth changed", true);
     if (!use_cache) return true;
-    if (record_cache.size() == 2) record_cache.pop_back();
-    if (!record_cache.empty() &&
-        sampleBytes(record_cache.front().image) + sampleBytes(*image) > kMaxSampleImageBytes)
-        record_cache.clear();
-    record_cache.push_front({id, file, stamp, bytes, *image});
+    std::size_t used = sampleBytes(*image);
+    std::set<std::int64_t> records{id};
+    for (auto it = record_cache.begin(); it != record_cache.end();) {
+        if (!records.count(it->id) && records.size() >= 2) {
+            it = record_cache.erase(it);
+            continue;
+        }
+        records.insert(it->id);
+        used += sampleBytes(it->image);
+        ++it;
+    }
+    while (used > kMaxSampleImageBytes && !record_cache.empty()) {
+        used -= sampleBytes(record_cache.back().image);
+        record_cache.pop_back();
+    }
+    if (used <= kMaxSampleImageBytes)
+        record_cache.push_front({id, input, file, stamp, bytes, *image});
     return true;
 }
 

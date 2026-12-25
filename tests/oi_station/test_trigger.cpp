@@ -110,6 +110,113 @@ void testMultiHttp() {
                "image_gone", "partial");
     server.stop();
 }
+void testMultiTry() {
+    TempDir dir;
+    StationServerOptions opts;
+    auto cfg = multiStation(dir.path);
+    cfg["stations"][0]["save_images"] = {{"when", "all"}, {"dir", "images"}};
+    const auto config = dir.path / "station.json";
+    writeFile(config, cfg.dump());
+    opts.station_file = config.u8string();
+    opts.data_dir = dir.path.u8string();
+    opts.users_file = (dir.path / "users.json").u8string();
+    writeUsersFile(dir.path / "users.json");
+    std::atomic<int> decodes{0};
+    opts.on_record_decode = [&] { ++decodes; };
+    opts.write_image = [](const std::string& path, const oi::Image& im) {
+        std::string pgm =
+            "P5 " + std::to_string(im.width) + " " + std::to_string(im.height) + " 255\n";
+        for (int y = 0; y < im.height; ++y)
+            pgm.append(reinterpret_cast<const char*>(im.data.get() +
+                                                     static_cast<std::size_t>(y) * im.stride),
+                       im.width);
+        writeFile(fs::u8path(path), pgm);
+        return oi::Status::Ok();
+    };
+    StationServer server(testRegistry(), opts);
+    CHECK(server.start("127.0.0.1", 0).ok());
+    httplib::Client c("127.0.0.1", server.port());
+    auto eng = bearer(loginToken(c, "zhang"));
+    CHECK(c.Post("/api/v1/run/start", eng)->status == 200);
+    auto state = [&] { return parseBody(c.Get("/api/v1/run", eng)).at("stations").at(0); };
+    CHECK(waitUntil([&] { return state()["trigger_ready"] == true; }));
+    CHECK(c.Post("/api/v1/stations/box/trigger", eng)->status == 200);
+    CHECK(waitUntil([&] { return state()["total"]["cycles"] == 1; }));
+    CHECK(c.Post("/api/v1/run/stop", eng)->status == 200);
+    const std::string base = "/api/v1/stations/box/flow/";
+    auto attempt = [&](const Json& image) {
+        return c.Post(base + "try", eng, Json{{"image", image}}.dump(), "application/json");
+    };
+    auto replay = [&] {
+        auto res = c.Post(base + "replay", eng, R"({"records":{"ids":[1]}})", "application/json");
+        CHECK(res && res->status == 202);
+        return parseBody(res).at("replay");
+    };
+    auto upload = [&](int n) {
+        auto res = c.Post(
+            "/api/v1/samples?name=image.pgm", eng,
+            "P5 " + std::to_string(n) + " 1 255\n" + std::string(static_cast<std::size_t>(n), 'x'),
+            "application/octet-stream");
+        return parseBody(res).at("sample").at("id");
+    };
+    const auto top = upload(10), side = upload(13);
+    const Json samples = {{"samples", {{"side", side}, {"top", top}}}};
+    const Json record = {{"record", 1}}, frame = {{"frame", 1}};
+    for (auto& image : {samples, record, frame}) {
+        auto res = attempt(image);
+        CHECK(res && res->status == 200);
+        auto j = parseBody(res);
+        CHECK(j["nodes"][0]["input"] == "side" && j["nodes"][1]["input"] == "top");
+        auto photos = j["image"]["images"];
+        CHECK(photos.size() == 2 && photos[0]["input"] == "top" && photos[1]["input"] == "side");
+        if (image == samples)
+            CHECK(photos[1]["width"] == 13 && photos[1]["sample"] == side &&
+                  j["image"]["width"] == 10);
+    }
+    CHECK(decodes == 2);
+    for (auto name : {"side", "top", "side"}) {
+        auto response =
+            c.Get(std::string("/api/v1/records/1/image?max_side=32&input=") + name, eng);
+        CHECK(response && response->status == 200);
+    }
+    CHECK(decodes == 2);
+    auto progress = replay();
+    auto url = base + "replay/" + progress["id"].dump();
+    CHECK(waitUntil([&] {
+        progress = parseBody(c.Get(url, eng))["replay"];
+        return progress["state"] == "done";
+    }));
+    CHECK(progress["done"] == 1 && progress["errors"] == 0 && progress["changed"] == 0);
+    checkError(attempt({{"sample", top}}), 400, "InvalidArgument", "images_mismatch",
+               "single sample");
+    checkError(attempt({{"samples", {{"top", top}}}}), 400, "InvalidArgument", "images_mismatch",
+               "missing");
+    auto original = Json::parse(fileText(dir.path / "multi.json"));
+    for (bool rename : {true, false}) {
+        auto changed = cfg;
+        auto& cameras = changed["stations"][0]["cameras"];
+        auto flow = original;
+        if (rename) {
+            cameras[1]["input"] = "rear";
+            flow["inputs"][1]["name"] = "rear";
+            flow["nodes"][0]["inputs"]["image"] = "input.rear";
+        } else {
+            auto extra = cameras[1];
+            extra["input"] = "rear";
+            extra["id"] = "pattern-3";
+            cameras.push_back(extra);
+            flow["inputs"].push_back({{"name", "rear"}, {"type", "Image"}});
+        }
+        writeFile(config, changed.dump());
+        writeFile(dir.path / "multi.json", flow.dump());
+        for (auto& image : {record, frame, samples})
+            checkError(attempt(image), 400, "InvalidArgument", "images_mismatch", "changed");
+        progress = replay();
+        CHECK(progress["skipped"] == 1 && progress["total"] == 0 && progress["state"] == "done");
+    }
+    server.stop();
+}
+
 void testTrigger() {
     TempDir dir;
     StationServerOptions opts;
@@ -216,6 +323,7 @@ int main() {
     CHECK(loader.load(OI_TEST_PATTERN_PLUGIN_PATH, testRegistry()).ok());
     RUN_TEST(testTrigger);
     RUN_TEST(testMultiHttp);
+    RUN_TEST(testMultiTry);
     if (g_failures == 0) std::cout << "all trigger tests passed\n";
     return g_failures == 0 ? 0 : 1;
 }
