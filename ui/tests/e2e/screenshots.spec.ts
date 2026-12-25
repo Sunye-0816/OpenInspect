@@ -481,7 +481,7 @@ for (const viewport of VIEWPORTS)
                         station: "box",
                         reason: "no_image",
                         missing: ["side"],
-                        trigger_id: 0,
+                        trigger_id: null,
                         time: "2026-12-11T09:21:36.120+08:00",
                     });
                     await expect(page.getByTestId("trigger-missed")).toContainText(

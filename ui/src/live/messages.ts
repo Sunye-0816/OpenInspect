@@ -47,7 +47,7 @@ export interface RunStateMessage {
 }
 
 export interface CameraMessage {
-    input?: string;
+    input?: string; // 几台相机的工位才有：是哪台相机
     type: "camera";
     time: string;
     station: string;
@@ -58,13 +58,13 @@ export interface CameraMessage {
 }
 
 export interface OutputValue {
-    input?: string | null;
+    input?: string | null; // 画在哪台相机的图上，null 的不画；一台相机的工位没有
     type: string;
     value: unknown;
 }
 
 export interface CycleMessage {
-    images?: PartImage[];
+    images?: PartImage[]; // 几台相机的工位才有
     type: "cycle";
     time: string;
     station: string;
@@ -81,7 +81,7 @@ export interface CycleMessage {
 
 // 一个拍照信号没拍成，不管信号从哪来。trigger_id：当场被拒绝的为 null。
 export interface TriggerMissedMessage {
-    missing?: string[];
+    missing?: string[]; // 几台相机的工位才有：缺哪几台相机的图
     type: "trigger_missed";
     time: string;
     station: string;

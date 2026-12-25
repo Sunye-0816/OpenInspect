@@ -85,20 +85,24 @@ export function drawPreview(canvas: HTMLCanvasElement, frame: PreviewImage | nul
     );
 }
 
+// 一台相机的画布的键。一台相机的工位没有 input，就是工位 ID。
 export function cameraKey(station: string, input?: string) {
     return input === undefined ? station : station + "/" + input;
 }
 
+// 画在这台相机图上的输出。不传 input（一台相机的工位）时全要；算不出是哪台的（null）都不画。
 export function cameraOutputs(outputs: CycleMessage["outputs"], input?: string) {
     return input === undefined
         ? outputs
         : Object.fromEntries(Object.entries(outputs).filter(([, o]) => o.input === input));
 }
 
+// 一件的预览图。inputs 的几张都到齐才一起换上去。
 interface Part {
     inputs: string[];
     received: Map<string, PreviewFrame>;
 }
+
 export class PreviewStore {
     private readonly parts = new Map<string, Map<number, Part>>();
     private readonly slots = new Map<string, Slot>();
