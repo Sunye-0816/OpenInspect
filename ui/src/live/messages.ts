@@ -14,6 +14,7 @@ import type {
     RunState,
     RunStateName,
     StationStateName,
+    PartImage,
     StationStats,
     TrainingJob,
 } from "../api/types";
@@ -46,6 +47,7 @@ export interface RunStateMessage {
 }
 
 export interface CameraMessage {
+    input?: string;
     type: "camera";
     time: string;
     station: string;
@@ -56,11 +58,13 @@ export interface CameraMessage {
 }
 
 export interface OutputValue {
+    input?: string | null;
     type: string;
     value: unknown;
 }
 
 export interface CycleMessage {
+    images?: PartImage[];
     type: "cycle";
     time: string;
     station: string;
@@ -77,6 +81,7 @@ export interface CycleMessage {
 
 // 一个拍照信号没拍成，不管信号从哪来。trigger_id：当场被拒绝的为 null。
 export interface TriggerMissedMessage {
+    missing?: string[];
     type: "trigger_missed";
     time: string;
     station: string;

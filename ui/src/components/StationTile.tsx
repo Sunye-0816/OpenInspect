@@ -10,7 +10,7 @@ import { deviceLabel } from "../acceleration";
 import { api } from "../api/client";
 import { ApiError, describeError } from "../api/errors";
 import type { Acceleration, StationRun, StationStats } from "../api/types";
-import type { PreviewStore } from "../live/previewStore";
+import { cameraKey, type PreviewStore } from "../live/previewStore";
 import type { StationLive } from "../live/stationLive";
 import { limitText, oneLineText, type OutputItem, summarizeOutputs } from "../outputs";
 import {
@@ -147,6 +147,7 @@ export const StationTile = memo(function StationTile({
     acceleration,
 }: Props) {
     const { cycle, missed } = live;
+    const { cameras, pairing } = station;
     const onCommand = station.trigger === "command";
     // 点“拍一张”没拍成的原因，之后又有新的消息就清掉。
     const [shootError, setShootError] = useState<string | null>(null);
@@ -209,7 +210,34 @@ export const StationTile = memo(function StationTile({
                 </span>
             </header>
             <div className="tile-body">
-                <PreviewCanvas station={station.id} store={previews} />
+                {cameras ? (
+                    <div
+                        className="camera-grid"
+                        style={{
+                            gridTemplateColumns:
+                                "repeat(" +
+                                Math.max(2, Math.ceil(cameras.length / 2)) +
+                                ",minmax(0,1fr))",
+                        }}
+                    >
+                        {cameras.map((c) => (
+                            <div className="camera-cell" key={c.input}>
+                                <PreviewCanvas
+                                    station={cameraKey(station.id, c.input)}
+                                    store={previews}
+                                />
+                                <span title={c.input}>{c.input}</span>
+                                {(c.state === "reconnecting" || c.state === "waiting_camera") && (
+                                    <strong title={c.message}>
+                                        {c.message || STATION_STATE_TEXT[c.state]}
+                                    </strong>
+                                )}
+                            </div>
+                        ))}
+                    </div>
+                ) : (
+                    <PreviewCanvas station={station.id} store={previews} />
+                )}
                 <div className="tile-side">
                     {summary !== null && summary.items.length > 0 && (
                         <ul className="outputs" data-testid="outputs">
@@ -231,7 +259,7 @@ export const StationTile = memo(function StationTile({
                             }
                             testId="rate"
                         />
-                        {onCommand ? (
+                        {onCommand || cameras ? (
                             <Counter
                                 label="没拍成"
                                 value={String(total.missed_triggers)}
@@ -267,13 +295,22 @@ export const StationTile = memo(function StationTile({
                 </p>
             )}
             {/* 相机没连上时下面写着原因，这里不再多占一行 */}
-            {onCommand && station.camera_message === "" && (shootError ?? missed) !== null && (
-                <p className="tile-note trigger-missed" data-testid="trigger-missed">
-                    {shootError ??
-                        (missed !== null &&
-                            `${timeText(missed.time).slice(11)} ${MISSED_TEXT[missed.reason]}`)}
-                </p>
-            )}
+            {(onCommand || cameras) &&
+                station.camera_message === "" &&
+                (shootError ?? missed) !== null && (
+                    <p className="tile-note trigger-missed" data-testid="trigger-missed">
+                        {shootError ??
+                            (missed !== null &&
+                                `${timeText(missed.time).slice(11)} ${missed.missing?.length ? "少了 " + missed.missing.join("、") + " 的图" : MISSED_TEXT[missed.reason]}`)}
+                    </p>
+                )}
+            {pairing &&
+                pairing.min_interval_ms !== null &&
+                pairing.min_interval_ms < 2 * pairing.window_ms && (
+                    <p className="tile-note trigger-missed" data-testid="pair-warning">
+                        两件最短间隔不足配对窗口的两倍，请调小配对窗口。
+                    </p>
+                )}
             {station.camera_message !== "" && (
                 <p
                     className="tile-note camera-message"

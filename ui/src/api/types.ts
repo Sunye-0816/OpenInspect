@@ -207,7 +207,19 @@ export interface StationStats {
     save_dropped: number;
 }
 
+export interface CameraRun {
+    input: string;
+    state: StationStateName;
+    message: string;
+}
+export interface Pairing {
+    window_ms: number;
+    min_interval_ms: number | null;
+    max_offset_ms: number | null;
+}
 export interface StationRun {
+    cameras?: CameraRun[];
+    pairing?: Pairing | null;
     id: string;
     state: StationStateName;
     camera_message: string;
@@ -237,7 +249,17 @@ export interface RunState {
 }
 
 // 3.8 工位留着的一帧（从新到旧列出）。停止运行以后还能取，直到下次开始运行。
+export interface PartImage {
+    input: string;
+    frame_id: number;
+    offset_ms: number;
+    width: number;
+    height: number;
+    channels: number;
+    depth: string;
+}
 export interface FrameInfo {
+    images?: PartImage[];
     seq: number;
     frame_id: number;
     time: string;
@@ -248,7 +270,11 @@ export interface FrameInfo {
 }
 
 // 3.13 列表不带流程输出。
-export interface RecordSummary extends Omit<CycleMessage, "type" | "outputs" | "trigger_id"> {
+export interface RecordSummary extends Omit<
+    CycleMessage,
+    "type" | "outputs" | "trigger_id" | "images"
+> {
+    images?: PartImage[] | null;
     id: number;
     image: Pick<FrameInfo, "width" | "height" | "channels" | "depth"> | null;
 }

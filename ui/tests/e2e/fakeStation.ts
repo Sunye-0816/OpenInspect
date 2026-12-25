@@ -617,6 +617,13 @@ export class FakeStation {
         this.broadcastLock(station, null);
     }
 
+    setMulti(inputs = ["top", "side"]) {
+        const s = this.run.stations[0]!;
+        s.cameras = inputs.map((input) => ({ input, state: "running", message: "" }));
+        s.pairing = { window_ms: 50, min_interval_ms: 450, max_offset_ms: 8 };
+        return s;
+    }
+
     // 别人开始、停止了运行：改 run，推 run_state（界面收到以后还会再读一次 GET /api/v1/run）。
     setRunState(state: RunStateName, by = "li"): void {
         const station = state === "running" ? "running" : "stopped";

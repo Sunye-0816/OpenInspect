@@ -404,3 +404,101 @@ for (const viewport of VIEWPORTS) {
         });
     }
 }
+
+for (const viewport of VIEWPORTS)
+    for (const count of [2, 4, 8]) {
+        test(
+            "多相机截图 " + viewport.width + "×" + viewport.height + " " + count + " 台",
+            async ({ page }, info) => {
+                const fake = await FakeStation.start(["box"]);
+                try {
+                    const names = [
+                        "top",
+                        "side",
+                        "label",
+                        "bottom",
+                        "connector",
+                        "pins",
+                        "front",
+                        "back",
+                    ].slice(0, count);
+                    const s = fake.setMulti(names);
+                    const scenes = names.map((_, i) => SCENES[i % SCENES.length]!);
+                    s.total = stats({ ...scenes[0]!.total, missed_triggers: 3 });
+                    fake.tokens.set("tok-eng", { user: "eng", role: "engineer" });
+                    await page.setViewportSize(viewport);
+                    await page.addInitScript(() =>
+                        sessionStorage.setItem("openinspect.token", "tok-eng"),
+                    );
+                    await page.goto(fake.url());
+                    const { socket, hello } = await fake.accept();
+                    const maxSide = await previewRequest(socket, hello);
+                    const seq = s.total.cycles;
+                    const images = scenes.map(({ part: p }, i) => ({
+                        input: names[i]!,
+                        width: p.source_width,
+                        height: p.source_height,
+                        channels: p.channels,
+                        depth: "u8",
+                        offset_ms: i,
+                        frame_id: seq,
+                    }));
+                    const outputs = Object.fromEntries(
+                        Object.entries(scenes[0]!.outputs).map(([key, value]) => [
+                            key,
+                            { ...value, input: "top" },
+                        ]),
+                    );
+                    socket.sendJson({ ...cycle("box", seq, "pass", outputs), images });
+                    scenes.forEach(({ part: p }, i) => {
+                        const size = previewSize(p.source_width, p.source_height, maxSide);
+                        const { pixels, ...h } = renderPart(p, size.width, size.height, i + 1);
+                        socket.sendBinary(
+                            encodeImage({ station: "box", seq, input: names[i]!, ...h }, pixels),
+                        );
+                    });
+                    const previews = page.getByTestId("preview");
+                    await expect(previews).toHaveCount(count);
+                    for (let i = 0; i < count; i++)
+                        await expect(previews.nth(i)).toHaveAttribute("data-seq", String(seq));
+                    await page.evaluate(async () => {
+                        await document.fonts.ready;
+                    });
+                    expect(await clipped(page)).toEqual([]);
+                    await page.screenshot({
+                        path: info.outputPath(
+                            "multi-" +
+                                viewport.width +
+                                "x" +
+                                viewport.height +
+                                "-" +
+                                count +
+                                ".png",
+                        ),
+                    });
+                    socket.sendJson({
+                        type: "trigger_missed",
+                        station: "box",
+                        reason: "no_image",
+                        missing: ["side"],
+                        trigger_id: 0,
+                        time: "2026-12-11T09:21:36.120+08:00",
+                    });
+                    await expect(page.getByTestId("trigger-missed")).toContainText(
+                        "少了 side 的图",
+                    );
+                    socket.sendJson({
+                        type: "camera",
+                        station: "box",
+                        input: "side",
+                        event: "disconnected",
+                        station_state: "reconnecting",
+                        message: "断线",
+                    });
+                    await expect(page.locator(".camera-cell").nth(1)).toContainText("断线");
+                } finally {
+                    await fake.dispose();
+                }
+            },
+        );
+    }
