@@ -7,6 +7,8 @@
 //   3. sc stop 停止服务，等待 SERVICE_STOPPED。
 //   4. --uninstall-service 删除服务，确认服务不再存在。
 //   5. 检查日志文件里包含带毫秒时间戳的启动与停止记录。
+//   6. 有真的 Python 时（OI_TEST_PYTHON）：服务是系统账号，Python 算子要用低权限的 LocalService
+//      跑，读不了账号文件，写不了别处，图照样传得过去。
 
 #ifndef NOMINMAX
 #define NOMINMAX
@@ -31,6 +33,8 @@
 
 #include "api_json.h"
 #include "child_process.h"
+#include "password_hash.h"
+#include "users_file.h"
 #include "windows_service.h"
 
 namespace {
@@ -196,6 +200,131 @@ std::string readAll(const fs::path& p) {
     return oss.str();
 }
 
+#if defined(OI_TEST_PYTHON)
+// 把自己用的账号、特权的个数、能读写哪些文件写在名字里；跑的时候图反色，再在自己的目录里写个文件。
+// 程序目录能不能写要看装在哪，由安装包的试装来查。
+const char kProbe[] = R"py(import ctypes
+import os
+import pathlib
+import subprocess
+
+import openinspect as oi
+
+STATION_DIR = pathlib.Path(os.getcwd()).parents[2]
+
+
+def allowed(path, mode):
+    try:
+        with open(path, mode):
+            return True
+    except PermissionError:
+        return False
+
+
+def user():
+    name = ctypes.create_unicode_buffer(256)
+    size = ctypes.c_uint32(256)
+    ctypes.windll.advapi32.GetUserNameW(name, ctypes.byref(size))
+    return name.value
+
+
+def privileges():
+    text = subprocess.run(["whoami", "/priv", "/fo", "csv", "/nh"], capture_output=True).stdout
+    return len([line for line in text.splitlines() if line.strip()])
+
+
+LABEL = " / ".join([
+    user(),
+    f"privileges {privileges()}",
+    f"accounts {allowed(STATION_DIR / 'users.json', 'rb')}",
+    f"scripts {allowed(STATION_DIR / 'python' / 'planted.py', 'wb')}",
+    f"temp {pathlib.Path(os.environ['TEMP']) == pathlib.Path(os.getcwd())}",
+])
+
+
+class Probe(oi.Operator):
+    label = LABEL
+    inputs = [oi.Port("image", oi.Image)]
+    outputs = [oi.Port("image", oi.Image), oi.Port("wrote", str)]
+
+    def run(self, image):
+        pathlib.Path("note.txt").write_text("ok", encoding="utf-8")
+        return {"image": 255 - image, "wrote": pathlib.Path("note.txt").read_text(encoding="utf-8")}
+)py";
+
+void writePythonFiles(const fs::path& dir) {
+    fs::create_directories(dir / "python");
+    std::ofstream(dir / "python" / "probe.py", std::ios::binary) << kProbe;
+    oi::station::Argon2Params cheap;  // 便宜的参数，测试跑得快
+    cheap.memory_kib = 8;
+    cheap.passes = 1;
+    cheap.lanes = 1;
+    oi::station::UsersFile users;
+    oi::station::UserAccount zhang;
+    zhang.name = "zhang";
+    zhang.role = oi::station::Role::kEngineer;
+    CHECK(oi::station::hashPassword("password", cheap, &zhang.password_hash).ok());
+    users.users.push_back(zhang);
+    CHECK(oi::station::saveUsersFile((dir / "users.json").u8string(), users).ok());
+}
+
+Json parsed(const httplib::Result& res) {
+    Json j = res ? Json::parse(res->body, nullptr, false) : Json();
+    if (!res || res->status != 200 || !j.is_object()) {
+        ++g_failures;
+        std::cerr << "unexpected response: "
+                  << (res ? std::to_string(res->status) + " " + res->body : "none") << "\n";
+        return Json::object();
+    }
+    return j;
+}
+
+void checkPython(httplib::Client& cli, const fs::path& dir) {
+    cli.set_read_timeout(90, 0);  // 第一次读脚本要等 Python 起来
+    Json python = parsed(cli.Get("/api/v1/python"));
+    CHECK(python["state"] == "ready");
+    CHECK(python["operators"].size() == 1);
+    CHECK(python["operators"][0]["problem"].is_null());
+    // LocalService 去掉特权以后只剩一个 SeChangeNotifyPrivilege。
+    const std::string label = python["operators"][0].value("label", "");
+    CHECK(label.find(" / privileges 1 / accounts False / scripts False / temp True") !=
+          std::string::npos);
+    CHECK(label.rfind("SYSTEM", 0) != 0);
+    CHECK(!fs::exists(dir / "python" / "planted.py"));
+
+    Json login = parsed(cli.Post(
+        "/api/v1/auth/login", R"({"user": "zhang", "password": "password"})", "application/json"));
+    const httplib::Headers zhang = {{"Authorization", "Bearer " + login.value("token", "")}};
+    const std::string pixels(64 * 48, '\x0a');
+    Json sample = parsed(cli.Post("/api/v1/samples?name=a.pgm", zhang, "P5\n64 48\n255\n" + pixels,
+                                  "application/octet-stream"));
+    const Json flow = {
+        {"format", "openinspect.flow"},
+        {"version", 1},
+        {"inputs", {{{"name", "image"}, {"type", "Image"}}}},
+        {"nodes",
+         {{{"id", "probe"}, {"op", "python.probe"}, {"inputs", {{"image", "input.image"}}}},
+          {{"id", "count"},
+           {"op", "example.threshold_count"},
+           {"params", {{"threshold", 240}, {"max_count", 0}}},
+           {"inputs", {{"image", "probe.image"}}}}}}};
+    const Json body = {{"content", flow}, {"image", {{"sample", sample["sample"]["id"]}}}};
+    const Json tried =
+        parsed(cli.Post("/api/v1/stations/top/flow/try", zhang, body.dump(), "application/json"));
+    CHECK(tried.dump().find("\"wrote\":{\"type\":\"std::string\",\"value\":\"ok\"}") !=
+          std::string::npos);
+    CHECK(tried.dump().find("\"value\":3072.0") != std::string::npos);  // 10 反色成 245
+    if (g_failures > 0) {
+        std::cerr << python.dump() << "\n"
+                  << tried.dump() << "\n"
+                  << readAll(dir / "python" / ".log" / "_read.txt") << "\n"
+                  << readAll(dir / "python" / ".log" / "probe.txt") << "\n";
+    }
+    // 工作目录只有系统、管理员和它自己能写。
+    CHECK(fs::exists(dir / "python" / ".work" / "probe" / "note.txt"));
+}
+#endif
+
 }  // namespace
 
 int main() {
@@ -242,6 +371,9 @@ int main() {
   ]
 })";
     }
+#if defined(OI_TEST_PYTHON)
+    writePythonFiles(work_dir);
+#endif
     const fs::path log_file = work_dir / fs::u8path("日志") / "oi_station.log";
     const int port = pickFreePort();
     CHECK(port > 0);
@@ -249,14 +381,20 @@ int main() {
     // 1. --install-service 注册临时服务；第二次以 work_dir
     // 为当前目录传相对路径，验证覆盖更新不报错， 且写入 SCM
     // 服务命令行的是工位文件和日志文件的绝对路径（避免服务以 System32 为工作目录时失效）。
-    const std::vector<std::string> install_args = {
+    std::vector<std::string> install_args = {
         "--install-service", "--service-name",   service_name, station_file.u8string(),
         "--plugins",         plugins_dir,        "--port",     std::to_string(port),
         "--log-file",        log_file.u8string()};
-    const std::vector<std::string> rel_install_args = {
+    std::vector<std::string> rel_install_args = {
         "--install-service", "--service-name",      service_name, "工位.json",
         "--plugins",         plugins_dir,           "--port",     std::to_string(port),
         "--log-file",        "日志\\oi_station.log"};
+#if defined(OI_TEST_PYTHON)
+    for (auto* args : {&install_args, &rel_install_args}) {
+        args->insert(args->end(),
+                     {"--python", OI_TEST_PYTHON, "--users", (work_dir / "users.json").u8string()});
+    }
+#endif
     CHECK(runProcess(oi_station, install_args) == 0);
     CHECK(runProcess(oi_station, rel_install_args, work_dir) == 0);
     verifyServiceConfig(service_name, fs::absolute(station_file).lexically_normal().u8string(),
@@ -283,6 +421,9 @@ int main() {
         std::this_thread::sleep_for(std::chrono::milliseconds(150));
     }
     CHECK(got_info);
+#if defined(OI_TEST_PYTHON)
+    if (got_info) checkPython(cli, work_dir);
+#endif
 
     // 3. sc stop 停止服务，等到 SERVICE_STOPPED。
     CHECK(runProcess("sc.exe", {"stop", service_name}) == 0);

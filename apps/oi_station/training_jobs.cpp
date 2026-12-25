@@ -11,6 +11,7 @@
 #include "child_process.h"
 #include "config_files.h"
 #include "file_write.h"
+#include "log_tail.h"
 #include "named_dirs.h"
 #include "station_log.h"
 #include "time_text.h"
@@ -26,8 +27,6 @@ constexpr char kWorkerFile[] = "worker.json";
 constexpr char kHistoryFile[] = "history.jsonl";
 constexpr char kLogFile[] = "log.txt";
 constexpr char kOutDir[] = "out";
-// 看日志时最多从后面读这么多。
-constexpr std::uint64_t kMaxLogBytes = 1024 * 1024;
 
 fs::path jobDir(const std::string& dir, std::int64_t id) {
     return fs::u8path(dir) / fs::u8path(std::to_string(id));
@@ -390,23 +389,7 @@ bool JobRunner::log(std::int64_t id, std::size_t lines, Json* out, bool* truncat
     *truncated = false;
     std::error_code ec;
     if (id <= 0 || dir.empty() || !fs::exists(jobDir(dir, id) / kJobFile, ec)) return false;
-    std::ifstream file(jobDir(dir, id) / kLogFile, std::ios::binary);
-    if (!file) return true;  // 训练程序还没起来
-    file.seekg(0, std::ios::end);
-    const auto size = static_cast<std::uint64_t>(file.tellg());
-    const std::uint64_t skipped = size > kMaxLogBytes ? size - kMaxLogBytes : 0;
-    file.seekg(static_cast<std::streamoff>(skipped));
-    std::vector<std::string> all;
-    for (std::string line; std::getline(file, line);) {
-        while (!line.empty() && line.back() == '\r') line.pop_back();
-        // 进度条用回车反复重写同一行，只留最后的样子。
-        const std::size_t rewritten = line.rfind('\r');
-        all.push_back(rewritten == std::string::npos ? line : line.substr(rewritten + 1));
-    }
-    if (skipped > 0 && !all.empty()) all.erase(all.begin());  // 第一行可能不完整
-    const std::size_t first = all.size() > lines ? all.size() - lines : 0;
-    *truncated = skipped > 0 || first > 0;
-    for (std::size_t i = first; i < all.size(); ++i) out->push_back(all[i]);
+    readLogTail((jobDir(dir, id) / kLogFile).u8string(), lines, out, truncated);
     return true;
 }
 

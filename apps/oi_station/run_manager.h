@@ -12,6 +12,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <functional>
+#include <map>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -101,6 +102,8 @@ struct RunManagerOptions {
     cli::LiveImageSaver::WriteFn write_image;
     // 收运行中发生的事，可以为空。要比 RunManager 活得久。有它时每件都带上流程输出。
     RunListener* listener = nullptr;
+    // 算子现在是哪个版本，运行时会换的（Python 算子）才有，别的返回空的。可以为空。
+    std::function<std::string(const std::string& op)> operator_revision;
     std::function<std::chrono::system_clock::time_point()> clock;  // 空时用系统时钟
 };
 
@@ -172,6 +175,8 @@ public:
             std::size_t index = 0;
             std::string station_id;
             std::string flow_revision;
+            // 开始运行时 operator_revision() 给的：算子名 → 版本。
+            std::map<std::string, std::string> operator_revisions;
         };
 
         RunState state = RunState::kStopped;
@@ -205,6 +210,10 @@ public:
 
     void applyFlowSwap(PreparedFlowSwap* prepared, std::vector<AppliedStation>* applied,
                        std::vector<std::shared_ptr<Flow>>* discarded_flows);
+
+    // 正在运行的工位，从开始运行起一直在用算子 op 的不是 revision 这个版本，按工位文件里的顺序。
+    std::vector<std::string> stationsNotRunning(const std::string& op,
+                                                const std::string& revision) const;
 
 private:
     struct Session;

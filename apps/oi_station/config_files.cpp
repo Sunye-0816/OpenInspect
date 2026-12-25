@@ -97,7 +97,7 @@ std::string configFileText(const Json& content) {
 
 Status writeBackup(const std::string& data_dir, const std::string& name, const std::string& bytes,
                    std::chrono::system_clock::time_point t, std::string* relative,
-                   FileAccess access) {
+                   FileAccess access, const std::string& extension) {
     const fs::path dir = fs::u8path(data_dir) / "backups";
     std::error_code ec;
     fs::create_directories(dir, ec);
@@ -112,7 +112,7 @@ Status writeBackup(const std::string& data_dir, const std::string& name, const s
     std::snprintf(ms_text, sizeof(ms_text), "%03d", ms);
     const std::string stem = formatFileStamp(t) + "_" + ms_text + "_" + name;
     for (int n = 1; n <= 1000; ++n) {
-        const std::string file_name = stem + (n == 1 ? "" : "_" + std::to_string(n)) + ".json";
+        const std::string file_name = stem + (n == 1 ? "" : "_" + std::to_string(n)) + extension;
         const fs::path path = dir / fs::u8path(file_name);
         if (fs::exists(path, ec) || ec) continue;
         Status st =

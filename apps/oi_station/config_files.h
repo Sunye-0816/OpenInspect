@@ -48,9 +48,11 @@ std::string configFileText(const Json& content);
 
 // 把旧文件的原文存进数据目录里的 backups/<年月日>_<时分秒>_<毫秒>_<name>.json（3.4 第 5 步）。同一
 // 毫秒里已经有这个名字时，在 name 后面加 _2、_3……。*relative 是相对数据目录的路径，分隔符是 /。
+// 不是 JSON 的写明扩展名。
 Status writeBackup(const std::string& data_dir, const std::string& name, const std::string& bytes,
                    std::chrono::system_clock::time_point t, std::string* relative,
-                   FileAccess access = FileAccess::kInherit);
+                   FileAccess access = FileAccess::kInherit,
+                   const std::string& extension = ".json");
 
 // 一个工位的流程文件，和用它的工位。
 struct FlowRef {

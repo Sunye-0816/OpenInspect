@@ -185,9 +185,29 @@ Status parseParams(const json::Value* params, const std::string& base_dir, Node*
     return Status::Ok();
 }
 
+// 加载好的流程内容。放在匿名命名空间里，由 Flow::Impl 持有。
+struct FlowData {
+    std::string name;
+    std::vector<PortDef> inputs;
+    std::vector<std::string> outputs;
+    std::string part_id_from;
+    std::vector<std::string> order;
+    std::vector<Node> nodes;  // 按执行顺序
+};
+
+// 只改参数时，原来的流程里 ID 和算子都相同的节点；没有时返回 nullptr。
+const Node* findPrevious(const FlowData* previous, const Node& node) {
+    if (previous == nullptr) return nullptr;
+    for (const Node& old : previous->nodes) {
+        if (old.id == node.id) return old.op == node.op ? &old : nullptr;
+    }
+    return nullptr;
+}
+
 // 解析一个节点的 id、op、params，并创建算子实例。端口连线等全部节点读完以后再解析。
+// 参数和 previous 里一样的，直接共用那里的实例。
 Status parseNode(const json::Value& v, const Registry& registry, const std::string& base_dir,
-                 Node* node) {
+                 const FlowData* previous, Node* node) {
     if (!v.isObject()) return invalid(v, "each entry of \"nodes\" must be an object");
     Status st = checkKeys(v, {"id", "op", "params", "inputs", "description", "ui"}, "a node");
     if (!st.ok()) return st;
@@ -206,13 +226,22 @@ Status parseNode(const json::Value& v, const Registry& registry, const std::stri
         return invalid(v, nodeLabel(node->id) + " needs a string \"op\"");
     }
     node->op = op->asString();
+    node->spec = &v;
+    if (const Node* old = findPrevious(previous, *node)) {
+        // 按那个实例自己的声明读：同名的算子可能已经换过（Registry::replace），端口和参数都变了。
+        node->info = old->info;
+        if (parseParams(v.find("params"), base_dir, node).ok() && node->params == old->params) {
+            node->instance = old->instance;
+            return Status::Ok();
+        }
+        node->params.clear();
+    }
     node->instance = registry.create(node->op);
     if (!node->instance) {
         return {StatusCode::kNotFound, op->position() + ": " + nodeLabel(node->id) +
                                            ": unknown operator \"" + node->op + "\""};
     }
     node->info = node->instance->info();
-    node->spec = &v;
     return parseParams(v.find("params"), base_dir, node);
 }
 
@@ -223,25 +252,6 @@ bool splitKey(const std::string& key, std::string* node_id, std::string* port) {
     *node_id = key.substr(0, dot);
     *port = key.substr(dot + 1);
     return true;
-}
-
-// 加载好的流程内容。放在匿名命名空间里，由 Flow::Impl 持有。
-struct FlowData {
-    std::string name;
-    std::vector<PortDef> inputs;
-    std::vector<std::string> outputs;
-    std::string part_id_from;
-    std::vector<std::string> order;
-    std::vector<Node> nodes;  // 按执行顺序
-};
-
-// 只改参数时，原来的流程里 ID 和算子都相同的节点；没有时返回 nullptr。
-const Node* findPrevious(const FlowData* previous, const Node& node) {
-    if (previous == nullptr) return nullptr;
-    for (const Node& old : previous->nodes) {
-        if (old.id == node.id) return old.op == node.op ? &old : nullptr;
-    }
-    return nullptr;
 }
 
 Status buildFlow(const json::Value& root, const Registry& registry, const std::string& base_dir,
@@ -308,7 +318,7 @@ Status buildFlow(const json::Value& root, const Registry& registry, const std::s
     std::map<std::string, std::size_t> index_of;
     for (std::size_t i = 0; i < declared.size(); ++i) {
         const json::Value& v = nodes->asArray()[i];
-        st = parseNode(v, registry, base_dir, &declared[i]);
+        st = parseNode(v, registry, base_dir, previous, &declared[i]);
         if (!st.ok()) return st;
         if (!index_of.emplace(declared[i].id, i).second) {
             return invalid(*v.find("id"), "duplicate node id \"" + declared[i].id + "\"");
@@ -438,9 +448,7 @@ Status buildFlow(const json::Value& root, const Registry& registry, const std::s
         Node& node = declared[i];
         const Node* old = findPrevious(previous, node);
         Status init_status;
-        if (old != nullptr && old->params == node.params) {
-            node.instance = old->instance;
-        } else {
+        if (old == nullptr || node.instance != old->instance) {
             try {
                 HostServices host;
                 host.registry = &registry;

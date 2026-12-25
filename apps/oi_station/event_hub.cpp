@@ -442,6 +442,20 @@ void EventHub::fontsChanged(const std::string& font, const std::string& change,
     push(std::move(e));
 }
 
+void EventHub::pythonChanged(const std::string& name, const std::string& change,
+                             const std::string& by, std::chrono::system_clock::time_point time) {
+    if (connection_count_.load() == 0) return;
+    Event e;
+    e.kind = Event::Kind::kBroadcast;
+    e.time = time;
+    e.broadcast = {{"type", "python_changed"},
+                   {"time", formatLocalTime(time)},
+                   {"operator", name.empty() ? Json(nullptr) : Json(name)},
+                   {"change", change},
+                   {"by", by}};
+    push(std::move(e));
+}
+
 void EventHub::accelerationCheck(const Json& check, std::chrono::system_clock::time_point time) {
     if (connection_count_.load() == 0) return;
     Event e;

@@ -102,6 +102,21 @@ Json usedBackends(const Registry& registry, const std::string& flow_path) {
     return backends;
 }
 
+// 流程里的算子现在是哪个版本，没有版本的不列。
+std::map<std::string, std::string> operatorRevisions(
+    const std::string& flow_text,
+    const std::function<std::string(const std::string& op)>& revision_of) {
+    std::map<std::string, std::string> revisions;
+    const Json flow = Json::parse(flow_text, nullptr, false);
+    if (!revision_of || !flow.is_object()) return revisions;
+    for (const Json& node : flow.value("nodes", Json::array())) {
+        const std::string op = node.value("op", "");
+        const std::string revision = revision_of(op);
+        if (!revision.empty()) revisions[op] = revision;
+    }
+    return revisions;
+}
+
 }  // namespace
 
 const char* runStateName(RunState state) {
@@ -282,8 +297,9 @@ struct RunManager::Session {
         bool has_camera_event = false;  // 收到过相机事件
         std::string camera_message;
         Json backends = Json::array();  // 只在运行中有
-        std::string flow_revision;      // 正在跑的流程原文的版本号，没在运行时为空
-        std::deque<KeptFrame> frames;   // 旧的在前
+        std::string flow_revision;  // 正在跑的流程原文的版本号，没在运行时为空
+        std::map<std::string, std::string> operator_revisions;  // 同上，见 operator_revision
+        std::deque<KeptFrame> frames;                           // 旧的在前
     };
 
     std::string started_at;
@@ -468,14 +484,18 @@ Status RunManager::startSession(Session* session, const std::string& by) {
 
     std::vector<Json> backends;
     std::vector<std::string> flow_revisions;
+    std::vector<std::map<std::string, std::string>> operator_revisions;
     for (std::size_t i = 0; i < station_file.stations.size(); ++i) {
         backends.push_back(usedBackends(registry_, station_file.stations[i].flow_path));
         flow_revisions.push_back(contentRevision(runner->flowText(i)));
+        operator_revisions.push_back(
+            operatorRevisions(runner->flowText(i), options_.operator_revision));
     }
     std::lock_guard<std::mutex> lock(session->mutex);
     for (std::size_t i = 0; i < backends.size(); ++i) {
         session->stations[i].backends = std::move(backends[i]);
         session->stations[i].flow_revision = std::move(flow_revisions[i]);
+        session->stations[i].operator_revisions = std::move(operator_revisions[i]);
     }
     session->saver = std::move(saver);
     session->runner = std::move(runner);
@@ -558,6 +578,7 @@ Status RunManager::stop(const std::string& by, bool* stopped_here) {
             for (auto& cam : station.cameras) cam.state = "stopped";
             station.backends = Json::array();
             station.flow_revision.clear();
+            station.operator_revisions.clear();
         }
         session->runner.reset();
         session->saver.reset();
@@ -828,12 +849,27 @@ RunManager::FlowSwapSnapshot RunManager::snapshotFlow(const std::string& flow_di
     for (std::size_t i = 0; i < session->stations.size(); ++i) {
         const auto& st = session->stations[i];
         if (st.flow_path == flow_display_path) {
-            snap.targets.push_back({i, st.id, st.flow_revision});
+            snap.targets.push_back({i, st.id, st.flow_revision, st.operator_revisions});
         } else if (st.id == requested_station) {
             snap.station_path_changed = true;
         }
     }
     return snap;
+}
+
+std::vector<std::string> RunManager::stationsNotRunning(const std::string& op,
+                                                        const std::string& revision) const {
+    std::vector<std::string> out;
+    const auto session = currentSession();
+    if (!session) return out;
+    std::lock_guard<std::mutex> lock(session->mutex);
+    for (const auto& station : session->stations) {
+        const auto it = station.operator_revisions.find(op);
+        if (it != station.operator_revisions.end() && it->second != revision) {
+            out.push_back(station.id);
+        }
+    }
+    return out;
 }
 
 Status RunManager::prepareFlowSwap(const FlowSwapSnapshot& snapshot, const std::string& new_text,

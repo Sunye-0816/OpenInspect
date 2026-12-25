@@ -12,6 +12,7 @@
 #include <system_error>
 #include <utility>
 
+#include "local_service.h"
 #include "oi/platform.h"
 
 namespace oi {
@@ -24,6 +25,7 @@ const char kAnchor = 0;  // 这个库编进程序里，用它找程序自己在�
 
 constexpr std::size_t kMaxNameLength = 48;
 constexpr std::chrono::seconds kReadTime{60};
+constexpr char kReaderName[] = "_read";  // 读声明的进程的目录和日志，脚本不能叫这个名字
 constexpr std::int64_t kDefaultTimeoutMs = 2000;
 constexpr double kMinTimeoutMs = 10;
 constexpr double kMaxTimeoutMs = 600000;
@@ -112,6 +114,13 @@ Status makeDirectory(const fs::path& dir) {
                   "cannot create " + dir.u8string() + ": " + ec.message());
 }
 
+// 脚本的当前目录，脚本能往里写。
+Status makeWorkDirectory(const fs::path& dir) {
+    Status st = makeDirectory(dir);
+    if (st.ok() && runsAsLocalSystem()) st = allowLocalService(dir.u8string());
+    return st.ok() ? st : Status(StatusCode::kUnavailable, st.message());
+}
+
 }  // namespace
 
 std::string installedHome() {
@@ -152,8 +161,10 @@ std::vector<std::string> listScripts(const std::string& dir) {
     std::error_code ec;
     for (fs::directory_iterator it(fs::u8path(dir), ec), end; !ec && it != end; it.increment(ec)) {
         std::error_code ignored;
-        if (it->path().extension() == ".py" && it->is_regular_file(ignored)) {
-            names.push_back(it->path().stem().u8string());
+        const std::string name = it->path().stem().u8string();
+        // macOS 往 U 盘上拷文件时会多写一个 “._名字.py”，不是脚本。
+        if (it->path().extension() == ".py" && name[0] != '.' && it->is_regular_file(ignored)) {
+            names.push_back(name);
         }
     }
     std::sort(names.begin(), names.end());
@@ -164,19 +175,29 @@ ScriptReader::ScriptReader(Runtime runtime, std::string dir)
     : runtime_(std::move(runtime)), dir_(std::move(dir)) {}
 
 void ScriptReader::close() {
+    std::lock_guard<std::mutex> lock(mutex_);
     if (process_) process_->kill();
     process_.reset();
 }
 
+void ScriptReader::cancel() {
+    std::lock_guard<std::mutex> lock(mutex_);
+    cancelled_ = true;
+    if (process_) process_->kill();
+}
+
 Status ScriptReader::ask(Json message, Json* reply) {
     if (!process_) {
-        const fs::path dir = fs::u8path(dir_);
-        Status st = makeDirectory(dir / ".work");
+        const fs::path dir = fs::absolute(fs::u8path(dir_));
+        const fs::path work = dir / ".work" / kReaderName;
+        Status st = makeWorkDirectory(work);
         if (st.ok()) st = makeDirectory(dir / ".log");
         if (!st.ok()) return st;
-        const std::string log = (dir / ".log" / "_read.txt").u8string();
+        const std::string log = (dir / ".log" / (kReaderName + std::string(".txt"))).u8string();
         trimLog(log);
-        st = PythonProcess::start(runtime_, (dir / ".work").u8string(), log, &process_);
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (cancelled_) return Status(StatusCode::kUnavailable, "cancelled");
+        st = PythonProcess::start(runtime_, work.u8string(), log, &process_);
         if (!st.ok()) return st;
     }
     process_->send(std::move(message));
@@ -240,7 +261,7 @@ Status ScriptReader::read(const std::string& name, const std::string& source,
         script->info = parseInfo(name, reply.at("info"));
         const fs::path dir = fs::absolute(fs::u8path(dir_));
         const fs::path work = dir / ".work" / name;
-        st = makeDirectory(work);
+        st = makeWorkDirectory(work);
         if (!st.ok()) return st;
         script->work_dir = work.u8string();
         script->log_path = (dir / ".log" / (name + ".txt")).u8string();

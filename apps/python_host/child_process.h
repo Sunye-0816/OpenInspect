@@ -30,6 +30,8 @@ struct ChildOptions {
     std::string log_path;  // 标准错误接着写在这个文件后面
     // 检测还在运行时跑的（检查数据集、下载）让一让。
     bool low_priority = false;
+    // Windows 上换成 LocalService 账号跑，见 local_service.h。只有系统账号能用，别的系统上不理。
+    bool as_local_service = false;
     // 标准输出的一行，不带换行。在读输出的线程里调用，返回以前不读下一行。
     std::function<void(const std::string& line)> on_line;
     // 一行最长多少字节，更长的整行扔掉。
