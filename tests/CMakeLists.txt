@@ -1034,6 +1034,31 @@ if(TARGET oi_station_server)
     add_test(NAME oi_station_camera_tune_tests COMMAND oi_station_camera_tune_tests)
     set_tests_properties(oi_station_camera_tune_tests PROPERTIES TIMEOUT 120)
 
+    # 调曝光接真的 acquire.aravis：模拟的网口相机一个程序，模拟的 USB3 相机一个（它不能链接 Aravis，见
+    # oi_acquire_aravis_usb_tests）。
+    if(TARGET oi_plugin_acquire_aravis)
+      add_executable(oi_station_tune_gige_tests oi_station/test_camera_tune_aravis.cpp)
+      target_link_libraries(oi_station_tune_gige_tests PRIVATE oi_station_server oi::aravis)
+      add_dependencies(oi_station_tune_gige_tests oi_plugin_acquire_aravis)
+      target_compile_definitions(oi_station_tune_gige_tests PRIVATE
+        OI_ACQUIRE_ARAVIS_PLUGIN_PATH="$<TARGET_FILE:oi_plugin_acquire_aravis>")
+      add_test(NAME oi_station_tune_gige_tests COMMAND oi_station_tune_gige_tests)
+      # 两个测试都在 127.0.0.1 上开模拟的网口相机，端口是固定的，不能同时跑。
+      set_tests_properties(oi_station_tune_gige_tests oi_acquire_aravis_tests PROPERTIES
+        TIMEOUT 120 RESOURCE_LOCK oi_gige_simulator)
+    endif()
+    if(TARGET oi_fake_libusb)
+      add_executable(oi_station_tune_usb_tests oi_station/test_camera_tune_aravis.cpp)
+      target_include_directories(oi_station_tune_usb_tests PRIVATE plugins)
+      target_link_libraries(oi_station_tune_usb_tests PRIVATE oi_station_server)
+      add_dependencies(oi_station_tune_usb_tests oi_plugin_acquire_aravis oi_fake_libusb)
+      target_compile_definitions(oi_station_tune_usb_tests PRIVATE
+        OI_FAKE_LIBUSB_PATH="$<TARGET_FILE:oi_fake_libusb>"
+        OI_ACQUIRE_ARAVIS_PLUGIN_PATH="$<TARGET_FILE:oi_plugin_acquire_aravis>")
+      add_test(NAME oi_station_tune_usb_tests COMMAND oi_station_tune_usb_tests)
+      set_tests_properties(oi_station_tune_usb_tests PROPERTIES TIMEOUT 120)
+    endif()
+
     # 从 PLC 收拍照信号（任务 034）：设置、寄存器和时序、断线重连，用模拟 PLC。
     add_executable(oi_station_plc_link_tests oi_station/test_plc_link.cpp)
     target_link_libraries(oi_station_plc_link_tests PRIVATE oi_station_server)

@@ -1,10 +1,11 @@
 # 042 在界面里调相机曝光
 
 - 负责人：claude（Max 2026-12-25 提的“要加‘在界面里调相机曝光’”，没说谁编码；Antigravity 和 Codex 手上都有任务，Max 可以改）
-- 分支：按顺序三个 PR，后一个等前一个合并，都用分支 `claude/project-thread-wtvbh8`
+- 分支：按顺序四个 PR，后一个等前一个合并，都用分支 `claude/project-thread-wtvbh8`
   1. 本任务单和 [契约]
   2. 相机插件和服务
   3. 界面和说明书
+  4. 补测试：用模拟的网口和 USB3 相机真的调一次（合并后审查时发现少这一项）
 - 依赖：任务 017（`acquire.aravis`）、034（软件触发）、038（USB3 相机、流程页选相机）
 
 ## 目标
@@ -61,11 +62,11 @@
 
 ## 验收
 
-- [ ] CI 的 Windows 和 Linux 编译、测试通过
+- [x] CI 的 Windows 和 Linux 编译、测试通过
 - [ ] 合并后 macOS 通过（看 `main` 上 `macos.yml` 的结果）
-- [ ] `python3 tools/check_licenses.py` 通过
-- [ ] Aravis 的模拟网口相机和模拟的 USB3 相机都能调，放开以后参数和调之前一样
-- [ ] 界面在 1366×768 和 1920×1080 上放得下
+- [x] `python3 tools/check_licenses.py` 通过
+- [x] Aravis 的模拟网口相机和模拟的 USB3 相机都能调，放开以后参数和调之前一样
+- [x] 界面在 1366×768 和 1920×1080 上放得下
 - [ ] （不挡合并）Max 在现场用真相机调一次：图跟着变亮变暗，存了以后开始运行用的是新值
 
 ## 待确认
