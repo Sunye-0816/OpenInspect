@@ -43,6 +43,7 @@ test("真服务：一台配成两台，流程跟着改，试跑、运行、看�
         await expect(page.getByTestId("total")).not.toHaveText("0");
         await expect(page.getByTestId("preview")).toHaveCount(Math.max(cells.length, 1));
         await expect(page.locator(".camera-cell > span")).toHaveText(cells);
+        await expect(page.getByTestId("outputs")).toContainText("top · bright_pixels");
         await page.getByRole("button", { name: "停止运行" }).click();
         await expect(page.getByTestId("run-state")).toHaveText("已停止");
     };

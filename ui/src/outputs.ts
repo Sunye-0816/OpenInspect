@@ -15,6 +15,7 @@ export type OutputItem =
           kind: "measurement";
           key: string; // 输出的键 <节点ID>.<端口名>
           name: string;
+          camera?: string; // 几台相机的工位：在哪台相机的图上量的；几台都有份时没有
           value: number | null; // NaN、无穷大写成 null
           unit: string;
           lower: number | null; // 没有下限（负无穷）时为 null
@@ -38,7 +39,7 @@ function finite(v: unknown): number | null {
     return typeof v === "number" && Number.isFinite(v) ? v : null;
 }
 
-function measurement(key: string, v: unknown): OutputItem | null {
+function measurement(key: string, v: unknown, camera: unknown): OutputItem | null {
     if (!isRecord(v)) return null;
     const verdict: MeasurementVerdict =
         v.verdict === "pass" || v.verdict === "fail" ? v.verdict : "unknown";
@@ -46,6 +47,7 @@ function measurement(key: string, v: unknown): OutputItem | null {
         kind: "measurement",
         key,
         name: typeof v.name === "string" && v.name !== "" ? v.name : key,
+        ...(typeof camera === "string" ? { camera } : {}),
         value: finite(v.value),
         unit: typeof v.unit === "string" ? v.unit : "",
         lower: finite(v.lower),
@@ -64,7 +66,7 @@ export function outputItems(outputs: Readonly<Record<string, OutputValue>>): Out
             case "std::vector<Measurement>":
                 if (!Array.isArray(value)) break;
                 for (const m of value) {
-                    const item = measurement(key, m);
+                    const item = measurement(key, m, out.input);
                     if (item !== null) items.push(item);
                 }
                 break;

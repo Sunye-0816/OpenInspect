@@ -39,10 +39,12 @@ function OutputRow({ item }: { item: OutputItem }) {
     switch (item.kind) {
         case "measurement": {
             const unit = item.unit === "" ? "" : ` ${item.unit}`;
+            // 几台相机常用同样的算子，测量名一样，前面写上是哪台相机的。
+            const name = item.camera === undefined ? item.name : `${item.camera} · ${item.name}`;
             return (
                 <li className={`output verdict-${item.verdict}`} data-verdict={item.verdict}>
-                    <span className="name" title={item.name}>
-                        {item.name}
+                    <span className="name" title={name}>
+                        {name}
                     </span>
                     <span className="value">
                         {formatNumber(item.value)}
