@@ -74,10 +74,34 @@ if(OI_WITH_OPENCV)
     CXX_VISIBILITY_PRESET hidden
     VISIBILITY_INLINES_HIDDEN ON)
 
+  # oi::camera_pixels：相机的像素格式转成 oi::Image、反复使用图像内存（oi/camera_pixels.h），相机驱动插件共用。
+  # 不依赖 Aravis；OpenCV 只用于 Bayer 去马赛克。
+  add_library(oi_camera_pixels STATIC src/camera_pixels.cpp)
+  add_library(oi::camera_pixels ALIAS oi_camera_pixels)
+  target_include_directories(oi_camera_pixels PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)
+  target_link_libraries(oi_camera_pixels PUBLIC oi::cv_bridge opencv_imgproc)
+  set_target_properties(oi_camera_pixels PROPERTIES
+    POSITION_INDEPENDENT_CODE ON
+    CXX_VISIBILITY_PRESET hidden
+    VISIBILITY_INLINES_HIDDEN ON)
+
   # oi::eigen：Eigen（MPL-2.0，只有头文件）。统一定义 EIGEN_MPL2_ONLY，保证不会用到 Eigen 里非 MPL-2.0 的代码。
   # 插件和第三方代码需要 Eigen 时都链接这个目标，不要直接链接 Eigen3::Eigen。
   add_library(oi_eigen INTERFACE)
   add_library(oi::eigen ALIAS oi_eigen)
   target_link_libraries(oi_eigen INTERFACE Eigen3::Eigen)
   target_compile_definitions(oi_eigen INTERFACE EIGEN_MPL2_ONLY)
+endif()
+
+# oi::genicam_features：用 Aravis 读写相机的 GenICam 参数（oi/genicam_features.h），相机驱动插件共用。
+# 链接它就链接了 Aravis（LGPL，动态库）。
+if(TARGET oi::aravis)
+  add_library(oi_genicam_features STATIC src/genicam_features.cpp)
+  add_library(oi::genicam_features ALIAS oi_genicam_features)
+  target_include_directories(oi_genicam_features PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)
+  target_link_libraries(oi_genicam_features PUBLIC oi::core oi::aravis)
+  set_target_properties(oi_genicam_features PROPERTIES
+    POSITION_INDEPENDENT_CODE ON
+    CXX_VISIBILITY_PRESET hidden
+    VISIBILITY_INLINES_HIDDEN ON)
 endif()

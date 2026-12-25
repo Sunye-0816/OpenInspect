@@ -172,7 +172,7 @@ if(TARGET oi_plugin_acquire_aravis)
   add_executable(oi_acquire_aravis_tests plugins/test_acquire_aravis.cpp)
   target_link_libraries(oi_acquire_aravis_tests PRIVATE
     oi::core
-    oi_acquire_aravis_pixel_convert
+    oi::camera_pixels
     oi::aravis
     Threads::Threads)
   add_dependencies(oi_acquire_aravis_tests oi_plugin_acquire_aravis)

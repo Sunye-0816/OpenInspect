@@ -25,9 +25,9 @@
 #include <vector>
 
 #include "oi/camera.h"
+#include "oi/camera_pixels.h"
 #include "oi/plugin_loader.h"
 #include "oi/registry.h"
-#include "pixel_convert.h"
 
 #ifndef OI_ACQUIRE_ARAVIS_PLUGIN_PATH
 #error "OI_ACQUIRE_ARAVIS_PLUGIN_PATH must be defined by CMake"
@@ -45,12 +45,12 @@ std::atomic<int> g_failures{0};
         }                                                                              \
     } while (0)
 
-using oi::acquire_aravis::convertPixelBuffer;
-using oi::acquire_aravis::OutputFormat;
-using oi::acquire_aravis::outputFormatOf;
-using oi::acquire_aravis::parsePixelFormat;
-using oi::acquire_aravis::PixelFormat;
-using oi::acquire_aravis::validateDimensions;
+using oi::camera_pixels::convertPixelBuffer;
+using oi::camera_pixels::OutputFormat;
+using oi::camera_pixels::outputFormatOf;
+using oi::camera_pixels::parsePixelFormat;
+using oi::camera_pixels::PixelFormat;
+using oi::camera_pixels::validateDimensions;
 
 constexpr char kExpectedLicense[] =
     "Apache-2.0 AND LGPL-2.0-or-later AND LGPL-2.1-or-later AND LGPL-2.1-only AND MIT AND "
