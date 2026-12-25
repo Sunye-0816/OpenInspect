@@ -13,6 +13,7 @@
 #include "config_files.h"
 #include "oi/select_backend.h"
 #include "oi/station.h"
+#include "output_json.h"
 #include "station_log.h"
 #include "time_text.h"
 
@@ -168,6 +169,13 @@ Json cycleFields(const cli::CycleResult& r, std::chrono::system_clock::time_poin
     j["station"] = r.station_id;
     j["seq"] = r.seq;
     j["frame_id"] = r.frame_id;
+    for (auto& img : r.images) {
+        auto item = imageSizeJson(img.image);
+        item["input"] = img.input;
+        item["frame_id"] = img.frame_id;
+        item["offset_ms"] = number(img.offset_ms);
+        j["images"].push_back(std::move(item));
+    }
     j["part_id"] = r.part_id.empty() ? Json(nullptr) : Json(r.part_id);
     j["outcome"] = cycleOutcomeName(r.outcome);
     j["error"] = nullptr;
@@ -332,10 +340,13 @@ Status RunManager::startSession(Session* session, const std::string& by) {
     }
 
     auto saver = std::make_shared<cli::LiveImageSaver>();
-    saver->on_file = [session](auto i, auto seq, const auto& path, auto bytes) {
+    saver->on_file = [session](auto i, auto seq, const cli::SavedPart& files) {
+        std::uintmax_t bytes = 0;
+        for (auto& file : files) bytes += file.bytes;
+        const auto& path = files.front().path;
         cli::CycleResult image;
         image.seq = seq;
-        session->recorder->enqueue(i, image, {}, path, bytes);
+        session->recorder->enqueue(i, image, {}, path, bytes, files);
     };
     st = saver->init(station_file, options_.write_image,
                      [](const std::string& station_id, const std::string& message) {

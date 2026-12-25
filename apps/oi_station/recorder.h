@@ -41,6 +41,9 @@ struct ReplayInput {
     std::int64_t id;
     std::string station, outcome, path;
     Json image;
+    // 多相机有存图时按配置顺序给出文件及尺寸，单图和未存图时为空。
+    cli::SavedPart files{};
+    Json images = nullptr;
 };
 
 class RecordStore {
@@ -53,7 +56,7 @@ public:
                                                  const std::set<std::int64_t>& ids);
     static Json list(const std::filesystem::path& path, const RecordFilter& filter);
     static Json find(const std::filesystem::path& path, std::int64_t id,
-                     std::string* file = nullptr);
+                     std::string* file = nullptr, cli::SavedPart* files = nullptr);
     // 最大的记录编号，没有记录时为 0。
     static std::int64_t lastId(const std::filesystem::path& path);
 
@@ -92,7 +95,8 @@ public:
     void stop();
     // 同一队列中先插入检测结果，再关联成功的存图或清除轮转删除的图。
     void enqueue(std::size_t i, const cli::CycleResult& result, Time time,
-                 const std::string& path = {}, std::uintmax_t bytes = 0);
+                 const std::string& path = {}, std::uintmax_t bytes = 0,
+                 const cli::SavedPart& files = {});
     std::vector<cli::SaveCounts> counts(bool interval);
 
 private:
@@ -102,6 +106,7 @@ private:
         cli::CycleResult cycle;
         std::string path;
         std::uintmax_t bytes;
+        cli::SavedPart files;
     };
     void loop();
     RecordStore& store_;
