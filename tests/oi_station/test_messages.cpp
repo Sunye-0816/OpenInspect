@@ -8,12 +8,14 @@
 // 3. 预览图的缩小和换 8 位：k 的取法、边上不满的块、U16 右移、F32 映射和 NaN、丢掉 A 通道；
 // 4. 原图局部的裁剪：超出的部分裁掉、完全在图外、和原图共享缓冲区。
 // 退出码 = 失败的检查数。
+#include <algorithm>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
 #include <iostream>
 #include <limits>
+#include <random>
 #include <string>
 #include <utility>
 #include <vector>
@@ -351,6 +353,49 @@ void testDownscaleSizes() {
         oi::station::downscaleTo8Bit(oi::Image::allocate(4, 4, 2, oi::PixelDepth::kU8), 8).empty());
 }
 
+// k=4，末行和末列都不满一块，额外三字节使每行不一定对齐。
+template <class T>
+void checkBlocks(oi::PixelDepth depth) {
+    std::mt19937 rng(40);
+    for (int channels : {1, 3, 4}) {
+        auto src = oi::Image::allocate(31, 19, channels, depth);
+        src.stride += 3;
+        src.data = std::shared_ptr<std::uint8_t[]>(new std::uint8_t[src.stride * 19]());
+        std::vector<double> values;
+        for (int y = 0; y < 19; ++y)
+            for (int x = 0; x < 31 * channels; ++x) {
+                const auto v =
+                    static_cast<T>(depth == oi::PixelDepth::kF32
+                                       ? static_cast<double>(rng() % 1024) / 1024.0
+                                       : static_cast<double>(
+                                             rng() % (depth == oi::PixelDepth::kU8 ? 256 : 65536)));
+                values.push_back(v);
+                std::memcpy(src.data.get() + static_cast<std::size_t>(y) * src.stride +
+                                static_cast<std::size_t>(x) * sizeof(T),
+                            &v, sizeof(v));
+            }
+        auto out = oi::station::downscaleTo8Bit(src, 8);
+        CHECK(out.width == 8 && out.height == 5 && out.channels == std::min(3, channels));
+        for (int y = 0; y < 19; y += 4)
+            for (int x = 0; x < 31; x += 4)
+                for (int c = 0; c < out.channels; ++c) {
+                    double sum = 0;
+                    int count = 0;
+                    for (int j = y; j < std::min(19, y + 4); ++j)
+                        for (int i = x; i < std::min(31, x + 4); ++i) {
+                            sum += values[static_cast<std::size_t>((j * 31 + i) * channels + c)];
+                            ++count;
+                        }
+                    const auto mean = sum / count;
+                    const int expected = depth == oi::PixelDepth::kF32
+                                             ? static_cast<int>(mean * 255 + 0.5)
+                                             : static_cast<int>(mean + 0.5) /
+                                                   (depth == oi::PixelDepth::kU16 ? 256 : 1);
+                    CHECK(at(out, x / 4, y / 4, c) == expected);
+                }
+    }
+}
+
 void testDownscaleValues() {
     // 5×3 的 U8 图缩到长边 3：k = 2，结果 3×2；右边一列和下边一行是不满的块。
     oi::Image u8 = oi::Image::allocate(5, 3, 1, oi::PixelDepth::kU8);
@@ -475,6 +520,9 @@ int main() {
     testEncodeImageMessage();
     testDownscaleSizes();
     testDownscaleValues();
+    checkBlocks<std::uint8_t>(oi::PixelDepth::kU8);
+    checkBlocks<std::uint16_t>(oi::PixelDepth::kU16);
+    checkBlocks<float>(oi::PixelDepth::kF32);
     testCrop();
     if (g_failures == 0) std::cout << "all tests passed (0 failures)\n";
     return g_failures;
