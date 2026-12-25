@@ -3,7 +3,7 @@
 //
 // Python 算子（接口文档 3.32）给界面用的纯函数。
 
-import type { ApiError } from "./api/errors";
+import { type ApiError, describeError } from "./api/errors";
 import type { PythonOperator, PythonState } from "./api/types";
 
 export const PYTHON_PREFIX = "python.";
@@ -69,6 +69,49 @@ export function scriptErrorOf(e: ApiError): ScriptError | null {
     if (e.reason !== "bad_script") return null;
     const { error } = e.body as { error: { line?: number | null; traceback?: string } };
     return { line: error.line ?? null, message: e.message, traceback: error.traceback ?? "" };
+}
+
+// 软件自带的包，按 .whl 文件名开头的写法。下载别的包时会一起下到，不用装。
+const BUNDLED_PACKAGES = new Set(["numpy", "opencv_python", "opencv_python_headless"]);
+
+// 选中的文件里要装的 .whl。同一个文件选了两次的只留新的；软件自带的跳过，不算错。
+export function pickWheels<T extends { name: string }>(
+    files: readonly T[],
+): { wheels: T[]; problem: string | null } {
+    const wheels = new Map<string, T>();
+    for (const file of files) {
+        if (!/\.whl$/i.test(file.name)) {
+            return { wheels: [], problem: `${file.name} 不是 .whl 文件` };
+        }
+        const name = file.name.split("-")[0]!.toLowerCase();
+        if (!BUNDLED_PACKAGES.has(name)) wheels.set(file.name, file);
+    }
+    const problem = wheels.size === 0 ? "选的都是软件自带的包，不用装" : null;
+    return { wheels: [...wheels.values()], problem };
+}
+
+// 在能上网的电脑上下载包的命令。产品只在 Windows 上带 Python。
+export function downloadCommand(python: string | undefined, name: string): string {
+    const version = (python ?? "3.12").split(".").slice(0, 2).join(".");
+    return (
+        `python -m pip download ${name} -d wheels --only-binary=:all: ` +
+        `--platform win_amd64 --python-version ${version}`
+    );
+}
+
+export function packageErrorText(e: ApiError): string {
+    const error = (e.body as { error?: { missing?: string[]; needed_by?: string[] } } | null)
+        ?.error;
+    switch (e.reason) {
+        case "bad_package":
+            return `这个包装不了：${e.message}`;
+        case "missing_packages":
+            return `还缺别的包：${(error?.missing ?? []).join("、")}。也下载好，再选上一起装。`;
+        case "package_in_use":
+            return `${(error?.needed_by ?? []).join("、")} 要用它，先删那个`;
+        default:
+            return describeError(e);
+    }
 }
 
 export interface TextEdit {

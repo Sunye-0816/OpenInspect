@@ -1,20 +1,23 @@
 # Copyright 2026 The OpenInspect Authors
 # SPDX-License-Identifier: Apache-2.0
-"""界面里新建 Python 算子的几个模板（ui/src/templates）：声明没错，彩色、黑白的图都能跑，结果对。"""
+"""界面里新建 Python 算子的模板（ui/src/templates）和说明书（docs/python-operators.md）里的例子：
+声明没错，彩色、黑白的图都能跑，结果对。"""
 from __future__ import annotations
 
+import re
 from pathlib import Path
 
 import numpy as np
 import pytest
 
-from openinspect import Operator, run_file
+from openinspect import Operator, Pose2D, run_file
 from openinspect.declare import describe
 from openinspect.script import load
 
 cv2 = pytest.importorskip("cv2")
 
-TEMPLATES = Path(__file__).resolve().parents[2] / "ui" / "src" / "templates"
+ROOT = Path(__file__).resolve().parents[2]
+TEMPLATES = ROOT / "ui" / "src" / "templates"
 
 
 def template(name: str) -> type[Operator]:
@@ -79,3 +82,40 @@ def test_process_image():
     inside = result[:, 60:-60]
     assert abs(int(np.median(inside)) - 128) <= 1 and inside.max() - np.median(inside) <= 3
     assert result[150, 200] < 20
+
+
+def guide_examples() -> dict[str, type[Operator]]:
+    text = (ROOT / "docs" / "python-operators.md").read_text(encoding="utf-8")
+    sources = [s for s in re.findall(r"^```python\n(.*?)^```", text, re.S | re.M) if "class " in s]
+    operators = [load(f"example_{i}", source) for i, source in enumerate(sources)]
+    return {operator.__name__: operator for operator in operators}
+
+
+@pytest.mark.parametrize("color", [False, True])
+def test_guide_examples(color: bool, tmp_path: Path):
+    examples = guide_examples()
+    assert set(examples) == {"Brightness", "BrightCenter", "CompareWithGood"}
+    good = np.full((200, 300), 90, np.uint8)
+    # 逆时针转了 30 度的长条零件，中间横着一道亮的。
+    bar = np.round(cv2.boxPoints(((150, 100), (60, 12), -30))).astype(np.int32)
+    cv2.fillPoly(good, [bar], 200)
+    bad = good.copy()
+    cv2.rectangle(bad, (20, 30), (39, 49), 10, -1)
+    image = cv2.cvtColor(bad, cv2.COLOR_GRAY2BGR) if color else bad
+
+    (mean,) = run_file(examples["Brightness"], image)["measurements"]
+    assert mean.value == pytest.approx(bad.mean()) and mean.verdict == "pass"
+
+    poses = [Pose2D(150, 100, 30), Pose2D(150, 100, 120), Pose2D(60, 150)]
+    results = run_file(examples["BrightCenter"], image, poses, size=30)["measurements"]
+    # 转正以后和零件一样：30 行里有 12 行是亮的。转错方向就不是这个数。
+    assert results[0].value == pytest.approx(results[1].value, abs=2)
+    assert results[0].value == pytest.approx(90 + 110 * 12 / 30, abs=3)
+    assert [r.verdict for r in results] == ["pass", "pass", "fail"]
+
+    path = tmp_path / "标准件.png"
+    path.write_bytes(cv2.imencode(".png", good)[1].tobytes())
+    result = run_file(examples["CompareWithGood"], image, good_path=str(path))
+    (spot,) = result["detections"]
+    assert spot.box.to_xywh() == pytest.approx((20, 30, 20, 20), abs=1)
+    assert result["difference"].shape == good.shape

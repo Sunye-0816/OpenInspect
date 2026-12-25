@@ -15,10 +15,12 @@
 #include <set>
 #include <sstream>
 #include <string>
+#include <thread>
 #include <variant>
 #include <vector>
 
 #include "oi/registry.h"
+#include "packages.h"
 #include "python_library.h"
 #include "shared_block.h"
 #include "value_json.h"
@@ -402,6 +404,99 @@ void testFindRuntime() {
     CHECK(runtime.worker == (home / "openinspect" / "worker.py").u8string());
 }
 
+// 装包的程序是假的，只看目录怎么换、怎么删。
+void testPackages() {
+    Setup setup("包");
+    const fs::path root = setup.dir / ".packages";
+    const fs::path file = g_dir / "upload";
+    writeFile(file, "wheel");
+    const auto files = [&](const std::string& name) {
+        return std::vector<py::PackageFile>{{file.u8string(), name}};
+    };
+    py::PackageProblem problem;
+    bool changed = false;
+    py::PackageStore store(setup.dir.u8string());
+    store.load();
+    CHECK(store.list().empty() && !store.dir());
+
+    CHECK(store.change(setup.runtime, files("extra-1.0.whl"), "", &problem, &changed).ok());
+    CHECK(changed && store.list().size() == 1);
+    CHECK(store.list()[0].name == "extra" && store.list()[0].file == "extra-1.0.whl");
+    std::shared_ptr<const std::string> first = store.dir();
+    CHECK(first && fs::u8path(*first) == root / "1" / "site");
+    CHECK(fs::exists(fs::u8path(*first) / "extra"));
+
+    // 脚本看得到装好的包。
+    setup.runtime.packages = first;
+    CHECK(setup.make("import extra") != nullptr);
+    setup.script.reset();
+
+    // 不行的、出了错的什么都不变，也不留东西。
+    const auto fails = [&](const std::vector<py::PackageFile>& add, const std::string& remove) {
+        const oi::Status st = store.change(setup.runtime, add, remove, &problem, &changed);
+        CHECK(!st.ok() && !changed && store.dir() == first && store.list().size() == 1);
+        return st.code();
+    };
+    CHECK(fails(files("bad-1.0.whl"), "") == StatusCode::kInvalidArgument);
+    CHECK(problem.reason == "bad_package" && problem.message == "no");
+    CHECK(fails(files("lonely-1.0.whl"), "") == StatusCode::kFailedPrecondition);
+    CHECK(problem.reason == "missing_packages" && problem.names[0] == "scipy>=1.14");
+    CHECK(fails({}, "needed") == StatusCode::kFailedPrecondition);
+    CHECK(problem.reason == "package_in_use");
+    CHECK(fails(files("crash-1.0.whl"), "") == StatusCode::kInternal && problem.reason.empty());
+    CHECK(fails(files("noise-1.0.whl"), "") == StatusCode::kInternal);
+    CHECK(store.change(setup.runtime, {}, "unknown", &problem, &changed).ok() && !changed);
+    CHECK(std::distance(fs::directory_iterator(root), {}) == 1);
+
+    // 换下来的还有人用就留着，没人用了才删。
+    CHECK(store.change(setup.runtime, files("other-2.0.whl"), "", &problem, &changed).ok());
+    CHECK(changed && store.list().size() == 2 && *store.dir() != *first);
+    store.sweep();
+    CHECK(fs::exists(fs::u8path(*first)));
+    const fs::path old = fs::u8path(*first);
+    first.reset();
+    setup.runtime.packages.reset();
+    store.sweep();
+    CHECK(!fs::exists(old) && fs::exists(fs::u8path(*store.dir()) / "extra"));
+
+    // 重新打开：装到一半的、写坏了的不算，编号接着往上走。
+    fs::create_directories(root / "50" / "site");
+    writeFile(root / "60" / "packages.json", "[{");
+    fs::create_directories(root / "not a number");
+    py::PackageStore again(setup.dir.u8string());
+    again.load();
+    CHECK(again.list().size() == 2 && again.dir() && *again.dir() == *store.dir());
+    CHECK(fs::exists(root / "50"));  // 只看不删
+    again.sweep();
+    CHECK(!fs::exists(root / "50") && !fs::exists(root / "60") &&
+          fs::exists(root / "not a number"));
+    CHECK(again.change(setup.runtime, {}, "extra", &problem, &changed).ok() && changed);
+    CHECK(again.change(setup.runtime, {}, "other", &problem, &changed).ok() && changed);
+    CHECK(again.list().empty() && !again.dir());
+    py::PackageStore empty(setup.dir.u8string());
+    empty.load();
+    CHECK(empty.list().empty() && !empty.dir());
+
+    // 装到一半服务要退出。
+    const auto start = std::chrono::steady_clock::now();
+    std::thread stop([&] {
+        for (int i = 0; i < 1000; ++i) {
+            if (readFile(setup.dir / ".log" / "_packages.txt").find("hanging") !=
+                std::string::npos) {
+                break;
+            }
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        }
+        again.cancel();
+    });
+    CHECK(again.change(setup.runtime, files("hang-1.0.whl"), "", &problem, &changed).code() ==
+          StatusCode::kUnavailable);
+    stop.join();
+    CHECK(std::chrono::steady_clock::now() - start < std::chrono::seconds(20));
+    CHECK(again.change(setup.runtime, files("extra-1.0.whl"), "", &problem, &changed).code() ==
+          StatusCode::kUnavailable);
+}
+
 }  // namespace
 
 int main() {
@@ -422,6 +517,7 @@ int main() {
     testRegister();
     testLogIsTrimmed();
     testFindRuntime();
+    testPackages();
 
     fs::remove_all(g_dir, ec);
     if (g_failures == 0) std::cout << "all passed\n";

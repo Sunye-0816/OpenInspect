@@ -45,8 +45,8 @@ Status PythonProcess::start(const Runtime& runtime, const std::string& work_dir,
     ChildOptions options;
     options.program = runtime.python;
     options.args = {"-I", "-X", "utf8", "-u", runtime.worker};
-    if (!runtime.packages.empty()) {
-        options.args.insert(options.args.end(), {"--packages", runtime.packages});
+    if (runtime.packages) {
+        options.args.insert(options.args.end(), {"--packages", *runtime.packages});
     }
     options.work_dir = work_dir;
     options.log_path = log_path;

@@ -1004,6 +1004,8 @@ while (running) {
   `timeout_ms: int = 1000, range [1, 60000], unit ms, advanced  超时`。插件目录默认是当前工作目录下的 `plugins`。
 - `oi_cli run <流程.json> <图片> [--plugins <插件目录>]`：加载插件，用一张图片运行流程，打印流程的各个输出、
   每个节点的耗时和总判定。流程必须有且只有一个 `Image` 类型的输入。
+- 流程（工位）文件旁边有 `python/` 目录时，`run`、`bench`、`live` 先登记里面的 Python 算子（见下文“Python 算子”）。
+  `--python-dir <目录>` 换一个脚本目录，列出算子时也能用；`--python <解释器>` 不用自带的 Python，开发时用。
 
 ```sh
 ./build/dev/bin/oi_cli run tests/data/cli/count_bright.json tests/data/cli/bright6.pgm --plugins build/dev/bin/plugins
@@ -1096,6 +1098,48 @@ while (running) {
 3. 在目标工控机上使用 Release 版构建运行同一命令，查看 `timing` 段中 `total` 的 `p95` 和 `max`：这是流程本身的耗时，不含采图与传图，只是节拍的一部分。
 4. 节拍：在目标工控机上接真实相机，用 Release 版的 `oi_cli live` 按产线的触发方式连续跑几分钟，查看统计里 `latency_ms` 的 `p95` 和 `max`（从收到这一帧的第一个包到流程跑完，含传图、排队和流程里的 PLC 输出），加上相机的曝光时间，对照 200 ms。
 5. 注意：`oi_cli bench` 测的是**重复精度**（同一标准件反复测量的离散程度），不是与真值相比的绝对精度。
+
+## Python 算子（`apps/python_host/`、`python/openinspect/`）
+
+用户用 Python 写的算子（任务 045）。写法见 [python-operators.md](python-operators.md)，为什么一个节点一个进程见
+[ADR 0002](adr/0002-python-operators-in-separate-processes.md)。对流程来说它就是普通的算子：`PythonOperator` 实现 `IOperator`，
+端口、参数从脚本里读来。`oi_cli` 和 `oi_station` 都链接 `oi::python_host`，核心和插件不知道有 Python。
+
+**脚本目录**在工位（流程）文件旁边，叫 `python/`。`.py` 文件一个就是一个算子 `python.<文件名>`；点开头的是软件自己建的：
+
+| 路径 | 内容 |
+|---|---|
+| `.work/<名字>/` | 脚本运行时的当前目录，Windows 上它只有这里能写 |
+| `.log/<名字>.txt` | 脚本打印的东西和完整的报错，太长了去掉前面的；`_read` 是读声明时的，`_packages` 是装包的 |
+| `.packages/<编号>/` | 另外装的包，见下 |
+
+**进程**（`python_process.h`）：
+
+- 流程加载时每个节点起一个，跑的是 `openinspect/worker.py`。标准输入输出上一行一条 JSON，写法在它的开头，两边要一起改。
+  脚本自己打印的改道到日志，弄不乱消息。
+- 脚本的内容由 C++ 发过去。运行到一半换了脚本，正在跑的进程崩了重起，用的还是原来那份。
+- 图放在共享内存里（`shared_block.h`），由 C++ 建，不够大就换更大的。脚本看到的输入图直接指着它，只能读；它留着输入图没放时，下一张换
+  一块新的，不会改掉它手里的。
+- 脚本抛异常，这一件报错，进程留着；崩溃、超过 `timeout_ms`，结束进程，这一件报错，马上重起。`init()` 最多 60 秒。超时的时候由
+  `worker.py` 里的另一个线程说出停在哪一行。
+- 服务崩了它们也跟着结束，和训练程序一样，见“起停训练程序”。
+
+**登记**（`python_library.h`）：启动时用一个单独的进程把全部脚本的声明读一遍，再 `Registry::replace()`。哪个让它崩了、卡住了，记下来，
+换一个进程读剩下的。造好的实例不受影响。
+
+**另外装的包**（`packages.h`、`openinspect/packages.py`）：用户传上来 `.whl`，不联网。
+
+- 每改一次都把全部包重新装到 `.packages/<编号>/`，装好、查过不缺别的包，最后写 `packages.json`；编号最大、有这个文件的就是现在用的，
+  所以断在哪一步都不会坏掉原来的。换下来的等没有进程用了再删。
+- 不叫 pip 装，只用它带的 `packaging` 认文件名、系统、版本要求，解压自己做：pip 先装到临时目录再挪过去，Windows 上挪过去的文件带着临时
+  目录的权限，低权限账号读不到。
+- 装完重新登记全部脚本：原来缺包、读不成的，装好就能用了。
+
+**Windows 上的账号**：服务是系统账号，脚本的进程换成 LocalService，再去掉多余的特权。它改不了程序、工位文件和别的脚本，读不到账号文件、
+证书私钥和对接设置；`oi_cli` 不是系统账号，就用当前用户跑。不是沙箱：它能联网，能读普通文件。
+
+**运行环境**：`cmake/OiPythonRuntime.cmake` 把 CPython、numpy、OpenCV 拼成 `bin/python/runtime/`，和训练环境是两份，互不影响。程序从自己旁边
+找，没有就是没装“Python 算子”这个组件：脚本还在，算子用不了，界面写明原因。
 
 ## 检测服务和界面
 
@@ -1281,7 +1325,7 @@ oi_station D:/line1/station.json --plugins plugins --ui-dir ui --listen 0.0.0.0 
 - 检查结果存在 `acceleration_check.json`，里面没有图片。界面上能下载成一个文件。
 - 编译好的模型在数据目录的 `cache/tensorrt/`，删运行库时一起删。
 
-**起停训练程序**（`apps/oi_station/child_process.h`，任务 030）：训练是单独的 Python 进程，服务里不嵌 Python。
+**起停训练程序**（`apps/python_host/child_process.h`，和 Python 算子共用，任务 030）：训练是单独的 Python 进程，服务里不嵌 Python。
 
 - 直接起程序，不经过命令行解释器。标准输出一行一条消息交给服务；标准错误直接写进日志文件，不经过服务；标准输入用来发
   “提前结束”，也告诉它服务还在。
@@ -1601,6 +1645,7 @@ start msedge --kiosk http://127.0.0.1:8640/ --edge-kiosk-type=fullscreen
 | `bin/plugins/onnxruntime/`、`bin/plugins/openvino/` | 推理运行库和它们的许可证，和编译目录里一样 | `onnxruntime`、`openvino` |
 | `bin/plugins/ocr_models/<模型>/` | 文字识别的模型 PP-OCRv6（`model.onnx`、`model.json`）；打开 `OI_WITH_OCR_MODELS` 才有 | `ocr` |
 | `training/` | 训练工具 `oi_tools/` 和 uv，给 `oi_station --training-tools`；打开 `OI_WITH_TRAINING_TOOLS` 才有 | `training` |
+| `bin/python/` | 跑 Python 算子用的：`openinspect/` 和 `runtime/`（CPython、numpy、OpenCV）；打开 `OI_WITH_PYTHON`、在 Windows 上才有 | `python` |
 | `ui/` | 界面：`OI_INSTALL_UI_DIR`（默认 `ui/dist`）里的文件，没编译界面时不装 | `core` |
 | `licenses/` | 许可证全文，每个组件一个子目录（见下） | 跟着各自的文件 |
 
@@ -1608,7 +1653,8 @@ start msedge --kiosk http://127.0.0.1:8640/ --edge-kiosk-type=fullscreen
   文件都在，测试程序、`bin/test_plugins/` 和导入库没装进去，装好的 `oi_cli` 能加载装好的全部插件（推理后端是
   available），装好的 `oi_station --help` 能运行。
 - 组件：`core` 是核心、两个程序、其余插件、界面和许可证；`camera` 是 `acquire.aravis`、`acquire.gentl` 和 Aravis、GLib、libusb 等 DLL；
-  `onnxruntime`、`openvino` 是推理后端插件和运行库；`training` 是训练工具，只装在训练电脑上；`ocr` 是文字识别的模型。安装包按组件取（`cmake --install ... --component camera`）。
+  `onnxruntime`、`openvino` 是推理后端插件和运行库；`training` 是训练工具，只装在训练电脑上；`ocr` 是文字识别的模型；
+  `python` 是 Python 算子的运行环境。安装包按组件取（`cmake --install ... --component camera`）。
   同一个 DLL 可能几个组件都有（例如 OpenCV 和 zlib 的 DLL，用它们的插件分在不同组件里），装的是同一个文件。
   Windows 的导入库（`.lib`）在组件 `devel`，默认不装。
 - Windows：vcpkg 的 DLL 由 vcpkg 的 `x_vcpkg_install_local_dependencies` 按每个程序、插件实际用到的找齐，装在它旁边，
@@ -1633,7 +1679,3 @@ start msedge --kiosk http://127.0.0.1:8640/ --edge-kiosk-type=fullscreen
 
 Windows 10/11（64 位）工控机上的安装、程序目录与数据目录分工、登录账号管理、端口与局域网访问配置、升级卸载、
 静默安装参数（`/S`、`/D=`、`/LAN=`、`/PORT=`、`/TRAINING=`、`/GPU=`）、SmartScreen 提示与排障日志位置，见 `docs/install-windows.md`。
-
-## 待定（后续任务单）
-
-- 暂无。Python 算子（任务 045）的做法见 [ADR 0002](adr/0002-python-operators-in-separate-processes.md)，写好以后在本文件加一节。

@@ -495,6 +495,14 @@ export interface PythonState {
     versions: { python?: string; numpy?: string; opencv?: string | null };
     dir: string;
     operators: PythonOperator[];
+    packages: PythonPackage[]; // 管理员另外装的，软件自带的不在里面
+}
+
+export interface PythonPackage {
+    name: string;
+    version: string;
+    file: string; // 装它用的 .whl
+    size_bytes: number;
 }
 
 export interface PythonSaved {

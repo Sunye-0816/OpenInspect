@@ -477,6 +477,11 @@ export const api = {
             "GET",
             `${pythonPath(name)}/log?tail=${tail}`,
         ),
+    // 装、删脚本用的别的包，要 admin。uploads 是传好的 .whl 的编号，要么都装上，要么都不装。
+    installPackages: (uploads: string[]) =>
+        request<PythonState>("POST", "/python/packages", { uploads }),
+    removePackage: (name: string) =>
+        request<null>("DELETE", `/python/packages/${encodeURIComponent(name)}`),
 
     // 3.19~3.22：训练电脑上的训练环境、数据集、权重和任务。没装的电脑上除了 training 和 jobs 都是
     // 409 training_unavailable。有别的任务在跑时开始不了（409 job_running）。

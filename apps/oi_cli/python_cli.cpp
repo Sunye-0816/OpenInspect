@@ -4,6 +4,7 @@
 
 #include <filesystem>
 
+#include "packages.h"
 #include "python_library.h"
 
 namespace oi {
@@ -41,6 +42,9 @@ void loadPythonOperators(const PythonArgs& python, const std::string& beside, Re
     std::vector<oi::python::ReadScript> scripts;
     Status st = oi::python::findRuntime(oi::python::installedHome(), python.interpreter, &runtime);
     if (st.ok()) {
+        oi::python::PackageStore packages(dir);
+        packages.load();
+        runtime.packages = packages.dir();
         oi::python::ScriptReader reader(runtime, dir);
         st = oi::python::registerScripts(&reader, registry, &scripts);
     }

@@ -106,6 +106,15 @@ OperatorInfo parseInfo(const std::string& name, const Json& j) {
     return info;
 }
 
+bool isUtf8(const std::string& s) {
+    try {
+        Json(s).dump();
+        return true;
+    } catch (const Json::exception&) {
+        return false;
+    }
+}
+
 Status makeDirectory(const fs::path& dir) {
     std::error_code ec;
     fs::create_directories(dir, ec);
@@ -141,7 +150,7 @@ Status findRuntime(const std::string& home, const std::string& python, Runtime* 
     // 解释器可能是链接（venv），不能换成它指的那个，不然找不到装在 venv 里的包。
     out->python = fs::absolute(program, ec).u8string();
     out->worker = worker.u8string();
-    out->packages.clear();
+    out->packages.reset();
     return Status::Ok();
 }
 
@@ -235,6 +244,8 @@ Status ScriptReader::read(const std::string& name, const std::string& source,
         return bad("the file name must be lower-case letters, digits and underscores, at most " +
                    std::to_string(kMaxNameLength) + ", and not a Python keyword");
     }
+    // 发给 Python 时不合法的字节会换成别的字符，跑的就不是这份脚本了。
+    if (!isUtf8(source)) return bad("the file is not UTF-8, save it again as UTF-8");
     // 先单独确认 Python 是好的，下面出错就是脚本的事。
     if (!process_) {
         Versions ignored;

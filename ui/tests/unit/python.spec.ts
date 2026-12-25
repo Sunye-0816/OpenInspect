@@ -1,10 +1,18 @@
 // Copyright 2026 The OpenInspect Authors
 // SPDX-License-Identifier: Apache-2.0
 //
-// Python 算子页的纯函数：名字、从文件名猜名字、回车和 Tab 的缩进。
+// Python 算子页的纯函数：名字、从文件名猜名字、选要装的包、回车和 Tab 的缩进。
 
 import { expect, test } from "@playwright/test";
-import { enterEdit, scriptNameError, scriptNameOf, tabEdit, type TextEdit } from "../../src/python";
+import {
+    downloadCommand,
+    enterEdit,
+    pickWheels,
+    scriptNameError,
+    scriptNameOf,
+    tabEdit,
+    type TextEdit,
+} from "../../src/python";
 
 test("名字的规则和服务一样", () => {
     for (const good of ["a", "dark_spots", "v2", "a".repeat(48)]) {
@@ -13,6 +21,25 @@ test("名字的规则和服务一样", () => {
     for (const bad of ["", "2d", "_a", "Dark", "暗点", "a-b", "a.b", "class", "a".repeat(49)]) {
         expect(scriptNameError(bad), bad).not.toBeNull();
     }
+});
+
+test("选要装的 .whl：软件自带的跳过，同名的留后选的", () => {
+    const file = (name: string, size = 1) => ({ name, size });
+    const numpy = file("numpy-2.5.5-cp312-cp312-win_amd64.whl");
+    const cv = file("opencv_python_headless-5.1.0.95-cp37-abi3-win_amd64.whl");
+    const scipy = file("scipy-1.16.0-cp312-cp312-win_amd64.whl");
+    const again = file(scipy.name, 2);
+    expect(pickWheels([numpy, scipy, cv, again])).toEqual({ wheels: [again], problem: null });
+    expect(pickWheels([numpy]).problem).toContain("自带");
+    const source = pickWheels([scipy, file("scipy-1.16.0.tar.gz")]);
+    expect(source).toEqual({ wheels: [], problem: "scipy-1.16.0.tar.gz 不是 .whl 文件" });
+});
+
+test("下载命令里的 Python 版本照装着的写", () => {
+    expect(downloadCommand("3.13.2", "scipy")).toBe(
+        "python -m pip download scipy -d wheels --only-binary=:all: " +
+            "--platform win_amd64 --python-version 3.13",
+    );
 });
 
 test("从文件名猜名字", () => {

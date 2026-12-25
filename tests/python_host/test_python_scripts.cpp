@@ -15,6 +15,7 @@
 
 #include "oi/flow.h"
 #include "oi/registry.h"
+#include "packages.h"
 #include "python_library.h"
 #include "value_json.h"
 
@@ -254,10 +255,68 @@ void testBadScripts(const py::Runtime& runtime) {
     CHECK(problem.traceback.find("a.py") != std::string::npos);
     CHECK(!reader.read("a", "import os\nos._exit(4)\n", &script, &problem).ok());
     CHECK(problem.message.find("exit code 4") != std::string::npos);
+    // GBK 写的“亮度”。
+    CHECK(!reader.read("a", "label = '\xc1\xc1\xb6\xc8'\n", &script, &problem).ok());
+    CHECK(problem.message.find("not UTF-8") != std::string::npos);
     CHECK(reader.read("everything", kEverything, &script, &problem).ok());
     py::Versions versions;
     CHECK(reader.versions(&versions).ok());
     CHECK(versions.python.rfind("3.", 0) == 0 && !versions.numpy.empty());
+}
+
+// 真的装一个包，.whl 由脚本现做。解释器没带 pip 时不测。
+void testPackages(py::Runtime runtime) {
+    const std::string make_wheel =
+        "import pip, zipfile\n"
+        "with zipfile.ZipFile('extra.whl', 'w') as z:\n"
+        "    z.writestr('my_extra.py', 'VALUE = 5\\n')\n"
+        "    z.writestr('my_extra-1.2.dist-info/METADATA',\n"
+        "               'Metadata-Version: 2.1\\nName: My-Extra\\nVersion: 1.2\\n')\n"
+        "    z.writestr('my_extra-1.2.dist-info/WHEEL', 'Tag: py3-none-any\\n')\n"
+        "import openinspect as oi\n"
+        "class A(oi.Operator): pass\n";
+    const std::string use_it =
+        "import my_extra, openinspect as oi\n"
+        "class A(oi.Operator):\n"
+        "    label = f'{my_extra.VALUE}'\n"
+        "    outputs = [oi.Port('value', int)]\n"
+        "    def run(self): return 1\n";
+    std::shared_ptr<const py::Script> script;
+    py::ScriptProblem problem;
+    {
+        py::ScriptReader reader(runtime, g_dir.u8string());
+        reader.read("make", make_wheel, &script, &problem);
+        if (problem.message.find("No module named 'pip'") != std::string::npos) {
+            std::cout << "no pip, not installing packages\n";
+            return;
+        }
+        CHECK(!reader.read("use", use_it, &script, &problem).ok());
+        CHECK(problem.message.find("No module named 'my_extra'") != std::string::npos);
+    }
+
+    py::PackageStore store(g_dir.u8string());
+    store.load();
+    py::PackageProblem refused;
+    bool changed = false;
+    const std::string path = (g_dir / ".work" / "_read" / "extra.whl").u8string();
+    const oi::Status st = store.change(runtime, {{path, "my_extra-1.2-py3-none-any (1).whl"}}, "",
+                                       &refused, &changed);
+    CHECK(st.ok() && changed);
+    if (!st.ok()) std::cerr << st.message() << "\n";
+    CHECK(store.list().size() == 1 && store.list()[0].name == "My-Extra" &&
+          store.list()[0].version == "1.2" && store.list()[0].sha256.size() == 64 &&
+          store.list()[0].file == "my_extra-1.2-py3-none-any.whl");
+    runtime.packages = store.dir();
+    {
+        py::ScriptReader reader(runtime, g_dir.u8string());
+        CHECK(reader.read("use", use_it, &script, &problem).ok());
+        CHECK(script && script->info.label == "5");
+    }
+    CHECK(store.change(runtime, {}, "numpy", &refused, &changed).code() ==
+          oi::StatusCode::kInvalidArgument);
+    CHECK(refused.reason == "bad_package" && !changed);
+    CHECK(store.change(runtime, {}, "my_extra", &refused, &changed).ok() && changed);
+    CHECK(store.list().empty());
 }
 
 void bench(const oi::Registry& registry) {
@@ -329,6 +388,7 @@ int main(int argc, char** argv) {
     testErrors(registry);
     testEverything(registry);
     testBadScripts(runtime);
+    testPackages(runtime);
 
     fs::remove_all(g_dir, ec);
     if (g_failures == 0) std::cout << "all passed\n";

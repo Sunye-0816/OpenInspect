@@ -182,7 +182,8 @@ Python、numpy、OpenCV 本身都是宽松的许可，但它们的官方包里�
 
 ### 7. 装包、安装包、说明书
 
-- 3.32 的 `packages`：用运行环境自带的 pip 只从传上来的文件装，不联网。每次都装到新目录里，装成了再换过去。
+- 3.32 的 `packages`：只从传上来的 `.whl` 装，不联网。每次都装到新目录里，装成了再换过去。文件名、版本要求用运行环境里 pip 带的
+  `packaging` 来认，解压自己做：pip 装出来的文件在 Windows 上带着临时目录的权限，低权限账号读不到。
 - NSIS 加“Python 算子”组件和 `/PYTHON=1`，冒烟测试里跑一个 Python 算子。`package.yml` 打开 `OI_WITH_PYTHON`（契约）。
 - `docs/python-operators.md`：怎么写、全部接口、几个完整的例子。`install-windows.md`、`ARCHITECTURE.md`。操作手册由 Antigravity 补一节。
 
