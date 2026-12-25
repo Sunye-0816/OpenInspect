@@ -9,8 +9,8 @@
       [--registry <dependencies.json>] <装好的目录>...
 
 只收实际装进安装包的组件（licenses/ 下的子目录），核对 third_party/dependencies.json 里的
-状态和用途；传入 --vcpkg-installed 时还会检查所有非本项目、非推理运行库自带的 DLL 都能
-对应到 vcpkg 包且带有 licenses/vcpkg/<包>/。输出为 UTF-8（无 BOM）、CRLF 换行。
+状态和用途；传入 --vcpkg-installed 时还会检查第三方 DLL（推理运行库和 Python 运行环境自带的除外），
+都能对应到 vcpkg 包且带有 licenses/vcpkg/<包>/。输出为 UTF-8（无 BOM）、CRLF 换行。
 """
 from __future__ import annotations
 
@@ -38,6 +38,7 @@ VC_REDIST_NOTE = "安装程序在缺少或版本较旧时把它作为独立的�
 SKIP_DLL_PREFIXES = (
     ("bin", "plugins", "onnxruntime"),
     ("bin", "plugins", "openvino"),
+    ("bin", "python"),
 )
 # 不从 vcpkg 来、装在 bin/ 里的第三方 DLL，和它在 licenses/ 下的目录。
 OTHER_DLL_LICENSES = {

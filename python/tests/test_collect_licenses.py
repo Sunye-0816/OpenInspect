@@ -346,6 +346,30 @@ def test_vcpkg_dll_check(tmp_path: Path) -> None:
     assert any("rogue.dll" in e and "does not belong" in e for e in err_hdr)
 
 
+def test_python_runtime_brings_its_own_dlls(tmp_path: Path) -> None:
+    """Python 算子的运行环境：DLL 不从 vcpkg 来，几个包都登记过，许可证都收进清单。"""
+    vcpkg = tmp_path / "vcpkg_installed"
+    _write_file(vcpkg / "vcpkg/info/zlib_1.3.1_x64-windows.list", "x64-windows/bin/zlib1.dll\n")
+    core = tmp_path / "core"
+    _write_file(core / "licenses/OpenInspect/LICENSE", "Apache 2.0\n")
+    _write_file(core / "licenses/cpython/LICENSES/sqlite.txt", "blessing\n")
+    _write_file(core / "licenses/opencv-python-headless/LICENSES/harfbuzz.txt", "Old MIT\n")
+    python = tmp_path / "python"
+    _write_file(python / "bin/python/runtime/python312.dll", b"py")
+    _write_file(python / "bin/python/runtime/Lib/site-packages/numpy.libs/openblas.dll", b"blas")
+    _write_file(python / "licenses/cpython/LICENSE.txt", "PSF\n")
+    _write_file(python / "licenses/numpy/LICENSE.txt", "BSD-3-Clause\n")
+    _write_file(python / "licenses/opencv-python-headless/LICENSE-3RD-PARTY.txt", "IPP\n")
+
+    text, errors = collect_notices("0.1.0", [core, python], DEFAULT_REGISTRY, vcpkg_installed=vcpkg)
+    assert errors == []
+    assert text is not None
+    for name in ("CPython (python-build-standalone)", "numpy", "opencv-python-headless"):
+        assert f"\r\n{name}\r\n  License: " in text
+    for body in ("PSF", "blessing", "BSD-3-Clause", "IPP", "Old MIT"):
+        assert f"\r\n{body}\r\n" in text
+
+
 def test_openssl_dll_needs_its_license(tmp_path: Path) -> None:
     """OpenSSL 的 DLL 不从 vcpkg 来，也要带着许可证。"""
     vcpkg = tmp_path / "vcpkg_installed"

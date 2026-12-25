@@ -16,6 +16,7 @@
   - `bin\`：`oi_station.exe`、`oi_cli.exe`、`oi_core.dll`、`add-user.ps1` 及运行所需的 DLL。
   - `bin\plugins\`：算子、相机驱动插件，以及 `onnxruntime\`、`openvino\` 推理运行库。勾了“NVIDIA 显卡推理”组件时还有 `oi_plugin_infer_tensorrt.dll`（见第 9 节）。
   - `bin\plugins\ocr_models\`：文字识别的模型（PP-OCRv6，约 176 MB），“文字识别（OCR）”组件，默认就装。
+  - `bin\python\`：跑 Python 算子的 Python、numpy 和 OpenCV，勾了“Python 算子”组件才有（见第 12 节）。
   - `ui\`：网页界面静态文件。
   - `training\`：模型训练工具，勾了“模型训练”组件才有（见第 8 节）。
   - `licenses\`：OpenInspect 与所有随包分发第三方组件的许可证全文及汇总 `THIRD-PARTY-NOTICES.txt`。
@@ -24,6 +25,7 @@
   - `station.json`：工位配置（首次安装自动放入模拟相机示例）。
   - `flows\`、`models\`：流程文件与深度学习模型目录。
   - `users.json`：登录账号文件（只存 Argon2id 密码哈希）。
+  - `python\`：自己写的 Python 算子（第 12 节），第一次存的时候建。
   - `data\`：审计日志 `audit.jsonl`、配置备份与存图。
   - `logs\`：Windows 服务运行日志 `oi_station.log`。
 
@@ -152,12 +154,15 @@ $p = Start-Process -FilePath .\OpenInspect-0.1.0-win64-setup.exe -ArgumentList '
 # 不读文字的工控机：不装“文字识别（OCR）”的模型，少占约 176 MB（默认装）
 $p = Start-Process -FilePath .\OpenInspect-0.1.0-win64-setup.exe -ArgumentList '/S /OCR=0' -Wait -PassThru
 
+# 要用 Python 写检测算子的工控机：同时装“Python 算子”组件（默认不装）
+$p = Start-Process -FilePath .\OpenInspect-0.1.0-win64-setup.exe -ArgumentList '/S /PYTHON=1' -Wait -PassThru
+
 # 静默卸载（不删除数据目录）
 & "C:\Program Files\OpenInspect\uninstall.exe" /S
 ```
 
 - 卸载程序会先把自己复制到临时目录再运行，原来的进程马上就会退出；脚本里若要紧接着重装，请先轮询等到 Windows 服务 `OpenInspect` 不存在后再继续。
-- 再次静默运行安装程序时，未在命令行指定的 `/LAN=`、`/PORT=`、`/TRAINING=`、`/GPU=`、`/OCR=` 会沿用上次安装记住的值。从还没有文字识别的旧版本升级时，会装上它的模型。
+- 再次静默运行安装程序时，未在命令行指定的 `/LAN=`、`/PORT=`、`/TRAINING=`、`/GPU=`、`/OCR=`、`/PYTHON=` 会沿用上次安装记住的值。从还没有文字识别的旧版本升级时，会装上它的模型。
 - 第一次静默安装就需要开启局域网访问时，请按以下三步操作：
   1. 先静默安装（此时尚无账号，即使带了 `/LAN=1` 也会自动退回只允许本机访问）。
   2. 用装好的程序建第一个管理员账号：
@@ -256,3 +261,18 @@ USB3 工业相机要用 Windows 自带的 WinUSB 驱动，OpenInspect 才能打�
   `pair_window_ms` 改大，改法见 [ARCHITECTURE.md](ARCHITECTURE.md) 的“几台相机拍同一个工件”。
 - 不支持相机压缩过的图（JPEG 等），在厂商软件里关掉压缩。
 - 这一节还没有用真相机走过一遍，现场和说明对不上时告诉我们。
+
+## 12. 用 Python 写检测算子
+
+自带的算子不够用时，可以用 Python 写自己的，存好就能在流程里用，怎么写见 [用 Python 写自己的检测算子](python-operators.md)。
+
+1. 在选组件那一页勾上“Python 算子”（默认不勾，约 200 MB）。已经装过的再运行一次安装程序勾上就行。Python、numpy 和 OpenCV 都带着，
+   不用联网，也不用另外装 Python；电脑上装了别的 Python 也不影响。
+2. 用管理员账号登录界面，打开“模型”页的“Python 算子”，点“新建”。
+
+- **谁能写**：只有管理员能存、删脚本和装别的包。工程师能看，能在流程里用。每次改动都记进审计日志，旧的自动留一份。
+- **脚本能做什么**：服务是系统账号，跑脚本的是 Windows 自带的低权限账号 LocalService，改不了程序、工位文件和流程，读不到账号文件和证书私钥。
+  但是它能联网、能读普通文件，来路不明的脚本不要放进来。
+- **备份**：脚本在 `C:\ProgramData\OpenInspect\python\`，拷走里面的 `.py` 文件就行。换电脑时拷到同样的位置，重启服务；装过的别的包在新电脑上
+  重新装一次。
+- **不要了**：再运行一次安装程序去掉“Python 算子”。脚本还在，用到它们的流程不能运行，再装上就好。
