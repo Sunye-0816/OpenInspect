@@ -56,7 +56,7 @@ class DarkSpots(oi.Operator):
         spots = []
         for c in contours:
             if cv2.contourArea(c) >= self.min_area:
-                spots.append(oi.Detection("黑点", box=oi.Rect.from_xywh(*cv2.boundingRect(c))))
+                spots.append(oi.Detection("黑点", box=oi.Region.from_xywh(*cv2.boundingRect(c))))
         return {
             "detections": spots,
             "measurements": [oi.Measurement("黑点个数", len(spots), upper=self.max_count)],
