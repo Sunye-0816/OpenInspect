@@ -75,19 +75,28 @@ Status parseTryRequest(const std::string& body, TryRequest* out, Json* records) 
         *out = std::move(r);
         return Status::Ok();
     }
-    const char* image_rule = "image must specify exactly one of frame, sample or record";
+    const char* image_rule = "image must specify exactly one of frame, sample, samples or record";
     const Json* image = member(j, "image");
     if (image == nullptr || !image->is_object()) return invalid(image_rule);
     const Json* frame = member(*image, "frame");
     const Json* sample = member(*image, "sample");
+    const Json* samples = member(*image, "samples");
     const Json* record = member(*image, "record");
-    if ((frame != nullptr) + (sample != nullptr) + (record != nullptr) != 1)
+    if ((frame != nullptr) + (sample != nullptr) + (samples != nullptr) + (record != nullptr) != 1)
         return invalid(image_rule);
     if (frame != nullptr) {
         if (!frame->is_number_unsigned()) {
             return invalid("image.frame must be a non-negative integer");
         }
         r.frame = frame->get<std::uint64_t>();
+    } else if (samples) {
+        if (!samples->is_object()) return invalid("image.samples must be an object");
+        r.use_frame = false;
+        for (const auto& item : samples->items()) {
+            if (!item.value().is_number_unsigned() || item.value() == 0)
+                return invalid("sample ids must be positive integers");
+            r.samples[item.key()] = item.value().get<std::uint64_t>();
+        }
     } else if (record) {
         if (!record->is_number_unsigned() || *record == 0 ||
             record->get<std::uint64_t>() > INT64_MAX)
