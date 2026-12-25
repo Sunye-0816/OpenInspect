@@ -1215,6 +1215,12 @@ oi_station D:/line1/station.json --plugins plugins --ui-dir ui --listen 0.0.0.0 
 - 整个文件一起换，先备份再改名替换；靠版本号挡住两个人同时改，不用锁定。
 - 存了以后放掉试跑留着的流程，下次试跑就用新的字模；正在运行的流程不受影响，下次开始运行才换。
 
+**运行中改参数**（任务 041，接口文档 3.30，`PUT /api/v1/stations/{id}/flow/params`）：工程师在不停止运行的情况下只改流程里几个参数的值（例如判定上下限、置信度阈值），下一件开始生效，同时存进流程文件。
+
+- 必须先锁定该流程并带 `If-Match`，按接口文档顺序依次查正在停止、锁、版本、改动项、`needs_stop` 和 `flow_file_changed`。标了 `needs_stop`（例如模型路径、设备、精度）以及有外部副作用（`side_effects`，例如写 PLC）的算子参数不能在运行中改。
+- 运行中换流程分成两步：先在锁外按新原文加载每个共用该流程文件的正在运行工位（传入正在跑的流程作为 `previous`，没改参数的节点直接复用，深度学习算子在模型/后端/设备/精度不变时共用已加载的模型），全部加载通过且输入匹配后，先备份并落盘新文件，再逐个通过 `LiveRunner::swapFlow` 在两件之间切换（正在做的那一件用旧参数做完，从返回的 `from_seq` 起用新参数，旧流程在接口线程的 `plugin_mutex` 内释放）。任何一步失败时，正在跑的流程和文件都不变。
+- 改完写审计日志 `flow.params`（文字值超 200 字节按 UTF-8 边界截断）并推带 `applied` 的 `config_changed`；值与文件完全相同时什么都不做（不备份、不写文件、不写审计）。没在运行时同样可用，落盘后下次开始运行生效（`applied` 为空）。
+
 **试跑**（接口文档 3.11，`POST /api/v1/stations/{id}/flow/try`）：工程师改流程时用工位留着的一帧或一张样图把流程跑
 一次，看每个节点的输出。
 
@@ -1330,9 +1336,9 @@ React + TypeScript 写的网页（任务 023 起），用 Vite 编译成 `ui/dis
 |---|---|
 | `ui/src/api/` | HTTP 接口、出错的格式和中文说明（`errors.ts`）、登录令牌（`client.ts`）。帧和样图的图是二进制（接口文档第 5 节），取来用 `live/oiim.ts` 解开 |
 | `ui/src/live/` | 实时连接：Web Worker（`liveWorker.ts`）里连 WebSocket、断线重连、把二进制图像解码成 `ImageBitmap`；`runState.ts` 按推送更新运行状态；`stationLive.ts`、`previewStore.ts` 攒着每个工位最近一件的结果和预览图，每一帧画一次；`overlay.ts` 把流程输出画在预览图上；`subscription.ts` 算订阅 |
-| `ui/src/components/` | 顶栏、登录、服务信息、运行画面（`RunView.tsx` 排格子，`StationTile.tsx` 一个工位）、流程页（`FlowView.tsx` 选工位、读流程，`FlowEditor.tsx` 编辑按钮、锁和撤销记录，`FlowCanvas.tsx` 用 React Flow 画、在画布上改，`OperatorPalette.tsx` 算子列表，`ParamPanel.tsx` 参数面板，`TryPanel.tsx` 试跑面板，`TryImageView.tsx` 试跑的图和画在上面的结果，`TryZoom.tsx` 铺满窗口放大看，`TryOutputs.tsx` 选中节点的试跑输出，`CameraDialog.tsx` 选相机，`CaptureDialog.tsx` 选拍照方式）、模型页（`ModelsPage.tsx` 外壳，`ModelsView.tsx` 模型库的列表和详情，`ImportModelDialog.tsx` 导入，`FontsView.tsx` 字模库，`ImportFontDialog.tsx` 导入字模，`TrainingBar.tsx` 训练任务的进度条，`JobLog.tsx` 任务的日志，`TrainView.tsx` 训练记录和详情，`TrainDialog.tsx` 开始训练，`TrainingCurve.tsx` 训练曲线，`DatasetsView.tsx` 数据集，`AddDatasetDialog.tsx` 选文件夹上传，`PrelabelDialog.tsx` 自动标，`AnnotatePage.tsx` 标注页（`AnnotateCanvas.tsx` 中间的图，`AnnotateImages.tsx` 图片列表，`AnnotateClasses.tsx` 类别，`AssistantPanel.tsx`、`AssistBar.tsx` 标注助手），`WeightsView.tsx` 权重，`ConvertDialog.tsx` 转换，`EnvironmentView.tsx` 训练环境，`SetupDialog.tsx` 装训练环境）、对接页（`IntegrationView.tsx`，OPC UA、MES 和 PLC 触发拍照的状态和设置，`WebEncryption.tsx` 网页加密，`WebCertificateDialogs.tsx` 生成、导入网页的证书，`MesCertificateDialog.tsx` 看 MES 的证书，`OpcUaTrustDialog.tsx` OPC UA 的证书和信任的客户端）、账号页（`AccountsView.tsx` 改自己的密码、管别人的账号，`AccountDialogs.tsx` 它的对话框）、确认框（`ConfirmDialog.tsx`）、要填东西的对话框的外壳（`ModalDialog.tsx`） |
+| `ui/src/components/` | 顶栏、登录、服务信息、运行画面（`RunView.tsx` 排格子，`StationTile.tsx` 一个工位，`LiveParamsDrawer.tsx` 运行中右侧“调参数”栏）、流程页（`FlowView.tsx` 选工位、读流程，`FlowEditor.tsx` 编辑按钮、锁和撤销记录，`FlowCanvas.tsx` 用 React Flow 画、在画布上改，`OperatorPalette.tsx` 算子列表，`ParamPanel.tsx` 参数面板，`ParamRow.tsx` 流程页与调参数栏共用的单行参数输入，`TryPanel.tsx` 试跑面板，`TryImageView.tsx` 试跑的图和画在上面的结果，`TryZoom.tsx` 铺满窗口放大看，`TryOutputs.tsx` 选中节点的试跑输出，`CameraDialog.tsx` 选相机，`CaptureDialog.tsx` 选拍照方式）、模型页（`ModelsPage.tsx` 外壳，`ModelsView.tsx` 模型库的列表和详情，`ImportModelDialog.tsx` 导入，`FontsView.tsx` 字模库，`ImportFontDialog.tsx` 导入字模，`TrainingBar.tsx` 训练任务的进度条，`JobLog.tsx` 任务的日志，`TrainView.tsx` 训练记录和详情，`TrainDialog.tsx` 开始训练，`TrainingCurve.tsx` 训练曲线，`DatasetsView.tsx` 数据集，`AddDatasetDialog.tsx` 选文件夹上传，`PrelabelDialog.tsx` 自动标，`AnnotatePage.tsx` 标注页（`AnnotateCanvas.tsx` 中间的图，`AnnotateImages.tsx` 图片列表，`AnnotateClasses.tsx` 类别，`AssistantPanel.tsx`、`AssistBar.tsx` 标注助手），`WeightsView.tsx` 权重，`ConvertDialog.tsx` 转换，`EnvironmentView.tsx` 训练环境，`SetupDialog.tsx` 装训练环境）、对接页（`IntegrationView.tsx`，OPC UA、MES 和 PLC 触发拍照的状态和设置，`WebEncryption.tsx` 网页加密，`WebCertificateDialogs.tsx` 生成、导入网页的证书，`MesCertificateDialog.tsx` 看 MES 的证书，`OpcUaTrustDialog.tsx` OPC UA 的证书和信任的客户端）、账号页（`AccountsView.tsx` 改自己的密码、管别人的账号，`AccountDialogs.tsx` 它的对话框）、确认框（`ConfirmDialog.tsx`）、要填东西的对话框的外壳（`ModalDialog.tsx`） |
 | `ui/src/outputs.ts`、`ui/src/layout.ts`、`ui/src/deviceSize.ts` | 图旁边列哪些输出；格子怎么排；画布的分辨率跟着框的实际像素走 |
-| `ui/src/flow/` | 流程图：读流程文件（`flowFile.ts`），和注册表合成节点、端口和连线（`graph.ts`），没写位置的节点自动排（`layout.ts`），端口类型的颜色和中文名（`portTypes.ts`），改流程的操作（`edit.ts`），撤销和重做（`history.ts`），参数的值和问题（`params.ts`），保存前的检查（`check.ts`），保存出错的说明（`saveErrors.ts`），试跑结果和样图上传的说明（`tryRun.ts`） |
+| `ui/src/flow/` | 流程图：读流程文件（`flowFile.ts`），和注册表合成节点、端口和连线（`graph.ts`），没写位置的节点自动排（`layout.ts`），端口类型的颜色和中文名（`portTypes.ts`），改流程的操作（`edit.ts`），撤销和重做（`history.ts`），参数的值和问题（`params.ts`），保存前的检查（`check.ts`），保存出错的说明（`saveErrors.ts`），运行中调参数的纯函数和出错说明（`liveParams.ts`、`liveParamErrors.ts`），试跑结果和样图上传的说明（`tryRun.ts`） |
 | `ui/src/models.ts`、`ui/src/modelList.ts` | 模型库：选来导入的文件哪个是哪个、名字能不能用、训练报告里要显示的；列表在 `models_changed`、`config_changed`、重新连上时重新读 |
 | `ui/src/training.ts`、`ui/src/trainingJob.ts` | 训练任务：叫什么、做到哪、出错怎么说；最近一个任务，靠 `training_job` 推送更新 |
 | `ui/src/datasets.ts`、`ui/src/datasetUpload.ts` | 数据集：选的文件夹里哪些要传、检查出的问题怎么说；几个文件一起传，断了接着传 |
@@ -1363,6 +1369,7 @@ React + TypeScript 写的网页（任务 023 起），用 Vite 编译成 `ui/dis
   掩膜和热力图版本 1 没有像素，不画。原点在第一个像素中心，画布从图像边界起算，坐标先加 0.5 再按宽高分别缩放。
   半径等长度只缩放。完全移出画布的检测框不留贴边标签。线宽按屏幕像素固定为 2，外面
   再描一圈深色的边，亮图暗图上都看得清。一件最多画 500 个形状。
+- 运行中调参数（任务 041，接口文档 3.30，`LiveParamsDrawer.tsx`）：运行画面每个工位表头给工程师和管理员一个“调参数”按钮，点开后在运行画面右侧出栏（不是弹窗，左侧格子变窄但实时画面、判定和计数照常更新），同一时间只开一个工位；换工位、关闭或离开运行页自动解锁（复用 `useFlowLock`）。按流程节点顺序只列出运行中可改的参数（不含 `needs_stop` 与有外部副作用的算子，复用 `ParamRow.tsx`），共用流程文件时写明一起改哪些工位，运行中若发现 `flow_revision` 与磁盘文件不一致则打开即提示停止再开始；收到外部 `config_changed` 时无改动自动重读、有改动提示而不丢弃改动。底部固定列出修改摘要与“应用”“放弃”按钮；应用后写明“从第 N 件起用新参数”（停机时写“存好了，下次开始运行时用”）并提供“改回去”（把最近一次应用的旧值再用新版本应用回去，原文件未写的发 `null`）。出错时保留未应用的改动，带 `node` 和 `param` 的加载错误标红对应行并展示服务原文；连不上或超时提示“不知道有没有改成”并重读流程确认，不自动重发。
 - 开始、停止按钮只给工程师和管理员，两个按钮分开（连点两下不会刚开始就停掉）。开始失败的原因服务记在
   `last_error` 里，显示在运行画面上面。
 - 选相机（任务 038）：流程页上给每个工位选，列出接口 3.3 找到的网口和 USB3 相机，要先停止运行。只换工位文件里相机的 `driver` 和 `id`；

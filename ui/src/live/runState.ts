@@ -42,6 +42,16 @@ export function applyMessage(run: RunState | null, m: ServerMessage): RunState |
                         : { ...s, state: update.state, total: update.total };
                 }),
             };
+        case "config_changed":
+            if (m.what !== "flow" || m.revision === null || !m.applied?.length) return run;
+            return {
+                ...run,
+                stations: run.stations.map((s) =>
+                    m.applied!.some((a) => a.station === s.id)
+                        ? { ...s, flow_revision: m.revision }
+                        : s,
+                ),
+            };
         default:
             return run;
     }

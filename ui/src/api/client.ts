@@ -17,6 +17,8 @@ import type {
     DatasetInfo,
     DatasetKind,
     FlowFileInfo,
+    FlowParamChange,
+    FlowParamsSaved,
     FontContent,
     FontInfo,
     FlowSaved,
@@ -337,6 +339,15 @@ export const api = {
             `/stations/${encodeURIComponent(station)}/flow`,
             { content },
             { "If-None-Match": "*" },
+        ),
+
+    // 3.30：只改流程里几个参数的值，运行中也能改，下一件生效。要先锁定，带 If-Match。要 engineer。
+    putFlowParams: (station: string, changes: readonly FlowParamChange[], revision: string) =>
+        request<FlowParamsSaved>(
+            "PUT",
+            `/stations/${encodeURIComponent(station)}/flow/params`,
+            { changes },
+            { "If-Match": `"${revision}"` },
         ),
 
     // 3.11：试跑（只在停止运行时；别人正在试跑时 409 busy）。跑的时候出错照样返回 200，写在 error 里；

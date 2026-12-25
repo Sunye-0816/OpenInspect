@@ -27,7 +27,9 @@ interface Props {
     station: StationRun;
     live: StationLive;
     running: boolean; // 整个运行在“运行中”：每秒的统计才有意义
-    canShoot: boolean; // 能给拍照信号：工程师、管理员
+    canShoot: boolean; // 能给拍照信号、运行中调参数：工程师、管理员
+    paramsActive?: boolean;
+    onOpenParams?(station: string): void;
     previews: PreviewStore;
     maxOutputs: number;
     acceleration: Acceleration | null; // 没读到时为 null
@@ -138,6 +140,8 @@ export const StationTile = memo(function StationTile({
     live,
     running,
     canShoot,
+    paramsActive = false,
+    onOpenParams,
     previews,
     maxOutputs,
     acceleration,
@@ -181,6 +185,17 @@ export const StationTile = memo(function StationTile({
                         disabled={!running || station.state !== "running"}
                         onError={setShootError}
                     />
+                )}
+                {canShoot && onOpenParams !== undefined && (
+                    <button
+                        type="button"
+                        className="tile-params-btn"
+                        data-testid="live-params-open"
+                        aria-pressed={paramsActive}
+                        onClick={() => onOpenParams(station.id)}
+                    >
+                        调参数
+                    </button>
                 )}
                 <span className={`badge camera-${station.state}`} data-testid="camera-state">
                     {STATION_STATE_TEXT[station.state]}

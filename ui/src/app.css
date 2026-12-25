@@ -341,14 +341,236 @@ main {
     color: var(--ng);
 }
 
+.run-main {
+    display: flex;
+    flex: 1;
+    gap: 8px;
+    min-height: 0;
+}
+
 .tiles {
     display: grid;
     flex: 1;
     gap: 8px;
+    min-width: 0;
     min-height: 0;
     margin: 0;
     padding: 0;
     list-style: none;
+}
+
+/* 运行画面右侧“调参数”栏：不盖住画面，中间列表滚动，底部“应用 / 放弃”始终可见。 */
+.live-params-drawer {
+    display: flex;
+    flex: 0 0 auto;
+    flex-direction: column;
+    width: clamp(296px, 24vw, 360px);
+    min-height: 0;
+    overflow: hidden;
+    border: 1px solid var(--line);
+    border-radius: 8px;
+    background: var(--panel);
+}
+
+.live-params-head {
+    display: flex;
+    flex: none;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    padding: 8px 12px;
+    border-bottom: 1px solid var(--line);
+}
+
+.live-params-title {
+    min-width: 0;
+}
+
+.live-params-head h3 {
+    margin: 0;
+    overflow: hidden;
+    font-size: 16px;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.live-params-file {
+    display: block;
+    overflow: hidden;
+    color: var(--muted);
+    font-family: ui-monospace, Consolas, monospace;
+    font-size: 12px;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.live-params-close {
+    flex: none;
+    min-height: 32px;
+    padding: 0 10px;
+}
+
+.live-params-banners {
+    display: flex;
+    flex: none;
+    flex-direction: column;
+    gap: 6px;
+    padding: 8px 12px 0;
+}
+
+.live-params-banners:empty {
+    display: none;
+}
+
+.live-params-note,
+.live-params-warn,
+.live-params-error {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px 8px;
+    margin: 0;
+    padding: 6px 10px;
+    border-radius: 6px;
+    font-size: 13px;
+}
+
+.live-params-note {
+    background: #dbeafe;
+}
+
+.live-params-warn {
+    background: #fef3c7;
+}
+
+.live-params-error {
+    flex-direction: column;
+    align-items: stretch;
+    background: #fee2e2;
+    color: var(--ng);
+}
+
+.live-params-error p {
+    margin: 0;
+}
+
+.live-params-error code {
+    color: var(--text);
+    font-size: 12px;
+    overflow-wrap: anywhere;
+}
+
+.live-params-error-actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+}
+
+.live-params-warn button,
+.live-params-error button,
+.live-params-applied button {
+    min-height: 30px;
+    padding: 0 10px;
+    font-size: 13px;
+}
+
+.live-params-body {
+    display: flex;
+    flex: 1;
+    flex-direction: column;
+    gap: 12px;
+    min-height: 0;
+    padding: 10px 12px;
+    overflow-y: auto;
+}
+
+.live-params-node {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    padding-bottom: 10px;
+    border-bottom: 1px solid var(--line);
+}
+
+.live-params-node:last-of-type {
+    border-bottom: none;
+    padding-bottom: 0;
+}
+
+.live-params-node-head {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 8px;
+}
+
+.live-params-node-head h4 {
+    margin: 0;
+    font-size: 15px;
+}
+
+.live-params-node-head code {
+    color: var(--muted);
+    font-size: 12px;
+}
+
+.live-params-hint {
+    margin: 4px 0 0;
+    color: var(--muted);
+    font-size: 12px;
+}
+
+.live-params-foot {
+    display: flex;
+    flex: none;
+    flex-direction: column;
+    gap: 8px;
+    padding: 10px 12px;
+    border-top: 1px solid var(--line);
+    background: var(--bg);
+}
+
+.live-params-changes {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    max-height: 88px;
+    margin: 0;
+    padding: 0;
+    overflow-y: auto;
+    font-size: 13px;
+    list-style: none;
+}
+
+.live-params-changes .change-name {
+    font-weight: bold;
+}
+
+.live-params-changes .change-diff {
+    color: var(--accent);
+    font-variant-numeric: tabular-nums;
+}
+
+.live-params-applied {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    padding: 6px 8px;
+    border-radius: 6px;
+    background: #dcfce7;
+    color: var(--ok);
+    font-size: 13px;
+}
+
+.live-params-actions {
+    display: flex;
+    gap: 8px;
+}
+
+.live-params-actions button {
+    flex: 1;
+    min-height: 38px;
 }
 
 /* 每个格子是一个尺寸容器：字号、图旁边放还是图下面放，都按格子的大小定。 */
@@ -405,11 +627,17 @@ main {
 }
 
 /* 按钮比判定高，上下各伸出去一点，不把这一行撑高：矮格子里输出和计数刚好放得下。 */
-.tile-head .shoot {
+.tile-head .shoot,
+.tile-head .tile-params-btn {
     flex: none;
     min-height: 36px;
     margin: -2px 0;
-    padding: 0 12px;
+    padding: 0 10px;
+}
+
+.tile-head .tile-params-btn[aria-pressed="true"] {
+    border-color: var(--accent);
+    background: #dbeafe;
 }
 
 .verdict {
@@ -591,6 +819,31 @@ main {
 .tile-note.camera-message {
     border-top: 1px solid var(--line);
     color: var(--muted);
+}
+
+/* 窄格子（例如 1366×768 六工位或开着调参数栏的四工位）：表头收紧间距和内边距，按钮和判定不被裁掉。 */
+@container (max-width: 520px) {
+    .tile-head {
+        gap: 4px;
+        padding: 6px;
+    }
+
+    .tile-head .device-label,
+    .tile-head .badge {
+        padding: 2px 6px;
+        font-size: 13px;
+    }
+
+    .tile-head .shoot,
+    .tile-head .tile-params-btn {
+        padding: 0 7px;
+        font-size: 13px;
+    }
+
+    .tile-head .verdict {
+        min-width: 3em;
+        padding: 2px 8px;
+    }
 }
 
 /* 又高又窄的格子（比如两个工位左右放）：输出和计数放到图下面，左右排开。 */
@@ -1292,8 +1545,22 @@ main {
     font-family: ui-monospace, Consolas, monospace;
 }
 
+.param-row.modified {
+    padding-left: 8px;
+    border-left: 3px solid var(--accent);
+    background: #eff6ff;
+    border-radius: 4px;
+}
+
 .param-row.problem .param-note {
     color: var(--ng);
+}
+
+.param-server-error {
+    display: block;
+    color: var(--ng);
+    font-size: 12px;
+    overflow-wrap: anywhere;
 }
 
 /* 管整个流程的设置，和上面这个节点的参数隔开。 */

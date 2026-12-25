@@ -5,6 +5,7 @@
 
 import type {
     Acceleration,
+    FlowParamsApplied,
     GpuCheck,
     LockInfo,
     Replay,
@@ -100,6 +101,7 @@ export interface ConfigChangedMessage {
     what: "station_file" | "flow" | "integration" | "https";
     stations: string[];
     revision: string | null; // https 时为 null
+    applied?: FlowParamsApplied[];
     by: string | null;
 }
 
