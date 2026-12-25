@@ -105,6 +105,7 @@ add_library(oi_station_server STATIC
   named_dirs.cpp
   opcua_security.cpp
   opcua_server.cpp
+  output_input.cpp
   output_json.cpp
   part_ids.cpp
   password_hash.cpp

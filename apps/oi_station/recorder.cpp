@@ -590,8 +590,8 @@ void Recorder::loop() {
                               " VALUES(?,?,?,?,?,?,?,nullif(?,''))",
                               {to_string(millis(job.time)), r.station_id, to_string(r.seq),
                                cycleOutcomeName(r.outcome), dumpJson(cycleFields(r, job.time)),
-                               dumpJson(outputsToJson(r.outputs)), dumpJson(imageSizeJson(r.image)),
-                               r.part_id})
+                               dumpJson(outputsToJson(r.outputs, r.output_inputs.get())),
+                               dumpJson(imageSizeJson(r.image)), r.part_id})
                             .next();
                     } else if (r.seq) {
                         Json files = Json::array();

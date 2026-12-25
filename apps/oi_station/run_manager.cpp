@@ -13,6 +13,7 @@
 #include "config_files.h"
 #include "oi/select_backend.h"
 #include "oi/station.h"
+#include "output_input.h"
 #include "output_json.h"
 #include "station_log.h"
 #include "time_text.h"
@@ -163,19 +164,24 @@ Json cycleError(StatusCode code, const std::string& message) {
     return Json{{"code", statusCodeName(code)}, {"message", message}};
 }
 
+Json cycleImages(const std::vector<cli::CycleImage>& images) {
+    Json j = Json::array();
+    for (auto& img : images) {
+        auto item = imageSizeJson(img.image);
+        item["input"] = img.input;
+        item["frame_id"] = img.frame_id;
+        item["offset_ms"] = number(img.offset_ms);
+        j.push_back(std::move(item));
+    }
+    return j;
+}
 Json cycleFields(const cli::CycleResult& r, std::chrono::system_clock::time_point time) {
     Json j;
     j["time"] = formatLocalTime(time);
     j["station"] = r.station_id;
     j["seq"] = r.seq;
     j["frame_id"] = r.frame_id;
-    for (auto& img : r.images) {
-        auto item = imageSizeJson(img.image);
-        item["input"] = img.input;
-        item["frame_id"] = img.frame_id;
-        item["offset_ms"] = number(img.offset_ms);
-        j["images"].push_back(std::move(item));
-    }
+    if (!r.images.empty()) j["images"] = cycleImages(r.images);
     j["part_id"] = r.part_id.empty() ? Json(nullptr) : Json(r.part_id);
     j["outcome"] = cycleOutcomeName(r.outcome);
     j["error"] = nullptr;
@@ -216,9 +222,58 @@ Json stationStatsJson(const cli::StationStatsSnapshot& stats, const cli::SaveCou
 struct RunManager::Session {
     struct Station {
         std::string id;
+        std::string primary;
         std::string flow_path;    // displayPath() 后的流程文件路径，建好以后只读
         bool on_command = false;  // 等信号拍照，建好以后只读
         std::string state = "stopped";
+        struct Camera {
+            std::string input, state, message;
+        };
+        std::vector<Camera> cameras;
+        std::optional<cli::PairingStats> pairing;
+        void configure(const StationConfig& cfg) {
+            primary = cfg.cameras.front().input;
+            if (cfg.cameras.size() < 2) return;
+            for (auto& cam : cfg.cameras) cameras.push_back({cam.input, "stopped", ""});
+            if (!waitsForCommand(cfg) && cfg.cameras.front().software_trigger_interval_ms == 0)
+                pairing = cli::PairingStats{cfg.pair_window_ms, {}, {}};
+        }
+        void cameraEvent(const cli::CameraEvent& event) {
+            has_camera_event = true;
+            state = stationStateFor(event.kind);
+            camera_message = event.message;
+            if (cameras.empty()) return;
+            for (auto& cam : cameras)
+                if (cam.input == event.input) {
+                    cam.state = state;
+                    cam.message = event.message;
+                }
+            aggregate();
+        }
+        void aggregate() {
+            state = "running";
+            camera_message.clear();
+            for (auto& cam : cameras) {
+                if (cam.state == "running" || cam.state == "stopped") continue;
+                if (camera_message.empty()) camera_message = cam.input + ": " + cam.message;
+                if (state != "reconnecting") state = cam.state;
+            }
+        }
+        void fields(Json& row, const std::optional<cli::PairingStats>& stats) const {
+            if (cameras.empty()) return;
+            for (auto& c : cameras)
+                row["cameras"].push_back(
+                    {{"input", c.input}, {"state", c.state}, {"message", c.message}});
+            row["pairing"] = nullptr;
+            if (stats) {
+                row["pairing"] = {
+                    {"window_ms", stats->window_ms},
+                    {"max_offset_ms",
+                     stats->max_offset_ms ? Json(*stats->max_offset_ms) : Json(nullptr)},
+                    {"min_interval_ms",
+                     stats->min_interval_ms ? Json(*stats->min_interval_ms) : Json(nullptr)}};
+            }
+        }
         bool has_camera_event = false;  // 收到过相机事件
         std::string camera_message;
         Json backends = Json::array();  // 只在运行中有
@@ -334,6 +389,7 @@ Status RunManager::startSession(Session* session, const std::string& by) {
         Session::Station station;
         station.id = station_file.stations[i].id;
         station.flow_path = displayPath(station_file.stations[i].flow_path);
+        station.configure(station_file.stations[i]);
         station.on_command = waitsForCommand(station_file.stations[i]);
         session->stations.push_back(std::move(station));
         session->index[station_file.stations[i].id] = i;
@@ -366,9 +422,7 @@ Status RunManager::startSession(Session* session, const std::string& by) {
             std::lock_guard<std::mutex> lock(session->mutex);
             Session::Station* station = session->find(event.station_id);
             if (station == nullptr) return;
-            station->has_camera_event = true;
-            station->state = stationStateFor(event.kind);
-            station->camera_message = event.message;
+            station->cameraEvent(event);
             station_state = station->state;
         }
         if (options_.listener != nullptr) options_.listener->onCamera(event, station_state, now());
@@ -378,6 +432,15 @@ Status RunManager::startSession(Session* session, const std::string& by) {
     };
     cli::LiveRunOptions run_options;
     run_options.collect_outputs = true;
+    for (auto& cfg : station_file.stations)
+        if (cfg.cameras.size() > 1) {
+            ConfigText text;
+            st = readConfigText(cfg.flow_path, &text);
+            if (!st.ok()) return st;
+            auto flow = Json::parse(text.bytes, nullptr, false);
+            run_options.output_inputs[cfg.id] =
+                std::make_shared<const OutputInputs>(outputInputs(flow, registry_.list()));
+        }
     run_options.take_part_id = [this](const std::string& station_id, std::int64_t time_ns) {
         return part_ids_.take(station_id, time_ns);
     };
@@ -415,6 +478,8 @@ Status RunManager::startSession(Session* session, const std::string& by) {
     // 开始的返回里不会出现运行中的服务带着 stopped 的工位。已经收到相机事件的按事件来。
     for (auto& station : session->stations) {
         if (!station.has_camera_event) station.state = "running";
+        for (auto& cam : station.cameras)
+            if (cam.state == "stopped") cam.state = "running";
     }
     return Status::Ok();
 }
@@ -430,7 +495,8 @@ void RunManager::onCycle(Session* session, cli::LiveImageSaver* saver,
         KeptFrame dropped;  // 在锁外放掉最旧的一帧
         std::lock_guard<std::mutex> lock(session->mutex);
         auto& frames = session->stations[it->second].frames;
-        frames.push_back({result.seq, result.frame_id, time, result.image});
+        frames.push_back({result.seq, result.frame_id, time, result.image,
+                          session->stations[it->second].primary, result.images});
         if (frames.size() > options_.keep_frames) {
             dropped = std::move(frames.front());
             frames.pop_front();
@@ -483,6 +549,8 @@ Status RunManager::stop(const std::string& by, bool* stopped_here) {
         session->finished = true;
         for (auto& station : session->stations) {
             station.state = "stopped";
+            station.pairing = runner->pairing(session->index.at(station.id));
+            for (auto& cam : station.cameras) cam.state = "stopped";
             station.backends = Json::array();
             station.flow_revision.clear();
         }
@@ -606,6 +674,9 @@ Json RunManager::idleStationsJson() const {
     for (const auto& cfg : station_file.stations) {
         stations.push_back(stationJson(cfg.id, "stopped", "", part_ids_.next(cfg.id),
                                        waitsForCommand(cfg), "", zero));
+        Session::Station station;
+        station.configure(cfg);
+        station.fields(stations.back(), station.pairing);
     }
     return stations;
 }
@@ -652,6 +723,8 @@ Json RunManager::toJson() const {
                                        part_ids_.next(station.id), station.on_command,
                                        station.flow_revision, nullptr));
             rows.back()["backends"] = station.backends;
+            station.fields(rows.back(), session->runner ? session->runner->pairing(rows.size() - 1)
+                                                        : station.pairing);
         }
         if (session->finished) {
             stats = session->final_stats;

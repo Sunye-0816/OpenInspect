@@ -237,9 +237,18 @@ Json outputToJson(const Value& value) {
     return j;
 }
 
-Json outputsToJson(const std::vector<std::pair<std::string, Value>>& outputs) {
+Json outputsToJson(const std::vector<std::pair<std::string, Value>>& outputs,
+                   const OutputInputs* sources) {
     Json j = Json::object();
-    for (const auto& output : outputs) j[output.first] = outputToJson(output.second);
+    for (const auto& output : outputs) {
+        auto& value = j[output.first];
+        value = outputToJson(output.second);
+        if (sources) {
+            auto it = sources->find(output.first);
+            value["input"] =
+                it == sources->end() || it->second.empty() ? Json(nullptr) : Json(it->second);
+        }
+    }
     return j;
 }
 
