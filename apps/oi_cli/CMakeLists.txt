@@ -15,7 +15,7 @@ target_link_libraries(oi_cli_camera_utils PUBLIC oi::core)
 
 # live 的工位运行逻辑、重连、软件触发、总判定、统计、异步存图与异步打印只用标准 C++，单独编成静态库供测试直接链接。
 find_package(Threads REQUIRED)
-add_library(oi_cli_live STATIC live_runner.cpp live_saver.cpp live_printer.cpp)
+add_library(oi_cli_live STATIC live_runner.cpp camera_set.cpp live_saver.cpp live_printer.cpp)
 target_include_directories(oi_cli_live PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 target_link_libraries(oi_cli_live
   PUBLIC oi::core oi_cli_bench_stats oi_cli_camera_utils
