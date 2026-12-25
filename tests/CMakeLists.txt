@@ -644,14 +644,19 @@ if(TARGET oi_cli AND TARGET oi_plugin_example_threshold)
   set(oi_python_data ${CMAKE_CURRENT_SOURCE_DIR}/data/python)
   configure_file(${oi_python_data}/brightness.json "${oi_cli_cn_dir}/脚本/flow.json" COPYONLY)
   configure_file(${oi_python_data}/brightness.py "${oi_cli_cn_dir}/脚本/python/brightness.py" COPYONLY)
-  if(OI_TEST_PYTHON)
+  if(OI_TEST_PYTHON OR OI_WITH_PYTHON)
+    # OI_WITH_PYTHON=ON 时不写 --python：要能找到自己旁边的运行环境。
+    set(oi_cli_python)
+    if(NOT OI_WITH_PYTHON)
+      set(oi_cli_python "--python|${OI_TEST_PYTHON}|")
+    endif()
     oi_add_cli_test(oi_cli_run_python "${oi_cli_cn_dir}/脚本/flow.json" ${oi_cli_data}/bright6.pgm 0
-      "-DEXTRA_ARGS=--python|${OI_TEST_PYTHON}"
+      "-DEXTRA_ARGS=${oi_cli_python}--python-dir|${oi_cli_cn_dir}/脚本/python"
       "-DEXPECT_STDOUT=gray.measurements: 1 measurement.*mean = [0-9.]+  .-inf, 100. PASS.*verdict: PASS")
     add_test(NAME oi_cli_list_python COMMAND ${CMAKE_COMMAND}
       "-DOI_CLI=$<TARGET_FILE:oi_cli>" -DMODE=list
       "-DPLUGINS=$<TARGET_FILE_DIR:oi_plugin_example_threshold>"
-      "-DEXTRA_ARGS=--python|${OI_TEST_PYTHON}|--python-dir|${oi_cli_cn_dir}/脚本/python" -DEXPECT_RC=0
+      "-DEXTRA_ARGS=${oi_cli_python}--python-dir|${oi_cli_cn_dir}/脚本/python" -DEXPECT_RC=0
       "-DEXPECT_STDOUT=python.brightness  1.0.0.*LicenseRef-User-Script.*平均亮度.*timeout_ms: int = 2000"
       -P ${CMAKE_CURRENT_SOURCE_DIR}/cli/check_cli.cmake)
   endif()
@@ -1011,8 +1016,10 @@ if(TARGET oi_station_server)
   add_test(NAME oi_python_host_tests COMMAND oi_python_host_tests)
   set_tests_properties(oi_python_host_tests PROPERTIES TIMEOUT 120)
 
-  # 用真的 Python（要有 numpy）再测一遍。没指定时用找得到的 python3；没有就不测。
-  if(NOT DEFINED CACHE{OI_TEST_PYTHON})
+  # 用真的 Python（要有 numpy）再测一遍。没指定时用随产品带的（OI_WITH_PYTHON=ON），或者找得到的 python3；没有就不测。
+  if(OI_WITH_PYTHON AND NOT DEFINED CACHE{OI_TEST_PYTHON})
+    set(OI_TEST_PYTHON "${OI_PYTHON_EXECUTABLE}")
+  elseif(NOT DEFINED CACHE{OI_TEST_PYTHON})
     find_program(oi_system_python NAMES python3 python)
     set(oi_test_python "")
     if(oi_system_python)
@@ -1541,6 +1548,13 @@ endforeach()
 # 文字识别的模型，没打开 OI_WITH_OCR_MODELS 时为空。
 set(oi_install_ocr_files ${OI_OCR_MODEL_FILES})
 set(oi_install_not_installed lib bin/test_plugins "bin/oi_core_tests${CMAKE_EXECUTABLE_SUFFIX}")
+# Python 的运行环境只有 Windows 上装；装了就用装好的 oi_cli 跑一个 Python 算子。
+set(oi_install_python_flow)
+if(WIN32 AND OI_WITH_PYTHON)
+  set(oi_install_python_flow "${CMAKE_CURRENT_BINARY_DIR}/命令行测试/脚本/flow.json")
+else()
+  list(APPEND oi_install_not_installed bin/python/runtime)
+endif()
 # 用 vcpkg 编时，带进去的 vcpkg 包的许可证也要在（cmake/OiInstall.cmake 按 dependencies.json 挑）。
 set(oi_install_vcpkg_licenses)
 if(DEFINED VCPKG_INSTALLED_DIR AND OI_WITH_OPENCV)
@@ -1568,5 +1582,7 @@ add_test(NAME oi_install_tree COMMAND ${CMAKE_COMMAND}
   "-DOCR_FILES=${oi_install_ocr_files}"
   "-DNOT_INSTALLED=${oi_install_not_installed}"
   "-DVCPKG_LICENSES=${oi_install_vcpkg_licenses}"
+  "-DPYTHON_FLOW=${oi_install_python_flow}"
+  "-DPYTHON_IMAGE=${CMAKE_CURRENT_SOURCE_DIR}/data/cli/bright6.pgm"
   -P ${CMAKE_CURRENT_SOURCE_DIR}/install/check_install.cmake)
 set_tests_properties(oi_install_tree PROPERTIES TIMEOUT 600)

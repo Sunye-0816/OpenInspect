@@ -84,7 +84,7 @@ OpenInspect 是一套开源的机器视觉标准检测软件：C++17 核心框�
 | `core/src/license_policy.cpp` + `third_party/license_policy.json` | 许可证白名单（两处必须一致） |
 | `third_party/dependencies.json` | 第三方组件登记表 |
 | `python/oi_tools/model_meta.py` + `core/include/oi/model_meta.h` | `model.json` 格式，C++ 和 Python 共用（两处必须一致） |
-| `AGENTS.md`、`CLAUDE.md`、`.github/`、根 `CMakeLists.txt`、`vcpkg.json`、`cmake/OiOnnxRuntime.cmake`、`cmake/OiOpenVINO.cmake`、`cmake/OiTensorRT.cmake`、`cmake/OiAravis.cmake`、`cmake/OiOpenSSL.cmake`、`cmake/OiInstall.cmake`、`cmake/OiTrainingTools.cmake`、`cmake/OiOcrModels.cmake`、`cmake/vcpkg-triplets/`、`cmake/vcpkg-ports/` | 协作规则、CI、构建和安装规则、ONNX Runtime、OpenVINO、TensorRT for RTX、OpenSSL、uv 和文字识别模型的版本和 SHA256、LGPL 库的链接方式 |
+| `AGENTS.md`、`CLAUDE.md`、`.github/`、根 `CMakeLists.txt`、`vcpkg.json`、`cmake/OiOnnxRuntime.cmake`、`cmake/OiOpenVINO.cmake`、`cmake/OiTensorRT.cmake`、`cmake/OiAravis.cmake`、`cmake/OiOpenSSL.cmake`、`cmake/OiInstall.cmake`、`cmake/OiTrainingTools.cmake`、`cmake/OiOcrModels.cmake`、`cmake/OiPythonRuntime.cmake`、`cmake/vcpkg-triplets/`、`cmake/vcpkg-ports/` | 协作规则、CI、构建和安装规则、ONNX Runtime、OpenVINO、TensorRT for RTX、OpenSSL、uv、文字识别模型和 Python 运行环境的版本和 SHA256、LGPL 库的链接方式 |
 | `docs/api/service-api.md` | 检测服务 `oi_station` 的 HTTP 和 WebSocket 接口，服务和界面共用 |
 | `ui/package.json`、`ui/package-lock.json`、`ui/.npmrc` | 界面的 npm 依赖和版本（同 `vcpkg.json`：加依赖、升版本都单独提契约 PR） |
 
@@ -341,6 +341,19 @@ npm run e2e             # 端到端测试：起 build/dev 里的 oi_station，�
 - 模型文件不提交。Max 只批准了这 6 个文件（下载验证、随产品发布），换别的版本或模型要重新问。
 - 离线编译：把 `<模型>.onnx` 放进 `-DOI_OCR_MODELS_DOWNLOAD_DIR=<目录>`。升级版本：改 `cmake/OiOcrModels.cmake` 的提交号和 SHA256，
   用 `python3 tools/make_ocr_model_meta.py` 重新生成 `model.json`，同时更新 `third_party/dependencies.json`，单独提契约 PR。
+
+**Python 算子的运行环境**：打开 `OI_WITH_PYTHON=ON`（`cmake --preset dev -DOI_WITH_PYTHON=ON`）后，配置时 `cmake/OiPythonRuntime.cmake`
+下载 CPython（python-build-standalone，目前 3.12.16）和 numpy 2.5.5、opencv-python-headless 5.1.0.95 的官方包、校验 SHA256，拼成
+`bin/python/runtime/`，`oi_cli` 和 `oi_station` 从自己旁边找它（Windows x64、macOS 15 以上 arm64、Linux x86_64 和 aarch64）。
+
+- 不打开也照样编、照样测（用假的 Python；电脑上的 `python3` 带 numpy 时再用它测一遍）。开发时不想下载，就用 `--python <解释器>`
+  指定自己的，要有 numpy。
+- 跑脚本的进程和 C++ 之间的消息写在 `python/openinspect/worker.py` 开头，两边要一起改，不兼容时 `protocol` 加一。
+  `python/openinspect` 只用标准库和 numpy，只放 `.py`。只有装另外的包的 `packages.py` 用运行环境里 pip 带的 `packaging`，升级 Python 时一起测。
+- 只有 Windows 上装出去（组件 `python`）：macOS、Linux 的 OpenCV 包里有没看过许可证的动态库，只给开发和测试用。
+- 离线编译：把三个包按原名放进 `-DOI_PYTHON_DOWNLOAD_DIR=<目录>`。升级版本：改 `cmake/OiPythonRuntime.cmake` 的版本号、地址和
+  SHA256，对一遍新的包里带了什么（`third_party/cpython/NOTICE.md`），同时更新 `third_party/dependencies.json`，单独提契约 PR。
+  numpy、OpenCV 和训练环境（`python/oi_tools/training_packages.json`）用同一个版本，一起升。
 
 **装出来（`cmake --install`）**：`cmake --install <编译目录> --prefix <目录>`（Visual Studio 这类多配置生成器再加
 `--config Release`）得到和编译目录里 `bin/` 一样的程序目录，外加 `ui/` 和 `licenses/`。Windows 安装包从这里取文件。

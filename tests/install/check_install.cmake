@@ -16,6 +16,8 @@
 #   OCR_FILES      文字识别的模型（相对 bin/plugins/ocr_models 的路径），没打开时为空
 #   NOT_INSTALLED  不该装进去的文件（相对 PREFIX 的路径）
 #   VCPKG_LICENSES 要有许可证（licenses/vcpkg/<包>/copyright）的 vcpkg 包，没用 vcpkg 时为空
+#   PYTHON_FLOW    带 Python 算子的流程，用装好的 oi_cli 和 Python 跑一次；没装 Python 的运行环境时为空
+#   PYTHON_IMAGE   跑它用的图片
 foreach(var BUILD_DIR PREFIX CORE_FILE APPS)
   if(NOT DEFINED ${var})
     message(FATAL_ERROR "check_install.cmake: ${var} is not set")
@@ -81,6 +83,13 @@ endif()
 if(OCR_FILES)
   expect_file("licenses/pp-ocrv6/LICENSE")
 endif()
+if(PYTHON_FLOW)
+  expect_file("licenses/cpython/LICENSE.txt")
+  expect_file("licenses/cpython/LICENSES/sqlite.txt")
+  expect_file("licenses/numpy/LICENSE.txt")
+  expect_file("licenses/opencv-python-headless/LICENSE-3RD-PARTY.txt")
+  expect_file("licenses/opencv-python-headless/LICENSES/harfbuzz.txt")
+endif()
 foreach(port IN LISTS VCPKG_LICENSES)
   expect_file("licenses/vcpkg/${port}/copyright")
 endforeach()
@@ -117,6 +126,19 @@ if(APPS)
   endif()
   if(OV_FILES AND NOT out MATCHES "infer\\.openvino [^\n]* available ")
     message(FATAL_ERROR "infer.openvino is not available in the installed tree:\n${out}\n${err}")
+  endif()
+
+  if(PYTHON_FLOW)
+    execute_process(
+      COMMAND "${PREFIX}/bin/oi_cli${EXE_SUFFIX}" run "${PYTHON_FLOW}" "${PYTHON_IMAGE}"
+              --plugins "${PREFIX}/bin/plugins"
+      RESULT_VARIABLE rc
+      OUTPUT_VARIABLE out
+      ERROR_VARIABLE err
+      ENCODING UTF-8)
+    if(NOT rc EQUAL 0)
+      message(FATAL_ERROR "installed oi_cli could not run a Python operator (${rc}):\n${out}\n${err}")
+    endif()
   endif()
 
   # 装好的 oi_station 能启动（Windows 上缺 DLL 时进程起不来）。
