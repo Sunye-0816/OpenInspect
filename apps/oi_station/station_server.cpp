@@ -6,6 +6,7 @@
 
 #include <algorithm>
 #include <chrono>
+#include <cmath>
 #include <condition_variable>
 #include <cstddef>
 #include <cstdint>
@@ -15,6 +16,7 @@
 #include <fstream>
 #include <functional>
 #include <iostream>
+#include <map>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -143,7 +145,8 @@ struct ApiError {
     std::string code = "Internal";
     std::string reason;
     std::string message;
-    std::string node{};  // 加载流程出错时对应的节点 ID（3.5），空时不写
+    std::string node{};   // 加载流程出错时对应的节点 ID（3.5、3.30），空时不写
+    std::string param{};  // 改参数出错时对应的参数名（3.30），空时不写
 };
 
 void sendJson(Response& res, int http_status, const Json& body) {
@@ -154,6 +157,7 @@ void sendJson(Response& res, int http_status, const Json& body) {
 void sendError(Response& res, const ApiError& e) {
     Json body = errorBody(e.code, e.reason, e.message);
     if (!e.node.empty()) body["error"]["node"] = e.node;
+    if (!e.param.empty()) body["error"]["param"] = e.param;
     sendJson(res, e.http_status, body);
 }
 
@@ -258,6 +262,68 @@ std::string truncateUtf8(const std::string& s, std::size_t max_bytes) {
     std::size_t end = max_bytes;
     while (end > 0 && (static_cast<unsigned char>(s[end]) & 0xC0) == 0x80) --end;
     return s.substr(0, end);
+}
+
+// 3.30：按 JSON 比较两个参数值是否相同（12 与 12.0 算一样；不把超出 2^53 的整数错当相等；
+// 布尔与数字不算一样）。注意 nlohmann::json 的 is_number_integer() 对无符号整数也返回 true，
+// 所以要先判断 is_number_unsigned()。
+bool jsonNumbersEqual(const Json& a, const Json& b) {
+    if (!a.is_number_float() && !b.is_number_float()) {
+        if (a.is_number_unsigned() && b.is_number_unsigned()) {
+            return a.get<std::uint64_t>() == b.get<std::uint64_t>();
+        }
+        if (a.is_number_unsigned()) {
+            const std::int64_t y = b.get<std::int64_t>();
+            return y >= 0 && a.get<std::uint64_t>() == static_cast<std::uint64_t>(y);
+        }
+        if (b.is_number_unsigned()) {
+            const std::int64_t x = a.get<std::int64_t>();
+            return x >= 0 && static_cast<std::uint64_t>(x) == b.get<std::uint64_t>();
+        }
+        return a.get<std::int64_t>() == b.get<std::int64_t>();
+    }
+    if (a.is_number_float() && b.is_number_float()) {
+        return a.get<double>() == b.get<double>();
+    }
+    auto exactIntDouble = [](const Json& n, double d) -> bool {
+        if (!std::isfinite(d) || std::trunc(d) != d) return false;
+        if (n.is_number_unsigned()) {
+            const std::uint64_t u = n.get<std::uint64_t>();
+            return u <= (std::uint64_t{1} << 53) && static_cast<double>(u) == d;
+        }
+        const std::int64_t x = n.get<std::int64_t>();
+        return x >= -(std::int64_t{1} << 53) && x <= (std::int64_t{1} << 53) &&
+               static_cast<double>(x) == d;
+    };
+    return a.is_number_float() ? exactIntDouble(b, a.get<double>())
+                               : exactIntDouble(a, b.get<double>());
+}
+
+bool jsonValuesEqual(const Json& a, const Json& b) {
+    if (a.is_number() && b.is_number()) return jsonNumbersEqual(a, b);
+    if (a.type() != b.type()) return false;
+    if (a.is_array()) {
+        if (a.size() != b.size()) return false;
+        for (std::size_t i = 0; i < a.size(); ++i) {
+            if (!jsonValuesEqual(a[i], b[i])) return false;
+        }
+        return true;
+    }
+    if (a.is_object()) {
+        if (a.size() != b.size()) return false;
+        for (auto it = a.begin(); it != a.end(); ++it) {
+            const auto other = b.find(it.key());
+            if (other == b.end() || !jsonValuesEqual(it.value(), other.value())) return false;
+        }
+        return true;
+    }
+    return a == b;
+}
+
+// 审计日志里单个参数的值（3.30）：文字超过 200 字节截掉，不切断 UTF-8 字符。
+Json auditParamValue(const Json& v) {
+    if (v.is_string()) return Json(truncateUtf8(v.get<std::string>(), 200));
+    return v;
 }
 
 // Authorization 头里的令牌：只有一个 Authorization 头、写成 "Bearer <令牌>" 时返回 true。
@@ -881,6 +947,7 @@ struct StationServer::Impl {
     void deleteFlowLock(const Request& req, Response& res, const Identity& who);
     void putStationFile(const Request& req, Response& res, const Identity& who);
     void putFlow(const Request& req, Response& res, const Identity& who);
+    void putFlowParams(const Request& req, Response& res, const Identity& who);
     void postFlowTry(const Request& req, Response& res, const Identity& who);
     void putPart(const Request& req, Response& res, const Identity& who);
     void postTrigger(const Request& req, Response& res, const Identity& who);
@@ -1007,7 +1074,14 @@ struct StationServer::Impl {
     bool checkReplace(const Request& req, Response& res, const Identity& who, LockTarget target,
                       const std::string& path, const std::string& what, bool create,
                       AuditRecord* record, ConfigText* current, Json* content);
-    // 其中第 3 步和正文，不看运行状态和锁（3.16 的设置只要这些）。
+    // 锁的检查（3.4、3.5、3.30 共用）。
+    bool checkEditLock(Response& res, const Identity& who, LockTarget target,
+                       const std::string& path, const std::string& what, AuditRecord* record);
+    // 版本检查（If-None-Match / If-Match 与读当前文件，3.4、3.5、3.16、3.30 共用）。
+    bool checkFileRevision(const Request& req, Response& res, const std::string& path,
+                           const std::string& what, bool create, AuditRecord* record,
+                           ConfigText* current);
+    // 版本检查 + 解析正文 {"content": {...}}（3.16 的设置只要这些）。
     bool checkRevision(const Request& req, Response& res, const std::string& path,
                        const std::string& what, bool create, AuditRecord* record,
                        ConfigText* current, Json* content);
@@ -1048,6 +1122,7 @@ void StationServer::Impl::setup() {
              &Impl::deleteStationFileLock);
     addRoute("GET", "/api/v1/stations/:id/flow", Access::kViewer, &Impl::getFlow);
     addRoute("PUT", "/api/v1/stations/:id/flow", Access::kEngineer, &Impl::putFlow);
+    addRoute("PUT", "/api/v1/stations/:id/flow/params", Access::kEngineer, &Impl::putFlowParams);
     addRoute("POST", "/api/v1/stations/:id/flow/replay", Access::kEngineer, &Impl::postFlowTry);
     addRoute("GET", "/api/v1/stations/:id/flow/replay/:n", Access::kViewer,
              &Impl::getOrCancelReplay);
@@ -2122,23 +2197,13 @@ void StationServer::Impl::failReplace(Response& res, const ApiError& e, AuditRec
     sendError(res, e);
 }
 
-bool StationServer::Impl::checkReplace(const Request& req, Response& res, const Identity& who,
-                                       LockTarget target, const std::string& path,
-                                       const std::string& what, bool create, AuditRecord* record,
-                                       ConfigText* current, Json* content) {
-    // 1. 运行中（包括正在开始、正在停止）不能替换。
-    if (run.state() != RunState::kStopped) {
-        failReplace(res,
-                    {409, "FailedPrecondition", "running",
-                     "stop the run before replacing " + what + " (format version 1)"},
-                    record);
-        return false;
-    }
-    // 2. 要先锁定。
+bool StationServer::Impl::checkEditLock(Response& res, const Identity& who, LockTarget target,
+                                        const std::string& path, const std::string& what,
+                                        AuditRecord* record) {
     LockInfo holder;
     switch (locks.check(target, path, who.token, &holder)) {
         case LockManager::Result::kOk:
-            break;
+            return true;
         case LockManager::Result::kNotLocked:
             failReplace(res,
                         {409, "FailedPrecondition", "lock_required",
@@ -2159,12 +2224,29 @@ bool StationServer::Impl::checkReplace(const Request& req, Response& res, const 
             failReplace(res, {500, "Internal", "", "unexpected lock check error"}, record);
             return false;
     }
+    return false;
+}
+
+bool StationServer::Impl::checkReplace(const Request& req, Response& res, const Identity& who,
+                                       LockTarget target, const std::string& path,
+                                       const std::string& what, bool create, AuditRecord* record,
+                                       ConfigText* current, Json* content) {
+    // 1. 运行中（包括正在开始、正在停止）不能替换。
+    if (run.state() != RunState::kStopped) {
+        failReplace(res,
+                    {409, "FailedPrecondition", "running",
+                     "stop the run before replacing " + what + " (format version 1)"},
+                    record);
+        return false;
+    }
+    // 2. 要先锁定。
+    if (!checkEditLock(res, who, target, path, what, record)) return false;
     return checkRevision(req, res, path, what, create, record, current, content);
 }
 
-bool StationServer::Impl::checkRevision(const Request& req, Response& res, const std::string& path,
-                                        const std::string& what, bool create, AuditRecord* record,
-                                        ConfigText* current, Json* content) {
+bool StationServer::Impl::checkFileRevision(const Request& req, Response& res,
+                                            const std::string& path, const std::string& what,
+                                            bool create, AuditRecord* record, ConfigText* current) {
     // 3. 新建：文件要不在（别人刚建好时要重新读一遍）。
     if (create) {
         if (req.get_header_value("If-None-Match") != "*") {
@@ -2209,6 +2291,13 @@ bool StationServer::Impl::checkRevision(const Request& req, Response& res, const
         return false;
     }
     if (!create) record->detail["old_revision"] = current->revision;
+    return true;
+}
+
+bool StationServer::Impl::checkRevision(const Request& req, Response& res, const std::string& path,
+                                        const std::string& what, bool create, AuditRecord* record,
+                                        ConfigText* current, Json* content) {
+    if (!checkFileRevision(req, res, path, what, create, record, current)) return false;
     // 正文是 {"content": {...}}，外层不认识的字段不管（第 1 节）。
     Json body = Json::parse(req.body, nullptr, false);
     if (!body.is_object() || !body.contains("content") || !body["content"].is_object()) {
@@ -2351,12 +2440,367 @@ void StationServer::Impl::putFlow(const Request& req, Response& res, const Ident
     record.detail["new_revision"] = revision;
     record.detail["backup"] = backup_json;
     writeAudit(record);
-    hub.configChanged("flow", flow.stations, revision, who.user, now());
+    const Json empty_applied = Json::array();
+    hub.configChanged("flow", flow.stations, revision, who.user, now(), &empty_applied);
     res.set_header("ETag", "\"" + revision + "\"");
     Json j;
     j["revision"] = revision;
     j["backup"] = backup_json;
     j["shared_with"] = stringsJson(shared_with);
+    sendJson(res, 200, j);
+}
+
+void StationServer::Impl::putFlowParams(const Request& req, Response& res, const Identity& who) {
+    // 拿 edit_mutex：startRun 也拿它，所以正在开始运行时这里自然等它开始完（3.30 第 1 步）。
+    std::lock_guard<std::mutex> edit(edit_mutex);
+    const std::string station = req.path_params.at("id");
+    AuditRecord record = auditRecord(who, "flow.params", station);
+    FlowRef flow;
+    StationFile station_file;
+    ApiError error;
+    if (!findFlow(station, &flow, &station_file, &error)) {
+        failReplace(res, error, &record);
+        return;
+    }
+    const std::vector<std::string> shared_with = sharedWith(flow, station);
+    record.detail["path"] = flow.path;
+    record.detail["shared_with"] = stringsJson(shared_with);
+    const std::string what = "the flow of station '" + station + "'";
+
+    // 1. 正在停止：409 stopping，停完再改。
+    if (run.state() == RunState::kStopping) {
+        failReplace(res,
+                    {409, "FailedPrecondition", "stopping",
+                     "the run is stopping; wait for it to stop before changing parameters"},
+                    &record);
+        return;
+    }
+
+    // 2. 锁和版本（同 3.4 的第 2、3 步）。
+    if (!checkEditLock(res, who, LockTarget::kFlow, flow.path, what, &record)) return;
+    ConfigText current;
+    if (!checkFileRevision(req, res, flow.path, what, false, &record, &current)) return;
+
+    // 3. 检查 changes、节点和参数名：400。
+    Json body = Json::parse(req.body, nullptr, false);
+    if (!body.is_object() || !body.contains("changes") || !body["changes"].is_array() ||
+        body["changes"].empty() || body["changes"].size() > 200) {
+        failReplace(res,
+                    {400, "InvalidArgument", "",
+                     "the body must be {\"changes\": [...]} with 1 to 200 items"},
+                    &record);
+        return;
+    }
+
+    Json content = Json::parse(current.bytes, nullptr, false);
+    if (!content.is_object() || !content.contains("nodes") || !content["nodes"].is_array()) {
+        failReplace(res, {400, "InvalidArgument", "", "the flow file is not a valid flow JSON"},
+                    &record);
+        return;
+    }
+
+    std::map<std::string, std::size_t> node_indices;
+    Json& nodes_json = content["nodes"];
+    for (std::size_t i = 0; i < nodes_json.size(); ++i) {
+        if (nodes_json[i].is_object() && nodes_json[i].contains("id") &&
+            nodes_json[i]["id"].is_string()) {
+            node_indices.emplace(nodes_json[i]["id"].get<std::string>(), i);
+        }
+    }
+
+    std::map<std::string, OperatorInfo> op_infos;
+    {
+        std::lock_guard<std::mutex> plugins(plugin_mutex);
+        for (const auto& info : registry.list()) op_infos.emplace(info.name, info);
+    }
+
+    struct ResolvedChange {
+        std::size_t node_index = 0;
+        std::string node;
+        std::string param;
+        Json old_value;  // 文件里没写时为 null
+        Json new_value;
+        bool needs_stop = false;
+    };
+
+    std::set<std::pair<std::string, std::string>> seen;
+    std::vector<ResolvedChange> effective;
+    effective.reserve(body["changes"].size());
+
+    for (const auto& item : body["changes"]) {
+        if (!item.is_object() || !item.contains("node") || !item["node"].is_string() ||
+            !item.contains("param") || !item["param"].is_string() || !item.contains("value")) {
+            failReplace(res,
+                        {400, "InvalidArgument", "",
+                         "each change must be {\"node\": \"...\", \"param\": \"...\", \"value\": "
+                         "...}"},
+                        &record);
+            return;
+        }
+        const std::string node_id = item["node"].get<std::string>();
+        const std::string param_name = item["param"].get<std::string>();
+        if (node_id.empty() || param_name.empty()) {
+            failReplace(res,
+                        {400, "InvalidArgument", "", "change node and param must not be empty"},
+                        &record);
+            return;
+        }
+        if (!seen.emplace(node_id, param_name).second) {
+            ApiError e{
+                400, "InvalidArgument", "",
+                "duplicate change for parameter '" + param_name + "' of node '" + node_id + "'"};
+            e.node = node_id;
+            e.param = param_name;
+            failReplace(res, e, &record);
+            return;
+        }
+        const auto node_it = node_indices.find(node_id);
+        if (node_it == node_indices.end()) {
+            ApiError e{400, "InvalidArgument", "", "node '" + node_id + "' is not in the flow"};
+            e.node = node_id;
+            failReplace(res, e, &record);
+            return;
+        }
+        Json& node_obj = nodes_json[node_it->second];
+        if (!node_obj.contains("op") || !node_obj["op"].is_string()) {
+            ApiError e{400, "InvalidArgument", "",
+                       "node '" + node_id + "' in the flow has no operator name"};
+            e.node = node_id;
+            failReplace(res, e, &record);
+            return;
+        }
+        const std::string op_name = node_obj["op"].get<std::string>();
+        const auto op_it = op_infos.find(op_name);
+        if (op_it == op_infos.end()) {
+            ApiError e{400, "InvalidArgument", "",
+                       "node '" + node_id + "' uses unknown operator '" + op_name + "'"};
+            e.node = node_id;
+            failReplace(res, e, &record);
+            return;
+        }
+        const OperatorInfo& op_info = op_it->second;
+        const ParamDef* param_def = nullptr;
+        for (const auto& def : op_info.params) {
+            if (def.name == param_name) {
+                param_def = &def;
+                break;
+            }
+        }
+        if (param_def == nullptr) {
+            ApiError e{400, "InvalidArgument", "",
+                       "operator '" + op_name + "' on node '" + node_id + "' has no parameter '" +
+                           param_name + "'"};
+            e.node = node_id;
+            e.param = param_name;
+            failReplace(res, e, &record);
+            return;
+        }
+        if (node_obj.contains("params") && !node_obj["params"].is_object()) {
+            ApiError e{400, "InvalidArgument", "",
+                       "node '" + node_id + "' params in the flow file must be an object"};
+            e.node = node_id;
+            failReplace(res, e, &record);
+            return;
+        }
+
+        const bool has_old = node_obj.contains("params") && node_obj["params"].contains(param_name);
+        const Json old_val = has_old ? node_obj["params"][param_name] : Json(nullptr);
+        const Json& new_val = item["value"];
+        // 值和文件里一样的那几项先去掉（12 和 12.0 算一样；文件里没写且新值为 null 也算一样）。
+        const bool unchanged =
+            (!has_old && new_val.is_null()) || (has_old && jsonValuesEqual(old_val, new_val));
+        if (unchanged) continue;
+
+        effective.push_back({node_it->second, node_id, param_name, old_val, new_val,
+                             paramNeedsStop(*param_def, op_info)});
+    }
+
+    // 去掉未改项后一项都不剩：什么都不做，不写备份、不写文件、不写审计日志、不推消息。
+    if (effective.empty()) {
+        res.set_header("ETag", "\"" + current.revision + "\"");
+        Json j;
+        j["revision"] = current.revision;
+        j["backup"] = nullptr;
+        j["shared_with"] = stringsJson(shared_with);
+        j["applied"] = Json::array();
+        sendJson(res, 200, j);
+        return;
+    }
+
+    // 拍下当前运行快照；若中途已进入 stopping，按第 1 步返回 409 stopping。
+    RunManager::FlowSwapSnapshot snap = run.snapshotFlow(flow.path, station);
+    RunManager::PreparedFlowSwap prepared;
+    std::vector<std::shared_ptr<Flow>> discarded_flows;
+    auto releaseFlowsInPluginLock = [&] {
+        std::lock_guard<std::mutex> plugins(plugin_mutex);
+        discarded_flows.clear();
+        prepared = RunManager::PreparedFlowSwap{};
+        snap = RunManager::FlowSwapSnapshot{};
+    };
+
+    if (snap.state == RunState::kStopping) {
+        releaseFlowsInPluginLock();
+        failReplace(res,
+                    {409, "FailedPrecondition", "stopping",
+                     "the run is stopping; wait for it to stop before changing parameters"},
+                    &record);
+        return;
+    }
+    const bool running = snap.state == RunState::kRunning;
+
+    // 4. 正在运行时，参数的 needs_stop 为 true：409 needs_stop。
+    if (running) {
+        for (const auto& c : effective) {
+            if (c.needs_stop) {
+                releaseFlowsInPluginLock();
+                ApiError e{409, "FailedPrecondition", "needs_stop",
+                           "parameter '" + c.param + "' of node '" + c.node +
+                               "' can only be changed while stopped"};
+                e.node = c.node;
+                e.param = c.param;
+                failReplace(res, e, &record);
+                return;
+            }
+        }
+    }
+
+    // 5. 正在运行时，流程文件和正在跑的不一样：409 flow_file_changed。
+    if (running) {
+        bool file_changed = snap.station_path_changed || snap.targets.empty();
+        for (const auto& t : snap.targets) {
+            if (t.flow_revision != current.revision) file_changed = true;
+        }
+        if (file_changed) {
+            releaseFlowsInPluginLock();
+            failReplace(res,
+                        {409, "FailedPrecondition", "flow_file_changed",
+                         "the flow file was changed after the run started; stop and start the run "
+                         "before changing parameters"},
+                        &record);
+            return;
+        }
+    }
+
+    // 生成新流程原文，保留原有不认识的字段和节点顺序。
+    for (const auto& c : effective) {
+        Json& node_obj = nodes_json[c.node_index];
+        if (!node_obj.contains("params")) node_obj["params"] = Json::object();
+        if (c.new_value.is_null()) {
+            node_obj["params"].erase(c.param);
+        } else {
+            node_obj["params"][c.param] = c.new_value;
+        }
+    }
+    const std::string new_text = configFileText(content);
+    if (new_text.size() > kMaxConfigFileBytes) {
+        releaseFlowsInPluginLock();
+        failReplace(res, {400, "InvalidArgument", "", "the flow file would be larger than 8 MiB"},
+                    &record);
+        return;
+    }
+    const std::string new_revision = contentRevision(new_text);
+    const std::string base_dir = std::filesystem::u8path(flow.path).parent_path().u8string();
+
+    // 6. 加载校验新流程：运行中只重建改了参数的节点（传 previous），停机时全量加载。
+    Status st;
+    std::string reason;
+    {
+        std::lock_guard<std::mutex> plugins(plugin_mutex);
+        if (running) {
+            st = run.prepareFlowSwap(snap, new_text, new_revision, base_dir, &prepared, &reason);
+        } else {
+            std::unique_ptr<Flow> loaded;
+            st = Flow::fromJson(new_text, registry, &loaded, base_dir);
+            for (const auto& cfg : station_file.stations) {
+                if (!st.ok()) break;
+                if (std::find(flow.stations.begin(), flow.stations.end(), cfg.id) ==
+                    flow.stations.end()) {
+                    continue;
+                }
+                st = cli::checkStationInputs(cfg, loaded->inputs());
+                if (!st.ok()) reason = "inputs_mismatch";
+            }
+            loaded.reset();
+        }
+        if (!st.ok()) {
+            prepared = RunManager::PreparedFlowSwap{};
+            snap = RunManager::FlowSwapSnapshot{};
+        }
+    }
+    if (!st.ok()) {
+        ApiError e = errorFor(st, reason);
+        if (reason.empty()) {
+            e.node = flowErrorNode(st.message());
+            e.param = flowErrorParam(st.message());
+            // 算子 init() 报的错没有参数名时：若这个节点这次只改了一个参数，param 填那一个。
+            if (!e.node.empty() && e.param.empty()) {
+                std::string only_param;
+                int count = 0;
+                for (const auto& c : effective) {
+                    if (c.node == e.node) {
+                        only_param = c.param;
+                        ++count;
+                    }
+                }
+                if (count == 1) e.param = only_param;
+            }
+        }
+        failReplace(res, e, &record);
+        return;
+    }
+
+    // 7. 先备份旧文件、写新文件；失败时正在跑的不变。
+    std::string backup;
+    if (options.data_dir.empty()) {
+        st = Status(StatusCode::kInternal, "the service has no data directory to keep backups in");
+    } else {
+        st = writeBackup(options.data_dir, "flow_" + station, current.bytes, now(), &backup);
+    }
+    if (st.ok()) st = replaceFileDurably(flow.path, new_text);
+    if (!st.ok()) {
+        releaseFlowsInPluginLock();
+        failReplace(res, errorFor(st), &record);
+        return;
+    }
+
+    // 8. 换到每个正在运行的工位上（等 swapFlow 时不拿 plugin_mutex），再在 plugin_mutex
+    // 内释放旧流程。
+    std::vector<RunManager::AppliedStation> applied;
+    if (running) {
+        run.applyFlowSwap(&prepared, &applied, &discarded_flows);
+    }
+    releaseFlowsInPluginLock();
+
+    // 9. 写审计日志 flow.params，WebSocket 推 config_changed（带 applied）。
+    Json applied_json = Json::array();
+    for (const auto& item : applied) {
+        Json a;
+        a["station"] = item.station;
+        a["from_seq"] = item.from_seq;
+        applied_json.push_back(std::move(a));
+    }
+    Json changes_audit = Json::array();
+    for (const auto& c : effective) {
+        Json item;
+        item["node"] = c.node;
+        item["param"] = c.param;
+        item["old"] = auditParamValue(c.old_value);
+        item["new"] = auditParamValue(c.new_value);
+        changes_audit.push_back(std::move(item));
+    }
+    record.detail["changes"] = std::move(changes_audit);
+    record.detail["applied"] = applied_json;
+    record.detail["new_revision"] = new_revision;
+    record.detail["backup"] = backup;
+    writeAudit(record);
+    hub.configChanged("flow", flow.stations, new_revision, who.user, now(), &applied_json);
+
+    res.set_header("ETag", "\"" + new_revision + "\"");
+    Json j;
+    j["revision"] = new_revision;
+    j["backup"] = backup;
+    j["shared_with"] = stringsJson(shared_with);
+    j["applied"] = std::move(applied_json);
     sendJson(res, 200, j);
 }
 

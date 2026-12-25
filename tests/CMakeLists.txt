@@ -1141,6 +1141,16 @@ if(TARGET oi_station_server)
     add_test(NAME oi_station_replace_tests COMMAND oi_station_replace_tests)
     set_tests_properties(oi_station_replace_tests PROPERTIES TIMEOUT 300)
 
+    # 运行中改参数（接口文档 3.30）：检查顺序、多工位共用、回滚、文件外部改动、启停并发压测。
+    add_executable(oi_station_flow_params_tests oi_station/test_flow_params.cpp)
+    target_link_libraries(oi_station_flow_params_tests PRIVATE oi_station_server)
+    add_dependencies(oi_station_flow_params_tests oi_plugin_example_threshold)
+    target_compile_definitions(oi_station_flow_params_tests PRIVATE
+      OI_TEST_PLUGIN_PATH="$<TARGET_FILE:oi_plugin_example_threshold>"
+      OI_CLI_TEST_DATA_DIR="${CMAKE_CURRENT_SOURCE_DIR}/data/cli")
+    add_test(NAME oi_station_flow_params_tests COMMAND oi_station_flow_params_tests)
+    set_tests_properties(oi_station_flow_params_tests PROPERTIES TIMEOUT 300)
+
     # 试跑流程（接口文档 3.11）：读正文、去掉有副作用的节点、返回的 JSON（纯函数），再起服务调接口
     # （测试算子）。
     add_executable(oi_station_try_tests oi_station/test_try.cpp)

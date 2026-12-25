@@ -152,6 +152,57 @@ public:
     // 按检测序号找一帧。
     FrameLookup findFrame(const std::string& station, std::uint64_t seq, KeptFrame* out) const;
 
+    // 3.30 运行中改参数：两步换流程（中间由调用方备份并写盘）。
+    // 1. snapshotFlow() 短暂拿锁取得当前运行态与使用该流程文件的工位快照；
+    // 2. prepareFlowSwap() 拿着 runner 的 shared_ptr 在锁外（调用方的 plugin_mutex 内）为每个
+    //    工位加载新流程（传入正在跑的流程作为 previous）并核对输入；
+    // 3. 写完文件后调用 applyFlowSwap() 逐个 swapFlow 并更新 flow_revision；过程中若已停机，
+    //    跳过已停工位、不写入 applied。换下的旧流程和未换上的流程都交回调用方在 plugin_mutex
+    //    内释放。
+    struct AppliedStation {
+        std::string station;
+        std::uint64_t from_seq = 0;
+    };
+
+    struct FlowSwapSnapshot {
+        struct Target {
+            std::size_t index = 0;
+            std::string station_id;
+            std::string flow_revision;
+        };
+
+        RunState state = RunState::kStopped;
+        bool station_path_changed = false;  // 请求工位在当前运行中对应的是另一份流程文件
+        std::vector<Target> targets;
+        // 内部引用，由 RunManager 使用；清空时须在 plugin_mutex 内进行。
+        std::shared_ptr<void> session_ref;
+        std::shared_ptr<cli::LiveRunner> runner;
+    };
+
+    struct PreparedFlowSwap {
+        struct Target {
+            std::size_t index = 0;
+            std::string station_id;
+            std::shared_ptr<Flow> next;
+        };
+
+        std::string text;
+        std::string new_revision;
+        std::vector<Target> targets;
+        std::shared_ptr<void> session_ref;
+        std::shared_ptr<cli::LiveRunner> runner;
+    };
+
+    FlowSwapSnapshot snapshotFlow(const std::string& flow_display_path,
+                                  const std::string& requested_station) const;
+
+    Status prepareFlowSwap(const FlowSwapSnapshot& snapshot, const std::string& new_text,
+                           const std::string& new_revision, const std::string& base_dir,
+                           PreparedFlowSwap* out, std::string* reason) const;
+
+    void applyFlowSwap(PreparedFlowSwap* prepared, std::vector<AppliedStation>* applied,
+                       std::vector<std::shared_ptr<Flow>>* discarded_flows);
+
 private:
     struct Session;
     struct LastError {

@@ -362,7 +362,7 @@ void EventHub::onReplay(const Json& replay) {
 
 void EventHub::configChanged(const std::string& what, const std::vector<std::string>& stations,
                              const std::string& revision, const std::string& by,
-                             std::chrono::system_clock::time_point time) {
+                             std::chrono::system_clock::time_point time, const Json* applied) {
     if (connection_count_.load() == 0) return;
     Event e;
     e.kind = Event::Kind::kBroadcast;
@@ -374,6 +374,7 @@ void EventHub::configChanged(const std::string& what, const std::vector<std::str
     j["stations"] = Json::array();
     for (const auto& s : stations) j["stations"].push_back(s);
     j["revision"] = revision.empty() ? Json(nullptr) : Json(revision);
+    if (applied != nullptr) j["applied"] = *applied;
     j["by"] = by.empty() ? Json(nullptr) : Json(by);
     push(std::move(e));
 }
@@ -611,7 +612,7 @@ void EventHub::dispatch(Event& event, std::vector<std::shared_ptr<Connection>>& 
 void EventHub::dispatchCycle(const Event& event,
                              const std::vector<std::shared_ptr<Connection>>& connections) {
     const cli::CycleResult& r = event.cycle;
-    std::shared_ptr<const std::string> cycle_text;  // 第一个要的连接来了再转
+    std::shared_ptr<const std::string> cycle_text;               // 第一个要的连接来了再转
     std::map<int, std::shared_ptr<const std::string>> previews;  // 按长边，几个连接共用
     const auto steady_now = SteadyClock::now();
     for (const auto& c : connections) {

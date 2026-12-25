@@ -387,6 +387,37 @@ void testFlowErrorNode() {
     CHECK(flowErrorNode("").empty());
 }
 
+// 流程错误对应的参数名（3.30 的 error.param）和 paramNeedsStop 辅助函数。
+void testFlowErrorParam() {
+    using oi::station::flowErrorParam;
+    using oi::station::paramNeedsStop;
+
+    CHECK(flowErrorParam("line 12, column 30: node \"gauge\" parameter \"sigma\" must be between "
+                         "0.3 and 20") == "sigma");
+    CHECK(flowErrorParam("node \"count\" parameter \"max_count\" must be an integer") ==
+          "max_count");
+    // 算子 init() 报错、非参数错误或格式不完整时为空。
+    CHECK(
+        flowErrorParam("node \"locate_2\" (locate.shape_match): init failed: no template").empty());
+    CHECK(flowErrorParam("line 3, column 9: node \"a\": unknown operator \"x.y\"").empty());
+    CHECK(flowErrorParam("line 1, column 1: the flow needs at least one node").empty());
+    CHECK(flowErrorParam("node \"a\" parameter \"\" must be int").empty());
+    CHECK(flowErrorParam("node \"a\" parameter \"unclosed").empty());
+    CHECK(flowErrorParam("unknown \"node \"a\" parameter \"x\"\"").empty());
+    CHECK(flowErrorParam("").empty());
+
+    oi::OperatorInfo normal_op;
+    oi::OperatorInfo side_effect_op;
+    side_effect_op.side_effects = true;
+    oi::ParamDef normal_p;
+    oi::ParamDef stop_p;
+    stop_p.needs_stop = true;
+    CHECK(!paramNeedsStop(normal_p, normal_op));
+    CHECK(paramNeedsStop(stop_p, normal_op));
+    CHECK(paramNeedsStop(normal_p, side_effect_op));
+    CHECK(paramNeedsStop(stop_p, side_effect_op));
+}
+
 void testRegistryUiFields() {
     oi::Registry registry;
     CHECK(registry.add(&makeUiFieldsOp).ok());
@@ -1001,6 +1032,7 @@ int main() {
     testHttpRules();
     testTimeText();
     testFlowErrorNode();
+    testFlowErrorParam();
     testRegistryUiFields();
     testServer();
     testLogin();

@@ -30,6 +30,14 @@ Json errorBody(const std::string& code, const std::string& reason, const std::st
 // 核心报节点的错误都以 node "<ID>" 开头，前面可能有 JSON 的位置 "line N, column M: "。
 std::string flowErrorNode(const std::string& message);
 
+// 加载、运行流程出错时，错误对应的参数名（3.30 的 error.param），对应不到参数时为空。
+// 核心报参数的错误以 [line N, column M: ]node "<ID>" parameter "<名>" 开头。
+std::string flowErrorParam(const std::string& message);
+
+// 参数在运行中是不是不能改（3.2 的 needs_stop 和 3.30 共用）：参数本身标了 needs_stop，或者
+// 算子有外部副作用（side_effects，例如写 PLC）。
+bool paramNeedsStop(const ParamDef& def, const OperatorInfo& op);
+
 // 3.2：算子、推理后端和相机驱动，每个数组按 name 排序。推理后端和相机驱动各创建一个实例，
 // 看在本机能不能用（和 oi_cli 列出来的一样）。
 Json registryToJson(const Registry& registry);
