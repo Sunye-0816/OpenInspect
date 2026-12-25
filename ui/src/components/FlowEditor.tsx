@@ -61,6 +61,7 @@ const RUNNING_NOTE =
 const ARROW_MERGE_MS = 1000;
 
 interface Props {
+    cameraNames: string[];
     recordId?: number;
     station: string;
     file: FlowFileInfo;
@@ -948,6 +949,8 @@ export function FlowEditor(props: Props) {
                 )}
                 {trialContent && tryOpen && (
                     <TryPanel
+                        inputs={props.cameraNames}
+                        selectedNode={picked?.id}
                         station={station}
                         recordId={props.recordId}
                         content={trialContent}

@@ -1639,3 +1639,99 @@ test("记录工位已移除时，留在流程页直接选择另一个工位", as
     expect(fake.tryRequests).toHaveLength(0);
     expect(fake.lockRequests).toHaveLength(0);
 });
+
+test("多相机分开选样图，点节点切换相机，混合来源不叠加", async ({ page }) => {
+    fake.stationFile = {
+        revision: "fedcba9876543210",
+        content: {
+            version: 2,
+            stations: [
+                {
+                    id: "top",
+                    flow: "flows/top.json",
+                    cameras: [{ input: "image" }, { input: "side" }],
+                },
+            ],
+        },
+    };
+    fake.flows.set(
+        "top",
+        flowFile("top", {
+            ...LINE_FLOW,
+            inputs: [
+                { name: "image", type: "Image" },
+                { name: "side", type: "Image" },
+            ],
+        }),
+    );
+    fake.samples.push(sample(1, "上面.png", 320, 240), sample(2, "侧面.png", 480, 300));
+    fake.tryReply = (_station, body) => {
+        const value = tryResult(body, { width: 320, height: 240, channels: 1 });
+        for (const n of value.nodes) {
+            n.input = n.id === "locate" ? "side" : null;
+            n.outputs = { pose: { type: "Pose2D", value: { x_px: 10, y_px: 20, angle_deg: 0 } } };
+        }
+        return { status: 200, body: value };
+    };
+    await openTry(page);
+    await page.getByLabel("side 样图").selectOption({ label: "侧面.png" });
+    await page.getByTestId("try-run").click();
+    await expect(page.getByTestId("try-status")).toContainText("跑完了");
+    expect(fake.tryRequests[0]?.body.image).toEqual({ samples: { image: 1, side: 2 } });
+    const panel = page.getByTestId("try-panel");
+    const view = page.getByTestId("try-image");
+    await panel.getByRole("button", { name: "image", exact: true }).click();
+    await expect(view).toHaveAttribute("data-image", "320x240");
+    await expect(view).toHaveAttribute("data-shapes", "0");
+    await node(page, "locate").locator(".flow-node-head").click();
+    await expect(view).toHaveAttribute("data-image", "480x300");
+    await expect(view).toHaveAttribute("data-shapes", "1");
+    expect(fake.tryRequests).toHaveLength(1);
+    await page.getByRole("button", { name: "删掉样图 上面.png" }).click();
+    await expect(page.getByTestId("try-notice")).toContainText("重新选择整件样图");
+    await expect(page.getByTestId("try-run")).toBeDisabled();
+});
+
+test("留帧和记录一次选择整件，切换相机只换图，换机前的记录说明原因", async ({ page }) => {
+    fake.stationFile = {
+        revision: "fedcba9876543210",
+        content: {
+            version: 2,
+            stations: [
+                {
+                    id: "top",
+                    flow: "flows/top.json",
+                    cameras: [{ input: "image" }, { input: "side" }],
+                },
+            ],
+        },
+    };
+    fake.recordInputs = ["image", "side"];
+    fake.recordImage = gradient(800, 600);
+    keepFrames({ seq: 11, second: 3, width: 320, height: 240 });
+    await openTry(page);
+    const side = page.getByTestId("try-panel").getByRole("button", { name: "side", exact: true });
+    const request = page.waitForRequest(
+        (r) =>
+            r.url().includes("/frames/11/image?") &&
+            new URL(r.url()).searchParams.get("input") === "side",
+    );
+    await side.click();
+    await request;
+    await page.getByTestId("try-run").click();
+    await expect(page.getByTestId("try-status")).toContainText("跑完了");
+    expect(fake.tryRequests[0]?.body.image).toEqual({ frame: 11 });
+    await page.getByTestId("flow-finish").click();
+    await page.getByRole("button", { name: "记录", exact: true }).click();
+    await page.locator("[data-record='42']").click();
+    await page.getByRole("button", { name: "在流程页试跑这一件" }).click();
+    fake.tryReply = () => ({
+        status: 400,
+        body: {
+            error: { code: "InvalidArgument", reason: "images_mismatch", message: "mismatch" },
+        },
+    });
+    await page.getByTestId("try-run").click();
+    await expect(page.getByTestId("try-error")).toContainText("请重新选一件");
+    expect(fake.tryRequests.at(-1)?.body.image).toEqual({ record: 42 });
+});
