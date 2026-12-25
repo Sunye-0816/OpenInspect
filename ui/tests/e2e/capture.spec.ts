@@ -333,3 +333,59 @@ test("真服务：改成等信号拍照，点一次“拍一张”检测一件",
         await server.dispose();
     }
 });
+
+test("多相机配对窗口显示实测间隔，分别选择输入点，定时拍照同步间隔", async ({ page }) => {
+    const fake = await FakeStation.start(["top"]);
+    try {
+        fake.run.state = "stopped";
+        const s = fake.setMulti();
+        s.pairing = { window_ms: 50, max_offset_ms: 12.1, min_interval_ms: 78 };
+        fake.stationFile = {
+            revision: "fedcba9876543210",
+            content: {
+                version: 2,
+                stations: [
+                    {
+                        id: "top",
+                        flow: "flows/top.json",
+                        cameras: ["top", "side"].map((input) => ({
+                            input,
+                            id: input,
+                            driver: "acquire.aravis",
+                            trigger: "command",
+                        })),
+                    },
+                ],
+            },
+        };
+        await openFlow(page, fake, "engineer");
+        await modeButton(page).click();
+        await dialog(page).getByLabel("接线触发", { exact: true }).check();
+        await expect(dialog(page)).toContainText("建议窗口 13～38 ms");
+        await expect(dialog(page)).toContainText("请调小配对窗口");
+        await dialog(page).getByLabel("配对窗口（毫秒）").fill("30");
+        await dialog(page).getByLabel("top 输入点").fill("Line2");
+        await expect(dialog(page).getByLabel("side 输入点")).toHaveValue("Line2");
+        await dialog(page).getByLabel("side 输入点").fill("Line1");
+        await saveButton(page).click();
+        await expect(modeButton(page)).toContainText("接线触发");
+        await modeButton(page).click();
+        await expect(dialog(page).getByLabel("side 输入点")).toHaveValue("Line1");
+        await dialog(page).getByLabel("定时拍照", { exact: true }).check();
+        await dialog(page).getByLabel("拍照间隔（毫秒）").fill("620");
+        await saveButton(page).click();
+        await expect(modeButton(page)).toContainText("定时拍照");
+        expect(fake.stationFileContent()).toMatchObject({
+            stations: [
+                {
+                    cameras: [
+                        { software_trigger_interval_ms: 620 },
+                        { software_trigger_interval_ms: 620 },
+                    ],
+                },
+            ],
+        });
+    } finally {
+        await fake.dispose();
+    }
+});

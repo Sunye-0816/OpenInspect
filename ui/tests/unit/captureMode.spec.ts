@@ -158,3 +158,41 @@ test("输入点的名字", () => {
     for (const ok of ["Line0", "Line1", "OptoIn_1"]) expect(isLineName(ok)).toBe(true);
     for (const bad of ["", "1", "Line 1", "Software", "线1"]) expect(isLineName(bad)).toBe(false);
 });
+
+test("多相机同拍，接线的输入点可不同，拍照方式不同时先让人选", () => {
+    const multi = {
+        version: 2,
+        stations: [
+            {
+                id: "box",
+                cameras: [
+                    { id: "a", input: "a", trigger: "command" },
+                    { id: "b", input: "b", software_trigger_interval_ms: 1000 },
+                ],
+            },
+        ],
+    };
+    expect(captureOf(multi, "box")).toBeNull();
+    const wired = withCapture(multi, "box", { ...WIRE, lines: ["Line2", "Line4"], windowMs: 28 });
+    expect(captureOf(wired, "box")).toEqual({
+        ...WIRE,
+        line: "Line2",
+        lines: ["Line2", "Line4"],
+        windowMs: 28,
+    });
+    const timed = withCapture(wired, "box", { ...COMMAND, mode: "timer", interval: 275 });
+    expect(captureOf(timed, "box")).toMatchObject({ mode: "timer", interval: 275 });
+    expect(timed).toEqual({
+        version: 2,
+        stations: [
+            {
+                id: "box",
+                cameras: [
+                    { id: "a", input: "a", software_trigger_interval_ms: 275 },
+                    { id: "b", input: "b", software_trigger_interval_ms: 275 },
+                ],
+            },
+        ],
+    });
+    expect(captureOf(withCapture(timed, "box", COMMAND), "box")).toEqual(COMMAND);
+});
