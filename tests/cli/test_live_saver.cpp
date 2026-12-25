@@ -507,9 +507,76 @@ void testEmptyQueueAcceptsOversizedImage() {
     }
 }
 
+void testSavedPart() {
+    namespace fs = std::filesystem;
+    using namespace oi::cli;
+    TempDir tmp("oi_multi_save");
+    auto make = [](std::uint64_t seq) {
+        auto result = makeResult("box", seq, CycleOutcome::kPass);
+        for (const auto& input : {"top", "side_2"})
+            result.images.push_back({input, seq, 0, result.image});
+        return result;
+    };
+    const auto tp = std::chrono::system_clock::now();
+    auto name = formatLiveImageFileName(tp, "box", 1, CycleOutcome::kPass, "side_2");
+    std::string id, input, prefix;
+    CHECK(parseLiveSavedImageName(name, &id, &input, &prefix));
+    CHECK(id == "box" && input == "side_2" && name == prefix + ".side_2.png");
+    CHECK(!isLiveSavedImageName(prefix + ".9abc.png"));
+    CHECK(!isLiveSavedImageName(prefix + ".a.b.png"));
+    CHECK(!isLiveSavedImageName(prefix + "..png"));
+    oi::StationConfig cfg;
+    cfg.id = "box";
+    cfg.save_dir = tmp.path.u8string();
+    cfg.save_when = oi::SaveImagesWhen::kAll;
+    cfg.save_max_files = 1;
+    oi::StationFile file;
+    file.stations.push_back(cfg);
+    LiveImageSaver saver;
+    for (int limit : {1, 2}) {
+        CHECK(saver
+                  .init(file, dummyWriteFile, {}, static_cast<std::size_t>(limit),
+                        limit == 1 ? 1024 : 100)
+                  .ok());
+        saver.enqueue(0, make(1), tp);
+        saver.stop();
+        CHECK(saver.totalCounts()[0].dropped == 2 && fs::is_empty(tmp.path));
+    }
+    auto fail = [](const std::string& path, const oi::Image& image) {
+        auto st = dummyWriteFile(path, image);
+        if (path.find(".side_2.png") != std::string::npos)
+            return oi::Status(oi::StatusCode::kUnavailable, "full");
+        return st;
+    };
+    CHECK(saver.init(file, fail).ok());
+    saver.enqueue(0, make(1), tp);
+    saver.stop();
+    CHECK(saver.totalCounts()[0].dropped == 2 && fs::is_empty(tmp.path));
+    for (auto old :
+         {"20250101_000000_000_box_1_PASS.png", "20250101_000001_000_box_2_PASS.side.png",
+          "20250101_000002_000_box_3_PASS.top.png", "20250101_000002_000_box_3_PASS.side.png"})
+        std::ofstream(tmp.path / old) << "old";
+    std::vector<SavedPart> removed;
+    SavedPart saved;
+    saver.on_file = [&](std::size_t, std::uint64_t seq, const SavedPart& files) {
+        if (seq)
+            saved = files;
+        else
+            removed.push_back(files);
+    };
+    CHECK(saver.init(file, dummyWriteFile).ok());
+    saver.enqueue(0, make(1), tp);
+    saver.stop();
+    CHECK(saver.totalCounts()[0].saved == 2 && saved.size() == 2);
+    CHECK(saved.front().input == "top" && saved.back().input == "side_2");
+    for (auto& item : saved) CHECK(item.bytes > 0 && fs::exists(fs::u8path(item.path)));
+    CHECK(removed.size() == 3 && removed.back().size() == 2);
+    CHECK(std::distance(fs::directory_iterator(tmp.path), fs::directory_iterator{}) == 2);
+}
 }  // namespace
 
 int main() {
+    testSavedPart();
     testFileNameFormatAndMatch();
     testShouldSavePolicy();
     testMaxFilesRotationPreservesOtherFiles();

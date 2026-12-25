@@ -744,6 +744,103 @@ void checkReplaySelection(sqlite3* db, const fs::path& path, const RecordFilter&
     CHECK(actual == expected);
 }
 
+void testMultiRecords() {
+    TempDir dir;
+    auto root = dir.path / "records";
+    fs::create_directories(root);
+    auto dbPath = root / "records.db";
+    sqlite3* db = nullptr;
+    CHECK(sqlite3_open(dbPath.u8string().c_str(), &db) == SQLITE_OK);
+    // 升级前的表。
+    CHECK(sqlite3_exec(db, R"(CREATE TABLE records(
+        id INTEGER PRIMARY KEY AUTOINCREMENT,time_ms INTEGER,station TEXT,seq INTEGER,
+        outcome TEXT,summary TEXT,outputs TEXT,image TEXT,path TEXT,bytes INTEGER DEFAULT 0,part_id TEXT);
+        PRAGMA user_version=1;)",
+                       nullptr, nullptr, nullptr) == SQLITE_OK);
+    RecordStore store;
+    store.ensureOpen(dir.path.u8string());
+    CHECK(store.available());
+    auto scalar = [&](const char* sql) {
+        sqlite3_stmt* stmt = nullptr;
+        CHECK(sqlite3_prepare_v2(db, sql, -1, &stmt, nullptr) == SQLITE_OK);
+        CHECK(sqlite3_step(stmt) == SQLITE_ROW);
+        int n = sqlite3_column_int(stmt, 0);
+        sqlite3_finalize(stmt);
+        return n;
+    };
+    CHECK(scalar("PRAGMA user_version") == 1);
+    CHECK(scalar("SELECT count(*) FROM pragma_table_info('records') WHERE name='images'") == 1);
+    oi::StationFile config;
+    config.stations.resize(1);
+    config.stations.front().id = "box";
+    config.records.keep_days = 0;
+    config.records.image_keep_days = 0;
+    oi::cli::CycleResult result;
+    result.seq = 1;
+    result.station_id = "box";
+    result.image = oi::Image::allocate(10, 2, 1, oi::PixelDepth::kU8);
+    auto side = oi::Image::allocate(3, 4, 1, oi::PixelDepth::kU8);
+    result.images = {{"top", 13, 0, result.image}, {"side", 21, 3.5, side}};
+    oi::cli::SavedPart part;
+    auto time = std::chrono::system_clock::now();
+    for (auto& item : result.images) {
+        auto path =
+            root / oi::cli::formatLiveImageFileName(time, "box", 1, result.outcome, item.input);
+        std::ofstream(path) << "abc";
+        part.push_back({item.input, path.u8string(), 3});
+    }
+    {
+        Recorder writer(store, config, {}, {});
+        writer.enqueue(0, result, time);
+        oi::cli::CycleResult saved;
+        saved.seq = 1;
+        writer.enqueue(0, saved, {}, part.front().path, 6, part);
+        result.seq = 2;
+        writer.enqueue(0, result, time);
+    }
+    auto rows = latestRows(dbPath);
+    CHECK(rows.size() == 2 && rows[0]["image"].is_null() && rows[0]["images"].is_null());
+    CHECK(rows[1]["images"][1]["width"] == 3 && rows[1]["images"][1]["frame_id"] == 21);
+    CHECK(rows[1]["images"][1]["offset_ms"] == 3.5 && !rows[1]["images"][1].contains("path"));
+    oi::cli::SavedPart files;
+    std::string path;
+    auto row = RecordStore::find(dbPath, 1, &path, &files);
+    CHECK(row["image"]["width"] == 10 && files.size() == 2 && files[1].input == "side");
+    CHECK(path == part.front().path);
+    auto replay = RecordStore::selectReplay(dbPath, {}, {1});
+    CHECK(replay.size() == 1 && replay.front().files.size() == 2 &&
+          replay.front().files[1].path == part[1].path);
+    CHECK(replay.front().images == rows[1]["images"]);
+    CHECK(scalar("SELECT bytes FROM usage") == 6);
+
+    // 旧版本原有列名的 INSERT / SELECT 在新库上仍然有效。
+    CHECK(sqlite3_exec(
+              db, R"(INSERT INTO records(time_ms,station,seq,outcome,summary,outputs,image,part_id)
+        VALUES(1,'box',3,'pass','{"station":"box","seq":3}','{}','{}',NULL))",
+              nullptr, nullptr, nullptr) == SQLITE_OK);
+    CHECK(scalar("SELECT seq FROM records WHERE id=1") == 1);
+    CHECK(!RecordStore::find(dbPath, 3).contains("images"));
+    auto secondary = fs::u8path(part[1].path);
+    fs::remove(secondary);
+    RecordStore::find(dbPath, 1, &path, &files);
+    CHECK(path.empty() && files.empty());
+    // 删除失败时保留关联，解除占用后能重试。
+    fs::create_directory(secondary);
+    std::ofstream(secondary / "busy") << "x";
+    RecordOptions opts;
+    opts.image_max_bytes = 5;
+    { Recorder writer(store, config, opts, {}); }
+    CHECK(scalar("SELECT bytes FROM usage") == 6);
+    fs::remove(secondary / "busy");
+    fs::remove(secondary);
+    std::ofstream(secondary) << "abc";
+    { Recorder writer(store, config, opts, {}); }
+    CHECK(scalar("SELECT bytes FROM usage") == 0);
+    CHECK(!fs::exists(secondary) && !fs::exists(fs::u8path(part[0].path)));
+    CHECK(RecordStore::find(dbPath, 1)["images"].is_null());
+    sqlite3_close(db);
+}
+
 void testRecordPlan() {
     TempDir dir;
     RecordStore store;
@@ -941,6 +1038,7 @@ int main() {
     testRecordsApi();
     testRecordsUnavailable();
     testRotatedRecord();
+    testMultiRecords();
     testRecordPlan();
     testIdleCleanup();
     testRetention();
