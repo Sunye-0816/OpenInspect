@@ -286,7 +286,11 @@ export function FlowView(props: Props) {
 
     const capture = captureOf(stations.content, selected);
     const captureText = `拍照方式：${capture === null ? "没选过" : CAPTURE_TEXT[capture.mode]}`;
-    const cameraText = `相机：${cameraRefOf(stations.content, selected)?.id ?? "没选过"}`;
+    const count = cameraInputs(stations.content, selected).length;
+    const cameraText =
+        count > 1
+            ? "相机：" + count + " 台"
+            : `相机：${cameraRefOf(stations.content, selected)?.id ?? "没选过"}`;
     const problems = [
         ...new Set([
             ...(parsed?.ok === true ? parsed.flow.problems : []),

@@ -6,7 +6,7 @@
 
 import { ApiError, describeError } from "./api/errors";
 import type { TuneItem } from "./api/types";
-import { type Feature, type Fields, featuresOf, isRecord, stationsOf } from "./stationCamera";
+import { camerasOf, type Feature, featuresOf, inputOf, stationsOf } from "./stationCamera";
 
 export type TuneKey = "exposure" | "gain";
 export const TUNE_KEYS: readonly TuneKey[] = ["exposure", "gain"];
@@ -18,13 +18,6 @@ export interface TuneEdit {
     value: number;
 }
 export type TuneEdits = Partial<Record<TuneKey, TuneEdit>>;
-
-function camerasOf(content: unknown, station: string): Fields[] {
-    const cameras = stationsOf(content).find((s) => s.id === station)?.cameras;
-    return Array.isArray(cameras) ? (cameras as unknown[]).filter(isRecord) : [];
-}
-
-const inputOf = (camera: Fields) => (typeof camera.input === "string" ? camera.input : "image");
 
 // 工位的相机，按工位文件里的顺序，第一台是主相机。
 export function tuneCameras(content: unknown, station: string): { input: string; id: string }[] {

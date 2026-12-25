@@ -20,11 +20,19 @@ export function stationsOf(content: unknown): Fields[] {
     return (content.stations as unknown[]).filter(isRecord);
 }
 
-// 版本 1 的工位文件每个工位正好一台相机。
-export function cameraOf(content: unknown, station: string): Fields | null {
+// 工位的全部相机，第一台是主相机。
+export function camerasOf(content: unknown, station: string): Fields[] {
     const cameras = stationsOf(content).find((s) => s.id === station)?.cameras;
-    const camera: unknown = Array.isArray(cameras) ? cameras[0] : undefined;
-    return isRecord(camera) ? camera : null;
+    return Array.isArray(cameras) ? cameras.filter(isRecord) : [];
+}
+
+export function cameraOf(content: unknown, station: string, index = 0): Fields | null {
+    return camerasOf(content, station)[index] ?? null;
+}
+
+// 相机的图进流程的哪个输入，也是界面上的相机名。没写时和服务一样当成 image。
+export function inputOf(camera: Fields) {
+    return typeof camera.input === "string" ? camera.input : "image";
 }
 
 export function featuresOf(camera: Fields): Feature[] {
