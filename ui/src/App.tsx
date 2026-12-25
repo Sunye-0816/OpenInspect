@@ -24,11 +24,11 @@ import { InfoView } from "./components/InfoView";
 import { IntegrationView } from "./components/IntegrationView";
 import { LoginDialog, LoginPage } from "./components/LoginForm";
 import { ModelsPage } from "./components/ModelsPage";
-import type { FlowConfigEvent } from "./components/LiveParamsDrawer";
 import { RunView } from "./components/RunView";
 import { type RunAction, TopBar, type View } from "./components/TopBar";
 import { type ConnectionStatus, LiveClient } from "./live/liveClient";
 import type { ServerMessage } from "./live/messages";
+import type { FlowConfigEvent } from "./flow/liveParams";
 import { publishReplay } from "./flow/replay";
 import { PreviewStore } from "./live/previewStore";
 import { applyLockMessage } from "./flow/locks";
@@ -57,24 +57,25 @@ type LeaveAction =
 
 // page：有没保存的改动的那一页。
 function leaveDialogText(leave: LeaveAction, page: View): { title: string; message: string } {
-    const what = page === "integration" ? "对接设置" : "流程";
+    const [name, unsaved] =
+        page === "integration"
+            ? ["对接页", "对接设置有改动还没保存"]
+            : page === "run"
+              ? ["运行页", "调参数栏里有改动还没应用"]
+              : ["流程页", "流程有改动还没保存"];
     if ("logout" in leave) {
-        return { title: "退出登录", message: `${what}有改动还没保存，退出登录会丢掉这些改动。` };
+        return { title: "退出登录", message: `${unsaved}，退出登录会丢掉这些改动。` };
     }
     if ("view" in leave) {
-        const name = page === "integration" ? "对接页" : "流程页";
-        return {
-            title: `离开${name}`,
-            message: `${what}有改动还没保存，离开${name}会丢掉这些改动。`,
-        };
+        return { title: `离开${name}`, message: `${unsaved}，离开${name}会丢掉这些改动。` };
     }
     if ("switchLogin" in leave) {
         return {
             title: "换账号登录",
-            message: `${what}有改动还没保存，换用 ${leave.switchLogin.user} 登录会丢掉这些改动。`,
+            message: `${unsaved}，换用 ${leave.switchLogin.user} 登录会丢掉这些改动。`,
         };
     }
-    return { title: "取消重新登录", message: `${what}有改动还没保存，不重新登录会丢掉这些改动。` };
+    return { title: "取消重新登录", message: `${unsaved}，不重新登录会丢掉这些改动。` };
 }
 
 function subscribeVisibility(listener: () => void): () => void {
@@ -184,6 +185,8 @@ export function App() {
     // 流程页、对接页有没保存的改动时，换页面、退出登录、换账号或取消重登先确认：等确认的操作。
     const [dirty, setDirty] = useState(false);
     const [leave, setLeave] = useState<LeaveAction | null>(null);
+    // 运行画面的调参数栏里有没应用的改动。和 dirty 分开：登录失效时运行画面不能停在那里等重新登录。
+    const [paramsUnsaved, setParamsUnsaved] = useState(false);
     // 流程页、对接页的实例代次：需要重建（登录、退出、无改动失效、丢掉草稿）时加一；同账号重登保留草稿时不加。
     const [editEpoch, setEditEpoch] = useState(0);
     // 有未保存改动时登录失效：记下原用户名，不重建页面、不切登录页，等重新登录或确认丢掉。
@@ -454,10 +457,14 @@ export function App() {
                 view={ready ? view : null}
                 pending={pending}
                 authExpired={authPaused}
-                onView={(v) => (dirty && v !== view ? setLeave({ view: v }) : setView(v))}
+                onView={(v) =>
+                    (dirty || paramsUnsaved) && v !== view ? setLeave({ view: v }) : setView(v)
+                }
                 onRun={(action) => void control(action)}
                 onLogin={() => setLoginOpen(true)}
-                onLogout={() => (dirty ? setLeave({ logout: true }) : void logout())}
+                onLogout={() =>
+                    dirty || paramsUnsaved ? setLeave({ logout: true }) : void logout()
+                }
             />
             {notice !== null && (
                 <div className="notice" role="status" data-testid="notice">
@@ -491,6 +498,7 @@ export function App() {
                             locks={locks}
                             flowConfigEvent={flowConfigEvent}
                             authPaused={authPaused}
+                            onUnsavedChange={setParamsUnsaved}
                         />
                     )}
                     {/* 仅在需要重置（登录、退出、无改动失效、放弃草稿）时换 key；同账号重登保留草稿。 */}

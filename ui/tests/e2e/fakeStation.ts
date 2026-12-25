@@ -651,6 +651,17 @@ export class FakeStation {
         return revision;
     }
 
+    // 别人在运行中用 3.30 改了参数：文件和正在跑的一起换成新版本，推带 applied 的 config_changed。
+    applyParamsAsOther(station: string, content: unknown, by = "li"): string {
+        const revision = this.nextRevision();
+        this.flows.set(station, this.savedFile(station, content, revision, []));
+        this.run.stations = this.run.stations.map((s) =>
+            s.id === station ? { ...s, flow_revision: revision } : s,
+        );
+        this.broadcastConfigChanged([station], revision, by, [{ station, from_seq: 500 }]);
+        return revision;
+    }
+
     // 别人改了工位文件（例如改了共用名单或把工位改绑到别的流程文件）：推 config_changed (station_file)。
     // 不给内容时只是版本变了。返回新版本。
     changeStationFile(by = "li", content = this.stationFileNow().content): string {

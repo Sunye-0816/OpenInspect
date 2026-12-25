@@ -4,7 +4,7 @@
 // 单个参数的输入行：按算子声明的参数（ParamDef）生成开关、整数、小数、下拉框、路径、文字，显示单位和范围，
 // 超出范围、填得不对或服务报错时标红。流程页的参数面板和运行画面的“调参数”侧栏共用这个组件。
 
-import { type KeyboardEvent, useLayoutEffect, useState } from "react";
+import { type KeyboardEvent, useLayoutEffect, useRef, useState } from "react";
 import type { OperatorInfo, ParamInfo } from "../api/types";
 import {
     paramKind,
@@ -50,8 +50,8 @@ export interface ParamRowProps extends DraftProps {
     modified?: boolean;
     // 可选：服务端针对这一项返回的错误原文（标红并在下面显示原文）。
     serverError?: string | null;
-    // 可选：输入框里填合法值时立刻回调 onSet（运行中调参数用，方便直接点“应用”）；
-    // 流程页保持 false（回车或离开输入框再写进撤销历史）。
+    // 可选：输入框里填合法值时立刻回调 onSet（运行中调参数用，方便直接点“应用”）；打到一半不合法，或者按
+    // Esc，就回到开始打字以前的值。流程页保持 false（回车或离开输入框再写进撤销历史）。
     liveCommit?: boolean;
     onSet(name: string, value: unknown): void;
     onReset(name: string): void;
@@ -79,6 +79,8 @@ export function ParamRow({
     // 输入框里还没写进流程的文字，和它的问题（不是数字之类）。
     const [draft, setDraft] = useState<string | null>(null);
     const [error, setError] = useState<string | null>(null);
+    // liveCommit 时，开始打字以前的值。
+    const beforeRef = useRef(state);
     const problem = error ?? state.problem;
     const hasServerError = serverError !== null && serverError !== "";
     const hasProblem = problem !== null || hasServerError;
@@ -99,9 +101,17 @@ export function ParamRow({
         if (!Object.is(parsed.value, state.value)) onSet(def.name, parsed.value);
     }
 
+    // 不要已经写进去的前半截（例如想填 12.08，填到 12.0 又打错了）。
+    function restoreBefore() {
+        const before = beforeRef.current;
+        if (before.written) onSet(def.name, before.value);
+        else onReset(def.name);
+    }
+
     function onKeyDown(e: KeyboardEvent<HTMLInputElement>) {
         if (e.key === "Enter") commit();
         if (e.key === "Escape") {
+            if (liveCommit && draft !== null) restoreBefore();
             setDraft(null);
             setError(null);
         }
@@ -150,6 +160,7 @@ export function ParamRow({
                 aria-invalid={hasProblem}
                 onChange={(e) => {
                     const next = e.target.value;
+                    if (draft === null) beforeRef.current = state;
                     setDraft(next);
                     if (liveCommit) {
                         const parsed = parseParamText(def, next);
@@ -159,6 +170,7 @@ export function ParamRow({
                                 onSet(def.name, parsed.value);
                         } else {
                             setError(parsed.error);
+                            restoreBefore();
                         }
                     } else {
                         setError(null);

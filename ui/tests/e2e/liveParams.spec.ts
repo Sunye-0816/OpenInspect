@@ -277,7 +277,7 @@ test("改一项应用、改回去（未写过的发 null，只管最近一次）
         // 关掉栏释放锁。
         await drawer.getByTestId("live-params-close").click();
         await expect(drawer).toHaveCount(0);
-        expect(fake.lockRequests.some((r) => r === "DELETE top")).toBe(true);
+        await expect.poll(() => fake.lockRequests.some((r) => r === "DELETE top")).toBe(true);
         expect(violations).toEqual([]);
     } finally {
         await fake.dispose();
@@ -530,6 +530,189 @@ test("别人锁着、操作员看不到按钮、打开时 flow_revision 不一�
             "存好了，下次开始运行时用",
         );
         await expect(drawer.getByTestId("live-params-revert")).toBeVisible();
+    } finally {
+        await fake.dispose();
+    }
+});
+
+test("锁丢了以后别人在运行中改了参数：说谁改过，不叫人停止运行；没有改动时直接换成新的", async ({
+    page,
+}) => {
+    const fake = await FakeStation.start(["top"]);
+    try {
+        fake.registry = { operators: OPERATORS, backends: [], camera_drivers: [] };
+        fake.tokens.set("tok-eng", { user: "eng", role: "engineer" });
+        setupFlow(fake, "top", []);
+        await openAsEngineer(page, fake);
+        await page.getByTestId("station-top").getByTestId("live-params-open").click();
+        const drawer = page.getByTestId("live-params-drawer");
+        const upperInput = drawer.locator('[data-node="gauge"] [data-param="upper"] input');
+        // 只要出现过“要停止再开始”，哪怕只闪一下，也记下来。
+        await page.evaluate(() => {
+            const seen = { stale: false };
+            (window as unknown as { seen: typeof seen }).seen = seen;
+            new MutationObserver(() => {
+                if (document.querySelector('[data-testid="live-params-stale-run"]') !== null) {
+                    seen.stale = true;
+                }
+            }).observe(document.body, { childList: true, subtree: true });
+        });
+        const upperAs = (value: number) => {
+            const flow = structuredClone(FLOW);
+            (flow.nodes[1]!.params as Record<string, unknown>).upper = value;
+            return flow;
+        };
+
+        await expect(upperInput).toBeEnabled();
+        fake.releaseFlowLock("top");
+        await expect(upperInput).toBeDisabled();
+        fake.applyParamsAsOther("top", upperAs(12.22), "zhang");
+        await expect(upperInput).toHaveValue("12.22");
+
+        await drawer.getByTestId("live-params-relock").click();
+        await expect(upperInput).toBeEnabled();
+        await upperInput.fill("12.33");
+        fake.releaseFlowLock("top");
+        fake.applyParamsAsOther("top", upperAs(12.44), "zhang");
+        await expect(drawer.getByTestId("live-params-external-change")).toContainText(
+            "zhang 改过这个流程",
+        );
+        await expect(upperInput).toHaveValue("12.33");
+        await expect(drawer.getByTestId("live-params-stale-run")).toHaveCount(0);
+        expect(
+            await page.evaluate(
+                () => (window as unknown as { seen: { stale: boolean } }).seen.stale,
+            ),
+        ).toBe(false);
+    } finally {
+        await fake.dispose();
+    }
+});
+
+test("填到一半不对、按 Esc 都回到原来的值；应用超时以后不再给上一次的“改回去”", async ({
+    page,
+}) => {
+    const fake = await FakeStation.start(["top"]);
+    try {
+        fake.registry = { operators: OPERATORS, backends: [], camera_drivers: [] };
+        fake.tokens.set("tok-eng", { user: "eng", role: "engineer" });
+        setupFlow(fake, "top", []);
+        await openAsEngineer(page, fake);
+        await page.getByTestId("station-top").getByTestId("live-params-open").click();
+        const drawer = page.getByTestId("live-params-drawer");
+        const upperInput = drawer.locator('[data-node="gauge"] [data-param="upper"] input');
+        const changes = drawer.getByTestId("live-params-changes");
+        const applyBtn = drawer.getByTestId("live-params-apply");
+        await expect(upperInput).toBeEnabled();
+
+        // 一个个删：删到只剩“1”时是合法的数字，删空以后清单里不能留着它。
+        await upperInput.press("End");
+        for (let i = 0; i < 4; i++) await upperInput.press("Backspace");
+        await expect(changes).toContainText("上限 12.05 → 1");
+        await upperInput.press("Backspace");
+        await expect(upperInput).toHaveValue("");
+        await expect(changes).toHaveCount(0);
+        await expect(applyBtn).toBeDisabled();
+        await upperInput.press("Escape");
+        await expect(upperInput).toHaveValue("12.05");
+        await expect(applyBtn).toBeDisabled();
+
+        // 先填好一个（回车），接着改的时候按 Esc 回到填好的那个。
+        await upperInput.fill("12.08");
+        await upperInput.press("Enter");
+        await upperInput.fill("12.5");
+        await expect(changes).toContainText("上限 12.05 → 12.5");
+        await upperInput.press("Escape");
+        await expect(upperInput).toHaveValue("12.08");
+        await expect(changes).toContainText("上限 12.05 → 12.08");
+
+        await applyBtn.click();
+        await expect(drawer.getByTestId("live-params-revert")).toBeVisible();
+        await upperInput.fill("12.1");
+        await page.route("**/api/v1/stations/top/flow/params", (route) => route.abort("failed"), {
+            times: 1,
+        });
+        await applyBtn.click();
+        await expect(drawer.getByTestId("live-params-error")).toContainText("不知道有没有改成");
+        await drawer.getByTestId("live-params-discard").click();
+        await expect(upperInput).toHaveValue("12.08");
+        await expect(drawer.getByTestId("live-params-revert")).toHaveCount(0);
+    } finally {
+        await fake.dispose();
+    }
+});
+
+test("有没应用的改动时，关掉、换工位、离开运行页、退出登录都先问；正在应用时不能关", async ({
+    page,
+}) => {
+    const fake = await FakeStation.start(["top", "side"]);
+    try {
+        fake.registry = { operators: OPERATORS, backends: [], camera_drivers: [] };
+        fake.tokens.set("tok-eng", { user: "eng", role: "engineer" });
+        setupFlow(fake, "top", []);
+        setupFlow(fake, "side", []);
+        await openAsEngineer(page, fake);
+        const top = page.getByTestId("station-top").getByTestId("live-params-open");
+        const side = page.getByTestId("station-side").getByTestId("live-params-open");
+        await top.click();
+        const drawer = page.getByTestId("live-params-drawer");
+        const upperInput = drawer.locator('[data-node="gauge"] [data-param="upper"] input');
+        const dialog = page.getByTestId("confirm-dialog");
+        const cancel = dialog.getByRole("button", { name: "取消" });
+        const discard = dialog.getByRole("button", { name: "丢掉改动" });
+
+        // 没有改动：不问。
+        await expect(upperInput).toBeEnabled();
+        await side.click();
+        await expect(drawer.locator("h3")).toHaveText("side · 调参数");
+        await top.click();
+        await expect(drawer.locator("h3")).toHaveText("top · 调参数");
+
+        await expect(upperInput).toBeEnabled();
+        await upperInput.fill("12.08");
+        await drawer.getByTestId("live-params-close").click();
+        await expect(dialog).toContainText("工位 top 有参数改动还没应用，关掉会丢掉这些改动。");
+        await cancel.click();
+        await expect(upperInput).toHaveValue("12.08");
+        await page.getByRole("button", { name: "记录", exact: true }).click();
+        await expect(dialog).toContainText("调参数栏里有改动还没应用，离开运行页会丢掉这些改动。");
+        await cancel.click();
+        await page.getByRole("button", { name: "退出登录" }).click();
+        await expect(dialog).toContainText("调参数栏里有改动还没应用，退出登录会丢掉这些改动。");
+        await cancel.click();
+        await expect(upperInput).toHaveValue("12.08");
+
+        // 正在应用：关不掉，也换不了工位，等结果出来。
+        let finish = () => {};
+        const waiting = new Promise<void>((resolve) => (finish = resolve));
+        await page.route(
+            "**/api/v1/stations/top/flow/params",
+            async (route) => {
+                await waiting;
+                await route.continue();
+            },
+            { times: 1 },
+        );
+        await drawer.getByTestId("live-params-apply").click();
+        await expect(drawer.getByTestId("live-params-close")).toBeDisabled();
+        await side.click();
+        await expect(drawer.locator("h3")).toHaveText("top · 调参数");
+        await expect(dialog).toHaveCount(0);
+        finish();
+        await expect(drawer.getByTestId("live-params-applied")).toContainText("件起用新参数");
+        await expect(drawer.getByTestId("live-params-close")).toBeEnabled();
+
+        await upperInput.fill("12.2");
+        await side.click();
+        await expect(dialog).toContainText("工位 top 有参数改动还没应用，换工位会丢掉这些改动。");
+        await discard.click();
+        await expect(dialog).toHaveCount(0);
+        await expect(drawer.locator("h3")).toHaveText("side · 调参数");
+        await expect(upperInput).toHaveValue("12.05");
+        await expect(upperInput).toBeEnabled();
+        await drawer.getByTestId("live-params-close").click();
+        await expect(drawer).toHaveCount(0);
+        await expect(dialog).toHaveCount(0);
     } finally {
         await fake.dispose();
     }
