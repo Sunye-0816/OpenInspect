@@ -57,9 +57,9 @@
 
 | 角色 | 谁 | 能做什么 |
 |---|---|---|
-| `viewer` | 操作工 | 只看：服务信息、注册表、相机、工位文件、流程、运行状态、结果、预览图、原图局部、锁、模型库、字模库、训练任务、显卡加速；登录以后能改自己的密码 |
-| `engineer` | 工程师 | `viewer` 能做的，加上开始和停止运行、锁定和替换工位文件和流程、运行中改参数、给下一件的工件编号、给拍照信号、导入和删除模型、教和删除字模、管数据集、标注、转换和训练、做显卡检查、看审计日志 |
-| `admin` | 管理员 | `engineer` 能做的，加上解开别人的锁、看和改对接设置、改加密设置和证书、装和删训练环境、开关显卡加速和装它的运行库、管账号（3.26） |
+| `viewer` | 操作工 | 只看：服务信息、注册表、相机、工位文件、流程、运行状态、结果、预览图、原图局部、锁、模型库、字模库、有哪些 Python 算子、训练任务、显卡加速；登录以后能改自己的密码 |
+| `engineer` | 工程师 | `viewer` 能做的，加上开始和停止运行、锁定和替换工位文件和流程、运行中改参数、给下一件的工件编号、给拍照信号、导入和删除模型、教和删除字模、管数据集、标注、转换和训练、做显卡检查、看 Python 算子的脚本和日志、看审计日志 |
+| `admin` | 管理员 | `engineer` 能做的，加上解开别人的锁、看和改对接设置、改加密设置和证书、装和删训练环境、开关显卡加速和装它的运行库、存和删 Python 算子、装它们用的包（3.32）、管账号（3.26） |
 
 角色不够返回 403 `PermissionDenied`。
 
@@ -167,6 +167,8 @@
 | `https.certificate` | 生成、导入网页的证书（3.29） | 新证书的 `sha256`；`detail` 里有 `source`、`names` |
 | `model.import`、`model.delete` | 导入、删除模型（3.18） | 模型名 |
 | `font.save`、`font.delete` | 新建或者替换、删除字模文件（3.28） | 字模文件的名字；`detail` 里有 `glyphs`（存了几个样子）、`old_revision`、`new_revision`、`backup` |
+| `python.save`、`python.delete` | 新建或者替换、删除一个 Python 算子（3.32） | 算子的名字；`detail` 里有 `old_revision`、`new_revision`、`backup` |
+| `python.package_install`、`python.package_remove` | 装、删 Python 算子用的包（3.32） | 空字符串、包名；`detail` 里有 `packages`（名字、版本、文件的 `sha256`） |
 | `training.env_install`、`training.env_remove` | 装或更新、删除训练环境（3.19） | 训练目录 |
 | `training.dataset_create`、`training.dataset_delete` | 新建、删除数据集（3.20） | 数据集名 |
 | `training.classes_replace` | 改数据集的类别（3.23） | 数据集名；`detail` 里有加了、改了名、删了哪些，删掉几个目标 |
@@ -236,6 +238,10 @@
 | `GET /api/v1/models/{名}/files/{文件}` | `engineer` | 下载模型的文件 |
 | `GET /api/v1/fonts` | `viewer` | 列出字模文件（3.28） |
 | `GET`、`PUT`、`DELETE /api/v1/fonts/{名}` | `viewer`、`engineer`、`engineer` | 读、存、删除一个字模文件 |
+| `GET /api/v1/python` | `viewer` | Python 算子：能不能用，有哪些，装了哪些包（3.32） |
+| `GET`、`PUT`、`DELETE /api/v1/python/operators/{名}` | `engineer`、`admin`、`admin` | 读、存、删除一个脚本 |
+| `GET /api/v1/python/operators/{名}/log` | `engineer` | 脚本打印的东西和报错 |
+| `POST /api/v1/python/packages`、`DELETE /api/v1/python/packages/{包名}` | `admin` | 装、删脚本用的包 |
 | `GET /api/v1/training` | `viewer` | 训练环境（3.19） |
 | `POST`、`DELETE /api/v1/training/env` | `admin` | 装（更新）、删除训练环境 |
 | `GET`、`POST /api/v1/training/datasets` | `engineer` | 列出、新建数据集（3.20） |
@@ -323,6 +329,8 @@
   `advanced`：不常改的参数，界面默认收起。这几项的含义见 ARCHITECTURE.md 的“算子信息里给界面用的部分”。
 - 参数的 `needs_stop`：运行中不能改，要先停止运行（3.30）。`side_effects` 为 `true` 的算子，每个参数都是 `true`。
 - `available`：推理后端、相机驱动在本机能不能用，和 `oi_cli` 列出来的一样。
+- 名字以 `python.` 开头的是用户自己写的 Python 算子（3.32），服务不重启也会多、会少、会变，这时 WebSocket 推 `python_changed`（4.3），
+  客户端重新取一次注册表。别的算子在服务运行时不变。
 
 ### 3.3 相机 `GET /api/v1/cameras`
 
@@ -1862,7 +1870,8 @@ Modbus TCP（`docs/io-plc-trigger.md`）或者 OPC UA（`docs/io-opcua.md`）给
 3. `changes` 写得不对，节点不在流程里，或者算子没有这个参数：400。
 4. 正在运行时，参数的 `needs_stop`（3.2）为 `true`：409，`reason` 为 `needs_stop`。
 5. 正在运行时，流程文件和正在跑的不一样（`flow_revision` 和文件的 `revision` 不同）：409，`reason` 为 `flow_file_changed`，要停止再开始
-   运行才能改。
+   运行才能改。节点是 Python 算子，它的脚本在开始运行以后改过、删了：409，`reason` 为 `operator_changed`，同样要停止再开始运行，
+   免得改一个数就悄悄换上了新的代码。
 6. 按新的值加载，不通过时返回它的错误码（多为 400）。正在运行时只重新建改了参数的节点，别的节点不动：模型不重新加载，和 PLC 的连接不断。
    改了参数的节点会重新读它用的文件（模板、标定、字模）。没在运行时整个加载一遍，同 3.5。
 7. 备份旧文件、写新文件，同 3.4 的第 5 步。
@@ -1932,6 +1941,86 @@ Modbus TCP（`docs/io-plc-trigger.md`）或者 OPC UA（`docs/io-opcua.md`）给
 - 编号不对，或者已经放开了：404，`reason` 为 `tune_gone`。下面几种情况服务自己放开，做的事同 `DELETE`：`idle_sec` 秒没有请求（网页关掉了）、
   开始运行（不用等调的人）、服务退出。拍的时候相机断开：503，`reason` 为 `camera_lost`，这一次也没有了。
 
+### 3.32 Python 算子 `/api/v1/python`
+
+用户用 Python 写的检测算子。工位文件旁边 `python/` 目录里的一个 `.py` 文件就是一个算子，算子名是 `python.<文件名>`；直接拷进目录的，下次服务启动
+时也认。脚本写什么见 `docs/tasks/045-python-operators.md` 的“脚本长什么样”。
+
+服务启动时、存脚本时，在单独的进程里读出每个脚本声明的名字、端口和参数，登记进注册表（3.2）。之后它和别的算子一样：流程编辑器里拖进去、
+填参数、试跑（3.11）、批量重跑（3.14）、运行中改参数（3.30）。每个 Python 算子都多一个参数 `timeout_ms`（默认 2000）：一次超过这么久就结束
+它的进程，这一件算出错。
+
+`GET /api/v1/python`（`viewer`）：
+
+```json
+{
+  "state": "ready",
+  "error": null,
+  "versions": {"python": "3.12.16", "numpy": "2.5.5", "opencv": "5.1.0"},
+  "dir": "C:/ProgramData/OpenInspect/python",
+  "operators": [
+    {
+      "name": "dark_spots",
+      "op": "python.dark_spots",
+      "label": "数黑点",
+      "revision": "9f2c41d07a1e3b58",
+      "problem": null,
+      "size_bytes": 1240,
+      "time": "2026-12-26T10:30:00.000+08:00",
+      "used_by": ["top"],
+      "running_old": []
+    }
+  ],
+  "packages": [{"name": "scikit-image", "version": "0.26.0", "file": "scikit_image-0.26.0-cp312-cp312-win_amd64.whl", "size_bytes": 12582912}]
+}
+```
+
+- `state`：`ready` 能用；`unavailable` 安装时没勾“Python 算子”；`broken` 运行环境起不来，原因在 `error`（`{"code", "message"}`），要重新装软件。
+  不是 `ready` 时脚本照样列出来，但是不在注册表里，`versions` 为空对象，用到它们的流程加载时报算子不存在。
+- `operators` 按名字排。`problem`：脚本有错、没登记上时为 `{"code", "message", "line"}`，`line` 是第几行，不知道时为 `null`；平时为 `null`。
+  这时 `label` 为空字符串。
+- `used_by`：哪些工位保存着的流程在用它。`running_old`：正在运行、用的还是改以前的脚本的工位，停止再开始运行就换成新的。
+- `packages`：管理员另外装的包，软件自带的不列。
+
+`GET /api/v1/python/operators/{名}`（`engineer`），返回头带 `ETag`：`{"operator": { ...同上... }, "source": "import cv2\n..."}`。不在时返回 404，
+`reason` 为 `operator_not_found`。不是 UTF-8 的文件 `source` 为 `null`。
+
+`PUT /api/v1/python/operators/{名}`（`admin`）：新建，或者整个换掉，正文 `{"source": "..."}`，最大 1 MiB。
+
+- 名字是小写字母开头的小写字母、数字、下划线，最多 48 个字符，不能是 Python 的关键字，不合规则返回 400，`reason` 为 `bad_name`。
+- 版本号的规矩同字模（3.28）：换掉带 `If-Match`，新建带 `If-None-Match: *`，`reason` 也一样。
+- 先检查再存：在单独的进程里读一遍脚本，最多等 60 秒。语法错误、导入失败、端口或参数声明得不对，返回 400，`reason` 为 `bad_script`，
+  `error` 里带 `line` 和 `traceback`（Python 的完整报错），文件不变。只运行脚本最外层的代码，不运行 `init()`、`run()`。
+- `state` 不是 `ready` 时查不了，返回 409，`reason` 为 `python_unavailable`。
+- 换掉之前把旧文件复制到数据目录的 `backups/`，写法同 3.4。
+- 运行中也可以存。正在跑的流程接着用原来的脚本，下次开始运行时才用新的；试跑马上用新的。
+- 返回 200，返回头带新的 `ETag`：`{"operator": { ...同上... }, "backup": "backups/20261226_103000_123_python_dark_spots.py", "interface_changed": false}`，
+  新建时 `backup` 为 `null`。`interface_changed`：换掉的和原来的端口或者参数不一样，`used_by` 里的流程要打开看一眼还对不对。
+
+`DELETE /api/v1/python/operators/{名}`（`admin`）：返回 204；本来就不在也返回 204。还有工位的流程在用时返回 409，`reason` 为
+`operator_in_use`，正文在 `error` 之外再带 `used_by`。删之前也先复制到 `backups/`。
+
+`GET /api/v1/python/operators/{名}/log?tail=200`（`engineer`）：脚本 `print()` 出来的和每次报错的完整信息，最后几行（1~2000，默认 200），
+`{"lines": ["..."], "truncated": true}`。试跑、批量重跑、正式运行都写在同一个日志里，每行带时间。
+
+`POST /api/v1/python/packages`（`admin`）：装脚本要用的别的包。工控机多半不上网，所以收的是 `.whl` 文件，在能上网的电脑上从 pypi.org 下好，
+按 3.17 传上来：
+
+```json
+{"uploads": ["8c1f4be27a905d36", "0d7b61f3c2a84e95"]}
+```
+
+- 几个一起装，要么都装上，要么都不装。已经装着的同名包换成新的。
+- 不是 `.whl`、和这个 Python 或者系统对不上、想换掉软件自带的包：400，`reason` 为 `bad_package`。
+- 还缺别的包：409，`reason` 为 `missing_packages`，`error` 里带 `missing`，例如 `["scipy>=1.14"]`，什么都没装，补上一起再传。
+- 装的时候等它装完才返回 200，正文同 `GET /api/v1/python`。已经在跑的进程接着用原来的包，下次开始运行、试跑时用新的。
+- 装什么包、许可证允不允许，由装的人负责。
+
+`DELETE /api/v1/python/packages/{包名}`（`admin`）：返回 204；本来就没装也返回 204。装着的别的包要用它时返回 409，`reason` 为
+`package_in_use`，`error` 里带 `needed_by`。软件自带的删不了，返回 400 `bad_package`。
+
+脚本存了、删了，包装了、删了，WebSocket 推 `python_changed`（4.3）。
+
 ## 4. WebSocket `GET /api/v1/events`
 
 - 地址 `ws://<主机>:<端口>/api/v1/events`。同时最多 8 个连接，再多的在握手前返回 503，`reason` 为 `too_many_connections`。
@@ -1981,7 +2070,7 @@ Modbus TCP（`docs/io-plc-trigger.md`）或者 OPC UA（`docs/io-opcua.md`）给
 | `preview.max_side` | 0 | 预览图的长边最多多少像素（16~4096）；0 表示不要预览图 |
 | `preview.max_fps` | 10 | 每个工位每秒最多几件的预览图（0.1~30）。几台相机的工位，一件每台相机各一张，要么都发，要么都不发 |
 
-`trigger_missed` 按 `results` 订阅。`run_state`、`config_changed`、`lock`、`replay`、`models_changed`、`training_job`、`dropped` 不用订阅，总会发。看不懂的消息服务回一条
+`trigger_missed` 按 `results` 订阅。`run_state`、`config_changed`、`lock`、`replay`、`models_changed`、`python_changed`、`training_job`、`dropped` 不用订阅，总会发。看不懂的消息服务回一条
 `{"type": "error", "code": "InvalidArgument", "message": "..."}`，连接不断。
 
 ### 4.3 服务推的消息
@@ -2083,6 +2172,13 @@ Modbus TCP（`docs/io-plc-trigger.md`）或者 OPC UA（`docs/io-opcua.md`）给
 
 ```json
 {"type": "fonts_changed", "time": "2026-12-25T10:30:00.000+08:00", "font": "喷码机 3 号线", "change": "saved", "by": "zhang"}
+```
+
+`python_changed`：Python 算子（3.32）变了，注册表（3.2）也跟着变了。`change` 为 `saved`、`deleted`（`operator` 是哪个）或 `packages`（装、删了包，
+`operator` 为 `null`）；直接在磁盘上改的不推。
+
+```json
+{"type": "python_changed", "time": "2026-12-26T10:30:00.000+08:00", "operator": "dark_spots", "change": "saved", "by": "admin"}
 ```
 
 `training_job`：训练任务的进度（3.22），`job` 同列表里的任务对象（不带 `history`）。每个连接每秒最多一条，状态变了一定推一条。
@@ -2285,6 +2381,10 @@ WebSocket 的预览图和 HTTP 的 `.../image`、`.../region` 用同一种格式
 - 训练和标注助手（3.19~3.24）在单独的进程里跑，和服务用同一个系统账号，所以：训练环境的目录只有系统和管理员能写；接口只收名字、编号和
   规定好的参数，不收命令行，除了管理员装训练环境时选目录，也不收路径；传上来的 `.pth` 只按张量读，里面夹带别的对象就报错，
   不会执行。
+- Python 算子（3.32）就是在工控机上运行管理员写的代码，所以：装软件时不勾“Python 算子”就没有这个功能；存、删脚本和装包只有管理员能做，
+  都写审计日志；脚本在单独的进程里跑，Windows 上服务是系统账号时，脚本用权限低得多的 LocalService 账号，改不了程序和系统，读不到账号文件、
+  证书私钥和对接设置，只能写自己的工作目录。它能读别的普通文件、能联网，所以别人给的脚本先看过再放进来。管理员的密码等于
+  能在这台电脑上运行代码：开着这个功能又允许别的电脑连的，打开网页加密（3.29）。
 - 显卡加速（3.25）的运行库加载进服务自己的进程，所以只收和软件里写死的 SHA256 完全一样的文件，放在只有系统和管理员能写的目录里，
   加载以前再核对一遍。
 

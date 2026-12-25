@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 //
 // 零依赖的测试程序。退出码 = 失败的检查数。
+#include <atomic>
 #include <chrono>
 #include <cstdint>
 #include <cstring>
@@ -10,6 +11,8 @@
 #include <memory>
 #include <stdexcept>
 #include <string>
+#include <thread>
+#include <utility>
 #include <vector>
 
 #include "oi/license_policy.h"
@@ -76,6 +79,14 @@ void testLicensePolicy() {
     // acquire.gentl（任务 043）加载相机厂商的驱动。
     CHECK(evaluateLicense("Apache-2.0 AND LGPL-2.0-or-later AND LicenseRef-GenTL-Producer") ==
           LicenseDecision::kAllowedDynamicOnly);
+    // Python 算子（任务 045）：用户自己写的脚本。脚本声明了不许可的许可证照样拒绝。
+    CHECK(evaluateLicense("LicenseRef-User-Script") == LicenseDecision::kAllowed);
+    CHECK(evaluateLicense("LicenseRef-User-Script AND AGPL-3.0-only") == LicenseDecision::kDenied);
+    // 随安装包带的 numpy 里有 GCC 的运行库。只认带例外条款的这一种写法，GPL 本身照旧不行。
+    CHECK(evaluateLicense("BSD-3-Clause AND GPL-3.0-or-later WITH GCC-exception-3.1") ==
+          LicenseDecision::kAllowed);
+    CHECK(evaluateLicense("GPL-3.0-or-later WITH Classpath-exception-2.0") ==
+          LicenseDecision::kDenied);
 }
 
 void testContext() {
@@ -90,7 +101,7 @@ void testContext() {
     CHECK(ctx.find("missing") == nullptr);
 
     // 覆盖 Line2D 与 Circle2D 集合在 Context 中的存取及 ABI 版本号递增。
-    CHECK(OI_PLUGIN_ABI_VERSION == 11);
+    CHECK(OI_PLUGIN_ABI_VERSION == 12);
     oi::Line2D line;
     line.p1_px = {10.5, 20.25};
     line.p2_px = {110.5, 20.25};
@@ -176,6 +187,88 @@ void testRegistryParamChoices() {
         CHECK(st.message().find("parameter 'mode': ") != std::string::npos &&
               st.message().find(expected[kind]) != std::string::npos);
     }
+    CHECK(reg.list().size() == 1);
+}
+
+// 带自己数据的算子：工厂是带捕获的 lambda，Python 算子就是这样注册的（任务 045）。
+class ScriptedOp : public oi::IOperator {
+public:
+    ScriptedOp(std::string version, std::string license)
+        : version_(std::move(version)), license_(std::move(license)) {}
+    oi::OperatorInfo info() const override {
+        oi::OperatorInfo i;
+        i.name = "python.scripted";
+        i.version = version_;
+        i.license = license_;
+        return i;
+    }
+    oi::Status init(const oi::Params&) override { return oi::Status::Ok(); }
+    oi::Status run(oi::Context&, const std::vector<std::string>&,
+                   const std::vector<std::string>&) override {
+        return oi::Status::Ok();
+    }
+
+private:
+    std::string version_;
+    std::string license_;
+};
+
+oi::OperatorFactory scripted(const std::string& version,
+                             const std::string& license = "LicenseRef-User-Script") {
+    return [version, license] { return std::make_unique<ScriptedOp>(version, license); };
+}
+
+// 运行时换掉、去掉算子：以前造出来的实例照旧能用。
+void testRegistryReplaceAndRemove() {
+    oi::Registry reg;
+    CHECK(reg.create("python.scripted") == nullptr);
+    CHECK(reg.replace(scripted("1")).ok());  // 没有就加上
+    CHECK(reg.add(scripted("2")).code() == oi::StatusCode::kAlreadyExists);
+
+    const std::unique_ptr<oi::IOperator> old = reg.create("python.scripted");
+    CHECK(old != nullptr && old->info().version == "1");
+    CHECK(reg.replace(scripted("2")).ok());
+    CHECK(reg.list().size() == 1 && reg.list().front().version == "2");
+    const std::unique_ptr<oi::IOperator> renewed = reg.create("python.scripted");
+    CHECK(renewed != nullptr && renewed->info().version == "2");
+    CHECK(old != nullptr && old->info().version == "1");
+
+    // 检查不通过时原来的照旧。
+    CHECK(reg.replace(scripted("3", "AGPL-3.0-only")).code() == oi::StatusCode::kPermissionDenied);
+    CHECK(reg.replace(nullptr).code() == oi::StatusCode::kInvalidArgument);
+    CHECK(reg.list().size() == 1 && reg.list().front().version == "2");
+
+    CHECK(reg.remove("python.scripted"));
+    CHECK(!reg.remove("python.scripted"));
+    CHECK(reg.create("python.scripted") == nullptr && reg.list().empty());
+    CHECK(renewed != nullptr && renewed->info().version == "2");
+}
+
+// 一个线程不停地换、删，别的线程同时造实例、列出来。
+void testRegistryConcurrentUse() {
+    oi::Registry reg;
+    FakeOp::license = "Apache-2.0";
+    CHECK(reg.add(&makeFake).ok());
+    std::atomic<bool> stop{false};
+    std::atomic<int> bad{0};
+    std::vector<std::thread> readers;
+    for (int i = 0; i < 3; ++i) {
+        readers.emplace_back([&] {
+            while (!stop) {
+                const auto op = reg.create("python.scripted");
+                if (op && op->info().name != "python.scripted") ++bad;
+                const std::size_t count = reg.list().size();
+                if (count < 1 || count > 2) ++bad;
+            }
+        });
+    }
+    for (int i = 0; i < 500; ++i) {
+        if (!reg.replace(scripted(std::to_string(i))).ok()) ++bad;
+        if (i % 5 == 4 && !reg.remove("python.scripted")) ++bad;
+    }
+    stop = true;
+    for (std::thread& t : readers) t.join();
+    CHECK(bad == 0);
     CHECK(reg.list().size() == 1);
 }
 
@@ -603,6 +696,8 @@ int main() {
     testContext();
     testRegistryLicenseGate();
     testRegistryParamChoices();
+    testRegistryReplaceAndRemove();
+    testRegistryConcurrentUse();
     testBackendRegistry();
     testCameraDriverRegistry();
     testCameraUsage();

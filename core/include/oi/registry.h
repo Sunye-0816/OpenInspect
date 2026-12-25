@@ -4,6 +4,7 @@
 
 #include <map>
 #include <memory>
+#include <mutex>
 #include <string>
 #include <vector>
 
@@ -14,6 +15,8 @@
 namespace oi {
 
 // 保存本进程已知的全部算子类型、推理后端和相机驱动。插件在入口函数里向它注册。
+// 算子可以在运行时增减（界面里存了、删了一个 Python 算子，任务 045），“算子”这一节的函数都能在几个
+// 线程里同时调用。推理后端和相机驱动只在启动时、一个线程里注册，之后只读。
 class Registry {
 public:
     // ---- 算子 ----
@@ -21,7 +24,16 @@ public:
     // 拒绝重名的算子，以及声明的许可证不符合许可证策略的算子。
     Status add(OperatorFactory factory);
 
+    // 同名的算子换成新的，没有就加上。检查同 add()，不通过时原来的照旧。
+    // 以前 create() 出来的实例不受影响，接着用旧的。
+    Status replace(OperatorFactory factory);
+
+    // 去掉一个算子，返回原来有没有。以前 create() 出来的实例不受影响。
+    bool remove(const std::string& name);
+
+    // 没有这个名字时返回空指针。
     std::unique_ptr<IOperator> create(const std::string& name) const;
+    // 按名字排序。
     std::vector<OperatorInfo> list() const;
 
     // ---- 推理后端 ----
@@ -62,6 +74,9 @@ private:
         CameraDriverInfo info;
         CameraDriverFactory factory;
     };
+    Status put(OperatorFactory factory, bool may_replace);
+
+    mutable std::mutex entries_mutex_;  // 只管 entries_；造实例、调 info() 时不拿着
     std::map<std::string, Entry> entries_;
     std::map<std::string, BackendEntry> backends_;
     std::map<std::string, CameraDriverEntry> camera_drivers_;

@@ -330,18 +330,19 @@ std::unique_ptr<oi::IOperator> make() {
     return std::make_unique<T>();
 }
 
-oi::Registry makeRegistry() {
-    oi::Registry reg;
-    CHECK(reg.add(&make<ConstIntOp>).ok());
-    CHECK(reg.add(&make<AddOp>).ok());
-    CHECK(reg.add(&make<ScaleOp>).ok());
-    CHECK(reg.add(&make<StringsOp>).ok());
-    CHECK(reg.add(&make<ImageMeanOp>).ok());
-    CHECK(reg.add(&make<FaultyOp>).ok());
-    CHECK(reg.add(&make<InferOp>).ok());
-    CHECK(reg.add(&make<ModelOp>).ok());
-    return reg;
-}
+// 登记好上面这些算子的注册表。
+struct TestRegistry : oi::Registry {
+    TestRegistry() {
+        CHECK(add(&make<ConstIntOp>).ok());
+        CHECK(add(&make<AddOp>).ok());
+        CHECK(add(&make<ScaleOp>).ok());
+        CHECK(add(&make<StringsOp>).ok());
+        CHECK(add(&make<ImageMeanOp>).ok());
+        CHECK(add(&make<FaultyOp>).ok());
+        CHECK(add(&make<InferOp>).ok());
+        CHECK(add(&make<ModelOp>).ok());
+    }
+};
 
 // 拼一个流程 JSON：extra 是写在 "nodes" 前面的其它顶层键（带结尾逗号）。
 std::string flowJson(const std::string& nodes, const std::string& extra = "") {
@@ -371,7 +372,7 @@ void expectLoadError(const oi::Registry& reg, const std::string& json, const std
 // ---------- 流程 ----------
 
 void testTopologicalOrderAndRun() {
-    const oi::Registry reg = makeRegistry();
+    const TestRegistry reg;
     std::unique_ptr<oi::Flow> flow;
     // 故意把 sum 写在最前面：执行顺序应是 a、b、sum。
     oi::Status st = oi::Flow::fromJson(
@@ -402,7 +403,7 @@ void testTopologicalOrderAndRun() {
 }
 
 void testFlowInputsAndParams() {
-    const oi::Registry reg = makeRegistry();
+    const TestRegistry reg;
     const std::string inputs = R"("inputs": [{"name": "x", "type": "std::int64_t"}], )";
     std::unique_ptr<oi::Flow> flow;
     // 浮点参数可以写成整数。
@@ -439,7 +440,7 @@ void testFlowInputsAndParams() {
 
 // 声明了可选值（ParamDef::choices）的字符串参数只能取其中之一。
 void testChoiceParams() {
-    const oi::Registry reg = makeRegistry();
+    const TestRegistry reg;
     std::unique_ptr<oi::Flow> flow;
     CHECK(oi::Flow::fromJson(
               flowJson(R"({"id": "t", "op": "test.strings", "params": {"mode": "fine"}})"), reg,
@@ -467,7 +468,7 @@ void testChoiceParams() {
 }
 
 void testPathParams() {
-    const oi::Registry reg = makeRegistry();
+    const TestRegistry reg;
     namespace fs = std::filesystem;
     const fs::path base = fs::temp_directory_path() / fs::u8path("oi_流程测试");
     const fs::path absolute = base / "abs.png";
@@ -521,7 +522,7 @@ void testPathParams() {
 }
 
 void testLoadErrors() {
-    const oi::Registry reg = makeRegistry();
+    const TestRegistry reg;
     const std::string ab = std::string(kConstA) + "," + kConstB + ",";
     expectLoadError(reg, "{\"format\": ", "line 1");
     expectLoadError(reg, R"({"version": 1, "nodes": []})", "\"format\" must be");
@@ -591,7 +592,7 @@ void testLoadErrors() {
 }
 
 void testRunErrors() {
-    const oi::Registry reg = makeRegistry();
+    const TestRegistry reg;
     auto runWithMode = [&](const std::string& mode, oi::FlowRunReport* report) {
         std::unique_ptr<oi::Flow> flow;
         const oi::Status st = oi::Flow::fromJson(
@@ -736,7 +737,7 @@ void testGeometryPortTypes() {
 
 // 算子通过 setHost() 拿到注册表，在 init() 里创建推理后端。
 void testInferenceBackendInFlow() {
-    oi::Registry reg = makeRegistry();
+    TestRegistry reg;
     const std::string inputs = R"("inputs": [{"name": "x", "type": "double"}], )";
     const std::string node = R"({"id": "n", "op": "test.infer", "inputs": {"x": "input.x"})";
 
@@ -790,7 +791,7 @@ std::string runModel(oi::Flow& flow, const std::string& id) {
 
 // 只改参数（fromJson 的 previous）：没变的节点共用实例，变了的新建，模型没换就不重新加载。
 void testReusePrevious() {
-    const oi::Registry reg = makeRegistry();
+    const TestRegistry reg;
     const std::string first =
         flowJson(modelNode("m", R"("threshold": 0.5)") + "," + modelNode("other", ""));
     std::unique_ptr<oi::Flow> flow;
@@ -843,7 +844,7 @@ void testReusePrevious() {
 
 // 一边跑一边反复换：加载在这个线程里做，另一个线程在跑原来的。
 void testReuseWhileRunning() {
-    const oi::Registry reg = makeRegistry();
+    const TestRegistry reg;
     const auto json = [](int i) {
         return flowJson(modelNode("m", R"("threshold": 0.)" + std::to_string(1 + i % 9)) + "," +
                         modelNode("other", ""));

@@ -32,6 +32,16 @@ const std::set<std::string> kAllowed = {
     "LicenseRef-NVIDIA-TensorRT-RTX",  // TensorRT for RTX，用户自己下载，不随软件分发（任务 033）
     "LicenseRef-Microsoft-VC-Redist",  // 微软 VC++ 运行库，随 Windows 安装包分发（任务 025）
     "LicenseRef-GenTL-Producer",  // 相机厂商的 GenTL 驱动，用户自己装，不随软件分发（任务 043）
+    "LicenseRef-User-Script",  // 用户自己写的 Python 算子，不随软件分发（任务 045）
+    // 下面几条是随安装包带的 Python 运行环境里的（任务 045），条款都允许随闭源软件分发。
+    "0BSD",                // numpy 的一部分、xz
+    "bzip2-1.0.6",         // CPython 带的 bzip2
+    "libtiff",             // OpenCV 的 Python 包里的 TIFF 编解码库
+    "MIT-Modern-Variant",  // OpenCV 的 Python 包里的 HarfBuzz
+    // GCC 的运行库，编进 numpy 带的 OpenBLAS 里。例外条款写明这样编出来的程序可以按自己的条款分发。
+    // 只认这一种完整写法，GPL 本身和别的例外都不行。
+    "GPL-3.0-or-later WITH GCC-exception-3.1",
+    "LicenseRef-Intel-Simplified",  // OpenCV 的 Python 包里的英特尔 IPP，只有二进制，许可原样转发
 };
 // END-ALLOWED
 // BEGIN-DYNAMIC-ONLY

@@ -708,12 +708,12 @@ std::unique_ptr<oi::IOperator> createOp() {
 OI_PLUGIN_EXPORT int oi_plugin_abi_version() { return OI_PLUGIN_ABI_VERSION; }
 
 OI_PLUGIN_EXPORT void oi_register_plugin(oi::Registry* registry, oi::Status* out_status) {
-    constexpr oi::OperatorFactory kFactories[] = {
+    const oi::OperatorFactory kFactories[] = {
         &createOp<DistancePointPointOp>, &createOp<DistancePointLineOp>,
         &createOp<DistanceLineLineOp>,   &createOp<AngleLineLineOp>,
         &createOp<IntersectLineLineOp>,  &createOp<CircleCentersOp>,
     };
-    for (oi::OperatorFactory factory : kFactories) {
+    for (const oi::OperatorFactory& factory : kFactories) {
         const oi::Status st = registry->add(factory);
         if (!st.ok()) {
             *out_status = st;

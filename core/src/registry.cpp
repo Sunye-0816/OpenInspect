@@ -5,8 +5,10 @@
 #include <algorithm>
 #include <cstddef>
 #include <exception>
+#include <mutex>
 #include <set>
 #include <string>
+#include <utility>
 #include <variant>
 
 #include "oi/license_policy.h"
@@ -48,11 +50,14 @@ Status checkParamChoices(const OperatorInfo& info) {
 
 }  // namespace
 
-Status Registry::add(OperatorFactory factory) {
-    if (factory == nullptr) return {StatusCode::kInvalidArgument, "null operator factory"};
-    auto probe = factory();
-    if (!probe) return {StatusCode::kInvalidArgument, "operator factory returned null"};
-    OperatorInfo info = probe->info();
+Status Registry::put(OperatorFactory factory, bool may_replace) {
+    if (!factory) return {StatusCode::kInvalidArgument, "null operator factory"};
+    OperatorInfo info;
+    {
+        auto probe = factory();
+        if (!probe) return {StatusCode::kInvalidArgument, "operator factory returned null"};
+        info = probe->info();
+    }
 
     if (info.name.empty()) return {StatusCode::kInvalidArgument, "operator has no name"};
     if (evaluateLicense(info.license) == LicenseDecision::kDenied) {
@@ -62,20 +67,47 @@ Status Registry::add(OperatorFactory factory) {
     }
     Status st = checkParamChoices(info);
     if (!st.ok()) return st;
-    if (entries_.count(info.name)) {
-        return {StatusCode::kAlreadyExists, "operator '" + info.name + "' already registered"};
+
+    const std::string key = info.name;
+    Entry entry{std::move(info), std::move(factory)};
+    std::lock_guard<std::mutex> lock(entries_mutex_);
+    auto it = entries_.find(key);
+    if (it == entries_.end()) {
+        entries_.emplace(key, std::move(entry));
+        return Status::Ok();
     }
-    std::string key = info.name;
-    entries_.emplace(std::move(key), Entry{std::move(info), factory});
+    if (!may_replace) {
+        return {StatusCode::kAlreadyExists, "operator '" + key + "' already registered"};
+    }
+    // 旧的留到放开锁以后再析构：它的工厂带着自己的数据。
+    std::swap(it->second, entry);
     return Status::Ok();
 }
 
+Status Registry::add(OperatorFactory factory) { return put(std::move(factory), false); }
+
+Status Registry::replace(OperatorFactory factory) { return put(std::move(factory), true); }
+
+bool Registry::remove(const std::string& name) {
+    std::map<std::string, Entry>::node_type removed;  // 放开锁以后再析构
+    std::lock_guard<std::mutex> lock(entries_mutex_);
+    removed = entries_.extract(name);
+    return !removed.empty();
+}
+
 std::unique_ptr<IOperator> Registry::create(const std::string& name) const {
-    auto it = entries_.find(name);
-    return it == entries_.end() ? nullptr : it->second.factory();
+    OperatorFactory factory;
+    {
+        std::lock_guard<std::mutex> lock(entries_mutex_);
+        auto it = entries_.find(name);
+        if (it == entries_.end()) return nullptr;
+        factory = it->second.factory;
+    }
+    return factory();
 }
 
 std::vector<OperatorInfo> Registry::list() const {
+    std::lock_guard<std::mutex> lock(entries_mutex_);
     std::vector<OperatorInfo> out;
     out.reserve(entries_.size());
     for (const auto& kv : entries_) out.push_back(kv.second.info);
