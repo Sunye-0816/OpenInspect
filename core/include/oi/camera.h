@@ -77,6 +77,15 @@ struct Frame {
     std::uint64_t device_timestamp = 0;
 };
 
+// 一个数值特性现在能设成什么（ICamera::getFeatureRange）。
+struct CameraFeatureRange {
+    double min = 0.0;  // 相机没写明时是负无穷大
+    double max = 0.0;  // 相机没写明时是正无穷大
+    // 能设的值从 min 起每隔 step 一个；0 表示连续的，或者相机没写明。
+    double step = 0.0;
+    std::string unit;  // 相机写的单位，例如 "us"、"dB"，照原样；没写时为空
+};
+
 // 一台打开的相机。实例不是线程安全的：同一时间只能有一个线程调用它的方法。
 // 不同的相机实例（同一个驱动或不同驱动打开的）可以在不同线程里同时使用，多台相机就是这样并行取图的；
 // 驱动负责保护它内部共享的状态。
@@ -94,6 +103,14 @@ public:
     // 当前不可写（例如采集中改 Width）返回 kFailedPrecondition。
     virtual Status setFeature(const std::string& name, const std::string& value) = 0;
     virtual Status getFeature(const std::string& name, std::string* value) = 0;
+    // 数值特性（整数、浮点数）现在能设的范围，界面拿它画滑块。别的参数改了范围可能跟着变（例如曝光时间
+    // 的上限随帧率变），改完要重新取。采集中也能调用。
+    // 相机没有这个特性返回 kNotFound；不是数值返回 kInvalidArgument；驱动不会取范围返回
+    // kFailedPrecondition（没有实现这个方法的驱动就是这样）。
+    virtual Status getFeatureRange(const std::string& name, CameraFeatureRange* /*out*/) {
+        return {StatusCode::kFailedPrecondition,
+                "the camera driver cannot tell the range of '" + name + "'"};
+    }
     // 执行命令类特性，例如 "TriggerSoftware"（软件触发一次）。
     virtual Status executeCommand(const std::string& name) = 0;
 

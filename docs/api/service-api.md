@@ -200,6 +200,9 @@
 | `GET /api/v1/registry` | `viewer` | 算子、推理后端、相机驱动（3.2） |
 | `GET /api/v1/cameras` | `viewer` | 能找到的相机（3.3） |
 | `GET`、`PUT /api/v1/station-file` | `viewer`、`engineer` | 读、替换工位文件（3.4） |
+| `POST /api/v1/stations/{id}/camera/tune` | `engineer` | 打开工位的相机，看着图调曝光、增益（3.31） |
+| `PUT`、`DELETE /api/v1/stations/{id}/camera/tune/{编号}` | `engineer` | 改曝光、增益，调完放开相机 |
+| `POST /api/v1/stations/{id}/camera/tune/{编号}/shot` | `engineer` | 拍一张，返回缩小后的 8 位图 |
 | `GET`、`PUT /api/v1/stations/{id}/flow` | `viewer`、`engineer` | 读、替换（新建）工位的流程（3.5） |
 | `PUT /api/v1/stations/{id}/flow/params` | `engineer` | 只改流程的几个参数，运行中也能改（3.30） |
 | `POST /api/v1/stations/{id}/flow/try` | `engineer` | 试跑流程（3.11） |
@@ -1865,6 +1868,57 @@ Modbus TCP（`docs/io-plc-trigger.md`）或者 OPC UA（`docs/io-opcua.md`）给
 {"action": "flow.params", "target": "top", "result": "ok", "detail": {"path": "D:/line1/flows/top.json", "shared_with": ["side"], "changes": [{"node": "gauge", "param": "upper", "old": 12.05, "new": 12.08}], "applied": [{"station": "top", "from_seq": 36013}], "old_revision": "5d1e0c7b2a9f4e83", "new_revision": "1c9a7f3e5b2d4068", "backup": "backups/20261225_101500_456_flow_top.json"}}
 ```
 
+### 3.31 调曝光 `/api/v1/stations/{id}/camera/tune`
+
+停着的时候打开工位的一台相机，一边拍一边改曝光和增益，看着图调。这里只改相机里现在的值，**不改工位文件**：调好以后客户端把值写进工位文件里
+相机的 `features`，用 3.4 存，下次开始运行就用它。没存就放开时，相机改回调之前的值。
+
+`POST /api/v1/stations/top/camera/tune`（`engineer`），正文可以不带；几台相机的工位用 `{"input": "side"}` 选哪一台，不带时是主相机。
+返回 200：
+
+```json
+{
+  "id": "8c1f0a9e3b7d4c2a8e6f0b1d9c3a7e52",
+  "station": "top",
+  "idle_sec": 30,
+  "exposure": {"feature": "ExposureTime", "value": 5000.0, "min": 20.0, "max": 1000000.0, "step": 1.0, "unit": "us", "auto_feature": "ExposureAuto", "auto": "Off"},
+  "gain": {"feature": "Gain", "value": 0.0, "min": 0.0, "max": 24.0, "step": 0.0, "unit": "dB", "auto_feature": "GainAuto", "auto": "Continuous"}
+}
+```
+
+- 按磁盘上现在的工位文件打开相机、按顺序设 `features`（同开始运行），再设成软件触发，不管工位平时是哪种拍照方式。
+- `id`：这一次的编号，不透明的字符串，后面的请求都带上它。几台相机的工位多一个 `input`，是哪台相机。
+- `exposure`、`gain`：相机没有这一项时为 `null`。
+  - `feature`：这台相机用的特性名，存进 `features` 时用它。曝光依次找 `ExposureTime`、`ExposureTimeAbs`、`ExposureTimeRaw`，增益依次找
+    `Gain`、`GainAbs`、`GainRaw`，用第一个有的：老的网口相机用后面的名字。`ExposureTime` 和 `ExposureTimeAbs` 的单位都是微秒。
+  - `value`：现在的值。`min`、`max`、`step`、`unit` 同 `CameraFeatureRange`，相机没写明上限、下限时是 `null`，`step` 为 0 表示连续。
+  - `auto_feature`、`auto`：管自动曝光、自动增益的特性名和现在的值（`Off`、`Once`、`Continuous`），相机没有时都是 `null`。`auto` 不是
+    `Off` 时相机自己在调，`value` 每一张都会变。
+- 同一时间整个服务只调一台相机。别人正在调时返回 409，`reason` 为 `busy`，`message` 里有是谁；自己（同一个令牌）正在调的那台先放开，再打开新的。
+- 正在运行（包括正在开始、正在停止）：409，`reason` 为 `running`。工位文件有错：409 `station_file_invalid`。没有这台相机（`input` 不对）：
+  404，`reason` 为 `input_not_found`。相机打不开、设参数失败、不能软件触发：返回那个错误码，`message` 写明原因。
+
+`PUT .../tune/{编号}`：`{"exposure": 8000, "gain": 6.5}`，可以只写一个。自动的先关掉（`Off`），再设值；值按 `step` 取最近的。返回 200，
+正文同上，是相机实际用的值，可能和要的差一点。超出 `min`、`max`，或者相机没有这一项：400，什么都没改。
+相机现在不让改（例如曝光由触发信号的宽度决定）：409，`message` 写明原因。
+
+`POST .../tune/{编号}/shot?max_side=1024`：先丢掉没人要的旧图，叫相机拍一张，返回二进制（第 5 节），`type` 为 `image`，`max_side` 同 3.8。
+头里没有 `seq`、`frame_id`，多一个 `tune`：
+
+```json
+{"type": "image", "station": "top", "tune": {"exposure": 8000.0, "gain": 6.5, "mean": 0.42, "saturated": 0.013}, "x": 0, "y": 0, "width": 612, "height": 512, "channels": 1, "depth": "u8", "source_width": 2448, "source_height": 2048}
+```
+
+- `exposure`、`gain`：拍完这一张时相机里的值，没有这一项时为 `null`。
+- `mean`：原图的平均亮度，0~1。`saturated`：原图里过曝的像素占多少，0~1；有一个通道到了最亮就算（U16 为 65472 以上，这样 10 位、12 位的
+  相机也认得出）。
+- 要连续看就一张接一张地要。想要的图比曝光加传图的时间长很多还没来：504，`reason` 为 `no_image`，可以再要。
+
+`DELETE .../tune/{编号}`：把曝光、增益和触发改回调之前的样子，放开相机，返回 204；这一次已经不在了也返回 204。
+
+- 编号不对，或者已经放开了：404，`reason` 为 `tune_gone`。下面几种情况服务自己放开，做的事同 `DELETE`：`idle_sec` 秒没有请求（网页关掉了）、
+  开始运行（不用等调的人）、服务退出。拍的时候相机断开：503，`reason` 为 `camera_lost`，这一次也没有了。
+
 ## 4. WebSocket `GET /api/v1/events`
 
 - 地址 `ws://<主机>:<端口>/api/v1/events`。同时最多 8 个连接，再多的在握手前返回 503，`reason` 为 `too_many_connections`。
@@ -2076,6 +2130,7 @@ WebSocket 的预览图和 HTTP 的 `.../image`、`.../region` 用同一种格式
 | `station`、`seq`、`frame_id` | 哪个工位的哪一件，同 `cycle` 消息 |
 | `input` | 几台相机的工位才有：是哪台相机的图 |
 | `sample` | 样图的 `image`、`region`（3.12）：样图编号，这时没有 `station`、`seq`、`frame_id` |
+| `tune` | 调曝光时拍的 `image`（3.31）：曝光、增益和亮度，这时没有 `seq`、`frame_id` |
 | `record` | 运行记录的 `image`、`region`（3.13）：记录编号，`station`、`seq`、`frame_id` 同这条记录 |
 | `x`、`y` | 这块的左上角在原图里的位置（原图像素）；`preview`、`image` 为 0 |
 | `width`、`height` | 这块像素的宽和高 |
