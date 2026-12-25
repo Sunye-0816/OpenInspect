@@ -1,6 +1,6 @@
 name: Package
 
-# Windows 安装包（任务 025）。在 windows-latest 上编 Release（相机、ONNX Runtime、OpenVINO、TensorRT for RTX、OpenSSL、训练工具、文字识别的模型都打开），
+# Windows 安装包（任务 025）。在 windows-latest 上编 Release（相机、ONNX Runtime、OpenVINO、TensorRT for RTX、OpenSSL、训练工具、文字识别的模型、Python 算子的运行环境都打开），
 # 先检查 cmake --install 装出来的目录能用，再用 NSIS 打安装包、在这台机器上真的装一遍做冒烟测试，安装包上传为 artifact。
 # 打包脚本在 packaging/windows/（agy/025-installer）：还没有时只编译和检查装出来的目录，打包和冒烟测试跳过。
 #
@@ -22,6 +22,7 @@ on:
       - "cmake/OiOpenSSL.cmake"
       - "cmake/OiTrainingTools.cmake"
       - "cmake/OiOcrModels.cmake"
+      - "cmake/OiPythonRuntime.cmake"
       - ".github/workflows/package.yml"
       - ".github/scripts/test_installer.ps1"
       - "tests/data/ocr/**"
@@ -69,7 +70,7 @@ jobs:
         with:
           python-version: "3.12"
 
-      # ONNX Runtime、OpenVINO、OpenSSL 的下载包和 vcpkg 的二进制包：缓存的键和 cpp.yml 一样，能用上 main 上已经存好的。
+      # ONNX Runtime、OpenVINO、OpenSSL、Python 运行环境的下载包和 vcpkg 的二进制包：缓存的键和 cpp.yml 一样，能用上 main 上已经存好的。
       # 文字识别的模型（约 176 MB）只有这里用。
       - name: Inference runtime download directories
         shell: bash
@@ -78,6 +79,7 @@ jobs:
           echo "OI_OV_DIR=$(cygpath -m "$RUNNER_TEMP/openvino")" >> "$GITHUB_ENV"
           echo "OI_SSL_DIR=$(cygpath -m "$RUNNER_TEMP/openssl")" >> "$GITHUB_ENV"
           echo "OI_OCR_DIR=$(cygpath -m "$RUNNER_TEMP/ocr_models")" >> "$GITHUB_ENV"
+          echo "OI_PY_DIR=$(cygpath -m "$RUNNER_TEMP/python-runtime")" >> "$GITHUB_ENV"
       - name: Cache ONNX Runtime package
         uses: actions/cache@v4
         with:
@@ -98,6 +100,11 @@ jobs:
         with:
           path: ${{ env.OI_OCR_DIR }}
           key: ocr-models-${{ hashFiles('cmake/OiOcrModels.cmake') }}
+      - name: Cache the Python runtime
+        uses: actions/cache@v4
+        with:
+          path: ${{ env.OI_PY_DIR }}
+          key: python-runtime-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('cmake/OiPythonRuntime.cmake') }}
       - name: Fetch vcpkg at the builtin-baseline
         shell: bash
         run: |
@@ -140,6 +147,7 @@ jobs:
           -DOI_WITH_TENSORRT=ON -DOI_WITH_TRAINING_TOOLS=ON
           -DOI_WITH_OPENSSL=ON -DOI_OPENSSL_DOWNLOAD_DIR=${{ env.OI_SSL_DIR }}
           -DOI_WITH_OCR_MODELS=ON -DOI_OCR_MODELS_DOWNLOAD_DIR=${{ env.OI_OCR_DIR }}
+          -DOI_WITH_PYTHON=ON -DOI_PYTHON_DOWNLOAD_DIR=${{ env.OI_PY_DIR }}
       - name: Build
         run: cmake --build --preset windows-msvc-camera
 
@@ -165,6 +173,11 @@ jobs:
             if (-not (Test-Path -LiteralPath $file)) { throw "missing $file" }
           }
           & (Join-Path $stage 'training/uv.exe') --version
+          # Python 算子的运行环境：能用，没带读视频的 FFmpeg（LGPL）。
+          $python = Join-Path $stage 'bin/python/runtime/python.exe'
+          & $python -I -c 'import cv2, numpy; print(numpy.__version__, cv2.__version__)'
+          $ffmpeg = Get-ChildItem -Path $stage -Recurse -File -Filter '*ffmpeg*'
+          if ($ffmpeg) { throw "FFmpeg in the install tree: $($ffmpeg.FullName -join ', ')" }
           foreach ($tier in 'tiny', 'small', 'medium') {
             foreach ($name in "${tier}_det/model.onnx", "${tier}_det/model.json", "${tier}_rec/model.onnx", "${tier}_rec/model.json") {
               $file = Join-Path $stage "bin/plugins/ocr_models/PP-OCRv6_$name"

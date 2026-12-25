@@ -43,7 +43,7 @@ if (Test-Path -LiteralPath $StageRoot) {
 }
 New-Item -ItemType Directory -Force -Path $StageRoot | Out-Null
 
-$Components = @('core', 'camera', 'onnxruntime', 'openvino', 'ocr', 'tensorrt', 'training')
+$Components = @('core', 'camera', 'onnxruntime', 'openvino', 'ocr', 'tensorrt', 'training', 'python')
 foreach ($comp in $Components) {
     $prefix = Join-Path $StageRoot $comp
     Write-Host "== cmake --install component: $comp"
@@ -91,7 +91,9 @@ $RequiredFiles = @(
     'tensorrt\bin\plugins\oi_plugin_infer_tensorrt.dll',
     'training\training\uv.exe',
     'training\training\oi_tools\worker.py',
-    'training\training\oi_tools\training_packages.json'
+    'training\training\oi_tools\training_packages.json',
+    'python\bin\python\runtime\python.exe',
+    'python\bin\python\openinspect\worker.py'
 )
 $missing = @(
     foreach ($rel in $RequiredFiles) {
@@ -103,7 +105,7 @@ if ($missing.Count -gt 0) {
     throw ("missing required installer files:`n  $detail`n" +
         "Hint: configure with preset 'windows-msvc-camera' with -DOI_WITH_ONNXRUNTIME=ON " +
         "-DOI_WITH_OPENVINO=ON -DOI_WITH_OCR_MODELS=ON -DOI_WITH_TENSORRT=ON -DOI_WITH_TRAINING_TOOLS=ON " +
-        "-DOI_WITH_OPENSSL=ON, " +
+        "-DOI_WITH_OPENSSL=ON -DOI_WITH_PYTHON=ON, " +
         "and run 'npm run build' inside ui/ first.")
 }
 

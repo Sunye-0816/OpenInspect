@@ -91,6 +91,7 @@ Var OptPort
 Var OptTraining
 Var OptGpu
 Var OptOcr
+Var OptPython
 Var EffectiveLan
 Var HasAnyUsers
 Var NetworkDialog
@@ -514,6 +515,13 @@ Section /o "模型训练" SecTraining
   File /r "${STAGE}\training\*"
 SectionEnd
 
+; 默认不勾：装了它，管理员就能在界面里写程序、在这台电脑上运行，不需要的不装。
+Section /o "Python 算子" SecPython
+  DetailPrint "正在安装 Python 算子的运行环境..."
+  SetOutPath "$INSTDIR"
+  File /r "${STAGE}\python\*"
+SectionEnd
+
 !insertmacro MUI_FUNCTION_DESCRIPTION_BEGIN
   !insertmacro MUI_DESCRIPTION_TEXT ${SecCore} "OpenInspect 检测服务（oi_station）、命令行工具（oi_cli）、核心库、网页界面、基础插件与许可证文件（必装）。"
   !insertmacro MUI_DESCRIPTION_TEXT ${SecCamera} "接 GigE Vision 和 USB3 Vision 相机的插件（acquire.aravis）及其运行库，含模拟相机 Fake_1。USB3 相机第一次用要换驱动，见安装指南。也能通过相机厂商自己的驱动（GenTL）取图，厂商软件要另外装。"
@@ -522,6 +530,7 @@ SectionEnd
   !insertmacro MUI_DESCRIPTION_TEXT ${SecOcr} "“读文字（深度学习）”用的模型 PP-OCRv6（微型、小、中三种，约 176 MB），能读中文、英文和数字。不读文字的电脑可以不勾。"
   !insertmacro MUI_DESCRIPTION_TEXT ${SecTensorRt} "让模型在 NVIDIA 显卡（GTX 16、RTX 20 系列或更新）上跑。装好以后，管理员在界面的“模型”页装 NVIDIA 的运行库（另外下载，约 76 MB），再打开“显卡加速”。没有这种显卡的电脑不用勾。"
   !insertmacro MUI_DESCRIPTION_TEXT ${SecTraining} "在这台电脑上训练模型、转换权重。装好以后，管理员在界面的“模型”页点“安装训练环境”（联网下载 PyTorch 等，几 GB）。产线上的工控机不用勾。"
+  !insertmacro MUI_DESCRIPTION_TEXT ${SecPython} "用 Python 写自己的检测算子，和自带的一样在流程里用。带 Python、numpy 和 OpenCV，约 200 MB，不用联网，也不用另外装 Python。只有管理员能存脚本。不写算子的电脑不用勾。"
 !insertmacro MUI_FUNCTION_DESCRIPTION_END
 
 ; ---------------------------------------------------------------------------
@@ -674,6 +683,13 @@ Section "-Finalize"
       StrCpy $R6 "$R6,training"
     ${Else}
       StrCpy $R6 "training"
+    ${EndIf}
+  ${EndIf}
+  ${If} ${SectionIsSelected} ${SecPython}
+    ${If} $R6 != ""
+      StrCpy $R6 "$R6,python"
+    ${Else}
+      StrCpy $R6 "python"
     ${EndIf}
   ${EndIf}
 
@@ -834,10 +850,21 @@ Function .onInit
     ${Else}
       !insertmacro UnselectSection ${SecTraining}
     ${EndIf}
+
+    Push ",$1,"
+    Push ",python,"
+    Call StrContains
+    Pop $2
+    ${If} $2 == 1
+      !insertmacro SelectSection ${SecPython}
+    ${Else}
+      !insertmacro UnselectSection ${SecPython}
+    ${EndIf}
   ${EndIf}
 
   ; 命令行覆盖：/LAN=0|1、/PORT=<1024..65535>、/TRAINING=0|1（装不装“模型训练”）、
-  ; /GPU=0|1（装不装“NVIDIA 显卡推理”）、/OCR=0|1（装不装“文字识别（OCR）”）
+  ; /GPU=0|1（装不装“NVIDIA 显卡推理”）、/OCR=0|1（装不装“文字识别（OCR）”）、
+  ; /PYTHON=0|1（装不装“Python 算子”）
   ${GetParameters} $R0
   ClearErrors
   ${GetOptions} $R0 "/LAN=" $0
@@ -889,6 +916,20 @@ Function .onInit
       !insertmacro UnselectSection ${SecOcr}
     ${Else}
       MessageBox MB_OK|MB_ICONSTOP "命令行参数 /OCR= 只接受 0 或 1。" /SD IDOK
+      SetErrorLevel 2
+      Abort
+    ${EndIf}
+  ${EndIf}
+
+  ClearErrors
+  ${GetOptions} $R0 "/PYTHON=" $OptPython
+  ${IfNot} ${Errors}
+    ${If} $OptPython == "1"
+      !insertmacro SelectSection ${SecPython}
+    ${ElseIf} $OptPython == "0"
+      !insertmacro UnselectSection ${SecPython}
+    ${Else}
+      MessageBox MB_OK|MB_ICONSTOP "命令行参数 /PYTHON= 只接受 0 或 1。" /SD IDOK
       SetErrorLevel 2
       Abort
     ${EndIf}
