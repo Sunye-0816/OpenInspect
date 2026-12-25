@@ -17,6 +17,8 @@ import type {
     Acceleration,
     CameraDriverDevices,
     FlowFileInfo,
+    FlowParamChange,
+    FlowParamsApplied,
     FontContent,
     FontGlyph,
     CertificateInfo,
@@ -436,6 +438,10 @@ export class FakeStation {
     // 下一次保存流程的回复：真服务加载流程才查得出的错（节点出错、相机对不上等）由测试放进来，用一个少一个；
     // 没有时按真服务的顺序查运行中、锁、版本，通过就保存。
     readonly saveReplies: FlowReply[] = [];
+    // 3.30 收到的运行中改参数请求；可按次注入回复。
+    readonly flowParamSaves: { station: string; ifMatch: string | null; changes: unknown }[] = [];
+    readonly paramReplies: FlowReply[] = [];
+    readonly paramNextSeq = new Map<string, number>();
     private saveCount = 0;
     // 读流程（GET）和运行状态的次数。
     flowReads = 0;
@@ -674,7 +680,12 @@ export class FakeStation {
         return { status: 200, body: file };
     }
 
-    private broadcastConfigChanged(stations: string[], revision: string, by: string | null): void {
+    private broadcastConfigChanged(
+        stations: string[],
+        revision: string,
+        by: string | null,
+        applied: FlowParamsApplied[] = [],
+    ): void {
         for (const s of this.sockets) {
             s.sendJson({
                 type: "config_changed",
@@ -682,6 +693,7 @@ export class FakeStation {
                 what: "flow",
                 stations,
                 revision,
+                applied,
                 by,
             });
         }
@@ -1042,6 +1054,221 @@ export class FakeStation {
             revision,
             backup: file === null ? null : `backups/20261211_093000_${n}_flow_${station}.json`,
             shared_with: shared,
+        });
+    }
+
+    // 3.30 运行中改参数：按接口文档顺序检查 stopping、锁、版本、changes、needs_stop、flow_file_changed。
+    private async onFlowParamsPut(
+        req: IncomingMessage,
+        station: string,
+        token: string | null,
+        who: { user: string | null; role: Role },
+        json: (status: number, body: unknown) => void,
+    ): Promise<void> {
+        const body = (await readJson(req)) as { changes?: unknown } | null;
+        const rawIfMatch = req.headers["if-match"];
+        const ifMatch = typeof rawIfMatch === "string" ? rawIfMatch.replace(/^"|"$/g, "") : null;
+        this.flowParamSaves.push({ station, ifMatch, changes: body?.changes });
+        if (who.role === "viewer" || who.user === null) {
+            json(403, errorBody("PermissionDenied", "", "engineer required"));
+            return;
+        }
+        const injected = this.paramReplies.shift();
+        if (injected !== undefined) {
+            json(injected.status, injected.body);
+            return;
+        }
+        if (this.run.state === "stopping") {
+            json(409, errorBody("FailedPrecondition", "stopping", "the run is stopping"));
+            return;
+        }
+        const held = this.flowLocks.get(this.pathOf(station));
+        if (held === undefined) {
+            json(409, errorBody("FailedPrecondition", "lock_required", "lock the flow first"));
+            return;
+        }
+        if (held.token !== token) {
+            json(409, {
+                ...(errorBody("FailedPrecondition", "locked", "locked by someone else") as object),
+                lock: held.lock,
+            });
+            return;
+        }
+        if (ifMatch === null) {
+            json(428, errorBody("FailedPrecondition", "revision_required", "send If-Match"));
+            return;
+        }
+        const old = this.flows.get(station);
+        const file = old?.status === 200 ? (old.body as FlowFileInfo) : null;
+        if (file === null) {
+            json(404, errorBody("NotFound", "file_not_found", "flow file not found"));
+            return;
+        }
+        if (ifMatch !== file.revision) {
+            json(412, errorBody("FailedPrecondition", "revision_mismatch", "the file changed"));
+            return;
+        }
+        const rawChanges = body?.changes;
+        if (!Array.isArray(rawChanges) || rawChanges.length === 0 || rawChanges.length > 200) {
+            json(400, errorBody("InvalidArgument", "", "changes must have 1 to 200 items"));
+            return;
+        }
+        const content = structuredClone(file.content) as {
+            nodes?: { id: string; op: string; params?: Record<string, unknown> }[];
+        };
+        const nodes = Array.isArray(content?.nodes) ? content.nodes : [];
+        const seen = new Set<string>();
+        const effective: {
+            node: { id: string; op: string; params?: Record<string, unknown> };
+            change: FlowParamChange;
+            needsStop: boolean;
+        }[] = [];
+        for (const item of rawChanges) {
+            if (
+                typeof item !== "object" ||
+                item === null ||
+                typeof (item as { node?: unknown }).node !== "string" ||
+                typeof (item as { param?: unknown }).param !== "string" ||
+                !("value" in item)
+            ) {
+                json(400, errorBody("InvalidArgument", "", "bad change item"));
+                return;
+            }
+            const c = item as FlowParamChange;
+            const key = `${c.node}\0${c.param}`;
+            if (seen.has(key)) {
+                json(400, {
+                    error: {
+                        code: "InvalidArgument",
+                        reason: "",
+                        message: `duplicate change ${c.node}.${c.param}`,
+                        node: c.node,
+                        param: c.param,
+                    },
+                });
+                return;
+            }
+            seen.add(key);
+            const node = nodes.find((n) => n.id === c.node);
+            if (node === undefined) {
+                json(400, {
+                    error: {
+                        code: "InvalidArgument",
+                        reason: "",
+                        message: `node '${c.node}' is not in the flow`,
+                        node: c.node,
+                    },
+                });
+                return;
+            }
+            const op = this.registry.operators.find((o) => o.name === node.op);
+            const def = op?.params.find((p) => p.name === c.param);
+            if (op !== undefined && def === undefined) {
+                json(400, {
+                    error: {
+                        code: "InvalidArgument",
+                        reason: "",
+                        message: `unknown parameter '${c.param}'`,
+                        node: c.node,
+                        param: c.param,
+                    },
+                });
+                return;
+            }
+            const params = node.params ?? {};
+            const hasOld = Object.hasOwn(params, c.param);
+            const unchanged =
+                (!hasOld && c.value === null) || (hasOld && Object.is(params[c.param], c.value));
+            if (unchanged) continue;
+            effective.push({
+                node,
+                change: c,
+                needsStop: (def?.needs_stop ?? false) || (op?.side_effects ?? false),
+            });
+        }
+        const shared = file.shared_with;
+        if (effective.length === 0) {
+            json(200, { revision: file.revision, backup: null, shared_with: shared, applied: [] });
+            return;
+        }
+        const running = this.run.state === "running";
+        if (running) {
+            const blocked = effective.find((e) => e.needsStop);
+            if (blocked !== undefined) {
+                json(409, {
+                    error: {
+                        code: "FailedPrecondition",
+                        reason: "needs_stop",
+                        message: `parameter '${blocked.change.param}' of node '${blocked.change.node}' can only be changed while stopped`,
+                        node: blocked.change.node,
+                        param: blocked.change.param,
+                    },
+                });
+                return;
+            }
+            const group = [station, ...shared];
+            const mismatched = this.run.stations.some(
+                (s) =>
+                    group.includes(s.id) &&
+                    s.flow_revision !== undefined &&
+                    s.flow_revision !== null &&
+                    s.flow_revision !== file.revision,
+            );
+            if (mismatched) {
+                json(
+                    409,
+                    errorBody(
+                        "FailedPrecondition",
+                        "flow_file_changed",
+                        "the flow file was changed after the run started",
+                    ),
+                );
+                return;
+            }
+        }
+        for (const e of effective) {
+            if (e.node.params === undefined) e.node.params = {};
+            if (e.change.value === null) delete e.node.params[e.change.param];
+            else e.node.params[e.change.param] = e.change.value;
+        }
+        const revision = this.nextRevision();
+        const affected = [station, ...shared];
+        for (const stId of affected) {
+            const others = affected.filter((x) => x !== stId);
+            this.flows.set(stId, {
+                status: 200,
+                body: {
+                    station: stId,
+                    path: file.path,
+                    shared_with: others,
+                    revision,
+                    content: structuredClone(content),
+                    text: null,
+                } satisfies FlowFileInfo,
+            });
+        }
+        const applied: FlowParamsApplied[] = [];
+        if (running) {
+            this.run = {
+                ...this.run,
+                stations: this.run.stations.map((s) => {
+                    if (!affected.includes(s.id)) return s;
+                    const seq =
+                        this.paramNextSeq.get(s.id) ??
+                        (s.total.cycles > 0 ? s.total.cycles + 1 : 1);
+                    this.paramNextSeq.set(s.id, seq + 1);
+                    applied.push({ station: s.id, from_seq: seq });
+                    return { ...s, flow_revision: revision };
+                }),
+            };
+        }
+        this.broadcastConfigChanged(affected, revision, who.user, applied);
+        const n = String(this.saveCount).padStart(3, "0");
+        json(200, {
+            revision,
+            backup: `backups/20261211_093000_${n}_flow_${station}.json`,
+            shared_with: shared,
+            applied,
         });
     }
 
@@ -1703,6 +1930,14 @@ export class FakeStation {
                         json(200, {
                             model: { ...model, report: this.reports.get(model.name) ?? null },
                         });
+                        return;
+                    }
+                    const params = /^\/api\/v1\/stations\/([^/]+)\/flow\/params$/.exec(
+                        url.pathname,
+                    );
+                    if (params !== null && req.method === "PUT") {
+                        const station = decodeURIComponent(params[1] ?? "");
+                        await this.onFlowParamsPut(req, station, token, who, json);
                         return;
                     }
                     const flow = /^\/api\/v1\/stations\/([^/]+)\/flow$/.exec(url.pathname);

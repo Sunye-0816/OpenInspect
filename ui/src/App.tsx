@@ -24,6 +24,7 @@ import { InfoView } from "./components/InfoView";
 import { IntegrationView } from "./components/IntegrationView";
 import { LoginDialog, LoginPage } from "./components/LoginForm";
 import { ModelsPage } from "./components/ModelsPage";
+import type { FlowConfigEvent } from "./components/LiveParamsDrawer";
 import { RunView } from "./components/RunView";
 import { type RunAction, TopBar, type View } from "./components/TopBar";
 import { type ConnectionStatus, LiveClient } from "./live/liveClient";
@@ -136,6 +137,8 @@ export function App() {
     const [configChanges, setConfigChanges] = useState(0);
     // 收到工位文件变更（what === "station_file"）就加一，编辑中保留草稿并重读流程路径和共用名单。
     const [stationFileChanges, setStationFileChanges] = useState(0);
+    // 最近一次流程变更推送（what === "flow"），供运行画面“调参数”栏判断外部改动。
+    const [flowConfigEvent, setFlowConfigEvent] = useState<FlowConfigEvent | null>(null);
     // 对接的状态和设置要重新读：连上服务、有人改了对接设置就加一。
     const [integrationKey, setIntegrationKey] = useState(0);
     // 每次收到 welcome（含断线重连）就加一，试跑面板据此重读并核对留帧。
@@ -295,6 +298,14 @@ export function App() {
             }
             if (m.type === "config_changed") {
                 setConfigChanges((n) => n + 1);
+                if (m.what === "flow") {
+                    setFlowConfigEvent((prev) => ({
+                        seq: (prev?.seq ?? 0) + 1,
+                        stations: m.stations,
+                        revision: m.revision,
+                        by: m.by,
+                    }));
+                }
                 if (m.what === "station_file") {
                     setStationFileChanges((n) => n + 1);
                     api.info().then(setInfo, () => undefined);
@@ -439,6 +450,9 @@ export function App() {
                             previews={previewStore}
                             integrationKey={integrationKey}
                             canShoot={me.role !== "viewer"}
+                            locks={locks}
+                            flowConfigEvent={flowConfigEvent}
+                            authPaused={authPaused}
                         />
                     )}
                     {/* 仅在需要重置（登录、退出、无改动失效、放弃草稿）时换 key；同账号重登保留草稿。 */}
