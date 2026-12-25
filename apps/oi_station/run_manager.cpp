@@ -47,7 +47,8 @@ const char* stationStateFor(cli::CameraEventKind kind) {
 }
 
 Json stationJson(const std::string& id, const std::string& state, const std::string& camera_message,
-                 const std::string& next_part_id, bool on_command, const Json& total) {
+                 const std::string& next_part_id, bool on_command, const std::string& flow_revision,
+                 const Json& total) {
     Json j;
     j["id"] = id;
     j["state"] = state;
@@ -56,6 +57,7 @@ Json stationJson(const std::string& id, const std::string& state, const std::str
     j["trigger"] = on_command ? "command" : "camera";
     j["trigger_ready"] = on_command ? Json(false) : Json(nullptr);
     j["backends"] = Json::array();
+    j["flow_revision"] = flow_revision.empty() ? Json(nullptr) : Json(flow_revision);
     j["total"] = total;
     return j;
 }
@@ -206,11 +208,13 @@ Json stationStatsJson(const cli::StationStatsSnapshot& stats, const cli::SaveCou
 struct RunManager::Session {
     struct Station {
         std::string id;
+        std::string flow_path;    // displayPath() 后的流程文件路径，建好以后只读
         bool on_command = false;  // 等信号拍照，建好以后只读
         std::string state = "stopped";
         bool has_camera_event = false;  // 收到过相机事件
         std::string camera_message;
         Json backends = Json::array();  // 只在运行中有
+        std::string flow_revision;      // 正在跑的流程原文的版本号，没在运行时为空
         std::deque<KeptFrame> frames;   // 旧的在前
     };
 
@@ -321,6 +325,7 @@ Status RunManager::startSession(Session* session, const std::string& by) {
     for (std::size_t i = 0; i < station_file.stations.size(); ++i) {
         Session::Station station;
         station.id = station_file.stations[i].id;
+        station.flow_path = displayPath(station_file.stations[i].flow_path);
         station.on_command = waitsForCommand(station_file.stations[i]);
         session->stations.push_back(std::move(station));
         session->index[station_file.stations[i].id] = i;
@@ -382,12 +387,15 @@ Status RunManager::startSession(Session* session, const std::string& by) {
     }
 
     std::vector<Json> backends;
-    for (const auto& cfg : station_file.stations) {
-        backends.push_back(usedBackends(registry_, cfg.flow_path));
+    std::vector<std::string> flow_revisions;
+    for (std::size_t i = 0; i < station_file.stations.size(); ++i) {
+        backends.push_back(usedBackends(registry_, station_file.stations[i].flow_path));
+        flow_revisions.push_back(contentRevision(runner->flowText(i)));
     }
     std::lock_guard<std::mutex> lock(session->mutex);
     for (std::size_t i = 0; i < backends.size(); ++i) {
         session->stations[i].backends = std::move(backends[i]);
+        session->stations[i].flow_revision = std::move(flow_revisions[i]);
     }
     session->saver = std::move(saver);
     session->runner = std::move(runner);
@@ -464,6 +472,7 @@ Status RunManager::stop(const std::string& by, bool* stopped_here) {
         for (auto& station : session->stations) {
             station.state = "stopped";
             station.backends = Json::array();
+            station.flow_revision.clear();
         }
         session->runner.reset();
         session->saver.reset();
@@ -583,8 +592,8 @@ Json RunManager::idleStationsJson() const {
     if (!loadStationFile(options_.station_file, &station_file).ok()) return stations;
     const Json zero = stationStatsJson(cli::StationStatsSnapshot{}, cli::SaveCounts{});
     for (const auto& cfg : station_file.stations) {
-        stations.push_back(
-            stationJson(cfg.id, "stopped", "", part_ids_.next(cfg.id), waitsForCommand(cfg), zero));
+        stations.push_back(stationJson(cfg.id, "stopped", "", part_ids_.next(cfg.id),
+                                       waitsForCommand(cfg), "", zero));
     }
     return stations;
 }
@@ -628,7 +637,8 @@ Json RunManager::toJson() const {
         std::lock_guard<std::mutex> lock(session->mutex);
         for (const auto& station : session->stations) {
             rows.push_back(stationJson(station.id, station.state, station.camera_message,
-                                       part_ids_.next(station.id), station.on_command, nullptr));
+                                       part_ids_.next(station.id), station.on_command,
+                                       station.flow_revision, nullptr));
             rows.back()["backends"] = station.backends;
         }
         if (session->finished) {
@@ -694,6 +704,108 @@ FrameLookup RunManager::findFrame(const std::string& station_id, std::uint64_t s
         }
     }
     return FrameLookup::kGone;
+}
+
+RunManager::FlowSwapSnapshot RunManager::snapshotFlow(const std::string& flow_display_path,
+                                                      const std::string& requested_station) const {
+    FlowSwapSnapshot snap;
+    std::shared_ptr<Session> session;
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        snap.state = state_;
+        if (state_ != RunState::kRunning) return snap;
+        session = session_;
+    }
+    if (!session) {
+        snap.state = RunState::kStopped;
+        return snap;
+    }
+    std::lock_guard<std::mutex> lock(session->mutex);
+    if (session->finished || !session->runner) {
+        snap.state = RunState::kStopped;
+        return snap;
+    }
+    snap.session_ref = session;
+    snap.runner = session->runner;
+    for (std::size_t i = 0; i < session->stations.size(); ++i) {
+        const auto& st = session->stations[i];
+        if (st.flow_path == flow_display_path) {
+            snap.targets.push_back({i, st.id, st.flow_revision});
+        } else if (st.id == requested_station) {
+            snap.station_path_changed = true;
+        }
+    }
+    return snap;
+}
+
+Status RunManager::prepareFlowSwap(const FlowSwapSnapshot& snapshot, const std::string& new_text,
+                                   const std::string& new_revision, const std::string& base_dir,
+                                   PreparedFlowSwap* out, std::string* reason) const {
+    *out = PreparedFlowSwap{};
+    reason->clear();
+    if (!snapshot.runner || snapshot.targets.empty()) return Status::Ok();
+
+    PreparedFlowSwap prepared;
+    prepared.text = new_text;
+    prepared.new_revision = new_revision;
+    prepared.session_ref = snapshot.session_ref;
+    prepared.runner = snapshot.runner;
+    prepared.targets.reserve(snapshot.targets.size());
+
+    for (const auto& target : snapshot.targets) {
+        const std::shared_ptr<const Flow> prev_flow = snapshot.runner->flow(target.index);
+        std::unique_ptr<Flow> loaded;
+        Status st = Flow::fromJson(new_text, registry_, &loaded, base_dir, prev_flow.get());
+        if (!st.ok()) {
+            prepared.targets.clear();
+            return st;
+        }
+        st =
+            cli::checkStationInputs(snapshot.runner->stationConfig(target.index), loaded->inputs());
+        if (!st.ok()) {
+            *reason = "inputs_mismatch";
+            prepared.targets.clear();
+            return st;
+        }
+        prepared.targets.push_back(
+            {target.index, target.station_id, std::shared_ptr<Flow>(std::move(loaded))});
+    }
+    *out = std::move(prepared);
+    return Status::Ok();
+}
+
+void RunManager::applyFlowSwap(PreparedFlowSwap* prepared, std::vector<AppliedStation>* applied,
+                               std::vector<std::shared_ptr<Flow>>* discarded_flows) {
+    applied->clear();
+    if (prepared == nullptr || !prepared->runner || !prepared->session_ref) return;
+    const auto session = std::static_pointer_cast<Session>(prepared->session_ref);
+
+    for (auto& target : prepared->targets) {
+        bool active = false;
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            active = state_ == RunState::kRunning && session_ == session;
+        }
+        if (!active) {
+            // 中途已经停止运行：不换也不写入 applied，留给调用方在 plugin_mutex 内释放。
+            if (target.next) discarded_flows->push_back(std::move(target.next));
+            continue;
+        }
+        std::uint64_t from_seq = 0;
+        std::shared_ptr<Flow> old_flow;
+        const Status st = prepared->runner->swapFlow(target.index, std::move(target.next),
+                                                     prepared->text, &from_seq, &old_flow);
+        if (old_flow) discarded_flows->push_back(std::move(old_flow));
+        if (!st.ok()) continue;
+        {
+            std::lock_guard<std::mutex> lock(session->mutex);
+            if (!session->finished && target.index < session->stations.size()) {
+                session->stations[target.index].flow_revision = prepared->new_revision;
+            }
+        }
+        applied->push_back({target.station_id, from_seq});
+    }
+    prepared->targets.clear();
 }
 
 }  // namespace station

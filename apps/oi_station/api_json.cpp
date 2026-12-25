@@ -39,7 +39,7 @@ Json rangeValue(double v, bool integer_param) {
     return Json(v);
 }
 
-Json paramToJson(const ParamDef& def, bool side_effects) {
+Json paramToJson(const ParamDef& def, const OperatorInfo& op) {
     Json p;
     p["name"] = def.name;
     p["label"] = def.label;
@@ -78,7 +78,7 @@ Json paramToJson(const ParamDef& def, bool side_effects) {
     }
     p["choices"] = std::move(choices);
     p["advanced"] = def.advanced;
-    p["needs_stop"] = def.needs_stop || side_effects;
+    p["needs_stop"] = paramNeedsStop(def, op);
     return p;
 }
 
@@ -148,9 +148,9 @@ Json errorBody(const std::string& code, const std::string& reason, const std::st
     return body;
 }
 
-std::string flowErrorNode(const std::string& message) {
+// 跳过可选的 "[line N, column M: ]node \"<ID>\"" 前缀，返回节点 ID，并把 *pos 停在闭引号之后。
+std::string parseFlowErrorNodePrefix(const std::string& message, std::size_t* pos) {
     std::size_t i = 0;
-    // 可选的位置前缀 "line N, column M: "。
     auto digits = [&] {
         const std::size_t start = i;
         while (i < message.size() && message[i] >= '0' && message[i] <= '9') ++i;
@@ -176,7 +176,28 @@ std::string flowErrorNode(const std::string& message) {
         ++i;
     }
     if (i == start || i >= message.size() || message[i] != '"') return "";
-    return message.substr(start, i - start);
+    const std::string node = message.substr(start, i - start);
+    if (pos != nullptr) *pos = i + 1;
+    return node;
+}
+
+bool paramNeedsStop(const ParamDef& def, const OperatorInfo& op) {
+    return def.needs_stop || op.side_effects;
+}
+
+std::string flowErrorNode(const std::string& message) {
+    return parseFlowErrorNodePrefix(message, nullptr);
+}
+
+std::string flowErrorParam(const std::string& message) {
+    std::size_t i = 0;
+    if (parseFlowErrorNodePrefix(message, &i).empty()) return "";
+    const std::string prefix = " parameter \"";
+    if (message.compare(i, prefix.size(), prefix) != 0) return "";
+    i += prefix.size();
+    const std::size_t end = message.find('"', i);
+    if (end == std::string::npos || end == i) return "";
+    return message.substr(i, end - i);
 }
 
 Json registryToJson(const Registry& registry) {
@@ -193,7 +214,7 @@ Json registryToJson(const Registry& registry) {
         op["outputs"] = portsToJson(info.outputs);
         Json params = Json::array();
         for (const auto& def : info.params) {
-            params.push_back(paramToJson(def, info.side_effects));
+            params.push_back(paramToJson(def, info));
         }
         op["params"] = std::move(params);
         operators.push_back(std::move(op));
