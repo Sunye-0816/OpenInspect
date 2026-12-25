@@ -5,6 +5,8 @@
 #include <exception>
 #include <utility>
 
+#include "local_service.h"
+
 namespace oi {
 namespace python {
 namespace {
@@ -48,6 +50,13 @@ Status PythonProcess::start(const Runtime& runtime, const std::string& work_dir,
     }
     options.work_dir = work_dir;
     options.log_path = log_path;
+    options.as_local_service = runsAsLocalSystem();
+    if (options.as_local_service) {
+        // 服务的这几个目录它写不了。
+        for (const char* name : {"TEMP", "TMP", "USERPROFILE", "APPDATA", "LOCALAPPDATA"}) {
+            options.env.emplace_back(name, work_dir);
+        }
+    }
     options.max_line_bytes = kMaxLineBytes;
     options.on_line = [p](const std::string& line) { p->onLine(line); };
     options.on_end = [p] {

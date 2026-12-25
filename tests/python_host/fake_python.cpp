@@ -86,6 +86,7 @@ private:
         source_ = message.at("source").get<std::string>();
         if (type == "describe") {
             if (does("crash on import")) std::_Exit(9);
+            if (does("hang on import")) hang();
             if (does("bad script")) {
                 return {{"error", {{"message", "Oops"}, {"line", 3}, {"traceback", "T"}}}};
             }
@@ -95,6 +96,7 @@ private:
                 "license": "LicenseRef-User-Script", "side_effects": false, "params": []})");
             info["inputs"] = Json::parse("[" + image + "]");
             info["outputs"] = Json::parse("[" + image + "]");
+            if (does("output other")) info["outputs"][0]["name"] = "other";
             if (does("gpl")) info["license"] = "GPL-3.0-only";
             return {{"info", info}};
         }
@@ -105,7 +107,7 @@ private:
         return Json::object();
     }
 
-    // 输出 = 输入每个字节加 1。
+    // 输出 = 输入每个字节加 1，"plus 50" 加 50。
     Json run(const Json& message) {
         ++runs_;
         const Json& spec = message.at("inputs").at(0);
@@ -145,7 +147,8 @@ private:
             block = answer.at("out");
         }
         std::uint8_t* memory = openShared(block);
-        for (std::size_t i = 0; i < bytes; ++i) memory[i] = static_cast<std::uint8_t>(in[i] + 1);
+        const int add = does("plus 50") ? 50 : 1;
+        for (std::size_t i = 0; i < bytes; ++i) memory[i] = static_cast<std::uint8_t>(in[i] + add);
         if (does("outside")) out["offset"] = block.at("size");
         if (does("wrong type")) out = "image";
         if (does("negative")) out["width"] = -5;

@@ -7,6 +7,7 @@
 #pragma once
 
 #include <memory>
+#include <mutex>
 #include <string>
 #include <vector>
 
@@ -47,6 +48,9 @@ public:
                 std::shared_ptr<const Script>* out, ScriptProblem* problem);
     Status versions(Versions* out);
 
+    // 在别的线程里调用：正在读的马上停下，返回 kUnavailable，以后也不再读。
+    void cancel();
+
     const std::string& dir() const { return dir_; }
 
 private:
@@ -55,6 +59,8 @@ private:
 
     const Runtime runtime_;
     const std::string dir_;
+    std::mutex mutex_;  // 换 process_ 的时候、cancel() 里拿着
+    bool cancelled_ = false;
     std::unique_ptr<PythonProcess> process_;
 };
 

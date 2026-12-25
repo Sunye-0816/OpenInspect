@@ -3,6 +3,7 @@
 find_package(Threads REQUIRED)
 add_library(oi_python_host STATIC
   child_process.cpp
+  local_service.cpp
   python_library.cpp
   python_operator.cpp
   python_process.cpp

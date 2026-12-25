@@ -19,6 +19,8 @@
 
 #include <cwchar>
 #include <map>
+
+#include "local_service.h"
 #else
 #include <fcntl.h>
 #include <signal.h>
@@ -294,6 +296,14 @@ Status WindowsChild::launch(ChildOptions options) {
         return lastError("cannot create a job object");
     }
 
+    Handle token;
+    if (options.as_local_service) {
+        void* raw = nullptr;
+        const Status st = localServiceToken(&raw);
+        if (!st.ok()) return st;
+        token = Handle(raw);
+    }
+
     Handle child_in;
     Handle child_out;
     Status st = makePipe(true, &input_, &child_in);
@@ -324,6 +334,9 @@ Status WindowsChild::launch(ChildOptions options) {
     startup.StartupInfo.hStdOutput = child_out.get();
     startup.StartupInfo.hStdError = log.get();
     startup.lpAttributeList = attributes;
+    // 服务的桌面别的账号打不开，空的就是由系统给它一个。
+    wchar_t own_desktop[] = L"";
+    if (token) startup.StartupInfo.lpDesktop = own_desktop;
 
     std::string command = quoteWindowsArg(options.program);
     for (const std::string& arg : options.args) command += " " + quoteWindowsArg(arg);
@@ -333,13 +346,20 @@ Status WindowsChild::launch(ChildOptions options) {
     DWORD flags = CREATE_SUSPENDED | CREATE_UNICODE_ENVIRONMENT | EXTENDED_STARTUPINFO_PRESENT |
                   CREATE_NO_WINDOW;
     if (options.low_priority) flags |= BELOW_NORMAL_PRIORITY_CLASS;
+    const std::wstring program = wide(options.program);
+    const std::wstring work_dir = wide(options.work_dir);
     PROCESS_INFORMATION info{};
-    const bool started =
-        UpdateProcThreadAttribute(attributes, 0, PROC_THREAD_ATTRIBUTE_HANDLE_LIST, inherited,
-                                  sizeof(inherited), nullptr, nullptr) != 0 &&
-        CreateProcessW(wide(options.program).c_str(), command_line.data(), nullptr, nullptr, TRUE,
-                       flags, environment.data(), wide(options.work_dir).c_str(),
-                       &startup.StartupInfo, &info) != 0;
+    bool started = UpdateProcThreadAttribute(attributes, 0, PROC_THREAD_ATTRIBUTE_HANDLE_LIST,
+                                             inherited, sizeof(inherited), nullptr, nullptr) != 0;
+    if (started && token) {
+        started = CreateProcessAsUserW(token.get(), program.c_str(), command_line.data(), nullptr,
+                                       nullptr, TRUE, flags, environment.data(), work_dir.c_str(),
+                                       &startup.StartupInfo, &info) != 0;
+    } else if (started) {
+        started =
+            CreateProcessW(program.c_str(), command_line.data(), nullptr, nullptr, TRUE, flags,
+                           environment.data(), work_dir.c_str(), &startup.StartupInfo, &info) != 0;
+    }
     if (!started) st = lastError("cannot start " + options.program);
     DeleteProcThreadAttributeList(attributes);
     if (!st.ok()) return st;

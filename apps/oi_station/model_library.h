@@ -11,6 +11,7 @@
 #include <map>
 #include <mutex>
 #include <optional>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -36,10 +37,13 @@ struct ModelInfo {
     Json report;  // train_report.json 的内容，没有或读不了时为 null
 };
 
-// 一个工位保存着的流程里所有路径参数（名字以 _path 结尾）解析后的绝对路径，写法同 displayPath()。
+// 一个工位保存着的流程用到了什么。
 struct FlowPaths {
     std::string station;
+    // 所有路径参数（名字以 _path 结尾）解析后的绝对路径，写法同 displayPath()。
     std::vector<std::string> paths;
+    // 各个节点的算子。
+    std::set<std::string> ops{};
 };
 
 // 流程文件读不了的工位不列出来。
@@ -51,6 +55,10 @@ std::vector<std::string> stationsUsing(const std::vector<FlowPaths>& flows, cons
 // 哪些工位的流程用到了文件 path（写法同 displayPath()），按工位文件里的顺序。
 std::vector<std::string> stationsUsingFile(const std::vector<FlowPaths>& flows,
                                            const std::string& path);
+
+// 哪些工位的流程里有算子 op，按工位文件里的顺序。
+std::vector<std::string> stationsUsingOperator(const std::vector<FlowPaths>& flows,
+                                               const std::string& op);
 
 class ModelLibrary {
 public:

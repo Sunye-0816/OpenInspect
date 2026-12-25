@@ -222,6 +222,11 @@ public:
     void fontsChanged(const std::string& font, const std::string& change, const std::string& by,
                       std::chrono::system_clock::time_point time);
 
+    // Python 算子变了（4.3 的 python_changed），推给所有连接。change 为 "saved"、"deleted"，或者
+    // "packages"（这时 name 为空）。
+    void pythonChanged(const std::string& name, const std::string& change, const std::string& by,
+                       std::chrono::system_clock::time_point time);
+
     // 训练任务的进度（4.3 的 training_job），推给所有连接。epoch_result 是新加的一轮，平时为 null。
     void trainingJob(const Json& job, const Json& epoch_result,
                      std::chrono::system_clock::time_point time);

@@ -13,6 +13,10 @@
 #define WIN32_LEAN_AND_MEAN
 #endif
 #include <windows.h>
+// 要在 windows.h 后面。
+#include <sddl.h>
+
+#include "local_service.h"
 #else
 #include <fcntl.h>
 #include <sys/mman.h>
@@ -46,11 +50,21 @@ Status SharedBlock::create(std::size_t size, std::unique_ptr<SharedBlock>* out) 
     std::unique_ptr<SharedBlock> block(new SharedBlock());
     block->name_ = randomName("Local\\oi-");
     const auto bytes = static_cast<unsigned long long>(size);
-    block->mapping_ = CreateFileMappingA(
-        INVALID_HANDLE_VALUE, nullptr, PAGE_READWRITE, static_cast<DWORD>(bytes >> 32),
-        static_cast<DWORD>(bytes & 0xffffffffu), block->name_.c_str());
-    if (block->mapping_ == nullptr || GetLastError() == ERROR_ALREADY_EXISTS) {
+    // 默认只有建它的账号能打开，跑脚本的换了账号，要写明让它打开。
+    SECURITY_ATTRIBUTES attributes{};
+    attributes.nLength = sizeof(attributes);
+    if (runsAsLocalSystem() &&
+        !ConvertStringSecurityDescriptorToSecurityDescriptorW(
+            kLocalServiceObjectAcl, SDDL_REVISION_1, &attributes.lpSecurityDescriptor, nullptr)) {
         return systemError("cannot create shared memory", static_cast<int>(GetLastError()));
+    }
+    block->mapping_ = CreateFileMappingA(
+        INVALID_HANDLE_VALUE, &attributes, PAGE_READWRITE, static_cast<DWORD>(bytes >> 32),
+        static_cast<DWORD>(bytes & 0xffffffffu), block->name_.c_str());
+    const DWORD error = GetLastError();
+    LocalFree(attributes.lpSecurityDescriptor);
+    if (block->mapping_ == nullptr || error == ERROR_ALREADY_EXISTS) {
+        return systemError("cannot create shared memory", static_cast<int>(error));
     }
     block->data_ =
         static_cast<std::uint8_t*>(MapViewOfFile(block->mapping_, FILE_MAP_ALL_ACCESS, 0, 0, size));

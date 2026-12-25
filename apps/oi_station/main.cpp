@@ -5,7 +5,7 @@
 //
 //   oi_station <工位文件> --plugins <插件目录> [--listen <地址>] [--port <端口>]
 //              [--users <账号文件>] [--data-dir <数据目录>] [--ui-dir <界面目录>]
-//              [--training-tools <训练工具目录>]
+//              [--training-tools <训练工具目录>] [--python <Python 解释器>]
 //              [--allow-host <主机名>]... [--allow-origin <来源>]... [--keep-frames <帧数>]
 //              [--auto-start] [--check]
 //   oi_station --users <账号文件> --add-user <名字> --role <角色>     （另有 --set-password、
@@ -14,7 +14,8 @@
 // 第一种是服务（接口见 docs/api/service-api.md，用法见 ARCHITECTURE.md 的“检测服务 oi_station”）。
 // 默认只监听 127.0.0.1，端口 8640；监听别的地址（让别的电脑连）时必须给有账号的账号文件。
 // --ui-dir 界面的文件，不在 /api/ 下的路径从这里给。--training-tools 安装程序带的训练工具，有它才能
-// 在界面里装训练环境（training_setup.h）。--allow-host 另外允许的 Host 头主机名（比如
+// 在界面里装训练环境（training_setup.h）。--python 用这个解释器跑 Python 算子，不写时用程序旁边
+// python/runtime/ 里的，没有就不能用（开发时用）。--allow-host 另外允许的 Host 头主机名（比如
 // 工控机的计算机名），--allow-origin 另外允许连 WebSocket 的页面来源（比如开发时跑在别的端口上的
 // 界面），都可以写多次。--keep-frames 每个工位留着最近几帧给界面放大看原图（默认 4）。
 // --auto-start 服务启动以后马上开始运行，开始失败时服务照常运行，可以改好以后再开始。--check 启动
@@ -44,6 +45,7 @@
 #include "oi/plugin_loader.h"
 #include "oi/registry.h"
 #include "oi/station.h"
+#include "python_library.h"
 #include "self_check.h"
 #include "station_log.h"
 #include "station_server.h"
@@ -65,7 +67,7 @@ void printUsage() {
         << "usage:\n"
            "  oi_station <station.json> --plugins <dir> [--listen <address>] [--port <port>]\n"
            "             [--users <file>] [--data-dir <dir>] [--ui-dir <dir>]\n"
-           "             [--training-tools <dir>]\n"
+           "             [--training-tools <dir>] [--python <interpreter>]\n"
            "             [--allow-host <name>]... [--allow-origin <origin>]...\n"
            "             [--keep-frames <n>] [--log-file <path>] [--auto-start] [--check]\n"
            "             [--service] [--service-name <name>]\n"
@@ -93,6 +95,8 @@ void printUsage() {
            "an\n"
            "                administrator can install the training environment from the user\n"
            "                interface\n"
+           "  --python      run Python operators with this interpreter instead of the one in\n"
+           "                python/runtime next to the program (for development, needs numpy)\n"
            "  --allow-host  extra host name accepted in the Host header, e.g. the computer "
            "name\n"
            "  --allow-origin extra page origin allowed to open the WebSocket, e.g.\n"
@@ -128,6 +132,7 @@ struct Options {
     std::string data_dir;        // 空表示用默认的
     std::string ui_dir;          // 空表示没有界面
     std::string training_tools;  // 空表示没有训练工具
+    std::string python;          // 空表示用装好的
     std::string log_file;        // 空表示写标准错误 / 标准输出
     int keep_frames = kDefaultKeepFrames;
     bool auto_start = false;
@@ -309,6 +314,11 @@ bool parseArgs(const std::vector<std::string>& args, Options* opts, std::string*
             opts->service_startup_args.push_back(a);
             opts->service_startup_args.push_back(absolutePath(opts->training_tools).u8string());
             if (service_flag.empty()) service_flag = a;
+        } else if (a == "--python" && has_value) {
+            opts->python = args[++i];
+            opts->service_startup_args.push_back(a);
+            opts->service_startup_args.push_back(absolutePath(opts->python).u8string());
+            if (service_flag.empty()) service_flag = a;
         } else if (a == "--log-file" && has_value) {
             opts->log_file = args[++i];
             if (opts->log_file.empty()) {
@@ -479,6 +489,10 @@ oi::Status startStation(const Options& opts, StationRuntime* runtime, std::strin
             absolutePath(opts.training_tools).u8string(), &server_options.training_tools);
         // 训练用不了不影响检测。
         if (!tools_st.ok()) oi::station::logError("training tools: " + tools_st.message());
+    }
+    server_options.python_home = oi::python::installedHome();
+    if (!opts.python.empty()) {
+        server_options.python_interpreter = absolutePath(opts.python).u8string();
     }
     server_options.acceleration = oi::station::findAccelerationPlugin(opts.plugin_dir);
     server_options.keep_frames = static_cast<std::size_t>(opts.keep_frames);

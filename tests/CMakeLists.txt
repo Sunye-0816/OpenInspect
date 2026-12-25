@@ -1364,6 +1364,17 @@ if(TARGET oi_station_server)
     add_test(NAME oi_station_fonts_tests COMMAND oi_station_fonts_tests)
     set_tests_properties(oi_station_fonts_tests PROPERTIES TIMEOUT 300)
 
+    # Python 算子（接口文档 3.32）：存、删、运行中换脚本，用假的 Python。
+    add_executable(oi_station_python_tests oi_station/test_python.cpp)
+    target_link_libraries(oi_station_python_tests PRIVATE oi_station_server)
+    add_dependencies(oi_station_python_tests oi_plugin_example_threshold oi_fake_python)
+    target_compile_definitions(oi_station_python_tests PRIVATE
+      OI_TEST_PLUGIN_PATH="$<TARGET_FILE:oi_plugin_example_threshold>"
+      OI_FAKE_PYTHON_PATH="$<TARGET_FILE:oi_fake_python>"
+      OI_CLI_TEST_DATA_DIR="${CMAKE_CURRENT_SOURCE_DIR}/data/cli")
+    add_test(NAME oi_station_python_tests COMMAND oi_station_python_tests)
+    set_tests_properties(oi_station_python_tests PROPERTIES TIMEOUT 300)
+
     # 显卡加速（接口文档 3.25）：装运行库、打开、关掉，运行时用哪个推理后端。用假的显卡和插件。
     add_executable(oi_station_acceleration_tests oi_station/test_acceleration.cpp)
     target_link_libraries(oi_station_acceleration_tests PRIVATE oi_station_server)
@@ -1495,6 +1506,11 @@ if(TARGET oi_station_server)
       target_compile_definitions(oi_station_windows_service_tests PRIVATE
         OI_STATION_EXE_PATH="$<TARGET_FILE:oi_station>"
         OI_TEST_PLUGINS_DIR="$<TARGET_FILE_DIR:oi_plugin_example_threshold>")
+      if(OI_TEST_PYTHON)
+        add_dependencies(oi_station_windows_service_tests oi_python_package)
+        target_compile_definitions(oi_station_windows_service_tests PRIVATE
+          OI_TEST_PYTHON="${OI_TEST_PYTHON}")
+      endif()
       add_test(NAME oi_station_windows_service_tests COMMAND oi_station_windows_service_tests)
       set_tests_properties(oi_station_windows_service_tests PROPERTIES
         SKIP_RETURN_CODE 77

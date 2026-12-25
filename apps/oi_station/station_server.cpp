@@ -15,6 +15,7 @@
 #include <filesystem>
 #include <fstream>
 #include <functional>
+#include <future>
 #include <iostream>
 #include <map>
 #include <memory>
@@ -46,6 +47,7 @@
 #include "integration_config.h"
 #include "live_runner.h"
 #include "lock_manager.h"
+#include "log_tail.h"
 #include "model_library.h"
 #include "oi/flow.h"
 #include "oi/ocr_font_file.h"
@@ -53,6 +55,7 @@
 #include "oi/station.h"
 #include "output_json.h"
 #include "password_hash.h"
+#include "python_scripts.h"
 #include "recorder.h"
 #include "run_manager.h"
 #include "sample_store.h"
@@ -148,6 +151,7 @@ struct ApiError {
     std::string message;
     std::string node{};   // 加载流程出错时对应的节点 ID（3.5、3.30），空时不写
     std::string param{};  // 改参数出错时对应的参数名（3.30），空时不写
+    Json extra = Json::object();  // error 里另外带的字段
 };
 
 void sendJson(Response& res, int http_status, const Json& body) {
@@ -159,6 +163,7 @@ void sendError(Response& res, const ApiError& e) {
     Json body = errorBody(e.code, e.reason, e.message);
     if (!e.node.empty()) body["error"]["node"] = e.node;
     if (!e.param.empty()) body["error"]["param"] = e.param;
+    body["error"].update(e.extra);
     sendJson(res, e.http_status, body);
 }
 
@@ -472,6 +477,10 @@ ApiError noSuchFont(const std::string& name) {
     return {404, "NotFound", "font_not_found", "no font named '" + name + "'"};
 }
 
+ApiError noSuchPythonOperator(const std::string& name) {
+    return {404, "NotFound", "operator_not_found", "no Python operator '" + name + "'"};
+}
+
 // 3.28 的 font 对象。
 Json fontJson(const FontInfo& font, const std::vector<FlowPaths>& flows) {
     Json j;
@@ -529,6 +538,17 @@ bool parseMaxSide(const Request& req, Response& res, int* max_side) {
     }
     *max_side = static_cast<int>(value);
     return true;
+}
+
+// 日志最后几行的 tail 参数（3.22、3.32），默认 200。不对时写好错误返回 false。
+bool parseTail(const Request& req, Response& res, std::size_t* lines) {
+    *lines = 200;
+    if (!req.has_param("tail")) return true;
+    if (parseQueryCount(req.get_param_value("tail"), lines) && *lines >= 1 && *lines <= 2000) {
+        return true;
+    }
+    sendError(res, {400, "InvalidArgument", "", "tail must be 1 to 2000"});
+    return false;
 }
 
 // 原图局部的 x、y、w、h 参数（3.8、3.12）。
@@ -640,9 +660,10 @@ struct StationServer::Impl {
         Body body = Body::kJson;
     };
 
-    Impl(const Registry& r, StationServerOptions o)
+    Impl(Registry& r, StationServerOptions o)
         : registry(r),
           options(std::move(o)),
+          scripts(&r, pythonOptions()),
           auth(authOptionsFor(options)),
           hub(hubOptions()),
           locks(lockOptionsFor(options, &hub)),
@@ -660,6 +681,14 @@ struct StationServer::Impl {
             audit = std::make_unique<AuditLog>(options.data_dir, AuditLog::kDefaultMaxBytes,
                                                options.clock);
         }
+    }
+
+    PythonScripts::Options pythonOptions() const {
+        PythonScripts::Options p;
+        p.dir = (fs::u8path(options.station_file).parent_path() / "python").u8string();
+        p.home = options.python_home;
+        p.interpreter = options.python_interpreter;
+        return p;
     }
 
     SecureWebOptions secureWebOptions() {
@@ -747,6 +776,7 @@ struct StationServer::Impl {
         r.keep_frames = options.keep_frames;
         r.write_image = options.write_image;
         r.listener = &listeners;
+        r.operator_revision = [this](const std::string& op) { return scripts.loadedRevision(op); };
         r.clock = options.clock;
         return r;
     }
@@ -784,6 +814,10 @@ struct StationServer::Impl {
 
     const Registry& registry;
     const StationServerOptions options;
+    // Python 算子（3.32）。登记、去掉时拿着 edit_mutex。
+    PythonScripts scripts;
+    std::mutex python_mutex;  // 一次只存、删一个。在 edit_mutex 之前拿：检查脚本可能要很久
+    std::thread python_loader;  // 服务启动时登记全部脚本，做完以前一直拿着 edit_mutex
     Authenticator auth;
     // hub 要比 run、locks 活得久：它们变化时会通知它。
     EventHub hub;
@@ -1010,6 +1044,17 @@ struct StationServer::Impl {
     void deleteFont(const Request& req, Response& res, const Identity& who);
     // 换掉、删掉字模文件以前，把旧的存进数据目录的 backups/。
     Status backUpFont(const std::string& name, const std::string& bytes, std::string* backup);
+    // 3.32 的 operator 对象。
+    Json pythonJson(const PythonScriptInfo& script, const std::vector<FlowPaths>& flows) const;
+    // 找路径里的脚本；找不到时写好错误返回 false。
+    bool lookupPython(const Request& req, Response& res, PythonScriptInfo* script,
+                      ConfigText* file);
+    Status backUpPython(const std::string& name, const std::string& bytes, std::string* backup);
+    void getPython(const Request& req, Response& res, const Identity& who);
+    void getPythonOperator(const Request& req, Response& res, const Identity& who);
+    void putPythonOperator(const Request& req, Response& res, const Identity& who);
+    void deletePythonOperator(const Request& req, Response& res, const Identity& who);
+    void getPythonLog(const Request& req, Response& res, const Identity& who);
     // 3.25。状态和上次推的不一样，或者 who 改了设置时推给界面。
     Json accelerationJson(const Identity* who = nullptr);
     // 有没有别的事占着显卡。拿着 edit_mutex 时调用，结果才不会马上变。
@@ -1197,6 +1242,12 @@ void StationServer::Impl::setup() {
     addRoute("GET", "/api/v1/fonts/:font", Access::kViewer, &Impl::getFont);
     addRoute("PUT", "/api/v1/fonts/:font", Access::kEngineer, &Impl::putFont);
     addRoute("DELETE", "/api/v1/fonts/:font", Access::kEngineer, &Impl::deleteFont);
+    addRoute("GET", "/api/v1/python", Access::kViewer, &Impl::getPython);
+    addRoute("GET", "/api/v1/python/operators/:name", Access::kEngineer, &Impl::getPythonOperator);
+    addRoute("PUT", "/api/v1/python/operators/:name", Access::kAdmin, &Impl::putPythonOperator);
+    addRoute("DELETE", "/api/v1/python/operators/:name", Access::kAdmin,
+             &Impl::deletePythonOperator);
+    addRoute("GET", "/api/v1/python/operators/:name/log", Access::kEngineer, &Impl::getPythonLog);
     addRoute("GET", "/api/v1/acceleration", Access::kViewer, &Impl::getAcceleration);
     addRoute("PUT", "/api/v1/acceleration", Access::kAdmin, &Impl::putAcceleration);
     addRoute("POST", "/api/v1/acceleration/runtime", Access::kAdmin, &Impl::postRuntime);
@@ -1852,6 +1903,7 @@ void StationServer::Impl::getAudit(const Request& req, Response& res, const Iden
 }
 
 void StationServer::Impl::getRegistry(const Request&, Response& res, const Identity&) {
+    scripts.waitLoaded();
     std::lock_guard<std::mutex> lock(plugin_mutex);
     sendJson(res, 200, registryToJson(registry));
 }
@@ -2826,6 +2878,26 @@ void StationServer::Impl::putFlowParams(const Request& req, Response& res, const
         }
     }
 
+    // 5. 正在运行时，要改的节点的脚本换过了：409 operator_changed。
+    for (const auto& c : effective) {
+        const std::string op = nodes_json[c.node_index]["op"].get<std::string>();
+        const bool changed =
+            std::any_of(snap.targets.begin(), snap.targets.end(), [&](const auto& t) {
+                const auto it = t.operator_revisions.find(op);
+                return it != t.operator_revisions.end() && it->second != scripts.loadedRevision(op);
+            });
+        if (!running || !changed) continue;
+        releaseFlowsInPluginLock();
+        ApiError e{409, "FailedPrecondition", "operator_changed",
+                   "the script of node '" + c.node +
+                       "' was changed after the run started; stop and start the run before "
+                       "changing its parameters"};
+        e.node = c.node;
+        e.param = c.param;
+        failReplace(res, e, &record);
+        return;
+    }
+
     // 生成新流程原文，保留原有不认识的字段和节点顺序。
     for (const auto& c : effective) {
         Json& node_obj = nodes_json[c.node_index];
@@ -2952,7 +3024,10 @@ void StationServer::Impl::putFlowParams(const Request& req, Response& res, const
 void StationServer::Impl::releaseIdleTriedFlow() {
     {
         std::lock_guard<std::mutex> lock(replay_mutex);
-        if (!replay.is_null() && replay["state"] == "running") return;
+        if (!replay.is_null() && replay["state"] == "running") {
+            tried.text.clear();  // 重跑完以后，下次试跑也不再用它
+            return;
+        }
     }
     releaseTriedFlow();
 }
@@ -4055,6 +4130,214 @@ Status StationServer::Impl::backUpFont(const std::string& name, const std::strin
     return writeBackup(options.data_dir, "font_" + name, bytes, now(), backup);
 }
 
+Json StationServer::Impl::pythonJson(const PythonScriptInfo& script,
+                                     const std::vector<FlowPaths>& flows) const {
+    const std::string op = "python." + script.name;
+    Json j;
+    j["name"] = script.name;
+    j["op"] = op;
+    j["label"] = script.label;
+    j["revision"] = script.revision;
+    j["problem"] = nullptr;
+    if (!script.problem_code.empty()) {
+        j["problem"] = {
+            {"code", script.problem_code},
+            {"message", script.problem.message},
+            {"line", script.problem.line > 0 ? Json(script.problem.line) : Json(nullptr)}};
+    }
+    j["size_bytes"] = script.size_bytes;
+    j["time"] = formatLocalTime(script.time);
+    j["used_by"] = stringsJson(stationsUsingOperator(flows, op));
+    j["running_old"] = stringsJson(run.stationsNotRunning(op, scripts.loadedRevision(op)));
+    return j;
+}
+
+bool StationServer::Impl::lookupPython(const Request& req, Response& res, PythonScriptInfo* script,
+                                       ConfigText* file) {
+    scripts.waitLoaded();
+    const std::string name = req.path_params.at("name");
+    if (scripts.find(name, script, file)) return true;
+    sendError(res, noSuchPythonOperator(name));
+    return false;
+}
+
+Status StationServer::Impl::backUpPython(const std::string& name, const std::string& bytes,
+                                         std::string* backup) {
+    if (options.data_dir.empty()) {
+        return Status(StatusCode::kInternal,
+                      "the service has no data directory to keep backups in");
+    }
+    return writeBackup(options.data_dir, "python_" + name, bytes, now(), backup,
+                       FileAccess::kInherit, ".py");
+}
+
+void StationServer::Impl::getPython(const Request&, Response& res, const Identity&) {
+    scripts.waitLoaded();
+    const PythonScripts::State state = scripts.state();
+    Json j;
+    j["state"] = state == PythonScripts::State::kReady    ? "ready"
+                 : state == PythonScripts::State::kBroken ? "broken"
+                                                          : "unavailable";
+    j["error"] =
+        state == PythonScripts::State::kBroken ? statusJson(scripts.error()) : Json(nullptr);
+    j["versions"] = Json::object();
+    if (state == PythonScripts::State::kReady) {
+        const python::Versions versions = scripts.versions();
+        j["versions"] = {
+            {"python", versions.python},
+            {"numpy", versions.numpy},
+            {"opencv", versions.opencv.empty() ? Json(nullptr) : Json(versions.opencv)}};
+    }
+    j["dir"] = displayPath(scripts.dir());
+    const std::vector<FlowPaths> flows = flowPaths();
+    j["operators"] = Json::array();
+    for (const auto& script : scripts.list()) j["operators"].push_back(pythonJson(script, flows));
+    j["packages"] = Json::array();
+    sendJson(res, 200, j);
+}
+
+void StationServer::Impl::getPythonOperator(const Request& req, Response& res, const Identity&) {
+    PythonScriptInfo script;
+    ConfigText file;
+    if (!lookupPython(req, res, &script, &file)) return;
+    Json j;
+    j["operator"] = pythonJson(script, flowPaths());
+    j["source"] = isValidUtf8(file.bytes) ? Json(file.bytes) : Json(nullptr);
+    setEtag(res, script.revision);
+    sendJson(res, 200, j);
+}
+
+void StationServer::Impl::putPythonOperator(const Request& req, Response& res,
+                                            const Identity& who) {
+    std::lock_guard<std::mutex> one_at_a_time(python_mutex);
+    scripts.waitLoaded();
+    const std::string name = req.path_params.at("name");
+    const bool create = !req.has_header("If-Match") && req.has_header("If-None-Match");
+    AuditRecord record = auditRecord(who, "python.save", name);
+    if (!python::isValidScriptName(name)) {
+        failReplace(res,
+                    {400, "InvalidArgument", "bad_name",
+                     "the name must be lower-case letters, digits and underscores, start with a "
+                     "letter, have at most 48 characters and not be a Python keyword"},
+                    &record);
+        return;
+    }
+    PythonScriptInfo script;
+    if (req.has_header("If-Match") && !scripts.find(name, &script)) {
+        failReplace(res, noSuchPythonOperator(name), &record);
+        return;
+    }
+    ConfigText current;
+    if (!checkFileRevision(req, res, scripts.pathOf(name), "Python operator '" + name + "'", create,
+                           &record, &current)) {
+        return;
+    }
+    Json body = Json::parse(req.body, nullptr, false);
+    if (!body.is_object() || !body.contains("source") || !body["source"].is_string() ||
+        body["source"].get_ref<const std::string&>().size() > kMaxPythonScriptBytes) {
+        failReplace(
+            res,
+            {400, "InvalidArgument", "", "the body must be {\"source\": \"...\"}, at most 1 MiB"},
+            &record);
+        return;
+    }
+
+    // 检查的时候不拿 edit_mutex，照样能开始运行、改流程。
+    const std::string source = std::move(body["source"].get_ref<std::string&>());
+    std::shared_ptr<const python::Script> checked;
+    python::ScriptProblem problem;
+    Status st = scripts.check(name, source, &checked, &problem);
+    if (st.code() == StatusCode::kInvalidArgument) {
+        ApiError e{400, "InvalidArgument", "bad_script", problem.message};
+        e.extra = {{"line", problem.line > 0 ? Json(problem.line) : Json(nullptr)},
+                   {"traceback", problem.traceback}};
+        failReplace(res, e, &record);
+        return;
+    }
+    if (st.code() == StatusCode::kUnavailable) {
+        failReplace(res, {409, "FailedPrecondition", "python_unavailable", st.message()}, &record);
+        return;
+    }
+
+    std::string backup;
+    bool interface_changed = false;
+    {
+        std::lock_guard<std::mutex> edit(edit_mutex);
+        if (st.ok() && !create) st = backUpPython(name, current.bytes, &backup);
+        if (st.ok()) st = scripts.save(checked, !create, &interface_changed);
+        if (st.ok()) releaseIdleTriedFlow();  // 下次试跑要用新的脚本
+    }
+    if (!st.ok()) {
+        failReplace(res, errorFor(st), &record);
+        return;
+    }
+    const Json backup_json = create ? Json(nullptr) : Json(backup);
+    record.detail["new_revision"] = contentRevision(source);
+    record.detail["backup"] = backup_json;
+    writeAudit(record);
+    hub.pythonChanged(name, "saved", who.user, now());
+    if (!lookupPython(req, res, &script, nullptr)) return;
+    Json j;
+    j["operator"] = pythonJson(script, flowPaths());
+    j["backup"] = backup_json;
+    j["interface_changed"] = interface_changed;
+    setEtag(res, script.revision);
+    sendJson(res, 200, j);
+}
+
+void StationServer::Impl::deletePythonOperator(const Request& req, Response& res,
+                                               const Identity& who) {
+    std::lock_guard<std::mutex> one_at_a_time(python_mutex);
+    scripts.waitLoaded();
+    // 查完“谁在用”到删完之间流程不能换。
+    std::lock_guard<std::mutex> edit(edit_mutex);
+    const std::string name = req.path_params.at("name");
+    PythonScriptInfo script;
+    ConfigText file;
+    if (!scripts.find(name, &script, &file)) {
+        res.status = 204;  // 本来就不在
+        return;
+    }
+    AuditRecord record = auditRecord(who, "python.delete", name);
+    const std::vector<std::string> used_by = stationsUsingOperator(flowPaths(), "python." + name);
+    if (!used_by.empty()) {
+        const std::string message = "the flow of " + joinComma(used_by) + " uses this operator";
+        record.result = "FailedPrecondition";
+        record.detail["reason"] = "operator_in_use";
+        record.detail["message"] = message;
+        writeAudit(record);
+        Json body = errorBody("FailedPrecondition", "operator_in_use", message);
+        body["used_by"] = stringsJson(used_by);
+        sendJson(res, 409, body);
+        return;
+    }
+    std::string backup;
+    Status st = backUpPython(name, file.bytes, &backup);
+    if (st.ok()) st = scripts.remove(name);
+    if (!st.ok()) {
+        failReplace(res, errorFor(st), &record);
+        return;
+    }
+    releaseIdleTriedFlow();
+    record.detail["old_revision"] = script.revision;
+    record.detail["backup"] = backup;
+    writeAudit(record);
+    hub.pythonChanged(name, "deleted", who.user, now());
+    res.status = 204;
+}
+
+void StationServer::Impl::getPythonLog(const Request& req, Response& res, const Identity&) {
+    std::size_t lines = 0;
+    if (!parseTail(req, res, &lines)) return;
+    PythonScriptInfo script;
+    if (!lookupPython(req, res, &script, nullptr)) return;
+    Json body;
+    bool truncated = false;
+    readLogTail(scripts.logPathOf(script.name), lines, &body["lines"], &truncated);
+    body["truncated"] = truncated;
+    sendJson(res, 200, body);
+}
+
 Json StationServer::Impl::accelerationJson(const Identity* who) {
     Json j = acceleration.toJson();
     std::lock_guard<std::mutex> lock(acceleration_mutex);
@@ -4584,15 +4867,11 @@ void StationServer::Impl::getJob(const Request& req, Response& res, const Identi
 }
 
 void StationServer::Impl::getJobLog(const Request& req, Response& res, const Identity&) {
-    std::uint64_t tail = 200;
-    if ((req.has_param("tail") && !parseSeq(req.get_param_value("tail"), &tail)) || tail < 1 ||
-        tail > 2000) {
-        sendError(res, {400, "InvalidArgument", "", "tail must be 1 to 2000"});
-        return;
-    }
+    std::size_t lines = 0;
+    if (!parseTail(req, res, &lines)) return;
     Json body;
     bool truncated = false;
-    if (!training.jobs().log(jobIdOf(req), tail, &body["lines"], &truncated)) {
+    if (!training.jobs().log(jobIdOf(req), lines, &body["lines"], &truncated)) {
         return sendNoSuchJob(req, res);
     }
     body["truncated"] = truncated;
@@ -5088,7 +5367,7 @@ bool StationServer::Impl::loginOpcUa(const std::string& user, const std::string&
     return outcome == LoginOutcome::kOk;
 }
 
-StationServer::StationServer(const Registry& registry, StationServerOptions options)
+StationServer::StationServer(Registry& registry, StationServerOptions options)
     : impl_(std::make_unique<Impl>(registry, std::move(options))) {
     impl_->setup();
 }
@@ -5151,11 +5430,18 @@ Status StationServer::start(const std::string& address, int port) {
     impl_->started = true;
     impl_->integration.start();
     impl_->hub.start();
-    Impl* sweeper_impl = impl_.get();
-    impl_->lock_sweeper = std::thread([sweeper_impl] { sweeper_impl->sweepLocks(); });
+    Impl* impl = impl_.get();
+    impl_->lock_sweeper = std::thread([impl] { impl->sweepLocks(); });
+    // 读脚本可能要很久，不挡着服务启动。拿到了 edit_mutex 才往下走：开始运行、试跑和改流程都会等它。
+    std::promise<void> python_locked;
+    impl_->python_loader = std::thread([impl, &python_locked] {
+        std::lock_guard<std::mutex> edit(impl->edit_mutex);
+        python_locked.set_value();
+        impl->scripts.load();
+    });
+    python_locked.get_future().wait();
     // 在 http:// 开始接请求以前：设了别的电脑只能用加密连接的，第一个请求就要查。
     impl_->secure_web.start(address, bound);
-    Impl* impl = impl_.get();
     impl_->thread = std::thread([impl] { impl->http.listen_after_bind(); });
     impl_->http.wait_until_ready();
     return Status::Ok();
@@ -5175,6 +5461,8 @@ Status StationServer::startRun() {
 void StationServer::stop() {
     impl_->integration.stopTests();
     impl_->tuner.shutdown();  // 正在拍的请求马上返回，不用等曝光完
+    impl_->scripts.cancel();
+    if (impl_->python_loader.joinable()) impl_->python_loader.join();
     // HTTP 库停下时，WebSocket 连接都用 1001 断开；等处理请求的线程都退出了才返回。
     impl_->http.stop();
     impl_->secure_web.stop();

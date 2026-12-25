@@ -842,6 +842,71 @@ void testReusePrevious() {
     CHECK(ModelOp::model_loads == 4);
 }
 
+// 相减。swapped：换过以后的，端口的顺序反过来，多一个参数。
+template <bool swapped>
+class MinusOp : public oi::IOperator {
+public:
+    oi::OperatorInfo info() const override {
+        auto i = baseInfo("test.minus");
+        i.inputs = {{"a", "std::int64_t"}, {"b", "std::int64_t"}};
+        i.outputs = {{"difference", "std::int64_t"}};
+        if (swapped) {
+            std::swap(i.inputs[0], i.inputs[1]);
+            i.params = {{"extra", "", std::int64_t{1000}, 0, 0}};
+        }
+        return i;
+    }
+    oi::Status init(const oi::Params&) override { return oi::Status::Ok(); }
+    oi::Status run(oi::Context& ctx, const std::vector<std::string>& in,
+                   const std::vector<std::string>& out) override {
+        const std::int64_t first = *ctx.get<std::int64_t>(in[0]);
+        const std::int64_t second = *ctx.get<std::int64_t>(in[1]);
+        ctx.set(out[0], swapped ? 1000 + second - first : first - second);
+        return oi::Status::Ok();
+    }
+};
+
+// 流程加载以后算子换过（Registry::replace）：没变的节点还用原来的实例，端口也按原来的顺序。
+void testReuseReplacedOperator() {
+    TestRegistry reg;
+    CHECK(reg.add(&make<MinusOp<false>>).ok());
+    const auto json = [](int a, const std::string& params) {
+        return flowJson(R"({"id": "a", "op": "test.const_int", "params": {"value": )" +
+                        std::to_string(a) + "}}, " + kConstB +
+                        R"(, {"id": "m", "op": "test.minus", "params": {)" + params +
+                        R"(}, "inputs": {"a": "a.value", "b": "b.value"}})");
+    };
+    const auto difference = [](oi::Flow& flow) {
+        oi::Context ctx;
+        CHECK(flow.run(ctx).ok());
+        const auto* value = ctx.get<std::int64_t>("m.difference");
+        return value == nullptr ? -1 : *value;
+    };
+    std::unique_ptr<oi::Flow> flow;
+    std::unique_ptr<oi::Flow> next;
+    CHECK(oi::Flow::fromJson(json(10, ""), reg, &flow).ok());
+    if (!flow) return;
+    CHECK(difference(*flow) == 7);
+
+    CHECK(reg.replace(&make<MinusOp<true>>).ok());
+    CHECK(oi::Flow::fromJson(json(20, ""), reg, &next, "", flow.get()).ok());
+    CHECK(next != nullptr && difference(*next) == 17);
+    // 再接着改一次，还是原来的。
+    CHECK(oi::Flow::fromJson(json(30, ""), reg, &next, "", next.get()).ok());
+    CHECK(next != nullptr && difference(*next) == 27);
+
+    // 它自己的参数变了，或者从头加载：用新的。
+    CHECK(oi::Flow::fromJson(json(20, R"("extra": 5)"), reg, &next, "", flow.get()).ok());
+    CHECK(next != nullptr && difference(*next) == 1017);
+    CHECK(oi::Flow::fromJson(json(20, ""), reg, &next).ok());
+    CHECK(next != nullptr && difference(*next) == 1017);
+
+    // 算子已经从注册表里去掉：没变的节点照用。
+    CHECK(reg.remove("test.minus"));
+    CHECK(oi::Flow::fromJson(json(20, ""), reg, &next, "", flow.get()).ok());
+    CHECK(next != nullptr && difference(*next) == 17);
+}
+
 // 一边跑一边反复换：加载在这个线程里做，另一个线程在跑原来的。
 void testReuseWhileRunning() {
     const TestRegistry reg;
@@ -918,6 +983,7 @@ int main() {
     testGeometryPortTypes();
     testInferenceBackendInFlow();
     testReusePrevious();
+    testReuseReplacedOperator();
     testReuseWhileRunning();
     testWithExamplePlugin();
     std::cout << (g_failures == 0 ? "all tests passed" : "FAILED") << " (" << g_failures

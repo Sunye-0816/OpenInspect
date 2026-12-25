@@ -136,9 +136,11 @@ std::vector<FlowPaths> readFlowPaths(const StationFile& file) {
         FlowPaths found;
         found.station = station.id;
         for (const auto& node : flow["nodes"]) {
-            if (!node.is_object() || !node.contains("params") || !node["params"].is_object()) {
-                continue;
+            if (!node.is_object()) continue;
+            if (node.contains("op") && node["op"].is_string()) {
+                found.ops.insert(node["op"].get<std::string>());
             }
+            if (!node.contains("params") || !node["params"].is_object()) continue;
             for (const auto& param : node["params"].items()) {
                 const std::string& key = param.key();
                 if (key.size() < 5 || key.compare(key.size() - 5, 5, "_path") != 0) continue;
@@ -177,6 +179,15 @@ std::vector<std::string> stationsUsingFile(const std::vector<FlowPaths>& flows,
             std::any_of(flow.paths.begin(), flow.paths.end(),
                         [&](const std::string& p) { return foldEntryName(p) == wanted; });
         if (uses) out.push_back(flow.station);
+    }
+    return out;
+}
+
+std::vector<std::string> stationsUsingOperator(const std::vector<FlowPaths>& flows,
+                                               const std::string& op) {
+    std::vector<std::string> out;
+    for (const auto& flow : flows) {
+        if (flow.ops.count(op) != 0) out.push_back(flow.station);
     }
     return out;
 }

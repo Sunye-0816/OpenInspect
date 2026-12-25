@@ -99,6 +99,7 @@ add_library(oi_station_server STATIC
   label_suggestions.cpp
   local_host_names.cpp
   lock_manager.cpp
+  log_tail.cpp
   mes_client.cpp
   mes_sender.cpp
   model_library.cpp
@@ -110,6 +111,7 @@ add_library(oi_station_server STATIC
   part_ids.cpp
   password_hash.cpp
   plc_link.cpp
+  python_scripts.cpp
   recorder.cpp
   result_compare.cpp
   run_manager.cpp

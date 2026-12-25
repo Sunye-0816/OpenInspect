@@ -41,6 +41,10 @@ struct StationServerOptions {
     std::string ui_dir;
     // 安装程序带的训练工具（--training-tools）。没有时不能装训练环境（3.19）。
     TrainingTools training_tools;
+    // 装好的 python/ 目录（python::installedHome()），空表示不能用 Python 算子（3.32）。
+    std::string python_home;
+    // 用这个 Python 解释器，不用 python_home 里的（--python，开发时用）。
+    std::string python_interpreter;
     // infer.tensorrt 插件的两个函数（findAccelerationPlugin），空表示没有显卡加速（3.25）。
     AccelerationPlugin acceleration;
     // 每个工位留着最近几帧（3.8），0 表示不留。
@@ -66,8 +70,8 @@ struct StationServerOptions {
 
 class StationServer {
 public:
-    // registry 要比服务活得久，服务只读它。
-    StationServer(const Registry& registry, StationServerOptions options);
+    // registry 要比服务活得久。服务只往里加减 Python 算子（3.32），别的只读。
+    StationServer(Registry& registry, StationServerOptions options);
     ~StationServer();  // 会先 stop()
 
     StationServer(const StationServer&) = delete;
