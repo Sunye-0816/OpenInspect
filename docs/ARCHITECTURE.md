@@ -689,8 +689,8 @@ rfdetr 的 COCO 预训练模型有 91 个槽位，槽位号就是 COCO 的类别
 取图在流程外面做：程序打开相机、取到一帧，放进流程的输入（例如 `input.image`），再运行流程。一台相机在整个运行期间
 只打开一次，触发模式下等待超时是正常情况，这些都不适合放进每次检测都执行一遍的算子里。
 
-- 相机驱动插件命名为 `acquire.<方式>`，例如 `acquire.aravis`（用 Aravis 直连 GigE Vision、USB3 Vision 相机），在
-  `oi_register_plugin()` 里调用 `Registry::addCameraDriver()`。注册时和算子一样检查许可证（LGPL 的 Aravis 只能动态链接，
+- 相机驱动插件命名为 `acquire.<方式>`，例如 `acquire.aravis`（用 Aravis 直连 GigE Vision、USB3 Vision 相机）、
+  `acquire.gentl`（通过相机厂商自带的驱动），在 `oi_register_plugin()` 里调用 `Registry::addCameraDriver()`。注册时和算子一样检查许可证（LGPL 的 Aravis 只能动态链接，
   允许注册），名字必须以 `acquire.` 开头，不能重名。`Registry::createCameraDriver()` 按名字创建驱动实例，驱动在本机
   不可用（例如找不到运行库）时返回 `kUnavailable`。
 - 驱动的 `enumerate()` 列出相机，`open()` 按 `CameraDeviceInfo::id` 打开一台（GigE 相机也可以写 IP 地址，驱动支持时）。
@@ -778,6 +778,24 @@ while (running) {
   - 相机和对应网卡的 IP 要在同一网段；
   - Windows 上 USB3 相机要换成 WinUSB 驱动才能用，步骤见 `docs/install-windows.md` 第 10 节；
   - Linux 上要有读写 USB 设备的权限（按相机的厂商编号加一条 udev 规则：`SUBSYSTEM=="usb", ATTR{idVendor}=="<编号>", GROUP="plugdev", MODE="0660"`）。
+
+**`acquire.gentl`**（`plugins/acquire_gentl/`，编译条件和 `acquire.aravis` 一样，装在同一个组件里）：通过相机厂商软件自带的 GenTL 驱动
+（扩展名 `.cti` 的动态库）取图，任务 043。网口和 USB3 相机优先直连，它给直连不了的用：接采集卡的、不想换 WinUSB 驱动的 USB3 相机。
+
+- 驱动由用户自己装，仓库和安装包里都没有。接口声明 `gentl_api.h` 照 EMVA 公开的 GenTL 1.6 标准自己写，不要换成 GenICam 官方的 `GenTL.h`（许可证不在白名单）。
+- 按环境变量 `GENICAM_GENTL64_PATH`（厂商的安装程序写的）找 `.cti`；设了 `OI_GENTL_PATH` 就只看它。里面写目录或者文件，Windows 上用分号隔开，别的系统用冒号。
+  一个都没有时 `available()` 是 `false`。第一次 `enumerate()` 或 `open()` 才加载。
+- 一家的驱动出错时，`enumerate()` 返回的错误写明是哪个文件，`*out` 里照样有别家找到的相机。
+- 相机的 ID 是“厂商-型号-序列号”，和直连时一样；没有序列号或者几台的序列号都一样时用驱动给的 ID。同一台相机被几个驱动、几块网卡找到时只列一次，
+  依次看：本进程开着的、能打开的、相机和驱动是同一家的。
+- 相机参数：从驱动取相机的描述文件（寄存器里、电脑上的文件，可以是 zip），交给 Aravis 解析，读写寄存器转给驱动。读写参数、换算范围的代码和
+  `acquire.aravis` 是同一套（`plugins/common` 的 `oi::genicam_features`、`oi::camera_pixels`），像素格式也一样。
+- 取图：每台相机一个线程等“新图”事件，记下时间排进队列。GenTL 整张图收完才通知，所以 `Image::timestamp_ns` 比直连的晚一张图的传输时间。图转换完马上把
+  缓冲区还给驱动。不完整的、数据不够一张图的丢掉，帧号照旧往后数。1 秒没有图时读一次寄存器，读不到返回 `kUnavailable`。
+- 更新相机列表、打开和关闭都在同一把锁里：GenTL 不许同时更新。取图不用这把锁。
+- 驱动和传输层打开以后到程序退出都不关，只关接口和相机：有的厂商的驱动关了就再也打不开。驱动自己报错、又没有相机开着时才关掉重开。
+- 厂商的驱动在本进程里运行，它崩溃整个程序跟着崩，这是 GenTL 本身的限制。
+- 测试用 `tests/plugins/fake_gentl.cpp` 编出来的假驱动，它会查出没按标准用的地方。
 
 **`acquire.test_pattern`**（`tests/test_pattern/`，只给测试和演示用，不随发行版）：不接相机也能连续出图。
 编译测试时输出到 `bin/test_plugins/`，同一目录里还有一份 `example_threshold`，`oi_cli live` 和 `oi_station`
@@ -1390,7 +1408,8 @@ React + TypeScript 写的网页（任务 023 起），用 Vite 编译成 `ui/dis
 - 运行中调参数（任务 041，接口文档 3.30，`LiveParamsDrawer.tsx`）：运行画面每个工位表头给工程师和管理员一个“调参数”按钮，点开后在运行画面右侧出栏（不是弹窗，左侧格子变窄但实时画面、判定和计数照常更新），同一时间只开一个工位；换工位、关闭或离开运行页自动解锁（复用 `useFlowLock`）。按流程节点顺序只列出运行中可改的参数（不含 `needs_stop` 与有外部副作用的算子，复用 `ParamRow.tsx`），共用流程文件时写明一起改哪些工位，运行中若发现 `flow_revision` 与磁盘文件不一致则打开即提示停止再开始；收到外部 `config_changed` 时无改动自动重读、有改动提示而不丢弃改动。底部固定列出修改摘要与“应用”“放弃”按钮；应用后写明“从第 N 件起用新参数”（停机时写“存好了，下次开始运行时用”）并提供“改回去”（把最近一次应用的旧值再用新版本应用回去，原文件未写的发 `null`）。出错时保留未应用的改动，带 `node` 和 `param` 的加载错误标红对应行并展示服务原文；连不上或超时提示“不知道有没有改成”并重读流程确认，不自动重发。有没应用的改动时，关掉、换工位、换页面、退出登录都先问；正在应用时关不掉，等结果出来。登录失效时不为没应用的改动停住运行画面，这些改动不留。
 - 开始、停止按钮只给工程师和管理员，两个按钮分开（连点两下不会刚开始就停掉）。开始失败的原因服务记在
   `last_error` 里，显示在运行画面上面。
-- 选相机（任务 038）：流程页上给每个工位选，列出接口 3.3 找到的网口和 USB3 相机，要先停止运行。只换工位文件里相机的 `driver` 和 `id`；
+- 选相机（任务 038）：流程页上给每个工位选，列出接口 3.3 找到的相机，要先停止运行。直连和厂商驱动（任务 043）都找得到的同一台相机列两行，
+  选哪行就用哪种方式取图，参数留着；查重、对调时算同一台。只换工位文件里相机的 `driver` 和 `id`；
   原来写的 `features` 换相机时可以一起去掉（什么时候拍的几个留着），从模拟相机 `Fake_*` 换成真相机时默认去掉，真相机没有那些参数会
   开不了。选了别的工位在用的相机就对调。打不开的相机（`problem`）选不了，写明原因。工位文件里写的是 IP 时也认得出是列表里的哪一台。
 - 一个工位用几台相机（任务 040）：同一个对话框里加、删、改名、换主相机，一次改一台。按钮上只写相机名，编号写在下面，8 台不用滚动。
@@ -1585,7 +1604,7 @@ start msedge --kiosk http://127.0.0.1:8640/ --edge-kiosk-type=fullscreen
 - 装出来的和编译目录里 `bin/` 一个样子，程序按同样的相对位置找插件和库。CTest 的 `oi_install_tree` 装一遍，检查
   文件都在，测试程序、`bin/test_plugins/` 和导入库没装进去，装好的 `oi_cli` 能加载装好的全部插件（推理后端是
   available），装好的 `oi_station --help` 能运行。
-- 组件：`core` 是核心、两个程序、其余插件、界面和许可证；`camera` 是 `acquire.aravis` 和 Aravis、GLib、libusb 等 DLL；
+- 组件：`core` 是核心、两个程序、其余插件、界面和许可证；`camera` 是 `acquire.aravis`、`acquire.gentl` 和 Aravis、GLib、libusb 等 DLL；
   `onnxruntime`、`openvino` 是推理后端插件和运行库；`training` 是训练工具，只装在训练电脑上；`ocr` 是文字识别的模型。安装包按组件取（`cmake --install ... --component camera`）。
   同一个 DLL 可能几个组件都有（例如 OpenCV 和 zlib 的 DLL，用它们的插件分在不同组件里），装的是同一个文件。
   Windows 的导入库（`.lib`）在组件 `devel`，默认不装。

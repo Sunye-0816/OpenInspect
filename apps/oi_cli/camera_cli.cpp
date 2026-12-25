@@ -145,12 +145,9 @@ int runCamerasCommand(const std::vector<std::string>& args) {
         if (!enum_st.ok()) {
             std::cerr << "error: " << info.name << ": enumerate failed: " << enum_st.message()
                       << "\n";
-            had_error = true;
-            continue;
-        }
-        if (devices.empty()) {
+            had_error = true;  // 出错以前找到的照样列出来
+        } else if (devices.empty()) {
             std::cout << "  (no cameras found)\n";
-            continue;
         }
         for (const auto& dev : devices) {
             std::cout << "  id=" << orDash(dev.id) << "  vendor=" << orDash(dev.vendor)

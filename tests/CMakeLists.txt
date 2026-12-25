@@ -723,6 +723,29 @@ if(TARGET oi_cli AND TARGET oi_plugin_example_threshold)
       -P ${CMAKE_CURRENT_SOURCE_DIR}/cli/check_cli_camera.cmake)
     set_tests_properties(oi_cli_cameras PROPERTIES TIMEOUT 120)
 
+    # 没装厂商的驱动时 acquire.gentl 显示不可用，不算出错；有一个坏的 .cti 时说明是哪个，别的驱动照样列。
+    file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/gentl_none/readme.txt" "no producer here")
+    file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/gentl_broken/broken.cti" "not a library")
+    add_test(NAME oi_cli_cameras_gentl_none COMMAND ${CMAKE_COMMAND}
+      "-DOI_CLI=$<TARGET_FILE:oi_cli>"
+      "-DSUBCMD=cameras"
+      "-DPLUGINS=$<TARGET_FILE_DIR:oi_plugin_acquire_gentl>"
+      "-DEXPECT_RC=0"
+      "-DEXPECT_STDOUT=acquire\\.gentl[ ]+0\\.1\\.0[ ]+unavailable"
+      -P ${CMAKE_CURRENT_SOURCE_DIR}/cli/check_cli_camera.cmake)
+    set_tests_properties(oi_cli_cameras_gentl_none PROPERTIES TIMEOUT 120
+      ENVIRONMENT "OI_GENTL_PATH=${CMAKE_CURRENT_BINARY_DIR}/gentl_none")
+    add_test(NAME oi_cli_cameras_gentl_broken COMMAND ${CMAKE_COMMAND}
+      "-DOI_CLI=$<TARGET_FILE:oi_cli>"
+      "-DSUBCMD=cameras"
+      "-DPLUGINS=$<TARGET_FILE_DIR:oi_plugin_acquire_gentl>"
+      "-DEXPECT_RC=1"
+      "-DEXPECT_STDOUT=acquire\\.aravis.*acquire\\.gentl[ ]+0\\.1\\.0[ ]+available"
+      "-DEXPECT_STDERR=acquire\\.gentl: enumerate failed: broken\\.cti: "
+      -P ${CMAKE_CURRENT_SOURCE_DIR}/cli/check_cli_camera.cmake)
+    set_tests_properties(oi_cli_cameras_gentl_broken PROPERTIES TIMEOUT 120
+      ENVIRONMENT "OI_GENTL_PATH=${CMAKE_CURRENT_BINARY_DIR}/gentl_broken")
+
     add_test(NAME oi_cli_grab_fake COMMAND ${CMAKE_COMMAND}
       "-DOI_CLI=$<TARGET_FILE:oi_cli>"
       "-DSUBCMD=grab"

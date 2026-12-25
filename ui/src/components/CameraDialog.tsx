@@ -1,8 +1,9 @@
 // Copyright 2026 The OpenInspect Authors
 // SPDX-License-Identifier: Apache-2.0
 //
-// 给一个工位配相机（任务 038、040）：上面一排是工位现有的相机，可以加、删、改名、换主相机；下面列出找到的网口、
-// USB3 相机，给选中的那一台换。一次改一台，存进工位文件。带着打开时读到的版本，别人改过就存不上。要先停止运行。
+// 给一个工位配相机（任务 038、040、043）：上面一排是工位现有的相机，可以加、删、改名、换主相机；下面列出找到的相机，
+// 给选中的那一台换。直连查得到、厂商驱动也查得到的相机列两行，选哪行就用哪种方式取图。一次改一台，存进工位文件。
+// 带着打开时读到的版本，别人改过就存不上。要先停止运行。
 
 import { type FormEvent, type ReactNode, useCallback, useEffect, useId, useState } from "react";
 import { api } from "../api/client";
@@ -14,7 +15,9 @@ import {
     cameraIndex,
     cameraRefOf,
     changeCameras,
+    countCameras,
     type FoundCamera,
+    GENTL,
     inputProblem,
     isCamera,
     isSameCamera,
@@ -22,6 +25,7 @@ import {
     MAX_CAMERAS,
     needsTimer,
     otherStationUsing,
+    typedCamera,
     withCamera,
 } from "../cameraChoice";
 import { captureOf } from "../captureMode";
@@ -47,14 +51,26 @@ type Pick = { from: "saved" } | { from: "list"; ref: CameraRef } | { from: "manu
 type Search =
     { state: "searching" } | { state: "done"; cameras: FoundCamera[]; problems: string[] };
 
-const TRANSPORT_TEXT: Record<string, string> = { gige: "网口", usb3: "USB3", sim: "模拟" };
+const TRANSPORT_TEXT: Record<string, string> = {
+    gige: "网口",
+    usb3: "USB3",
+    cxp: "CoaXPress",
+    cl: "Camera Link",
+    clhs: "Camera Link HS",
+    other: "其他接口",
+    sim: "模拟",
+};
 
-function whyNot(problem: RunError): string {
+function whyNot(problem: RunError, driver: string, running: boolean): string {
     if (problem.code === "Unavailable") {
-        return "被别的程序占着。关掉那个程序（例如厂商的相机软件），再点“重新查找”。";
+        return running
+            ? "OpenInspect 正在用它取图。先停止运行，再点“重新查找”。"
+            : "被别的程序占着。关掉那个程序（例如厂商的相机软件），再点“重新查找”。";
     }
     if (problem.code === "FailedPrecondition") {
-        return "驱动或者权限不对，打不开。Windows 上按安装指南第 10 节换成 WinUSB 驱动，再点“重新查找”。";
+        return driver === GENTL
+            ? "厂商驱动连不上它。网口相机看看 IP 是不是和工控机在同一个网段，再点“重新查找”。"
+            : "驱动或者权限不对，打不开。Windows 上按安装指南第 10 节换成 WinUSB 驱动，或者按第 11 节装厂商的驱动，再点“重新查找”。";
     }
     return `现在打不开：${problem.message}`;
 }
@@ -63,8 +79,13 @@ async function findCameras(): Promise<Search> {
     try {
         const { drivers } = await api.cameras();
         const problems = drivers
-            .filter((d) => !d.available || d.error !== null)
-            .map((d) => `相机驱动 ${d.name} 查找出错：${d.error?.message ?? "驱动不可用"}`);
+            // 没装厂商的驱动是正常的，不算出错。
+            .filter((d) => d.error !== null || (!d.available && d.name !== GENTL))
+            .map((d) =>
+                d.name === GENTL
+                    ? `有的厂商驱动出错，它的相机可能没列出来：${d.error?.message}`
+                    : `相机驱动 ${d.name} 查找出错：${d.error?.message ?? "驱动不可用"}`,
+            );
         if (drivers.length === 0) {
             problems.push("没有相机驱动：重新运行安装程序，勾上“工业相机（网口、USB3）”。");
         }
@@ -158,10 +179,7 @@ export function CameraDialog({ station, content, revision, runState, onSaved, on
     }
     let ref = saved;
     if (pick.from === "list") ref = pick.ref;
-    if (pick.from === "manual") {
-        const driver = saved?.driver ?? cameras[0]?.driver ?? "acquire.aravis";
-        ref = { driver, id: manual.trim() };
-    }
+    if (pick.from === "manual") ref = typedCamera(manual.trim(), saved, cameras);
     const replacement =
         ref !== null &&
         ref.id !== "" &&
@@ -226,13 +244,17 @@ export function CameraDialog({ station, content, revision, runState, onSaved, on
     const row = (camera: FoundCamera) => {
         const isSaved = saved !== null && isCamera(saved, camera);
         const own: CameraRef = { driver: camera.driver, id: camera.id };
-        const mate = isSaved ? undefined : list[cameraIndex(content, station, own, cameras)];
-        const user = isSaved || mate ? null : otherStationUsing(content, station, own, cameras);
+        const at = cameraIndex(content, station, own, cameras);
+        const otherWay = !isSaved && at === index; // 就是在用的那台，换一种方式取图
+        const mate = at === index ? undefined : list[at];
+        const user = at >= 0 ? null : otherStationUsing(content, station, own, cameras);
         const picked = pick.from === "list" && isCamera(pick.ref, camera);
         const facts = [
             camera.address !== "" && `IP ${camera.address}`,
             camera.serial !== "" && `序列号 ${camera.serial}`,
             isSaved && "这个工位在用",
+            otherWay &&
+                `就是这个工位在用的那台，选这行改成${camera.driver === GENTL ? "用厂商驱动" : "直连"}`,
             mate !== undefined && `这个工位的 ${inputOf(mate)} 在用`,
             user !== null && `工位 ${user} 在用`,
         ].filter((fact) => fact !== false);
@@ -244,6 +266,7 @@ export function CameraDialog({ station, content, revision, runState, onSaved, on
                         <span>{`${camera.vendor} ${camera.model}`.trim() || camera.id}</span>
                         <span className="camera-transport">
                             {TRANSPORT_TEXT[camera.transport] ?? camera.transport}
+                            {camera.driver === GENTL ? "，厂商驱动" : ""}
                         </span>
                     </>
                 }
@@ -254,7 +277,11 @@ export function CameraDialog({ station, content, revision, runState, onSaved, on
                 <p>{facts.join("，")}</p>
                 {camera.problem !== null && (
                     <p className="error" title={camera.problem.message}>
-                        {whyNot(camera.problem)}
+                        {whyNot(
+                            camera.problem,
+                            camera.driver,
+                            !stopped && (at >= 0 || user !== null),
+                        )}
                     </p>
                 )}
             </Choice>
@@ -370,7 +397,7 @@ export function CameraDialog({ station, content, revision, runState, onSaved, on
                             <span role="status" data-testid="camera-search">
                                 {search.state === "searching"
                                     ? "正在查找接着的相机…"
-                                    : `找到 ${cameras.length} 台相机`}
+                                    : `找到 ${countCameras(cameras)} 台相机`}
                             </span>
                             <button
                                 type="button"
@@ -445,7 +472,8 @@ export function CameraDialog({ station, content, revision, runState, onSaved, on
                         {search.state === "done" && cameras.length === 0 && (
                             <p className="capture-about" data-testid="camera-none">
                                 查不到时，看看相机的电源和线。网口相机要和工控机在同一个网段；USB3
-                                相机要插在 USB 3.0 的口上。
+                                相机要插在 USB 3.0
+                                的口上。接采集卡的相机要先装厂商的软件，装完重启电脑。
                             </p>
                         )}
                         {adding && swapWith && (

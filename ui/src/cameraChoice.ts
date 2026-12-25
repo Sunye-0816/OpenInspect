@@ -1,7 +1,7 @@
 // Copyright 2026 The OpenInspect Authors
 // SPDX-License-Identifier: Apache-2.0
 //
-// 给工位配相机（任务 038、040）：存在工位文件里相机的 driver 和 id，曝光、触发这些参数留着；几台相机时 input 是
+// 给工位配相机（任务 038、040、043）：存在工位文件里相机的 driver 和 id，曝光、触发这些参数留着；几台相机时 input 是
 // 相机名，也是流程里图像输入的名字。
 
 import type { CameraDevice } from "./api/types";
@@ -17,6 +17,10 @@ import {
 } from "./stationCamera";
 
 export const MAX_CAMERAS = 8;
+
+// 取图的两种方式：直连网口、USB3 相机，或者通过相机厂商自带的 GenTL 驱动（任务 043）。
+const DIRECT = "acquire.aravis";
+export const GENTL = "acquire.gentl";
 
 export interface CameraRef {
     driver: string;
@@ -41,10 +45,38 @@ export function isCamera(ref: CameraRef, found: FoundCamera): boolean {
     return ref.id === found.id || (found.address !== "" && ref.id === found.address);
 }
 
-// 两处写的是不是同一台：一处写编号、一处写 IP 时，要靠查到的相机才认得出来。
+// 两处写的是不是同一台：一处写编号、一处写 IP 时，要靠查到的相机才认得出来。同一台相机直连查得到，厂商驱动也查得到，
+// 两边的编号一样；厂商名写得不一样时看型号和序列号。
 export function isSameCamera(a: CameraRef, b: CameraRef, found: readonly FoundCamera[]): boolean {
     if (a.driver === b.driver && a.id === b.id) return true;
-    return found.some((f) => isCamera(a, f) && isCamera(b, f));
+    if (found.some((f) => isCamera(a, f) && isCamera(b, f))) return true;
+    if (a.driver === b.driver || (a.driver !== GENTL && b.driver !== GENTL)) return false;
+    const [one, other] = [a, b].map((ref) => found.find((f) => isCamera(ref, f)));
+    if ((one?.id ?? a.id) === (other?.id ?? b.id)) return true;
+    return (
+        one !== undefined &&
+        one.model === other?.model &&
+        one.serial === other.serial &&
+        /[1-9a-z]/i.test(one.serial) // 没有序列号的相机有的写一串 0
+    );
+}
+
+// 一共几台：直连和厂商驱动都查得到的算一台。
+export function countCameras(found: readonly FoundCamera[]): number {
+    return found.filter((c, i) => !found.slice(0, i).some((d) => isSameCamera(c, d, found))).length;
+}
+
+// 手写的编号或者 IP 用哪个驱动打开：查到过的用查到它的那个；厂商驱动不认 IP，IP 都是直连。
+export function typedCamera(
+    text: string,
+    saved: CameraRef | null,
+    found: readonly FoundCamera[],
+): CameraRef {
+    const known = found.filter((f) => isCamera({ driver: f.driver, id: text }, f));
+    const usual = saved?.driver ?? found[0]?.driver ?? DIRECT;
+    const typed = /^\d+(\.\d+){3}$/.test(text) && usual === GENTL ? DIRECT : usual;
+    const driver = known.some((f) => f.driver === typed) ? typed : (known[0]?.driver ?? typed);
+    return { driver, id: text };
 }
 
 // Aravis 自带的模拟相机，查找时不列出来。

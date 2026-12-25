@@ -108,7 +108,7 @@ export interface CameraDevice {
     vendor: string;
     model: string;
     serial: string;
-    transport: string; // gige、usb3、sim
+    transport: string; // gige、usb3、cxp、cl、clhs、other、sim
     address: string; // 网口相机的 IP，没有时为空
     problem: RunError | null;
 }

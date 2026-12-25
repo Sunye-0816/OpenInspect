@@ -78,6 +78,7 @@ $RequiredFiles = @(
     'core\ui\index.html',
     'core\licenses\OpenInspect\LICENSE',
     'camera\bin\plugins\oi_plugin_acquire_aravis.dll',
+    'camera\bin\plugins\oi_plugin_acquire_gentl.dll',
     'camera\bin\plugins\libusb-1.0.dll',
     'onnxruntime\bin\plugins\oi_plugin_infer_onnxruntime.dll',
     'openvino\bin\plugins\oi_plugin_infer_openvino.dll',

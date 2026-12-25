@@ -117,13 +117,14 @@ public:
     }
 };
 
-// 查找相机时出错。
+// 查找相机时出错，出错以前找到了一台。
 class BrokenDriver final : public FakeDriverBase {
 public:
     oi::CameraDriverInfo info() const override { return driverInfo("acquire.fake_broken"); }
     bool available() const override { return true; }
     oi::Status enumerate(std::vector<oi::CameraDeviceInfo>* out) override {
         out->clear();
+        out->push_back(device("4", "cxp", ""));
         return oi::Status(oi::StatusCode::kInternal, "network interface went away");
     }
 };
@@ -564,7 +565,8 @@ void testCameras(httplib::Client& cli) {
     CHECK(broken["available"] == true);
     CHECK(broken["error"].is_object() && broken["error"]["code"] == "Internal" &&
           broken["error"]["message"] == "network interface went away");
-    CHECK(broken["cameras"].is_array() && broken["cameras"].empty());
+    CHECK(broken["cameras"].is_array() && broken["cameras"].size() == 1 &&
+          broken["cameras"][0]["transport"] == "cxp");
 
     Json& off = j["drivers"][1];
     CHECK(off["name"] == "acquire.fake_off");
