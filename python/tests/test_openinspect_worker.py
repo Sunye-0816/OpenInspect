@@ -74,6 +74,13 @@ class Host:
             "depth": "u8",
         }  # fmt: skip
 
+    def wait_log(self, text: str) -> None:
+        """等日志里有 text：说完是哪一行才写日志。"""
+        deadline = time.monotonic() + 10
+        while text not in self.log.read_text("utf-8"):
+            assert time.monotonic() < deadline, self.log.read_text("utf-8")
+            time.sleep(0.01)
+
     def close(self) -> None:
         assert self.process.stdin is not None and self.process.stdout is not None
         if self.process.poll() is None:
@@ -238,11 +245,28 @@ def test_a_slow_run_says_where_it_is(start: Callable[..., Host]) -> None:
     reply = host.run("slow", spec, input=block, timeout_ms=200)
     assert reply["type"] == "slow"
     assert reply["line"] in (22, 23)
+    host.wait_log(f'File "breaks.py", line {reply["line"]}, in run')
     host.blocks[0].buf[0] = 1  # 放它出来
     assert host.receive()["outputs"] == [1]
     # 说过一次就够了；下一次照常。
     assert host.run("ok", spec, input=block, timeout_ms=200)["outputs"] == [1]
-    assert "it is here now" in host.log.read_text("utf-8")
+    assert host.log.read_text("utf-8").count("it is here now") == 1
+
+
+def test_a_busy_script_does_not_delay_the_line(start: Callable[..., Host]) -> None:
+    host = start()
+    # 脚本一直占着解释器时，别的线程每次要等这么久才轮到，和 Windows 上一样。
+    host.init("import sys\nsys.setswitchinterval(0.016)\n" + BREAKS, "breaks")
+    block, spec = host.image(np.zeros((2, 2), np.uint8))
+    started = time.monotonic()
+    reply = host.run("slow", spec, input=block, timeout_ms=1000)
+    took = time.monotonic() - started
+    assert reply["type"] == "slow"
+    assert reply["line"] in (24, 25)
+    assert 0.8 < took < 1.0
+    host.wait_log("it is here now")
+    host.blocks[0].buf[0] = 1
+    assert host.receive()["outputs"] == [1]
 
 
 def test_a_crash_leaves_the_line_in_the_log(start: Callable[..., Host]) -> None:

@@ -115,7 +115,7 @@ private:
         const std::uint8_t* in = openShared(message.at("in")) + spec.at("offset").get<int>();
         if (does("crash") && in[0] == 13) std::_Exit(3);
         if (does("hang") && in[0] == 13) {
-            say({{"id", message.at("id")}, {"type", "slow"}, {"line", 7}, {"traceback", "T"}});
+            say({{"id", message.at("id")}, {"type", "slow"}, {"line", 7}});
             hang();
         }
         if (does("noise")) std::cout << "not json\n[1]\n{\"id\": 999}\n{\"type\": 5}\n";
