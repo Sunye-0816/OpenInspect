@@ -2,9 +2,9 @@
 // SPDX-License-Identifier: Apache-2.0
 //
 // “对接”页（接口文档 3.16）：OPC UA、MES 和 PLC 触发拍照现在的状态，谁都能看；设置只有管理员能改，存了马上生效，不用停检测。
-// 请求头的值（口令）存进去以后读不出来，只显示“已保存”。
+// 请求头的值（口令）存进去以后读不出来，只显示“已保存”。网页加密（3.29）也在这一页，自己保存，见 WebEncryption.tsx。
 
-import { type ReactNode, useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
+import { type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { api } from "../api/client";
 import { ApiError, describeError } from "../api/errors";
 import type {
@@ -15,6 +15,7 @@ import type {
     StationRun,
 } from "../api/types";
 import { type IntegrationItem, integrationItems } from "../integration";
+import "../encryption.css";
 import "../integration.css";
 import {
     type Anonymous,
@@ -29,16 +30,24 @@ import {
     keepsSaved,
     type ListenMode,
     plcRegisters,
+    type Security,
     sameForm,
     testContentOf,
     testProblems,
+    usesTls,
 } from "../integrationForm";
 import { timeText } from "../text";
+import { useHttps } from "../useHttps";
 import { useIntegration } from "../useIntegration";
 import { ConfirmDialog } from "./ConfirmDialog";
+import { SelectField, Switch, TextField } from "./LinkFields";
+import { MesCertificateDialog } from "./MesCertificateDialog";
+import { OpcUaTrustDialog } from "./OpcUaTrustDialog";
+import { WebEncryption } from "./WebEncryption";
 
 interface Props {
     isAdmin: boolean;
+    local: boolean; // 页面是在工控机上打开的
     stations: readonly StationRun[] | null; // 工位文件里的工位；还没读到时为 null
     authPaused: boolean; // 登录失效，改动留着，等重新登录
     reloadKey: number; // 重新连上服务、有人改了对接设置就加一
@@ -148,95 +157,6 @@ function PlcStatus({ state }: { state: IntegrationState }) {
     );
 }
 
-// 一格：名字、输入框、说明；填错时说明换成错在哪。
-function Field(props: {
-    label: string;
-    note?: string;
-    problem?: string;
-    children(id: string, describedBy: string | undefined): ReactNode;
-}) {
-    const id = useId();
-    const note = props.problem ?? props.note;
-    return (
-        <div className={`link-field${props.problem === undefined ? "" : " problem"}`}>
-            <label htmlFor={id}>{props.label}</label>
-            {props.children(id, note === undefined ? undefined : `${id}-note`)}
-            {note !== undefined && (
-                <p id={`${id}-note`} className="link-note">
-                    {note}
-                </p>
-            )}
-        </div>
-    );
-}
-
-function TextField(props: {
-    label: string;
-    value: string;
-    note?: string;
-    problem?: string;
-    placeholder?: string;
-    onChange(value: string): void;
-}) {
-    return (
-        <Field label={props.label} note={props.note} problem={props.problem}>
-            {(id, describedBy) => (
-                <input
-                    id={id}
-                    type="text"
-                    autoComplete="off"
-                    spellCheck={false}
-                    value={props.value}
-                    placeholder={props.placeholder}
-                    aria-invalid={props.problem !== undefined}
-                    aria-describedby={describedBy}
-                    onChange={(e) => props.onChange(e.target.value)}
-                />
-            )}
-        </Field>
-    );
-}
-
-function SelectField<T extends string>(props: {
-    label: string;
-    value: T;
-    options: Readonly<Record<T, string>>;
-    note?: string;
-    onChange(value: T): void;
-}) {
-    return (
-        <Field label={props.label} note={props.note}>
-            {(id, describedBy) => (
-                <select
-                    id={id}
-                    value={props.value}
-                    aria-describedby={describedBy}
-                    onChange={(e) => props.onChange(e.target.value as T)}
-                >
-                    {(Object.keys(props.options) as T[]).map((value) => (
-                        <option key={value} value={value}>
-                            {props.options[value]}
-                        </option>
-                    ))}
-                </select>
-            )}
-        </Field>
-    );
-}
-
-function Switch(props: { label: string; checked: boolean; onChange(checked: boolean): void }) {
-    return (
-        <label className="link-switch">
-            <input
-                type="checkbox"
-                checked={props.checked}
-                onChange={(e) => props.onChange(e.target.checked)}
-            />
-            {props.label}
-        </label>
-    );
-}
-
 const LISTEN_TEXT: Record<ListenMode, string> = {
     local: "只有这台电脑",
     all: "全部网口",
@@ -257,12 +177,24 @@ const EQUALS_TEXT: Record<EqualsType, string> = {
     null: "null",
 };
 
+const SECURITY_TEXT: Record<Security, string> = {
+    none: "不加密",
+    optional: "加密和不加密的都能连",
+    required: "只有加密的能连",
+};
+
+const HTTPS_POLL_MS = 5000;
+
 function OpcUaFields(props: {
     value: IntegrationForm["opcua"];
+    tls: boolean; // 这个版本带加密
+    rejected: number; // 等着信任的客户端
+    certificates: boolean; // 存着的设置打开了加密：已经有证书和名单
     problems: FormProblems;
     onChange(value: IntegrationForm["opcua"]): void;
+    onTrust(): void;
 }) {
-    const { value, problems } = props;
+    const { value, tls, rejected, certificates, problems, onTrust } = props;
     const set = (changes: Partial<IntegrationForm["opcua"]>) =>
         props.onChange({ ...value, ...changes });
     return (
@@ -279,7 +211,9 @@ function OpcUaFields(props: {
                 note={
                     value.listen === "local"
                         ? "PLC 要连进来，选另外两种"
-                        : "不加密，只在设备专用的网络里用"
+                        : value.security === "none"
+                          ? "不加密时，只在设备专用的网络里用"
+                          : undefined
                 }
                 onChange={(listen) => set({ listen })}
             />
@@ -312,6 +246,41 @@ function OpcUaFields(props: {
                 note="PLC 里的数组也按这个长度建"
                 onChange={(maxMeasurements) => set({ maxMeasurements })}
             />
+            {(tls || value.security !== "none") && (
+                <SelectField
+                    label="加密"
+                    value={value.security}
+                    options={SECURITY_TEXT}
+                    problem={problems.security}
+                    note={
+                        value.security === "none"
+                            ? undefined
+                            : value.trustAnyClient
+                              ? "加密的客户端什么证书都收，不认是谁"
+                              : "加密的客户端第一次来连会被拒绝，信任它的证书以后才能连"
+                    }
+                    onChange={(security) => set({ security })}
+                />
+            )}
+            {value.security !== "none" && (
+                <Switch
+                    label="什么证书都收（只加密，不认是谁）"
+                    checked={value.trustAnyClient}
+                    onChange={(trustAnyClient) => set({ trustAnyClient })}
+                />
+            )}
+            {certificates && (
+                <div className="link-test">
+                    <button type="button" onClick={onTrust}>
+                        证书和信任的客户端…
+                    </button>
+                    {rejected > 0 && (
+                        <p className="link-result integration-warn" data-testid="opcua-rejected">
+                            有 {rejected} 个客户端来连过，证书还没信任
+                        </p>
+                    )}
+                </div>
+            )}
         </>
     );
 }
@@ -374,10 +343,12 @@ function HeaderRows(props: {
 
 function MesFields(props: {
     value: IntegrationForm["mes"];
+    tls: boolean; // 这个版本带加密
     problems: FormProblems;
     onChange(value: IntegrationForm["mes"]): void;
+    onCertificate(): void;
 }) {
-    const { value, problems } = props;
+    const { value, tls, problems, onCertificate } = props;
     const set = (changes: Partial<IntegrationForm["mes"]>) =>
         props.onChange({ ...value, ...changes });
     return (
@@ -395,6 +366,27 @@ function MesFields(props: {
                 placeholder="http://192.168.1.50:8080/api/inspection"
                 onChange={(url) => set({ url })}
             />
+            {tls && usesTls(value.url) && (
+                <div className="link-test" data-testid="mes-certificate-choice">
+                    <p className="link-result">
+                        {value.certificate === ""
+                            ? "MES 的证书：按这台电脑信任的证书机构检查"
+                            : "MES 的证书：只认选好的那一张"}
+                    </p>
+                    <button
+                        type="button"
+                        disabled={problems.url !== undefined}
+                        onClick={onCertificate}
+                    >
+                        看 MES 的证书…
+                    </button>
+                    {value.certificate !== "" && (
+                        <button type="button" onClick={() => set({ certificate: "" })}>
+                            改回按证书机构检查
+                        </button>
+                    )}
+                </div>
+            )}
             <HeaderRows
                 headers={value.headers}
                 problems={problems}
@@ -605,8 +597,12 @@ function TestResult({ result }: { result: MesTestResult }) {
 type Busy = "save" | "test" | null;
 
 export function IntegrationView(props: Props) {
-    const { isAdmin, stations, authPaused, reloadKey, onDirtyChange } = props;
+    const { isAdmin, local, stations, authPaused, reloadKey, onDirtyChange } = props;
     const state = useIntegration(reloadKey, true);
+    const { state: https, show: showHttps } = useHttps(reloadKey, HTTPS_POLL_MS);
+    const tls = https?.supported ?? true; // 还没读到时先当成带，服务会再查
+    const [httpsDirty, setHttpsDirty] = useState(false);
+    const [dialog, setDialog] = useState<"mes" | "opcua" | null>(null);
     // 服务上的设置；管理员才读。
     const [config, setConfig] = useState<IntegrationConfig | null>(null);
     const [loadError, setLoadError] = useState<string | null>(null);
@@ -622,10 +618,15 @@ export function IntegrationView(props: Props) {
     const saved = useMemo(() => formOf(config?.content ?? null), [config]);
     const dirty = isAdmin && config !== null && !sameForm(form, saved);
     const problems =
-        checked === "all" ? formProblems(form) : checked === "mes" ? testProblems(form) : {};
+        checked === "all"
+            ? formProblems(form, tls)
+            : checked === "mes"
+              ? testProblems(form, tls)
+              : {};
     const wrong = Object.keys(problems).length;
 
-    useEffect(() => onDirtyChange(dirty), [dirty, onDirtyChange]);
+    const anyDirty = dirty || httpsDirty;
+    useEffect(() => onDirtyChange(anyDirty), [anyDirty, onDirtyChange]);
     useEffect(() => () => onDirtyChange(false), [onDirtyChange]);
 
     const show = useCallback((next: IntegrationConfig) => {
@@ -672,7 +673,7 @@ export function IntegrationView(props: Props) {
     async function save() {
         setMessage(null);
         setChecked("all");
-        if (config === null || Object.keys(formProblems(form)).length > 0) return;
+        if (config === null || Object.keys(formProblems(form, tls)).length > 0) return;
         saves.current++;
         setBusy("save");
         const content = contentOf(form);
@@ -694,7 +695,7 @@ export function IntegrationView(props: Props) {
         setMessage(null);
         setTestResult(null);
         setChecked("mes");
-        if (Object.keys(testProblems(form)).length === 0) setAskTest(true);
+        if (Object.keys(testProblems(form, tls)).length === 0) setAskTest(true);
     }
 
     async function test() {
@@ -802,8 +803,12 @@ export function IntegrationView(props: Props) {
                         <fieldset className="link-fields" disabled={locked}>
                             <OpcUaFields
                                 value={form.opcua}
+                                tls={tls}
+                                rejected={state?.opcua?.rejected_clients ?? 0}
+                                certificates={saved.opcua.security !== "none"}
                                 problems={problems}
                                 onChange={(opcua) => change({ ...form, opcua })}
+                                onTrust={() => setDialog("opcua")}
                             />
                         </fieldset>
                     )}
@@ -815,8 +820,10 @@ export function IntegrationView(props: Props) {
                         <fieldset className="link-fields" disabled={locked}>
                             <MesFields
                                 value={form.mes}
+                                tls={tls}
                                 problems={problems}
                                 onChange={(mes) => change({ ...form, mes })}
+                                onCertificate={() => setDialog("mes")}
                             />
                             <div className="link-test">
                                 <button type="button" onClick={askToTest}>
@@ -841,12 +848,34 @@ export function IntegrationView(props: Props) {
                         </fieldset>
                     )}
                 </section>
+                {https !== null && (
+                    <WebEncryption
+                        state={https}
+                        isAdmin={isAdmin}
+                        local={local}
+                        locked={authPaused}
+                        onState={showHttps}
+                        onDirtyChange={setHttpsDirty}
+                    />
+                )}
             </div>
             {editable && (
                 <p className="link-hint">
                     设置存在 {config.path}，每次保存前自动备份旧的。口令存进去以后不再显示。
                 </p>
             )}
+            {dialog === "mes" && (
+                <MesCertificateDialog
+                    url={form.mes.url.trim()}
+                    current={form.mes.certificate}
+                    onPick={(certificate) => {
+                        change({ ...form, mes: { ...form.mes, certificate } });
+                        setDialog(null);
+                    }}
+                    onCancel={() => setDialog(null)}
+                />
+            )}
+            {dialog === "opcua" && <OpcUaTrustDialog onClose={() => setDialog(null)} />}
             {askTest && (
                 <ConfirmDialog
                     title="发一条测试消息"

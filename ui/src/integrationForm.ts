@@ -6,6 +6,7 @@
 
 export type ListenMode = "local" | "all" | "address";
 export type Anonymous = "none" | "read" | "write";
+export type Security = "none" | "optional" | "required";
 export type EqualsType = "number" | "string" | "true" | "false" | "null";
 
 export interface HeaderField {
@@ -25,10 +26,13 @@ export interface IntegrationForm {
         port: string;
         anonymous: Anonymous;
         maxMeasurements: string;
+        security: Security;
+        trustAnyClient: boolean; // 加密的客户端什么证书都收
     };
     mes: {
         enabled: boolean;
         url: string;
+        certificate: string; // 只认这一张（PEM）；空的按系统信任的证书机构检查
         headers: HeaderField[];
         timeoutMs: string;
         checkBody: boolean; // 收没收下写在应答的正文里
@@ -65,10 +69,13 @@ export const EMPTY_FORM: IntegrationForm = {
         port: "4840",
         anonymous: "read",
         maxMeasurements: "32",
+        security: "none",
+        trustAnyClient: false,
     },
     mes: {
         enabled: false,
         url: "",
+        certificate: "",
         headers: [],
         timeoutMs: "5000",
         checkBody: false,
@@ -102,7 +109,7 @@ function text(v: unknown, fallback: string): string {
 function opcuaForm(section: Fields): IntegrationForm["opcua"] {
     const defaults = EMPTY_FORM.opcua;
     const listen = text(section.listen, LOCAL);
-    const { anonymous } = section;
+    const { anonymous, security } = section;
     return {
         enabled: section.enabled !== false,
         listen: listen === LOCAL ? "local" : listen === ALL ? "all" : "address",
@@ -110,6 +117,8 @@ function opcuaForm(section: Fields): IntegrationForm["opcua"] {
         port: text(section.port, defaults.port),
         anonymous: anonymous === "none" || anonymous === "write" ? anonymous : "read",
         maxMeasurements: text(section.max_measurements, defaults.maxMeasurements),
+        security: security === "optional" || security === "required" ? security : "none",
+        trustAnyClient: section.trust_any_client === true,
     };
 }
 
@@ -127,6 +136,7 @@ function mesForm(section: Fields): IntegrationForm["mes"] {
     return {
         enabled: section.enabled !== false,
         url: text(section.url, ""),
+        certificate: text(section.certificate, ""),
         headers: Object.keys(fieldsOf(section.headers) ?? {}).map((name) => ({
             name,
             value: "",
@@ -203,26 +213,29 @@ function plcSection(plc: IntegrationForm["plc"]): Fields {
 // 表单换成 integration.json 的内容，要先检查过。没改的请求头写 null，服务沿用存着的值。
 export function contentOf(form: IntegrationForm): Fields {
     const { opcua, mes } = form;
+    const server: Fields = {
+        enabled: opcua.enabled,
+        listen:
+            opcua.listen === "local" ? LOCAL : opcua.listen === "all" ? ALL : opcua.address.trim(),
+        port: Number(opcua.port),
+        anonymous: opcua.anonymous,
+        max_measurements: Number(opcua.maxMeasurements),
+    };
+    // 不加密时不写：不带加密的版本不认这几项，旧版本也还能读这份文件。
+    if (opcua.security !== "none") {
+        server.security = opcua.security;
+        if (opcua.trustAnyClient) server.trust_any_client = true;
+    }
     const content: Fields = {
         format: "openinspect.integration",
         version: 1,
         device: form.device.trim(),
-        opcua: {
-            enabled: opcua.enabled,
-            listen:
-                opcua.listen === "local"
-                    ? LOCAL
-                    : opcua.listen === "all"
-                      ? ALL
-                      : opcua.address.trim(),
-            port: Number(opcua.port),
-            anonymous: opcua.anonymous,
-            max_measurements: Number(opcua.maxMeasurements),
-        },
+        opcua: server,
     };
     if (!plcLeftOut(form)) content.plc = plcSection(form.plc);
     if (mesLeftOut(form)) return content;
     const section: Fields = { enabled: mes.enabled, url: mes.url.trim() };
+    if (mes.certificate !== "" && usesTls(mes.url)) section.certificate = mes.certificate;
     if (mes.headers.length > 0) {
         section.headers = Object.fromEntries(
             mes.headers.map((h) => [h.name.trim(), keepsSaved(h) ? null : h.value.trim()]),
@@ -266,20 +279,26 @@ function deviceProblem(device: string): string | null {
     return new TextEncoder().encode(name).length > 128 ? "太长了，最多 128 字节" : null;
 }
 
-function urlProblem(value: string): string | null {
+export function usesTls(url: string): boolean {
+    return url.trim().startsWith("https://");
+}
+
+// tls：这个版本带不带加密。
+function urlProblem(value: string, tls: boolean): string | null {
     const url = value.trim();
     if (url === "") return "填 MES 的地址";
-    if (/^https:/i.test(url)) return "还不支持 https，用 http";
-    if (!url.startsWith("http://")) return "要以 http:// 开头";
+    if (!tls && /^https:/i.test(url)) return "这个版本不带加密，只能用 http://";
+    const scheme = /^https?:\/\//.exec(url)?.[0];
+    if (scheme === undefined) return `要以 http://${tls ? " 或者 https://" : ""} 开头`;
     if (!/^[!-~]*$/.test(url) || url.includes("#")) {
         return "不能有中文、空格和 #，要写成 % 编码";
     }
-    const authority = url.slice("http://".length).split(/[/?]/, 1)[0] ?? "";
+    const authority = url.slice(scheme.length).split(/[/?]/, 1)[0] ?? "";
     if (authority.includes("@")) return "用户名和密码不要写在地址里，用请求头 Authorization";
     const match = /^(?:\[[\w:.%]+\]|[\w.-]+)(?::(\d{1,5}))?$/.exec(authority);
-    const port = match?.[1] === undefined ? 80 : Number(match[1]);
+    const port = match?.[1] === undefined ? 1 : Number(match[1]);
     if (match === null || port < 1 || port > 65535) {
-        return "写成 http://主机:端口/路径，例如 http://192.168.1.50:8080/api";
+        return `写成 ${scheme}主机:端口/路径，例如 ${scheme}192.168.1.50:8080/api`;
     }
     return null;
 }
@@ -310,9 +329,9 @@ function headerProblems(headers: readonly HeaderField[]): Record<string, string>
     return problems;
 }
 
-function mesProblems(mes: IntegrationForm["mes"]): Record<string, string | null> {
+function mesProblems(mes: IntegrationForm["mes"], tls: boolean): Record<string, string | null> {
     const problems: Record<string, string | null> = {
-        url: urlProblem(mes.url),
+        url: urlProblem(mes.url, tls),
         ...headerProblems(mes.headers),
         timeoutMs: integerProblem(mes.timeoutMs, 100, 60000),
     };
@@ -386,8 +405,8 @@ function dropEmpty(problems: Record<string, string | null>): FormProblems {
     );
 }
 
-// 保存前的检查。关掉的一样也要填对（服务也这么查），什么都没填的 MES、PLC 除外。
-export function formProblems(form: IntegrationForm): FormProblems {
+// 保存前的检查。关掉的一样也要填对（服务也这么查），什么都没填的 MES、PLC 除外。tls：这个版本带不带加密。
+export function formProblems(form: IntegrationForm, tls = true): FormProblems {
     const { opcua } = form;
     return dropEmpty({
         device: deviceProblem(form.device),
@@ -397,14 +416,15 @@ export function formProblems(form: IntegrationForm): FormProblems {
                 : "填这台电脑接 PLC 那个网口的 IP，例如 192.168.1.10",
         port: integerProblem(opcua.port, 1, 65535),
         maxMeasurements: integerProblem(opcua.maxMeasurements, 1, 1000),
-        ...(mesLeftOut(form) ? {} : mesProblems(form.mes)),
+        security: tls || opcua.security === "none" ? null : "这个版本不带加密",
+        ...(mesLeftOut(form) ? {} : mesProblems(form.mes, tls)),
         ...(plcLeftOut(form) ? {} : plcProblems(form.plc)),
     });
 }
 
 // 发测试消息只用设备名和 MES 那一半，别的没填好也能试。
-export function testProblems(form: IntegrationForm): FormProblems {
-    return dropEmpty({ device: deviceProblem(form.device), ...mesProblems(form.mes) });
+export function testProblems(form: IntegrationForm, tls = true): FormProblems {
+    return dropEmpty({ device: deviceProblem(form.device), ...mesProblems(form.mes, tls) });
 }
 
 export function testContentOf(form: IntegrationForm): Fields {

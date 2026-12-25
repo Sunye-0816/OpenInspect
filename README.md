@@ -10,7 +10,7 @@ Licensed under Apache-2.0; every dependency permits closed-source commercial use
 > RF-DETR 检测和分割、Dinomaly 缺陷检测、读一维码和二维码、读文字、按个数和面积判定、按读到的内容判定、
 > ONNX Runtime、OpenVINO 和 TensorRT for RTX 推理后端、Modbus TCP 输出，加一个示例插件）、检测服务 `oi_station`、
 > 网页界面（能搭流程、标注图片、训练和转换模型）、运行记录、[OPC UA](docs/io-opcua.md) 和 [MES](docs/io-mes-http.md) 对接、
-> [PLC 触发拍照](docs/io-plc-trigger.md)、Windows 安装包。
+> [PLC 触发拍照](docs/io-plc-trigger.md)、网页和对接的加密连接、Windows 安装包。
 > TensorRT 后端还没在真的 NVIDIA 显卡上试过，PLC 触发拍照还没接真的 PLC 试过。
 
 ## 快速开始

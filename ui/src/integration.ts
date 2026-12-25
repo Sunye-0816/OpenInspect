@@ -6,7 +6,7 @@
 import type { IntegrationState } from "./api/types";
 
 export interface IntegrationItem {
-    key: "config" | "opcua" | "mes" | "plc";
+    key: "config" | "https" | "opcua" | "mes" | "plc";
     level: "ok" | "warn" | "error";
     text: string;
     detail: string; // 原因，鼠标停上去看；没有时为空字符串
@@ -52,11 +52,15 @@ export function integrationItems(state: IntegrationState): IntegrationItem[] {
         });
     }
     if (state.opcua !== null) {
-        const { error, sessions } = state.opcua;
+        const { error, sessions, rejected_clients: refused } = state.opcua;
         items.push({
             key: "opcua",
             level: error === null ? "ok" : "error",
-            text: error === null ? `OPC UA 正常，连着 ${sessions} 个客户端` : "OPC UA 没启动起来",
+            text:
+                error === null
+                    ? `OPC UA 正常，连着 ${sessions} 个客户端` +
+                      (refused > 0 ? `，${refused} 个没被信任` : "")
+                    : "OPC UA 没启动起来",
             detail: error ?? state.opcua.endpoint,
         });
     }

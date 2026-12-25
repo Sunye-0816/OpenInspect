@@ -8,7 +8,15 @@
 import { expect, type Page, test } from "@playwright/test";
 import type { StationStateName, StationStats } from "../../src/api/types";
 import type { CycleMessage, OutputValue } from "../../src/live/messages";
-import { cycle, encodeImage, type FakeSocket, FakeStation, type Hello, stats } from "./fakeStation";
+import {
+    cycle,
+    encodeImage,
+    type FakeSocket,
+    FakeStation,
+    type Hello,
+    opcuaState,
+    stats,
+} from "./fakeStation";
 import {
     edgeLines,
     holeCircles,
@@ -309,7 +317,7 @@ for (const viewport of VIEWPORTS) {
                 if (linked) {
                     fake.integration = {
                         config_error: null,
-                        opcua: { endpoint: "opc.tcp://0.0.0.0:4840", sessions: 2, error: null },
+                        opcua: opcuaState({ sessions: 2 }),
                         mes: {
                             url: "http://192.168.1.50:8080/api/inspection",
                             state: "retrying",

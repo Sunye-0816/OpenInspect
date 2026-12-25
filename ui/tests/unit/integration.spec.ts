@@ -36,7 +36,13 @@ test("没打开的不出现，配置写错时说清楚", () => {
 });
 
 test("OPC UA：连着几个客户端，没启动起来时给原因", () => {
-    const opcua = { endpoint: "opc.tcp://0.0.0.0:4840", sessions: 2, error: null };
+    const opcua: IntegrationState["opcua"] = {
+        endpoint: "opc.tcp://0.0.0.0:4840",
+        sessions: 2,
+        error: null,
+        security: "optional",
+        rejected_clients: 0,
+    };
     expect(integrationItems({ ...OFF, opcua })).toEqual([
         {
             key: "opcua",
@@ -51,6 +57,9 @@ test("OPC UA：连着几个客户端，没启动起来时给原因", () => {
         level: "error",
         detail: "port in use",
     });
+    expect(integrationItems({ ...OFF, opcua: { ...opcua, rejected_clients: 1 } })[0]?.text).toBe(
+        "OPC UA 正常，连着 2 个客户端，1 个没被信任",
+    );
 });
 
 test("PLC：连着、正在连、连不上", () => {

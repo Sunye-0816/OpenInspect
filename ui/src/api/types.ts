@@ -256,10 +256,50 @@ export interface Replay {
     results?: ReplayRow[];
 }
 
+// 证书给人看的内容。sha256 是 64 个小写的十六进制字符；pem 里没有私钥。
+export interface CertificateInfo {
+    subject: string;
+    issuer: string;
+    self_signed: boolean;
+    names: string[];
+    not_before: string;
+    not_after: string;
+    sha256: string;
+    pem: string;
+}
+
+// 3.29 网页和接口的加密。http：打开加密以后，别的电脑还能不能用 http://。
+export type HttpAccess = "allow" | "redirect";
+export interface HttpsSettings {
+    enabled: boolean;
+    port: number;
+    http: HttpAccess;
+}
+export interface HttpsState extends HttpsSettings {
+    supported: boolean;
+    listen: string;
+    running: boolean;
+    error: string | null;
+    certificate: (CertificateInfo & { source: "generated" | "imported" }) | null;
+    suggested_names: string[];
+}
+// 换证书：生成一张，或者导入。
+export type HttpsCertificateRequest =
+    | { generate: { names: string[] } }
+    | { import: { certificate: string; private_key: string; password: string } }
+    | { import: { pkcs12: string; password: string } };
+
 // 3.16 对接状态。没打开的为 null。
+export type OpcUaSecurity = "none" | "optional" | "required";
 export interface IntegrationState {
     config_error: string | null;
-    opcua: { endpoint: string; sessions: number; error: string | null } | null;
+    opcua: {
+        endpoint: string;
+        sessions: number;
+        error: string | null;
+        security: OpcUaSecurity;
+        rejected_clients: number; // 证书没被信任、连不上的客户端
+    } | null;
     mes: {
         url: string;
         state: "idle" | "sending" | "retrying" | "unavailable";
@@ -293,6 +333,29 @@ export interface IntegrationConfig {
     revision: string | null;
     content: unknown;
     problem: RunError | null;
+}
+
+// MES 用的证书。problem：按这台电脑信任的证书机构通不过的原因，能通过时为 null。
+export interface MesCertificate {
+    certificate: CertificateInfo;
+    trusted_by_system: boolean;
+    problem: string | null;
+}
+
+// OPC UA 服务器自己的证书。
+export interface OpcUaCertificate extends CertificateInfo {
+    application_uri: string;
+}
+
+// 信任的客户端，和来连过、没被信任的客户端。
+export interface OpcUaClient {
+    certificate: CertificateInfo;
+    application_uri: string;
+    time: string;
+}
+export interface OpcUaClients {
+    trusted: OpcUaClient[];
+    rejected: OpcUaClient[];
 }
 
 // 测试消息的结果。message：没收下的原因，收下时为 null。

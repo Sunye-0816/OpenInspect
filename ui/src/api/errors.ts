@@ -158,6 +158,14 @@ const REASON_TEXT: Record<string, string> = {
     not_running: "没在运行",
     not_ready: "相机没连上",
     not_command: "这个工位的拍照方式不是“等信号拍照”",
+    https_required: "服务现在只能用加密的地址（https://）打开，刷新页面会自动转过去",
+    mes_unreachable: "连不上 MES，或者它不收加密连接",
+    no_certificate: "还没有证书",
+    bad_certificate: "证书看不懂，或者不能给服务器用",
+    key_mismatch: "私钥和证书不是一对",
+    certificate_expired: "证书过期了，或者还没到生效时间",
+    bad_names: "名字不能用：只能是主机名或者 IP 地址",
+    client_not_found: "名单里已经没有这个客户端",
 };
 
 const CODE_TEXT: Record<string, string> = {
