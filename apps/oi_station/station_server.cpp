@@ -859,7 +859,7 @@ struct StationServer::Impl {
     void notifyReplay();
     bool decodeRecord(std::int64_t, const std::string&, const Json&, Image*, std::string*,
                       bool use_cache = true);
-    // 最近两件的解码图，按记录和相机缓存，合计最多 256 MiB。
+    // 运行记录的最近两张解码图，合计最多 256 MiB。
     struct RecordImage {
         std::int64_t id;
         std::string input;
@@ -869,7 +869,7 @@ struct StationServer::Impl {
         Image image;
     };
     std::mutex record_decode_mutex;
-    std::deque<RecordImage> record_cache;
+    std::deque<RecordImage> record_cache;  // 几台相机的工位留最近两件的图
     // 样图（3.12）。上传的同一时间只解码一张：解码时内存里会多出一张最大 256 MiB 的图。
     SampleStore samples;
     std::mutex sample_decode_mutex;
