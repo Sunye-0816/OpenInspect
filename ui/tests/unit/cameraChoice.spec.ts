@@ -6,6 +6,8 @@
 import { expect, test } from "@playwright/test";
 import {
     cameraFeatures,
+    changeCameras,
+    inputProblem,
     cameraRefOf,
     type FoundCamera,
     isCamera,
@@ -14,6 +16,7 @@ import {
     withCamera,
 } from "../../src/cameraChoice";
 
+import { cameraOf, camerasOf, stationsOf } from "../../src/stationCamera";
 const ARAVIS = "acquire.aravis";
 
 const list = (features: Record<string, string>) =>
@@ -107,4 +110,35 @@ test("选别的工位的相机时两个工位对调", () => {
     const next = withCamera(file(), "top", ref("Basler-1"), { ...KEEP, swapWith: "side" });
     expect(cameraRefOf(next, "top")).toEqual(ref("Basler-1"));
     expect(cameraRefOf(next, "side")).toEqual(ref("Fake_1"));
+});
+
+test("第二台也查重、按设备交换，能改名和重排主相机", () => {
+    const orig = file({ trigger: "command", features: list({ Width: "800" }) });
+    const added = changeCameras(orig, "top", 1, "side", {
+        kind: "add",
+        ref: ref("B"),
+        takeFrom: null,
+    });
+    expect(added).toMatchObject({ version: 2 });
+    expect(cameraOf(added, "top", 1)).toEqual({ ...ref("B"), input: "side", trigger: "command" });
+    expect(otherStationUsing(added, "side", ref("B"), [])).toBe("top");
+    const swapped = withCamera(added, "side", ref("B"), { ...KEEP, swapWith: "top" });
+    expect(cameraRefOf(swapped, "top", 1)).toEqual(ref("192.168.1.20"));
+    expect(cameraRefOf(swapped, "top")).toEqual(ref("Fake_1"));
+    const moved = changeCameras(added, "top", 1, "rim", { kind: "edit", primary: true });
+    expect(cameraOf(moved, "top")).toMatchObject({ id: "B", input: "rim" });
+    expect(inputProblem(camerasOf(moved, "top"), 1, "RIM")).toContain("重复");
+    expect(inputProblem([], 0, "3a")).not.toBe("");
+    expect(inputProblem([], 0, "_top2")).toBe("");
+});
+
+test("多台变一台后去掉配对窗口，按整个文件选版本", () => {
+    const pair = { kind: "add" as const, ref: ref("B"), takeFrom: null };
+    const top = changeCameras(file(), "top", 1, "b", pair);
+    const both = changeCameras(top, "side", 1, "c", { ...pair, ref: ref("C") });
+    stationsOf(both)[1]!.pair_window_ms = 100;
+    const one = changeCameras(both, "top", 0, "", { kind: "remove" });
+    expect(one).toMatchObject({ version: 2 });
+    expect(stationsOf(one)[1]).not.toHaveProperty("pair_window_ms");
+    expect(changeCameras(one, "side", 1, "", { kind: "remove" })).toMatchObject({ version: 1 });
 });
