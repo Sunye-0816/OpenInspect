@@ -199,13 +199,20 @@ void command(int count, int total) {
     int missed = 0;
     for (int n = 1; n <= total; ++n) {
         auto i = random() % static_cast<unsigned>(count);
-        bool miss = n > 200 && (n == 203 || n == 207 || random() % 101 == 0);
-        if (miss) line.camera[i].delay_ms = (n % 2 ? 30 : -1);
+        bool miss = n > 200 && (n == 203 || n == 208 || random() % 101 == 0);
+        // 迟到帧在超时后仍排队，不能让调度抖动的几毫秒决定测试成败。
+        if (miss) line.camera[i].delay_ms = (n % 2 ? 1000 : -1);
         line.shoot();
         auto r = line.next();
         CHECK(r.id == static_cast<std::uint64_t>(n));
         if (miss) {
             CHECK(r.part == 0 && r.missing == std::vector<std::string>{"cam" + std::to_string(i)});
+            for (int j = 0; j < count; ++j) {
+                auto& sensor = line.camera[j];
+                std::lock_guard<std::mutex> lock(sensor.mutex);
+                CHECK(sensor.queue.empty());
+                CHECK(sensor.starts == missed + 2);
+            }
             line.camera[i].delay_ms = 0;
             ++missed;
         } else
