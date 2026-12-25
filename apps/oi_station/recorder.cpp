@@ -126,7 +126,11 @@ cli::SavedPart savedPart(const std::string& text) {
 }
 
 bool removePart(const std::string& primary, const std::string& text) {
-    auto files = text.empty() ? cli::SavedPart{{"", primary, 0}} : savedPart(text);
+    cli::SavedPart files;
+    if (text.empty())
+        files.push_back({"", primary, 0});
+    else
+        files = savedPart(text);
     if (files.empty() || files.front().path != primary) return false;
     for (auto& file : files) {
         const auto path = fs::u8path(file.path);
