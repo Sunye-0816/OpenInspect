@@ -448,7 +448,10 @@ void EventHub::onCycle(const cli::CycleResult& result, std::chrono::system_clock
     e.kind = Event::Kind::kCycle;
     e.time = time;
     e.cycle = result;
-    if (preview_connections_.load() == 0) e.cycle.image = Image();
+    if (preview_connections_.load() == 0) {
+        e.cycle.image = Image();
+        for (auto& img : e.cycle.images) img.image.data.reset();
+    }
     push(std::move(e));
 }
 
@@ -547,6 +550,7 @@ void EventHub::dispatch(Event& event, std::vector<std::shared_ptr<Connection>>& 
             j["type"] = "camera";
             j["time"] = formatLocalTime(event.time);
             j["station"] = event.camera.station_id;
+            if (!event.camera.input.empty()) j["input"] = event.camera.input;
             j["event"] = cameraEventName(event.camera.kind);
             j["is_reconnect"] = event.camera.is_reconnect;
             j["message"] = event.camera.message;
@@ -573,6 +577,7 @@ void EventHub::dispatch(Event& event, std::vector<std::shared_ptr<Connection>>& 
             j["station"] = t.station_id;
             j["trigger_id"] = t.trigger_id == 0 ? Json(nullptr) : Json(t.trigger_id);
             j["reason"] = triggerMissName(t.miss);
+            if (!t.missing.empty()) j["missing"] = t.missing;
             OutgoingMessage m;
             m.kind = OutgoingMessage::Kind::kCycle;
             m.station = t.station_id;
@@ -631,7 +636,7 @@ void EventHub::dispatchCycle(const Event& event,
                 j["type"] = "cycle";
                 j.update(cycleFields(r, event.time));
                 j["trigger_id"] = r.trigger_id == 0 ? Json(nullptr) : Json(r.trigger_id);
-                j["outputs"] = outputsToJson(r.outputs);
+                j["outputs"] = outputsToJson(r.outputs, r.output_inputs.get());
                 cycle_text = textOf(j);
             }
             OutgoingMessage m;

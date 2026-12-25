@@ -900,6 +900,8 @@ void LiveRunner::runStation(StationRuntime& rt) {
                 result.images.push_back({std::move(item.input), item.frame.frame_id, item.offset_ms,
                                          std::move(item.frame.image)});
             result.outputs = std::move(outputs);
+            if (auto it = options_.output_inputs.find(cfg.id); it != options_.output_inputs.end())
+                result.output_inputs = it->second;
             callbacks_.on_cycle(result);
         } else {
             frame.image = Image{};

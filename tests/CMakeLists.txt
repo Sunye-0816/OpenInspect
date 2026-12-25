@@ -983,7 +983,7 @@ if(TARGET oi_station_server)
 
   # 运行：开始、停止、状态、留着的帧，用假相机和示例插件的流程（直接调 RunManager，也起服务调接口）。
   if(TARGET oi_plugin_example_threshold)
-    add_executable(oi_station_run_tests oi_station/test_run.cpp)
+    add_executable(oi_station_run_tests oi_station/test_run.cpp cli/fake_cameras.cpp)
     target_link_libraries(oi_station_run_tests PRIVATE oi_station_server)
     add_dependencies(oi_station_run_tests oi_test_plugins)
     target_compile_definitions(oi_station_run_tests PRIVATE

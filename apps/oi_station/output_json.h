@@ -12,6 +12,7 @@
 
 #include "api_json.h"
 #include "oi/types.h"
+#include "output_input.h"
 
 namespace oi {
 namespace station {
@@ -20,7 +21,8 @@ namespace station {
 Json outputToJson(const Value& value);
 
 // 一件的全部输出：{"<节点ID>.<端口名>": {"type": ..., "value": ...}, ...}，按给的顺序。
-Json outputsToJson(const std::vector<std::pair<std::string, Value>>& outputs);
+Json outputsToJson(const std::vector<std::pair<std::string, Value>>& outputs,
+                   const OutputInputs* sources = nullptr);
 
 // 测量列表的 value（第 6 节的 std::vector<Measurement>）。
 Json measurementsJson(const std::vector<Measurement>& measurements);

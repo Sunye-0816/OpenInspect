@@ -10,6 +10,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <functional>
+#include <map>
 #include <memory>
 #include <optional>
 #include <string>
@@ -36,6 +37,8 @@ Verdict overallVerdict(const Context& ctx, const std::vector<std::string>& outpu
 // 工位的相机和流程输入一一对应：个数一样，每台相机的 input 是流程的一个输入，类型是 Image。
 // 对不上时返回 kInvalidArgument，信息带工位 ID。oi_station 替换流程前也用它检查。
 Status checkStationInputs(const StationConfig& station, const std::vector<PortDef>& flow_inputs);
+
+using OutputInputTable = std::shared_ptr<const std::map<std::string, std::string>>;
 
 // 一件内某台相机的原图。offset_ms 从本件最早到达的一张算起，图像共享底层缓冲区。
 struct CycleImage {
@@ -77,6 +80,7 @@ struct CycleResult {
     std::vector<std::pair<std::string, Value>> outputs;
     // 只有多相机工位填写，按配置顺序排列，首项与主图共享缓冲区。
     std::vector<CycleImage> images{};
+    OutputInputTable output_inputs{};
 };
 
 // 接线多相机工位的窗口、成功件最大时间差及同相机最短帧间隔，未测到的项为空。
@@ -188,6 +192,7 @@ struct LiveRunOptions {
     // 拍照信号的编号从这里取（先加一再用），要比 LiveRunner 活得久。为空表示没有地方收信号：
     // 有等信号拍照的工位时 init() 失败。
     std::atomic<std::uint64_t>* trigger_ids = nullptr;
+    std::map<std::string, OutputInputTable> output_inputs{};
 };
 
 // 连续运行引擎：负责工位启动准备、每工位独立线程取图与跑流程、自动重连、软件触发和统计汇总。
