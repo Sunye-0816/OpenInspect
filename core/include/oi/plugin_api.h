@@ -24,7 +24,8 @@
 // 9：CameraDeviceInfo 加了 problem（USB3 相机，任务 038）。
 // 10：ParamDef 加了 needs_stop，HostServices 加了 previous（运行中改参数，任务 041）。
 // 11：ICamera 加了 getFeatureRange（在界面里调曝光，任务 042）。
-#define OI_PLUGIN_ABI_VERSION 11
+// 12：OperatorFactory 改成 std::function，Registry 加了 replace、remove（Python 算子，任务 045）。
+#define OI_PLUGIN_ABI_VERSION 12
 
 // 插件内的写法：
 //   OI_PLUGIN_EXPORT int oi_plugin_abi_version() { return OI_PLUGIN_ABI_VERSION; }

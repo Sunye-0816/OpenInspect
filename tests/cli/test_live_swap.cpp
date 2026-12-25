@@ -434,12 +434,10 @@ oi::StationFile makeStationFile(const std::string& flow_path,
     return sf;
 }
 
-oi::Registry makeRegistry() {
-    oi::Registry reg;
+void fillRegistry(oi::Registry& reg) {
     CHECK(reg.add(&createValueOp).ok());
     CHECK(reg.add(&createSteadyTrackerOp).ok());
     CHECK(reg.addCameraDriver(&createFakeSwapDriver).ok());
-    return reg;
 }
 
 std::int64_t extractOutValue(const oi::cli::CycleResult& r) {
@@ -919,7 +917,8 @@ void testErrorMessagesAndValidation(const oi::Registry& reg, const fs::path& roo
 }  // namespace
 
 int main() {
-    const oi::Registry reg = makeRegistry();
+    oi::Registry reg;
+    fillRegistry(reg);
     std::random_device rd;
     const std::uint64_t nonce =
         (static_cast<std::uint64_t>(rd()) << 32) ^ static_cast<std::uint64_t>(rd()) ^

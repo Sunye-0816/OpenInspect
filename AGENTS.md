@@ -1,7 +1,7 @@
 # OpenInspect 开发约定（所有 AI 编码助手和人共同遵守）
 
-OpenInspect 是一套开源的机器视觉标准检测软件：C++17 核心框架 + 可替换的算法插件（目前都是 C++；Python 插件宿主还没做，
-见 `docs/ARCHITECTURE.md` 的“待定”）。
+OpenInspect 是一套开源的机器视觉标准检测软件：C++17 核心框架 + 可替换的算法插件（C++ 动态库），用户还能用 Python 写
+自己的检测算子（任务 045，单独的进程里跑，见 `docs/adr/0002-python-operators-in-separate-processes.md`）。
 本仓库以 Apache-2.0 开源发布，同时要基于它出**闭源商用版**。
 
 参与者：**Max**（负责人，决定哪些 PR 能合并）、**Claude**（云端，通过 GitHub 分支和 PR 工作）、
@@ -24,7 +24,8 @@ OpenInspect 是一套开源的机器视觉标准检测软件：C++17 核心框�
 6. 引入任何新的第三方库、运行时或模型权重之前，**先**在 `third_party/dependencies.json` 登记（名称、SPDX 许可证、
    使用方式、来源链接），再写代码。拿不准许可证就登记为 `pending` 并在 PR 里问 Max，不要先用再说。
 7. 每个插件在 `OperatorInfo::license` 里如实声明它自己**以及它链接或加载的所有东西**的许可证（SPDX 表达式）。
-   核心的 `Registry` 会拒绝不合规的插件。
+   核心的 `Registry` 会拒绝不合规的插件。用户自己写的 Python 算子不随产品发布，没写许可证时按 `LicenseRef-User-Script` 算；
+   这个名字只能给用户的脚本用，我们自己写的示例和模板照旧是 Apache-2.0。
 8. 每个源文件开头两行固定为：
    ```
    // Copyright 2026 The OpenInspect Authors
@@ -67,7 +68,7 @@ OpenInspect 是一套开源的机器视觉标准检测软件：C++17 核心框�
 - 亚像素精定位只用传统几何算法，深度学习只负责"在哪、是什么、有没有缺陷"。
 - 训练（PyTorch）和运行完全分离：`python/oi_tools` 负责训练和导出 ONNX（opset ≥ 17）+ `model.json`，
   工控机上不装 PyTorch。装了训练环境的训练电脑上，由 `oi_station` 按界面的操作启动训练，仍然是单独的进程，
-  服务和插件里不嵌 Python。
+  服务和插件里不嵌 Python。用户用 Python 写的算子也一样，每个都在自己的进程里跑：脚本崩溃、卡死不影响服务。
 - 一次检测的数据放在 `oi::Context` 里，键名为 `<节点ID>.<端口名>`，如 `locate.pose`。
 - 流程用有向无环图描述，存成 JSON（格式见 `docs/ARCHITECTURE.md` 的“流程 JSON”）。
 - 不在插件边界抛异常，一律返回 `oi::Status`。
@@ -100,8 +101,10 @@ OpenInspect 是一套开源的机器视觉标准检测软件：C++17 核心框�
 | `plugins/<名称>/` | 每个插件一个目录，编译成 `oi_plugin_<名称>.dll/.dylib/.so`。`example_threshold` 是模板 |
 | `plugins/common/` | 插件共用的代码（不是插件）。`oi/cv_bridge.h`：`oi::Image` 与 `cv::Mat` 零拷贝互转，CMake 目标 `oi::cv_bridge`；`oi/cv_imgio.h`：按 UTF-8 路径读写图片，目标 `oi::cv_imgio`；`oi/model_input.h`：按 `model.json` 把 `oi::Image` 预处理成模型输入张量（深度学习算子共用），目标 `oi::model_input`；`oi/text_region.h`：读码、OCR 共用的搜索区域和结果排序，目标 `oi::text_region`；`oi/ocr_font_file.h`：读写字模文件（`read.ocr_font` 和 `oi_station` 共用），目标 `oi::ocr_font_file`；`oi/modbus_tcp.h`：Modbus TCP 客户端（`io.modbus_tcp` 和 `oi_station` 共用），目标 `oi::modbus_tcp`；`oi/camera_pixels.h`：相机的像素格式转成 `oi::Image`，目标 `oi::camera_pixels`；`oi/genicam_features.h`：用 Aravis 读写相机参数（两个相机插件共用），目标 `oi::genicam_features`；Eigen 用 `oi::eigen` |
 | `apps/` | 可执行程序。`oi_cli`：列出算子，跑流程（`run`）、测耗时（`bench`），标定（`calibrate`），相机列表和取图（`cameras`、`grab`），按工位文件连续运行（`live`）。`oi_station`：检测服务，按工位文件连续检测，同时提供界面用的 HTTP 和 WebSocket 接口（`docs/api/service-api.md`），也用命令行管登录账号，按数据目录的 `integration.json` 开 OPC UA 服务器、把结果推给 MES、从 PLC 收拍照信号；用法见 ARCHITECTURE.md 的“检测服务 oi_station” |
+| `apps/python_host/` | 跑 Python 算子的代码（任务 045 起），静态库，`oi_cli` 和 `oi_station` 共用：起停脚本的进程、用共享内存传图、把脚本登记成算子 |
 | `ui/` | 界面：React + TypeScript 写的网页，Vite 编译成静态文件，由 `oi_station --ui-dir` 给出，浏览器打开（任务 023 起）。只通过 `docs/api/service-api.md` 的接口连服务 |
 | `python/oi_tools/` | 训练、导出、`model.json`。依赖写在 `python/pyproject.toml` 的可选依赖里 |
+| `python/openinspect/` | Python 算子用的包（任务 045 起）：脚本里 `import openinspect as oi` 用的接口，和跑脚本的那一头。只用标准库和 numpy |
 | `tests/` | C++ 测试（零依赖的迷你框架，退出码 = 失败数） |
 | `third_party/` | 许可证策略、依赖登记表、需要直接带源码的第三方代码 |
 | `tools/` | 脚本：`check_licenses.py` 等 |
@@ -112,6 +115,7 @@ OpenInspect 是一套开源的机器视觉标准检测软件：C++17 核心框�
 
 插件命名：`<层>.<算法>`，如 `acquire.aravis`、`acquire.gentl`、`locate.shape_match`、`detect.rf_detr`、`segment.rf_detr`、
 `anomaly.dinomaly`、`read.code`、`read.ocr`、`read.ocr_font`、`judge.detections`、`judge.text`、`infer.openvino`、`io.modbus_tcp`。目录名用下划线：`plugins/locate_shape_match/`。
+Python 算子的名字是 `python.<脚本的文件名>`，C++ 插件不能用 `python.` 开头。
 
 ## 5. 任务怎么分
 

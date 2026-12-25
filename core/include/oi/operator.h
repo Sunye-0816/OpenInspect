@@ -4,6 +4,7 @@
 // 算子接口。本文件是契约文件（见 AGENTS.md 第 3 节）。
 #pragma once
 
+#include <functional>
 #include <map>
 #include <memory>
 #include <string>
@@ -100,6 +101,8 @@ public:
                        const std::vector<std::string>& output_keys) = 0;
 };
 
-using OperatorFactory = std::unique_ptr<IOperator> (*)();
+// 造一个新的算子实例。可以带自己的数据（例如 Python 算子记着是哪个脚本），会在几个线程里同时调用。
+// 插件里照旧写一个普通函数就行：r->add(&create)。
+using OperatorFactory = std::function<std::unique_ptr<IOperator>()>;
 
 }  // namespace oi
