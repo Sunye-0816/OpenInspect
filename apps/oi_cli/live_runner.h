@@ -17,6 +17,7 @@
 
 #include "bench_stats.h"
 #include "oi/context.h"
+#include "oi/flow.h"
 #include "oi/operator.h"
 #include "oi/registry.h"
 #include "oi/station.h"
@@ -217,6 +218,19 @@ public:
 
     std::size_t stationCount() const noexcept;
     const StationConfig& stationConfig(std::size_t index) const;
+
+    // 把一个工位的流程换成 next。正在做的那一件用旧的做完，之后都用新的；等它做完才返回。
+    // *from_seq 是从第几件起用新的，*previous 是换下来的旧流程，由调用方放掉。
+    // 线程约定：同一时间只允许一个外部线程调用 swapFlow（服务里由 edit_mutex 保证），
+    // 工位线程只读。未 init() 返回 kFailedPrecondition；index 越界、next 为空或新流程输入
+    // 与当前流程不一致时返回 kInvalidArgument 且不替换。
+    Status swapFlow(std::size_t index, std::shared_ptr<Flow> next, std::string text,
+                    std::uint64_t* from_seq, std::shared_ptr<Flow>* previous);
+
+    // 正在跑的流程，给 Flow::fromJson 的 previous 用；和它的原文。
+    // 同一时间由单一换流程线程或只读线程安全调用。
+    std::shared_ptr<const Flow> flow(std::size_t index) const;
+    std::string flowText(std::size_t index) const;
 
 private:
     struct StationRuntime;

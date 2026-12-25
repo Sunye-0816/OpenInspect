@@ -8,6 +8,10 @@
 #include <condition_variable>
 #include <cstddef>
 #include <cstdint>
+#include <exception>
+#include <filesystem>
+#include <fstream>
+#include <iterator>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -224,6 +228,42 @@ void closeCamera(std::unique_ptr<ICamera>* camera) {
     }
 }
 
+// 一次读取流程文件原文并加载，避免加载与记录原文读到不同版本；错误信息与 Flow::fromFile 一致。
+Status loadFlowFileWithText(const std::string& utf8_path, const Registry& registry,
+                            std::shared_ptr<Flow>* out_flow, std::string* out_text) {
+    try {
+        const std::filesystem::path path = std::filesystem::u8path(utf8_path);
+        std::ifstream file(path, std::ios::binary);
+        if (!file) return {StatusCode::kNotFound, "cannot open flow file " + utf8_path};
+        std::string text((std::istreambuf_iterator<char>(file)), std::istreambuf_iterator<char>());
+        std::unique_ptr<Flow> loaded;
+        Status st = Flow::fromJson(text, registry, &loaded, path.parent_path().u8string());
+        if (!st.ok()) return {st.code(), utf8_path + ": " + st.message()};
+        *out_flow = std::move(loaded);
+        *out_text = std::move(text);
+        return Status::Ok();
+    } catch (const std::exception& e) {
+        return {StatusCode::kInternal, utf8_path + ": " + e.what()};
+    }
+}
+
+// 核对新旧流程的输入端口名字和类型集合完全一致（不依赖声明顺序）。
+bool flowInputsMatch(const std::vector<PortDef>& a, const std::vector<PortDef>& b) {
+    if (a.size() != b.size()) return false;
+    for (const PortDef& pa : a) {
+        bool found = false;
+        for (const PortDef& pb : b) {
+            if (pa.name == pb.name) {
+                if (pa.type != pb.type) return false;
+                found = true;
+                break;
+            }
+        }
+        if (!found) return false;
+    }
+    return true;
+}
+
 }  // namespace
 
 Status checkStationInputs(const StationConfig& station, const std::vector<PortDef>& flow_inputs) {
@@ -281,7 +321,16 @@ CycleOutcome verdictOutcome(Verdict verdict) {
 struct LiveRunner::StationRuntime {
     StationConfig config;
     std::string input_key;
-    std::unique_ptr<Flow> flow;
+    // 流程及其原文：工位线程在每件开始前短暂拿锁取走 shared_ptr 副本并登记 in_use，
+    // 跑完流程立刻在锁内清掉，运行期间不持锁，保证高帧率下 swapFlow 也能及时排上。
+    mutable std::mutex flow_mutex;
+    std::condition_variable flow_changed;
+    std::shared_ptr<Flow> flow;
+    std::string flow_text;
+    const Flow* in_use = nullptr;
+    std::uint64_t flow_version = 1;
+    std::uint64_t in_use_version = 0;
+    std::uint64_t started_seq = 0;
     std::unique_ptr<ICameraDriver> driver;
     std::unique_ptr<ICamera> camera;  // init() 时可能已打开，也可能为 nullptr 等待重试
     std::thread worker;
@@ -393,8 +442,8 @@ Status LiveRunner::init(const StationFile& station_file, const Registry& registr
         auto rt = std::make_unique<StationRuntime>();
         rt->config = cfg;
 
-        // 1. 每个工位独立加载一份流程，校验流程输入与相机一对一匹配且类型为 Image。
-        Status st = Flow::fromFile(cfg.flow_path, registry, &rt->flow);
+        // 1. 每个工位独立加载一份流程并留存原文，校验流程输入与相机一对一匹配且类型为 Image。
+        Status st = loadFlowFileWithText(cfg.flow_path, registry, &rt->flow, &rt->flow_text);
         if (!st.ok()) {
             return cleanupAndFail(
                 {st.code(), "station '" + cfg.id + "': load flow failed: " + st.message()});
@@ -576,6 +625,54 @@ std::size_t LiveRunner::stationCount() const noexcept { return stations_.size();
 
 const StationConfig& LiveRunner::stationConfig(std::size_t index) const {
     return stations_.at(index)->config;
+}
+
+Status LiveRunner::swapFlow(std::size_t index, std::shared_ptr<Flow> next, std::string text,
+                            std::uint64_t* from_seq, std::shared_ptr<Flow>* previous) {
+    if (!initialized_) {
+        return {StatusCode::kFailedPrecondition, "LiveRunner is not initialized"};
+    }
+    if (index >= stations_.size()) {
+        return {StatusCode::kInvalidArgument, "station index out of range"};
+    }
+    if (!next) {
+        return {StatusCode::kInvalidArgument, "next flow must not be null"};
+    }
+
+    StationRuntime& rt = *stations_[index];
+    std::shared_ptr<Flow> old_flow;
+    std::uint64_t next_seq = 0;
+    {
+        std::unique_lock<std::mutex> lock(rt.flow_mutex);
+        if (!flowInputsMatch(rt.flow->inputs(), next->inputs())) {
+            return {
+                StatusCode::kInvalidArgument,
+                "station '" + rt.config.id + "': new flow inputs do not match the current flow"};
+        }
+        old_flow = std::move(rt.flow);
+        const std::uint64_t old_version = rt.flow_version;
+        rt.flow = std::move(next);
+        rt.flow_text = std::move(text);
+        ++rt.flow_version;
+        next_seq = rt.started_seq + 1;
+        rt.flow_changed.wait(
+            lock, [&] { return rt.in_use_version != old_version && rt.in_use != old_flow.get(); });
+    }
+    if (from_seq != nullptr) *from_seq = next_seq;
+    if (previous != nullptr) *previous = std::move(old_flow);
+    return Status::Ok();
+}
+
+std::shared_ptr<const Flow> LiveRunner::flow(std::size_t index) const {
+    const StationRuntime& rt = *stations_.at(index);
+    std::lock_guard<std::mutex> lock(rt.flow_mutex);
+    return rt.flow;
+}
+
+std::string LiveRunner::flowText(std::size_t index) const {
+    const StationRuntime& rt = *stations_.at(index);
+    std::lock_guard<std::mutex> lock(rt.flow_mutex);
+    return rt.flow_text;
 }
 
 bool LiveRunner::sleepInterruptibleMs(std::int64_t duration_ms) const {
@@ -838,47 +935,76 @@ void LiveRunner::runStation(StationRuntime& rt) {
         }
 
         // 5. 运行流程与总判定。
-        ctx.clear();
-        ctx.set(rt.input_key, frame.image);
-        report.nodes.clear();
-        report.total_ms = 0.0;
-        const Status flow_st = rt.flow->run(ctx, &report);
-
-        const std::int64_t done_ns = steadyNowNs();
-        double latency_ms = report.total_ms;
-        if (frame.image.timestamp_ns > 0) {
-            latency_ms = done_ns >= frame.image.timestamp_ns
-                             ? static_cast<double>(done_ns - frame.image.timestamp_ns) / 1e6
-                             : 0.0;
+        std::shared_ptr<Flow> current;
+        {
+            std::lock_guard<std::mutex> lock(rt.flow_mutex);
+            current = rt.flow;
+            rt.in_use = current.get();
+            rt.in_use_version = rt.flow_version;
+            rt.started_seq = seq + 1;
         }
+        // 每条离开本段的路径都在锁内放掉 current 并清掉 in_use，再唤醒等待中的 swapFlow，
+        // 确保旧流程不会在工位线程里析构，也不必等 on_cycle 回调完成。
+        struct FlowUseGuard {
+            StationRuntime* runtime;
+            std::shared_ptr<Flow>* flow_ref;
+            ~FlowUseGuard() {
+                {
+                    std::lock_guard<std::mutex> lock(runtime->flow_mutex);
+                    flow_ref->reset();
+                    runtime->in_use = nullptr;
+                    runtime->in_use_version = 0;
+                }
+                runtime->flow_changed.notify_all();
+            }
+        };
 
+        double latency_ms = 0.0;
         CycleOutcome outcome = CycleOutcome::kError;
         StatusCode error_code = StatusCode::kOk;
         std::string error_msg;
-        if (flow_st.ok()) {
-            outcome = verdictOutcome(overallVerdict(ctx, rt.flow->outputs()));
-        } else {
-            outcome = CycleOutcome::kError;
-            error_code = flow_st.code();
-            error_msg = flow_st.message();
-        }
-        const std::string& part_id_from = rt.flow->partIdFrom();
-        if (part_id.empty() && !part_id_from.empty() && options_.part_id_from_text) {
-            if (const auto* text = ctx.get<std::string>(part_id_from)) {
-                part_id = options_.part_id_from_text(*text);
-            }
-        }
-        // 要的话先把流程输出取出来（图像只多一份引用，不拷贝像素）。
         std::vector<std::pair<std::string, Value>> outputs;
-        if (options_.collect_outputs && callbacks_.on_cycle) {
-            for (const auto& key : rt.flow->outputs()) {
-                if (const Value* value = ctx.find(key)) outputs.emplace_back(key, *value);
-            }
-        }
-        // 立刻清空 Context，释放对当前帧 Image 缓冲区的额外引用计数，避免占住驱动图像池。
-        ctx.clear();
+        {
+            FlowUseGuard flow_guard{&rt, &current};
 
-        ++seq;
+            ctx.clear();
+            ctx.set(rt.input_key, frame.image);
+            report.nodes.clear();
+            report.total_ms = 0.0;
+            const Status flow_st = current->run(ctx, &report);
+
+            const std::int64_t done_ns = steadyNowNs();
+            latency_ms = report.total_ms;
+            if (frame.image.timestamp_ns > 0) {
+                latency_ms = done_ns >= frame.image.timestamp_ns
+                                 ? static_cast<double>(done_ns - frame.image.timestamp_ns) / 1e6
+                                 : 0.0;
+            }
+
+            if (flow_st.ok()) {
+                outcome = verdictOutcome(overallVerdict(ctx, current->outputs()));
+            } else {
+                outcome = CycleOutcome::kError;
+                error_code = flow_st.code();
+                error_msg = flow_st.message();
+            }
+            const std::string& part_id_from = current->partIdFrom();
+            if (part_id.empty() && !part_id_from.empty() && options_.part_id_from_text) {
+                if (const auto* text = ctx.get<std::string>(part_id_from)) {
+                    part_id = options_.part_id_from_text(*text);
+                }
+            }
+            // 要的话先把流程输出取出来（图像只多一份引用，不拷贝像素）。
+            if (options_.collect_outputs && callbacks_.on_cycle) {
+                for (const auto& key : current->outputs()) {
+                    if (const Value* value = ctx.find(key)) outputs.emplace_back(key, *value);
+                }
+            }
+            // 立刻清空 Context，释放对当前帧 Image 缓冲区的额外引用计数，避免占住驱动图像池。
+            ctx.clear();
+
+            ++seq;
+        }
 
         {
             std::lock_guard<std::mutex> lock(rt.stats_mutex);
