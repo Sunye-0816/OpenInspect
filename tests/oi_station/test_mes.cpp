@@ -6,6 +6,8 @@
 #include <sqlite3.h>
 
 #include <limits>
+#include <map>
+#include <memory>
 #include <optional>
 #include <sstream>
 #include <string>
@@ -173,6 +175,18 @@ oi::cli::CycleResult cycle(std::uint64_t seq, const std::string& part_id) {
     return r;
 }
 
+// 几台相机的一件：两台的测量名一样，gap 要用两台的图，说不清是哪台的。
+oi::cli::CycleResult multiCycle(std::uint64_t seq, const std::string& part_id) {
+    oi::cli::CycleResult r = cycle(seq, part_id);
+    r.outputs.emplace_back("gap.measurements", r.outputs[0].second);
+    r.output_inputs = std::make_shared<const std::map<std::string, std::string>>(
+        std::map<std::string, std::string>{{"gauge.measurements", "top"},
+                                           {"rule.measurements", "side"},
+                                           {"read.text", "side"},
+                                           {"gap.measurements", ""}});
+    return r;
+}
+
 // 数据目录和里面的记录库，可以随时写进几条记录。
 struct Records {
     TempDir dir;
@@ -183,7 +197,8 @@ struct Records {
     Records() { store->ensureOpen(dir.path.u8string()); }
     fs::path file() const { return dir.path / "records" / "records.db"; }
 
-    void add(int count, system_clock::time_point time = system_clock::now()) {
+    void add(int count, system_clock::time_point time = system_clock::now(),
+             decltype(&cycle) make = &cycle) {
         oi::StationFile config;
         config.records.keep_days = 0;
         config.stations.resize(1);
@@ -195,7 +210,7 @@ struct Records {
         Recorder recorder(*store, config, options, {});
         for (int i = 0; i < count; ++i) {
             ++seq;
-            recorder.enqueue(0, cycle(seq, "SN" + std::to_string(seq)), time);
+            recorder.enqueue(0, make(seq, "SN" + std::to_string(seq)), time);
         }
     }
 
@@ -273,6 +288,24 @@ void testMessage() {
     const Json state = sending.sender.toJson();
     CHECK(state["pending"] == 0 && state["rejected"] == 0 && state["last_error"].is_null());
     CHECK(state["last_sent_at"].is_string());
+}
+
+// 几台相机的工位：每项测量写明是哪台相机的，同名的分得开。
+void testCameras() {
+    Records records;
+    FakeMes mes;
+    Sending sending(records, senderOptions(records, mes.port()));
+    CHECK(sending.reaches("state", "idle"));
+    records.add(1, system_clock::now(), &multiCycle);
+    CHECK(sending.reaches("sent", 1));
+    const Json message = mes.messages()[0];
+    const Json expected = Json::parse(R"([
+        {"name": "宽度", "value": 12.5, "unit": "mm", "lower": 12.0, "upper": null, "verdict": "pass", "camera": "top"},
+        {"name": "宽度", "value": 12.5, "unit": "mm", "lower": 12.0, "upper": null, "verdict": "pass", "camera": "side"},
+        {"name": "宽度", "value": 12.5, "unit": "mm", "lower": 12.0, "upper": null, "verdict": "pass", "camera": null}])");
+    CHECK(message["measurements"] == expected);
+    // 文字的名字带着节点 ID，本来就分得开。
+    CHECK(message["texts"] == Json::parse(R"([{"name": "read.text", "value": "SN-1\n批号 2"}])"));
 }
 
 // 别的连接占着写锁，比等锁的 3 秒还久：放开以后接着写，不丢记录，也不当成库坏了。
@@ -612,6 +645,7 @@ void testServer() {
 int main() {
     RUN_TEST(testConfig);
     RUN_TEST(testMessage);
+    RUN_TEST(testCameras);
     RUN_TEST(testLockedDatabase);
     RUN_TEST(testOutage);
     RUN_TEST(testRestart);

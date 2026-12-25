@@ -130,6 +130,13 @@ export function modelTaskOf(op: string, param: ParamInfo): string | null {
     return param.name === "model_path" && layer in TASK_TEXT ? layer : null;
 }
 
+// 模型的建议阈值，显示和填进参数都用它，保留 4 位小数：报告里是单精度数算出来的，原样是一长串
+// （0.4300000071525574）。建议值取在两段分数的正中间，差不到 0.00005 没有影响。小得成了 0 的用原值：缺陷检测的阈值不能是 0。
+export function suggestedThreshold(model: ModelInfo): number | null {
+    const raw = model.suggested_threshold;
+    return raw === null ? null : Number(raw.toFixed(4)) || raw;
+}
+
 // 建议阈值填到哪个参数。
 export function thresholdParam(info: OperatorInfo): ParamInfo | null {
     return info.params.find((p) => p.name === "score_threshold" || p.name === "threshold") ?? null;

@@ -28,8 +28,8 @@ Json outputsToJson(const std::vector<std::pair<std::string, Value>>& outputs,
 Json measurementsJson(const std::vector<Measurement>& measurements);
 
 // 给 MES 和 OPC UA 的一件，平铺成一层（docs/io-mes-http.md）。record 是记录编号，为 null 时不写；
-// fields 是单件摘要（cycleFields），measurements 是 measurementsJson 的写法，texts 是 textJson
-// 的数组。
+// fields 是单件摘要（cycleFields），measurements 是 measurementsJson 的写法，几台相机的工位每项再加
+// camera（在哪台相机的图上量的，说不清是哪台时为 null），texts 是 textJson 的数组。
 Json pieceMessage(const std::string& device, const Json& record, const Json& fields,
                   Json measurements, Json texts);
 

@@ -117,12 +117,13 @@ PLC 不支持 OPC UA 时用 [Modbus TCP](io-modbus-tcp.md)（那边是视觉主�
 | `FlowMs` | Double | 流程用了多少毫秒 |
 | `MeasurementCount` | Int32 | 测量项数，可能比数组长 |
 | `Names`、`Units` | String 数组 | 测量项的名字、单位 |
+| `Cameras` | String 数组 | 几台相机的工位：各项是在哪台相机的图上量的，例如 `top`、`side`；几台相机的图都用到的一项是空的。几台相机的测量名一样时靠它分。一台相机的工位全是空的 |
 | `Values` | Double 数组 | 测量值，没量出来是 NaN |
 | `Lower`、`Upper` | Double 数组 | 下限、上限，这一边不限时是负、正无穷大 |
 | `Verdicts` | Int32 数组 | 各项判定：0 没有判定，1 OK，2 NG |
 | `Json` | String | 这一件的全部内容，和[发给 MES 的消息](io-mes-http.md)一样，只是没有 `record` |
 
-**测量值数组**：六个数组的长度固定，都是 `max_measurements`，第 i 个元素说的是同一项，顺序和流程里一样。没用到的位置是 0 或空
+**测量值数组**：七个数组的长度固定，都是 `max_measurements`，第 i 个元素说的是同一项，顺序和流程里一样。没用到的位置是 0 或空
 字符串，有效的只有前 `MeasurementCount` 个；项数比数组长时，多出来的只在 `Json` 里。PLC 里的数组也按这个长度建。
 
 开始运行、停止都不清掉最近一件的结果。换了工位文件、下一次开始运行时，工位节点跟着增减，没变的工位不受影响。

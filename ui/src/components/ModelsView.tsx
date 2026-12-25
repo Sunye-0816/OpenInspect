@@ -19,6 +19,7 @@ import {
     problemImages,
     problemText,
     sizeText,
+    suggestedThreshold,
     taskText,
 } from "../models";
 import "../models.css";
@@ -183,7 +184,7 @@ function ModelPanel({ model, canEdit, canAnnotate, onDeleted }: DetailProps) {
                 <dt>用在工位</dt>
                 <dd>{model.used_by.length === 0 ? "没有在用" : model.used_by.join("、")}</dd>
                 <dt>建议阈值</dt>
-                <dd>{formatNumber(model.suggested_threshold)}</dd>
+                <dd>{formatNumber(suggestedThreshold(model))}</dd>
                 <dt>文件</dt>
                 <dd className="model-path">{model.path}</dd>
             </dl>

@@ -6,7 +6,7 @@
 
 import type { ParamInfo } from "../api/types";
 import { useModels } from "../modelList";
-import { fileAt, problemText, relativePath, taskText } from "../models";
+import { fileAt, problemText, relativePath, suggestedThreshold, taskText } from "../models";
 import "../models.css";
 import { formatNumber } from "../text";
 
@@ -28,7 +28,7 @@ export function ModelPicker(props: Props) {
     const current = fileAt(models ?? [], dir, path);
     const choices = (models ?? []).filter((m) => m.meta?.task === task);
     const problem = current === undefined ? null : problemText(current);
-    const suggested = current?.suggested_threshold ?? null;
+    const suggested = current === undefined ? null : suggestedThreshold(current);
     // 指着的模型任务对不上、用不了时也列出来，免得看着像没选。
     if (current !== undefined && !choices.includes(current)) choices.unshift(current);
 

@@ -14,6 +14,7 @@
 #include <cmath>
 #include <limits>
 #include <map>
+#include <memory>
 #include <optional>
 #include <string>
 #include <thread>
@@ -307,6 +308,7 @@ void testNodes() {
     CHECK(c.read(kResult + "Outcome") == 1 && c.read(kResult + "FlowMs") == 12.5);
     CHECK(c.read(kResult + "MeasurementCount") == 3);
     CHECK(c.read(kResult + "Names") == Json({"宽度", "孔径", "宽度", ""}));
+    CHECK(c.read(kResult + "Cameras") == Json({"", "", "", ""}));
     CHECK(c.read(kResult + "Units") == Json({"mm", "", "mm", ""}));
     CHECK(c.read(kResult + "Verdicts") == Json({1, 2, 1, 0}));
     const Json values = c.read(kResult + "Values");
@@ -322,6 +324,20 @@ void testNodes() {
     const Json message = parseText(c.read(kResult + "Json").get<std::string>());
     expected["time"] = message["time"];
     CHECK(message == expected && message["time"].is_string());
+
+    // 几台相机的工位：每项写明是哪台相机的，说不清是哪台时是空的。
+    oi::cli::CycleResult multi = cycle("a/b 侧面", 1);
+    multi.outputs.emplace_back("c.measurements", multi.outputs[1].second);
+    multi.output_inputs = std::make_shared<const std::map<std::string, std::string>>(
+        std::map<std::string, std::string>{{"a.measurements", "top"}, {"b.measurements", "side"}});
+    const std::string other = "Stations/a%2Fb 侧面/Result/";
+    f.server->onCycle(multi, system_clock::now());
+    CHECK(waitUntil([&] { return c.read(other + "Sequence") == 1; }));
+    CHECK(c.read(other + "Names") == Json({"宽度", "孔径", "宽度", "宽度"}));
+    CHECK(c.read(other + "Cameras") == Json({"top", "top", "side", ""}));
+    const Json list = parseText(c.read(other + "Json").get<std::string>())["measurements"];
+    CHECK(list.size() == 4 && list[0]["camera"] == "top" && list[1]["camera"] == "top" &&
+          list[2]["camera"] == "side" && list[3]["camera"].is_null());
 
     // 出错的件，测量项比数组长的件。
     oi::cli::CycleResult bad = cycle("top", 8);

@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import { expect, test } from "@playwright/test";
+import type { ModelInfo } from "../../src/api/types";
 import {
     anomalyResult,
     classResults,
@@ -12,6 +13,7 @@ import {
     type PickedFile,
     sizeText,
     sortPickedFiles,
+    suggestedThreshold,
 } from "../../src/models";
 
 const META = { name: "孔-第3版", task: "detect", architecture: "rf-detr-nano" };
@@ -42,6 +44,16 @@ test("选来导入的文件：缺文件、多文件、不对的文件说明原�
     expect(problem({ name: "checkpoint.pth", size: 1 }, meta)).toContain("用不着 checkpoint.pth");
     expect(problem({ ...onnx, size: 0 }, meta)).toBe("model.onnx 是空的");
     expect(problem({ ...onnx, size: MAX_UPLOAD_BYTES + 1 }, meta)).toBe("model.onnx 超过 2 GB");
+});
+
+test("建议阈值：保留 4 位小数，不会变成 0", () => {
+    const suggested = (value: number | null) =>
+        suggestedThreshold({ suggested_threshold: value } as ModelInfo);
+    expect(suggested(null)).toBeNull();
+    expect(suggested(0.4300000071525574)).toBe(0.43);
+    expect(suggested(0.6043927669525146)).toBe(0.6044);
+    expect(suggested(0.99999)).toBe(1);
+    expect(suggested(0.000001)).toBe(0.000001);
 });
 
 test("模型的名字：规则同服务", () => {

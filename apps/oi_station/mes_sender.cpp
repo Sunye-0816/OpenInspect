@@ -31,7 +31,13 @@ Json mesMessage(const std::string& device, const Json& record) {
         const Json& type = item.value().at("type");
         const Json& value = item.value().at("value");
         if (type == "std::vector<Measurement>") {
-            for (const auto& m : value) measurements.push_back(m);
+            // 几台相机常用同样的算子，测量名一样，加上相机才分得开。
+            // 一台相机的工位没有 input，消息不变。
+            const auto input = item.value().find("input");
+            for (const auto& m : value) {
+                measurements.push_back(m);
+                if (input != item.value().end()) measurements.back()["camera"] = *input;
+            }
         } else if (type == "std::string") {
             texts.push_back(textJson(item.key(), value));
         }
