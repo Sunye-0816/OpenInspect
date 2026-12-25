@@ -25,54 +25,85 @@ constexpr double kMinAllowedMass = 0.1;
 
 }  // namespace
 
-oi::Status TextRecognizer::load(const BackendChoice& choice, const std::string& onnx_path,
-                                const std::string& charset) {
+oi::Status TextRecognizer::loadModel(const BackendChoice& choice, const std::string& onnx_path,
+                                     std::shared_ptr<const LoadedTextRecognizer>* out) {
     oi::ModelMeta meta;
     oi::Status st = loadOcrMeta(onnx_path, "text_recognize", &meta);
     if (!st.ok()) return st;
-    height_ = meta.input_height;
-    max_width_ = meta.input_width;
-    classes_ = std::move(meta.classes);
-    st = setCharset(charset);
-    if (!st.ok()) return st;
 
-    sessions_.clear();
+    auto loaded = std::make_shared<LoadedTextRecognizer>();
+    loaded->height = meta.input_height;
+    loaded->max_width = meta.input_width;
+    loaded->classes = std::move(meta.classes);
+
     for (const int width : kFixedWidths) {
-        if (width > max_width_) break;
-        Session session;
+        if (width > loaded->max_width) break;
+        LoadedTextRecognizer::Session session;
+        std::unique_ptr<oi::IInferenceBackend> backend;
         bool fixed = false;
-        st = loadOcrBackend(choice, onnx_path, {1, 3, height_, width}, &session.backend, &fixed);
+        st = loadOcrBackend(choice, onnx_path, {1, 3, loaded->height, width}, &backend, &fixed);
         if (!st.ok()) return st;
-        const std::vector<std::int64_t> output = session.backend->outputs()[0].shape;
-        const auto slots = static_cast<std::int64_t>(classes_.size());
+        const std::vector<std::int64_t> output = backend->outputs()[0].shape;
+        const auto slots = static_cast<std::int64_t>(loaded->classes.size());
         if (output.size() != 3 || (output[2] != -1 && output[2] != slots)) {
             return {oi::StatusCode::kInvalidArgument,
                     onnx_path + ": model.json lists " + std::to_string(slots) +
                         " classes, but the model output has a different size"};
         }
+        if (loaded->sessions.empty()) {
+            loaded->input_name = backend->inputs()[0].name;
+        }
+        session.backend = std::shared_ptr<oi::IInferenceBackend>(std::move(backend));
         if (fixed) session.width = width;
-        sessions_.push_back(std::move(session));
+        loaded->sessions.push_back(std::move(session));
         if (!fixed) break;
     }
-    if (sessions_.empty()) {
+    if (loaded->sessions.empty()) {
         return {oi::StatusCode::kInvalidArgument,
                 onnx_path + ": input_width must be at least " + std::to_string(kMinWidth)};
     }
-    normalizer_.init(meta);
-    inputs_.resize(1);
-    inputs_[0].name = sessions_[0].backend->inputs()[0].name;
+    loaded->normalizer.init(meta);
+    *out = std::move(loaded);
     return oi::Status::Ok();
 }
 
+oi::Status TextRecognizer::init(std::shared_ptr<const LoadedTextRecognizer> model,
+                                const std::string& charset) {
+    reset();
+    if (!model || model->sessions.empty()) {
+        return {oi::StatusCode::kFailedPrecondition, "text recognizer model is empty"};
+    }
+    model_ = std::move(model);
+    const oi::Status st = setCharset(charset);
+    if (!st.ok()) {
+        reset();
+        return st;
+    }
+    inputs_.resize(1);
+    inputs_[0].name = model_->input_name;
+    return oi::Status::Ok();
+}
+
+void TextRecognizer::reset() {
+    model_.reset();
+    space_ = 0;
+    allowed_.clear();
+    is_allowed_.clear();
+    allow_space_ = true;
+    inputs_.clear();
+    outputs_.clear();
+}
+
 oi::Status TextRecognizer::setCharset(const std::string& charset) {
+    const auto& classes = model_->classes;
     std::unordered_map<std::string, std::size_t> slots;
-    for (std::size_t i = 1; i < classes_.size(); ++i) {
-        if (!classes_[i].empty()) slots.emplace(classes_[i], i);
+    for (std::size_t i = 1; i < classes.size(); ++i) {
+        if (!classes[i].empty()) slots.emplace(classes[i], i);
     }
     const auto space = slots.find(" ");
     space_ = space == slots.end() ? 0 : space->second;
     allowed_.clear();
-    is_allowed_.assign(classes_.size(), charset.empty() ? 1 : 0);
+    is_allowed_.assign(classes.size(), charset.empty() ? 1 : 0);
     allow_space_ = charset.empty();
     if (charset.empty()) return oi::Status::Ok();
 
@@ -110,8 +141,9 @@ oi::Status TextRecognizer::setCharset(const std::string& charset) {
 }
 
 std::size_t TextRecognizer::pick(const float* scores, double* score) const {
+    const auto& classes = model_->classes;
     const std::size_t best =
-        static_cast<std::size_t>(std::max_element(scores, scores + classes_.size()) - scores);
+        static_cast<std::size_t>(std::max_element(scores, scores + classes.size()) - scores);
     *score = scores[best];
     if (best == 0 || allowed_.empty()) return best;
     if (best == space_) return allow_space_ ? best : 0;
@@ -128,26 +160,32 @@ std::size_t TextRecognizer::pick(const float* scores, double* score) const {
 
 oi::Status TextRecognizer::read(const cv::Mat& line, ReadResult* result) {
     *result = ReadResult{};
+    if (!model_ || model_->sessions.empty()) {
+        return {oi::StatusCode::kFailedPrecondition, "text recognizer is not initialized"};
+    }
+    const int height = model_->height;
+    const int max_width = model_->max_width;
     // 高缩到 48，宽按比例。
     const double ratio = static_cast<double>(line.cols) / line.rows;
-    int width = std::clamp(static_cast<int>(std::ceil(height_ * ratio)), 1, max_width_);
-    Session* session = &sessions_[0];
+    int width = std::clamp(static_cast<int>(std::ceil(height * ratio)), 1, max_width);
+    const LoadedTextRecognizer::Session* session = &model_->sessions[0];
     int input_width = std::max(kMinWidth, (width + kWidthStep - 1) / kWidthStep * kWidthStep);
     if (session->width > 0) {
-        for (Session& s : sessions_) {
+        for (const LoadedTextRecognizer::Session& s : model_->sessions) {
             session = &s;
             if (width <= s.width) break;
         }
         input_width = session->width;
         width = std::min(width, input_width);
     }
-    input_width = std::min(input_width, max_width_);
-    cv::resize(line, resized_, cv::Size(width, height_), 0.0, 0.0, cv::INTER_LINEAR);
-    normalizer_.write(resized_, height_, input_width, &inputs_[0]);
+    input_width = std::min(input_width, max_width);
+    cv::resize(line, resized_, cv::Size(width, height), 0.0, 0.0, cv::INTER_LINEAR);
+    model_->normalizer.write(resized_, height, input_width, &inputs_[0]);
     const oi::Status st = session->backend->infer(inputs_, &outputs_);
     if (!st.ok()) return st;
 
-    const std::size_t slots = classes_.size();
+    const auto& classes = model_->classes;
+    const std::size_t slots = classes.size();
     if (outputs_.size() != 1 || outputs_[0].data.empty() || outputs_[0].data.size() % slots != 0) {
         return {oi::StatusCode::kInternal,
                 "the text recognition model returned an unexpected output"};
@@ -162,7 +200,7 @@ oi::Status TextRecognizer::read(const cv::Mat& line, ReadResult* result) {
         double score = 0.0;
         const std::size_t slot = pick(outputs_[0].data.data() + t * slots, &score);
         if (slot != 0 && slot != previous) {
-            result->text += classes_[slot];
+            result->text += classes[slot];
             if (slot != space_) {
                 min_score = std::min(min_score, score);
                 sum += score;

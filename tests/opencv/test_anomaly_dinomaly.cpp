@@ -3,6 +3,7 @@
 //
 // anomaly.dinomaly 插件测试：使用假推理后端（无需真实模型）验证预处理、输出解析、
 // 阈值判定、热力图独立性、许可证闸门与各类 init/run 错误处理。退出码 = 失败的检查数。
+#include <atomic>
 #include <chrono>
 #include <cmath>
 #include <cstddef>
@@ -14,11 +15,14 @@
 #include <memory>
 #include <opencv2/imgproc.hpp>
 #include <random>
+#include <set>
 #include <string>
 #include <system_error>
+#include <thread>
 #include <vector>
 
 #include "oi/cv_bridge.h"
+#include "oi/flow.h"
 #include "oi/inference.h"
 #include "oi/plugin_loader.h"
 
@@ -57,6 +61,9 @@ struct FakeConfig {
 };
 
 FakeConfig g_fake;
+std::atomic<int> g_load_calls{0};
+std::atomic<int> g_inputs_calls{0};
+std::atomic<int> g_outputs_calls{0};
 
 class FakeAnomalyBackend : public oi::IInferenceBackend {
 public:
@@ -72,6 +79,7 @@ public:
     bool available() const override { return true; }
 
     oi::Status load(const oi::ModelSpec& spec) override {
+        g_load_calls.fetch_add(1, std::memory_order_relaxed);
         if (loaded_) return {oi::StatusCode::kFailedPrecondition, "already loaded"};
         g_fake.last_spec = spec;
         if (!g_fake.next_load_status.ok()) return g_fake.next_load_status;
@@ -81,10 +89,12 @@ public:
     }
 
     std::vector<oi::TensorDesc> inputs() const override {
+        g_inputs_calls.fetch_add(1, std::memory_order_relaxed);
         return loaded_ ? g_fake.inputs : std::vector<oi::TensorDesc>{};
     }
 
     std::vector<oi::TensorDesc> outputs() const override {
+        g_outputs_calls.fetch_add(1, std::memory_order_relaxed);
         return loaded_ ? g_fake.outputs : std::vector<oi::TensorDesc>{};
     }
 
@@ -662,6 +672,204 @@ void testInitAndRunErrors(const oi::Registry& reg, const fs::path& root) {
     CHECK(op->run(c, {"in.image"}, {"r", "s", "m"}).code() == oi::StatusCode::kInternal);
 }
 
+std::string jsonEscape(const std::string& s) {
+    std::string out;
+    out.reserve(s.size() + 8);
+    for (char c : s) {
+        if (c == '\\') {
+            out += "\\\\";
+        } else if (c == '"') {
+            out += "\\\"";
+        } else {
+            out += c;
+        }
+    }
+    return out;
+}
+
+std::string makeAnomalyFlowJson(const std::string& params_json) {
+    return "{\n"
+           "  \"format\": \"openinspect.flow\",\n"
+           "  \"version\": 1,\n"
+           "  \"inputs\": [{\"name\": \"image\", \"type\": \"Image\"}],\n"
+           "  \"nodes\": [{\n"
+           "    \"id\": \"anom\",\n"
+           "    \"op\": \"anomaly.dinomaly\",\n"
+           "    \"params\": {" +
+           params_json +
+           "},\n"
+           "    \"inputs\": {\"image\": \"input.image\"}\n"
+           "  }],\n"
+           "  \"outputs\": [\"anom.result\", \"anom.score\", \"anom.measurements\"]\n"
+           "}\n";
+}
+
+void testModelReuseAndNeedsStop(const oi::Registry& reg, const fs::path& root) {
+    // 1. 核对 needs_stop 标记。
+    auto probe = reg.create("anomaly.dinomaly");
+    CHECK(probe != nullptr);
+    if (!probe) return;
+    const oi::OperatorInfo info = probe->info();
+    const std::set<std::string> expected_needs_stop = {"model_path", "backend", "device",
+                                                       "precision"};
+    for (const auto& p : info.params) {
+        const bool want = expected_needs_stop.count(p.name) > 0;
+        CHECK(p.needs_stop == want);
+    }
+
+    const std::string meta = makeMetaJson(4, 4);
+    const fs::path model_dir_a = root / fs::u8path("复用测试_缺陷A");
+    const fs::path model_dir_b = root / fs::u8path("复用测试_缺陷B");
+    const std::string onnx_a = writeModelDir(model_dir_a, meta);
+    const std::string onnx_b = writeModelDir(model_dir_b, meta);
+
+    setFakeDinomaly(1, 3, 4, 4, 2, 2, 0.6f, {0.1f, 0.2f, 0.3f, 0.4f});
+    const oi::Image img = oi::Image::allocate(4, 4, 3, oi::PixelDepth::kU8);
+    auto runVerdict = [&](oi::Flow& f, double* upper = nullptr) -> oi::Verdict {
+        oi::Context ctx;
+        ctx.set("input.image", img);
+        if (!f.run(ctx).ok()) return oi::Verdict::kUnknown;
+        const auto* ms = ctx.get<std::vector<oi::Measurement>>("anom.measurements");
+        if (ms == nullptr || ms->size() != 1) return oi::Verdict::kUnknown;
+        if (upper != nullptr) *upper = ms->front().upper;
+        return ms->front().verdict;
+    };
+
+    const std::string base_params =
+        "\"model_path\": \"" + jsonEscape(onnx_a) + "\", \"threshold\": 0.5";
+    g_load_calls = 0;
+    std::unique_ptr<oi::Flow> flow;
+    CHECK(oi::Flow::fromJson(makeAnomalyFlowJson(base_params), reg, &flow).ok());
+    CHECK(g_load_calls.load() == 1);
+    double upper = 0.0;
+    CHECK(flow && runVerdict(*flow, &upper) == oi::Verdict::kFail && near(upper, 0.5));
+
+    // 删掉 model.json，确认复用时不重读。
+    std::error_code ec;
+    fs::remove(model_dir_a / "model.json", ec);
+
+    // 2. 循环注册表里每个非 needs_stop 参数，改值后加载次数必须是 0。
+    for (const auto& p : info.params) {
+        if (p.needs_stop) continue;
+        std::string changed = "\"model_path\": \"" + jsonEscape(onnx_a) + "\"";
+        if (p.name == "threshold") {
+            changed += ", \"threshold\": 0.8";
+        } else {
+            CHECK(false);
+        }
+        g_load_calls = 0;
+        g_inputs_calls = 0;
+        g_outputs_calls = 0;
+        std::unique_ptr<oi::Flow> next;
+        CHECK(oi::Flow::fromJson(makeAnomalyFlowJson(changed), reg, &next, "", flow.get()).ok());
+        CHECK(g_load_calls.load() == 0);
+        CHECK(g_inputs_calls.load() == 0);
+        CHECK(g_outputs_calls.load() == 0);
+        double new_upper = 0.0;
+        CHECK(next && runVerdict(*next, &new_upper) == oi::Verdict::kPass && near(new_upper, 0.8));
+    }
+
+    // 恢复 model.json 供重新加载测试。
+    std::ofstream(model_dir_a / "model.json", std::ios::binary) << meta;
+
+    // 3. 改每一个带 needs_stop 的参数都重新加载。
+    for (const auto& p : info.params) {
+        if (!p.needs_stop) continue;
+        std::string changed = "\"model_path\": \"" +
+                              jsonEscape(p.name == "model_path" ? onnx_b : onnx_a) +
+                              "\", \"threshold\": 0.5";
+        if (p.name == "backend") changed += ", \"backend\": \"infer.fake_anomaly\"";
+        if (p.name == "device") changed += ", \"device\": \"cpu\"";
+        if (p.name == "precision") changed += ", \"precision\": \"fp16\"";
+        g_load_calls = 0;
+        std::unique_ptr<oi::Flow> reloaded;
+        CHECK(
+            oi::Flow::fromJson(makeAnomalyFlowJson(changed), reg, &reloaded, "", flow.get()).ok());
+        CHECK(g_load_calls.load() == 1);
+    }
+
+    // 4. 生命周期独立。
+    {
+        std::unique_ptr<oi::Flow> f_old;
+        CHECK(oi::Flow::fromJson(makeAnomalyFlowJson(base_params), reg, &f_old).ok());
+        g_load_calls = 0;
+        std::unique_ptr<oi::Flow> f_new;
+        CHECK(oi::Flow::fromJson(makeAnomalyFlowJson("\"model_path\": \"" + jsonEscape(onnx_a) +
+                                                     "\", \"threshold\": 0.75"),
+                                 reg, &f_new, "", f_old.get())
+                  .ok());
+        CHECK(g_load_calls.load() == 0);
+        f_old.reset();
+        CHECK(runVerdict(*f_new) == oi::Verdict::kPass);
+    }
+    {
+        std::unique_ptr<oi::Flow> f_old;
+        CHECK(oi::Flow::fromJson(makeAnomalyFlowJson(base_params), reg, &f_old).ok());
+        g_load_calls = 0;
+        std::unique_ptr<oi::Flow> f_new;
+        CHECK(oi::Flow::fromJson(makeAnomalyFlowJson("\"model_path\": \"" + jsonEscape(onnx_a) +
+                                                     "\", \"threshold\": 0.75"),
+                                 reg, &f_new, "", f_old.get())
+                  .ok());
+        CHECK(g_load_calls.load() == 0);
+        f_new.reset();
+        CHECK(runVerdict(*f_old) == oi::Verdict::kFail);
+    }
+
+    // 5. 旧实例 init() 失败时不共用。
+    {
+        auto failed_op = reg.create("anomaly.dinomaly");
+        failed_op->setHost({&reg, nullptr});
+        CHECK(!failed_op->init({{"model_path", onnx_a}, {"threshold", 0.0}}).ok());
+
+        g_load_calls = 0;
+        auto fresh_op = reg.create("anomaly.dinomaly");
+        fresh_op->setHost({&reg, failed_op.get()});
+        CHECK(fresh_op->init({{"model_path", onnx_a}, {"threshold", 0.5}}).ok());
+        CHECK(g_load_calls.load() == 1);
+    }
+
+    // 6. 并发安全（TSan）：旧实例在一线程一直 run()，另一线程连着建 200 个新实例再放掉。
+    {
+        std::unique_ptr<oi::Flow> running_flow;
+        CHECK(oi::Flow::fromJson(makeAnomalyFlowJson(base_params), reg, &running_flow).ok());
+        g_load_calls = 0;
+        g_inputs_calls = 0;
+        g_outputs_calls = 0;
+
+        std::atomic<bool> stop_worker{false};
+        std::atomic<bool> worker_ok{true};
+        std::atomic<int> runs{0};
+        std::thread worker([&] {
+            while (!stop_worker.load(std::memory_order_acquire) ||
+                   runs.load(std::memory_order_relaxed) < 10) {
+                double u = 0.0;
+                if (runVerdict(*running_flow, &u) != oi::Verdict::kFail || !near(u, 0.5)) {
+                    worker_ok.store(false, std::memory_order_relaxed);
+                }
+                runs.fetch_add(1, std::memory_order_relaxed);
+            }
+        });
+
+        for (int i = 0; i < 200; ++i) {
+            const double thr = 0.1 + static_cast<double>(i % 9) * 0.1;
+            const std::string p = "\"model_path\": \"" + jsonEscape(onnx_a) +
+                                  "\", \"threshold\": " + std::to_string(thr);
+            std::unique_ptr<oi::Flow> tmp;
+            CHECK(
+                oi::Flow::fromJson(makeAnomalyFlowJson(p), reg, &tmp, "", running_flow.get()).ok());
+            tmp.reset();
+        }
+        stop_worker.store(true, std::memory_order_release);
+        worker.join();
+        CHECK(worker_ok.load());
+        CHECK(runs.load() >= 10);
+        CHECK(g_load_calls.load() == 0);
+        CHECK(g_inputs_calls.load() == 0);
+        CHECK(g_outputs_calls.load() == 0);
+    }
+}
+
 }  // namespace
 
 int main() {
@@ -689,6 +897,7 @@ int main() {
     testPreprocessNoResizeAndResize(reg, root);
     testOutputsVerdictOrderAndHeatmapImmutability(reg, root);
     testInitAndRunErrors(reg, root);
+    testModelReuseAndNeedsStop(reg, root);
 
     fs::remove_all(root, ec);
     std::cout << (g_failures == 0 ? "all anomaly.dinomaly tests passed" : "FAILED") << " ("

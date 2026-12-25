@@ -19,10 +19,23 @@ struct DetectorOptions {
     double box_threshold = 0.45;  // 框里的平均把握低于它的不要
 };
 
+// 加载完成后只读，可被改参数的新实例安全共享。
+struct LoadedTextDetector {
+    int max_side = 1280;  // 已按模型输入尺寸和步长对齐
+    bool fixed = false;   // 后端只支持 max_side × max_side
+    std::string input_name;
+    BgrNormalizer normalizer;
+    std::shared_ptr<oi::IInferenceBackend> backend;
+};
+
 class TextDetector {
 public:
-    oi::Status load(const BackendChoice& choice, const std::string& onnx_path,
-                    const DetectorOptions& options);
+    static oi::Status loadModel(const BackendChoice& choice, const std::string& onnx_path,
+                                int max_side, std::shared_ptr<const LoadedTextDetector>* out);
+
+    // 绑定已加载的只读模型并初始化本实例自己的阈值与工作缓冲。
+    void init(std::shared_ptr<const LoadedTextDetector> model, double box_threshold);
+    void reset();
 
     // image 是 8 位 BGR。结果是 image 的坐标，方向偏离水平不超过 45°；高是宽 1.5 倍以上的
     // 当成转了 90° 的字，方向朝下。按把握从高到低排，最多 kMaxLines 行。
@@ -34,10 +47,8 @@ private:
     oi::Status findLines(const cv::Mat& prob, double scale_x, double scale_y,
                          std::vector<TextLine>* lines);
 
-    DetectorOptions options_;
-    bool fixed_ = false;  // 后端只支持 max_side × max_side
-    std::unique_ptr<oi::IInferenceBackend> backend_;
-    BgrNormalizer normalizer_;
+    double box_threshold_ = 0.45;
+    std::shared_ptr<const LoadedTextDetector> model_;
     cv::Mat resized_;
     cv::Mat binary_;
     cv::Mat box_mask_;

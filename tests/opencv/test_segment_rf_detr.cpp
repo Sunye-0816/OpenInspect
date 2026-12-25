@@ -4,6 +4,7 @@
 // segment.rf_detr 插件测试：使用假推理后端（无需真实模型）验证局部双线性掩膜上采样与
 // cv::resize 整图放大的一致性、轮廓提取/简化/512 点上限、同查询多类别复用、跨帧掩膜独立、
 // 模型错配提示以及各类 init()/run() 错误处理。退出码 = 失败的检查数。
+#include <atomic>
 #include <chrono>
 #include <cmath>
 #include <cstddef>
@@ -14,10 +15,13 @@
 #include <memory>
 #include <opencv2/imgproc.hpp>
 #include <random>
+#include <set>
 #include <string>
 #include <system_error>
+#include <thread>
 #include <vector>
 
+#include "oi/flow.h"
 #include "oi/inference.h"
 #include "oi/plugin_loader.h"
 
@@ -53,6 +57,9 @@ struct FakeConfig {
 };
 
 FakeConfig g_fake;
+std::atomic<int> g_load_calls{0};
+std::atomic<int> g_inputs_calls{0};
+std::atomic<int> g_outputs_calls{0};
 
 class FakeSegmentBackend : public oi::IInferenceBackend {
 public:
@@ -68,6 +75,7 @@ public:
     bool available() const override { return true; }
 
     oi::Status load(const oi::ModelSpec& spec) override {
+        g_load_calls.fetch_add(1, std::memory_order_relaxed);
         if (loaded_) return {oi::StatusCode::kFailedPrecondition, "already loaded"};
         if (!g_fake.next_load_status.ok()) return g_fake.next_load_status;
         if (spec.onnx_path.empty()) return {oi::StatusCode::kInvalidArgument, "empty onnx_path"};
@@ -76,10 +84,12 @@ public:
     }
 
     std::vector<oi::TensorDesc> inputs() const override {
+        g_inputs_calls.fetch_add(1, std::memory_order_relaxed);
         return loaded_ ? g_fake.inputs : std::vector<oi::TensorDesc>{};
     }
 
     std::vector<oi::TensorDesc> outputs() const override {
+        g_outputs_calls.fetch_add(1, std::memory_order_relaxed);
         return loaded_ ? g_fake.outputs : std::vector<oi::TensorDesc>{};
     }
 
@@ -760,6 +770,248 @@ void testInitAndRunErrors(const oi::Registry& reg, const fs::path& root) {
     }
 }
 
+std::string jsonEscape(const std::string& s) {
+    std::string out;
+    out.reserve(s.size() + 8);
+    for (char c : s) {
+        if (c == '\\') {
+            out += "\\\\";
+        } else if (c == '"') {
+            out += "\\\"";
+        } else {
+            out += c;
+        }
+    }
+    return out;
+}
+
+std::string makeSegmentFlowJson(const std::string& params_json) {
+    return "{\n"
+           "  \"format\": \"openinspect.flow\",\n"
+           "  \"version\": 1,\n"
+           "  \"inputs\": [{\"name\": \"image\", \"type\": \"Image\"}],\n"
+           "  \"nodes\": [{\n"
+           "    \"id\": \"seg\",\n"
+           "    \"op\": \"segment.rf_detr\",\n"
+           "    \"params\": {" +
+           params_json +
+           "},\n"
+           "    \"inputs\": {\"image\": \"input.image\"}\n"
+           "  }],\n"
+           "  \"outputs\": [\"seg.detections\", \"seg.count\"]\n"
+           "}\n";
+}
+
+void testModelReuseAndNeedsStop(const oi::Registry& reg, const fs::path& root) {
+    // 1. 核对 needs_stop 标记。
+    auto probe = reg.create("segment.rf_detr");
+    CHECK(probe != nullptr);
+    if (!probe) return;
+    const oi::OperatorInfo info = probe->info();
+    const std::set<std::string> expected_needs_stop = {"model_path", "backend", "device",
+                                                       "precision"};
+    for (const auto& p : info.params) {
+        const bool want = expected_needs_stop.count(p.name) > 0;
+        CHECK(p.needs_stop == want);
+    }
+
+    const std::string meta = makeMetaJson(4, 4, R"(["", "part", "defect"])", 2);
+    const fs::path model_dir_a = root / fs::u8path("复用测试_分割A");
+    const fs::path model_dir_b = root / fs::u8path("复用测试_分割B");
+    const std::string onnx_a = writeModelDir(model_dir_a, meta);
+    const std::string onnx_b = writeModelDir(model_dir_b, meta);
+
+    // 3 个查询，16x16 圆形掩膜，方便验证 score_threshold、max_detections、contour_tolerance_px。
+    setFakeSegShape(4, 4, 3, 3, 16, 16);
+    g_fake.next_outputs[1].data = {
+        -10.0f, 2.0f, -10.0f, -10.0f, 0.5f, -10.0f, -10.0f, -10.0f, -0.5f,
+    };
+    for (int q = 0; q < 3; ++q) {
+        float* m = g_fake.next_outputs[2].data.data() + static_cast<std::size_t>(q) * 16 * 16;
+        for (int y = 0; y < 16; ++y) {
+            for (int x = 0; x < 16; ++x) {
+                const double dx = x - 7.5;
+                const double dy = y - 7.5;
+                m[y * 16 + x] = (dx * dx + dy * dy <= 25.0) ? 3.0f : -3.0f;
+            }
+        }
+    }
+
+    const oi::Image img = oi::Image::allocate(64, 64, 3, oi::PixelDepth::kU8);
+    auto runSeg = [&](oi::Flow& f, std::vector<oi::Detection>* out_dets = nullptr) -> std::int64_t {
+        oi::Context ctx;
+        ctx.set("input.image", img);
+        if (!f.run(ctx).ok()) return -1;
+        const auto* dets = ctx.get<std::vector<oi::Detection>>("seg.detections");
+        const auto* cnt = ctx.get<std::int64_t>("seg.count");
+        if (dets == nullptr || cnt == nullptr) return -1;
+        if (out_dets != nullptr) *out_dets = *dets;
+        return *cnt;
+    };
+
+    const std::string base_params =
+        "\"model_path\": \"" + jsonEscape(onnx_a) +
+        "\", \"score_threshold\": 0.5, \"max_detections\": 1, \"contour_tolerance_px\": 0.0";
+    g_load_calls = 0;
+    std::unique_ptr<oi::Flow> flow;
+    CHECK(oi::Flow::fromJson(makeSegmentFlowJson(base_params), reg, &flow).ok());
+    CHECK(g_load_calls.load() == 1);
+    std::vector<oi::Detection> base_dets;
+    CHECK(flow && runSeg(*flow, &base_dets) == 1);
+    CHECK(base_dets.size() == 1 && !base_dets[0].contours.empty());
+    const std::size_t raw_pts =
+        base_dets.empty() || base_dets[0].contours.empty() ? 0 : base_dets[0].contours[0].size();
+
+    // 删掉 model.json，确认复用时不重新读。
+    std::error_code ec;
+    fs::remove(model_dir_a / "model.json", ec);
+
+    // 2. 循环注册表里每个非 needs_stop 参数，改值后加载次数必须是 0。
+    for (const auto& p : info.params) {
+        if (p.needs_stop) continue;
+        std::string changed = "\"model_path\": \"" + jsonEscape(onnx_a) + "\"";
+        if (p.name == "score_threshold") {
+            changed += ", \"score_threshold\": 0.2, \"max_detections\": 1";
+        } else if (p.name == "max_detections") {
+            changed += ", \"score_threshold\": 0.5, \"max_detections\": 0";
+        } else if (p.name == "contour_tolerance_px") {
+            changed +=
+                ", \"score_threshold\": 0.5, \"max_detections\": 1, \"contour_tolerance_px\": 6.0";
+        } else {
+            CHECK(false);
+        }
+        g_load_calls = 0;
+        g_inputs_calls = 0;
+        g_outputs_calls = 0;
+        std::unique_ptr<oi::Flow> next;
+        CHECK(oi::Flow::fromJson(makeSegmentFlowJson(changed), reg, &next, "", flow.get()).ok());
+        CHECK(g_load_calls.load() == 0);
+        CHECK(g_inputs_calls.load() == 0);
+        CHECK(g_outputs_calls.load() == 0);
+    }
+
+    // 3. 验证 contour_tolerance_px 与 max_detections=0 按新参数生效。
+    g_load_calls = 0;
+    std::unique_ptr<oi::Flow> simplified;
+    CHECK(oi::Flow::fromJson(
+              makeSegmentFlowJson("\"model_path\": \"" + jsonEscape(onnx_a) +
+                                  "\", \"score_threshold\": 0.2, \"max_detections\": 0, "
+                                  "\"contour_tolerance_px\": 6.0"),
+              reg, &simplified, "", flow.get())
+              .ok());
+    CHECK(g_load_calls.load() == 0);
+    std::vector<oi::Detection> simp_dets;
+    CHECK(simplified && runSeg(*simplified, &simp_dets) == 2);
+    CHECK(simp_dets.size() == 2 && !simp_dets[0].contours.empty());
+    if (!simp_dets.empty() && !simp_dets[0].contours.empty()) {
+        CHECK(simp_dets[0].contours[0].size() < raw_pts);
+    }
+
+    // 恢复 model.json 供重新加载测试。
+    std::ofstream(model_dir_a / "model.json", std::ios::binary) << meta;
+
+    // 4. 改每一个带 needs_stop 的参数都重新加载。
+    for (const auto& p : info.params) {
+        if (!p.needs_stop) continue;
+        std::string changed = "\"model_path\": \"" +
+                              jsonEscape(p.name == "model_path" ? onnx_b : onnx_a) +
+                              "\", \"score_threshold\": 0.5, \"max_detections\": 1";
+        if (p.name == "backend") changed += ", \"backend\": \"infer.fake_segment\"";
+        if (p.name == "device") changed += ", \"device\": \"cpu\"";
+        if (p.name == "precision") changed += ", \"precision\": \"fp16\"";
+        g_load_calls = 0;
+        std::unique_ptr<oi::Flow> reloaded;
+        CHECK(
+            oi::Flow::fromJson(makeSegmentFlowJson(changed), reg, &reloaded, "", flow.get()).ok());
+        CHECK(g_load_calls.load() == 1);
+    }
+
+    // 5. 生命周期独立。
+    {
+        std::unique_ptr<oi::Flow> f_old;
+        CHECK(oi::Flow::fromJson(makeSegmentFlowJson(base_params), reg, &f_old).ok());
+        g_load_calls = 0;
+        std::unique_ptr<oi::Flow> f_new;
+        CHECK(oi::Flow::fromJson(
+                  makeSegmentFlowJson("\"model_path\": \"" + jsonEscape(onnx_a) +
+                                      "\", \"score_threshold\": 0.2, \"max_detections\": 3"),
+                  reg, &f_new, "", f_old.get())
+                  .ok());
+        CHECK(g_load_calls.load() == 0);
+        f_old.reset();
+        CHECK(runSeg(*f_new) == 3);
+    }
+    {
+        std::unique_ptr<oi::Flow> f_old;
+        CHECK(oi::Flow::fromJson(makeSegmentFlowJson(base_params), reg, &f_old).ok());
+        g_load_calls = 0;
+        std::unique_ptr<oi::Flow> f_new;
+        CHECK(oi::Flow::fromJson(makeSegmentFlowJson("\"model_path\": \"" + jsonEscape(onnx_a) +
+                                                     "\", \"score_threshold\": 0.9"),
+                                 reg, &f_new, "", f_old.get())
+                  .ok());
+        CHECK(g_load_calls.load() == 0);
+        f_new.reset();
+        CHECK(runSeg(*f_old) == 1);
+    }
+
+    // 6. 旧实例 init() 失败时不共用。
+    {
+        auto failed_op = reg.create("segment.rf_detr");
+        failed_op->setHost({&reg, nullptr});
+        CHECK(!failed_op->init({{"model_path", onnx_a}, {"contour_tolerance_px", -1.0}}).ok());
+
+        g_load_calls = 0;
+        auto fresh_op = reg.create("segment.rf_detr");
+        fresh_op->setHost({&reg, failed_op.get()});
+        CHECK(fresh_op->init({{"model_path", onnx_a}}).ok());
+        CHECK(g_load_calls.load() == 1);
+    }
+
+    // 7. 并发安全（TSan）：旧实例在一线程一直 run()，另一线程连着建 200 个新实例再放掉。
+    {
+        std::unique_ptr<oi::Flow> running_flow;
+        CHECK(oi::Flow::fromJson(makeSegmentFlowJson(base_params), reg, &running_flow).ok());
+        g_load_calls = 0;
+        g_inputs_calls = 0;
+        g_outputs_calls = 0;
+
+        std::atomic<bool> stop_worker{false};
+        std::atomic<bool> worker_ok{true};
+        std::atomic<int> runs{0};
+        std::thread worker([&] {
+            while (!stop_worker.load(std::memory_order_acquire) ||
+                   runs.load(std::memory_order_relaxed) < 10) {
+                std::vector<oi::Detection> d;
+                if (runSeg(*running_flow, &d) != 1 || d.size() != 1 || d[0].contours.empty() ||
+                    d[0].contours[0].size() != raw_pts) {
+                    worker_ok.store(false, std::memory_order_relaxed);
+                }
+                runs.fetch_add(1, std::memory_order_relaxed);
+            }
+        });
+
+        for (int i = 0; i < 200; ++i) {
+            const double thr = 0.1 + static_cast<double>(i % 8) * 0.1;
+            const double tol = static_cast<double>(i % 6);
+            const std::string p = "\"model_path\": \"" + jsonEscape(onnx_a) +
+                                  "\", \"score_threshold\": " + std::to_string(thr) +
+                                  ", \"contour_tolerance_px\": " + std::to_string(tol);
+            std::unique_ptr<oi::Flow> tmp;
+            CHECK(
+                oi::Flow::fromJson(makeSegmentFlowJson(p), reg, &tmp, "", running_flow.get()).ok());
+            tmp.reset();
+        }
+        stop_worker.store(true, std::memory_order_release);
+        worker.join();
+        CHECK(worker_ok.load());
+        CHECK(runs.load() >= 10);
+        CHECK(g_load_calls.load() == 0);
+        CHECK(g_inputs_calls.load() == 0);
+        CHECK(g_outputs_calls.load() == 0);
+    }
+}
+
 }  // namespace
 
 int main() {
@@ -787,6 +1039,7 @@ int main() {
     testContours(reg, root);
     testSameQueryMultipleClassesAndFrameIsolation(reg, root);
     testInitAndRunErrors(reg, root);
+    testModelReuseAndNeedsStop(reg, root);
 
     fs::remove_all(root, ec);
     std::cout << (g_failures == 0 ? "all tests passed" : "FAILED") << " (" << g_failures
