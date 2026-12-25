@@ -35,15 +35,22 @@ bool shouldSaveImage(SaveImagesWhen when, CycleOutcome outcome);
 // <年月日>_<时分秒>_<毫秒>_<工位ID>_<序号>_<PASS|FAIL|NONE|ERROR>.png
 std::string formatLiveImageFileName(std::chrono::system_clock::time_point tp,
                                     const std::string& station_id, std::uint64_t seq,
-                                    CycleOutcome outcome);
+                                    CycleOutcome outcome, const std::string& input = {});
 
 // 解析并校验一个文件名（不含目录）是否符合 oi_cli live 的存图命名规则；
 // 匹配时返回 true，并在 station_id 非空时写出其中的工位 ID；不匹配时清空 *station_id 并返回 false。
 // max_files 轮转时只计数、只删除匹配此规则且属于本工位的 .png，不碰别的工位和目录里别的文件。
-bool parseLiveSavedImageName(const std::string& filename, std::string* station_id = nullptr);
+bool parseLiveSavedImageName(const std::string& filename, std::string* station_id = nullptr,
+                             std::string* input = nullptr, std::string* prefix = nullptr);
 
 // 判断一个文件名（不含目录）是否符合 oi_cli live 的存图命名规则。
 bool isLiveSavedImageName(const std::string& filename);
+
+struct SavedImage {
+    std::string input, path;
+    std::uintmax_t bytes = 0;
+};
+using SavedPart = std::vector<SavedImage>;
 
 struct SaveCounts {
     std::uint64_t saved = 0;    // 实际写盘成功张数
@@ -61,7 +68,7 @@ public:
     static constexpr std::size_t kDefaultMaxQueueBytes = std::size_t{512} * 1024 * 1024;
 
     // 在 init 前设置。写成后报告序号、路径和字节数，轮转删除后序号为 0。
-    std::function<void(std::size_t, std::uint64_t, const std::string&, std::uintmax_t)> on_file;
+    std::function<void(std::size_t, std::uint64_t, const SavedPart&)> on_file;
 
     LiveImageSaver() = default;
     ~LiveImageSaver();
@@ -72,7 +79,7 @@ public:
     // 启动准备（主线程调用）：为需要存图的工位创建目录、扫描已有匹配文件并启动写盘线程。
     // 若所有工位均为 SaveImagesWhen::kNever，则不创建目录也不启动线程。
     // 队列同时受张数（max_queue_size）和字节数（max_queue_bytes，按 stride * height 计）限制；
-    // 队列为空时总是收下，哪怕单张就超过字节上限。
+    // 单相机仍允许空队列收下一张超大图。多相机按整件检查两项上限。
     Status init(const StationFile& station_file, WriteFn writer, ErrorFn on_error = {},
                 std::size_t max_queue_size = kDefaultMaxQueueSize,
                 std::size_t max_queue_bytes = kDefaultMaxQueueBytes);
@@ -81,7 +88,7 @@ public:
     void enqueue(std::size_t station_index, const CycleResult& result,
                  std::chrono::system_clock::time_point tp = std::chrono::system_clock::now());
 
-    // 返回当前待写完的图片数（队列中的张数 + 正在写盘的那 1 张，线程安全）。
+    // 返回当前待写完的图片数（队列中的张数 + 正在写盘的那件的张数，线程安全）。
     std::size_t pendingCount() const;
 
     // 停止接收新图，写完队列中剩余全部图片后等待写盘线程退出。可安全重复调用。
@@ -100,14 +107,15 @@ private:
         int ok_every = 0;
         std::uint64_t ok_count = 0;
         // 仅由后台写盘线程访问（init() 在启动写盘线程前初始化）。
-        std::deque<std::string> tracked_files;
+        std::deque<SavedPart> tracked_files;
+        std::size_t tracked_count = 0;
     };
 
     struct SaveJob {
         std::size_t station_index = 0;
         std::uint64_t seq = 0;
-        std::string filename;
-        Image image;
+        SavedPart files;
+        std::vector<Image> images;
         std::size_t bytes = 0;
     };
 
@@ -123,7 +131,7 @@ private:
     std::condition_variable cv_;
     std::deque<SaveJob> queue_;
     std::size_t queued_bytes_ = 0;
-    bool in_flight_ = false;
+    std::size_t in_flight_ = 0, queued_count_ = 0;
     bool stopping_ = false;
     std::vector<SaveCounts> interval_counts_;
     std::vector<SaveCounts> total_counts_;

@@ -98,6 +98,8 @@ void initialize(sqlite3* db) {
     // 任务 029 加的列。旧版本的程序不认识也照样能读写这个库，所以不提高 user_version。
     if (!scalar(db, "SELECT count(*) FROM pragma_table_info('records') WHERE name='part_id'"))
         exec(db, "ALTER TABLE records ADD COLUMN part_id TEXT");
+    if (!scalar(db, "SELECT count(*) FROM pragma_table_info('records') WHERE name='images'"))
+        exec(db, "ALTER TABLE records ADD COLUMN images TEXT");
     exec(db, "CREATE INDEX IF NOT EXISTS by_part ON records(part_id,id) WHERE part_id IS NOT NULL");
     scalar(db, "SELECT max(id) FROM records");
 }
@@ -107,6 +109,40 @@ auto millis(Recorder::Time time) {
 }
 
 // 每次至多清理 500 条。删除失败保留关联，下次定时清理重试。
+// 只在取原图、重跑和清理时读取路径。损坏的关联不能退回到只用主图。
+cli::SavedPart savedPart(const std::string& text) {
+    cli::SavedPart result;
+    auto rows = Json::parse(text, nullptr, false);
+    if (!rows.is_array() || rows.size() < 2 || rows.size() > 8) return {};
+    for (const auto& row : rows) {
+        if (!row.is_object() || !row.contains("input") || !row["input"].is_string() ||
+            !row.contains("path") || !row["path"].is_string() || !row.contains("bytes") ||
+            !row["bytes"].is_number_unsigned())
+            return {};
+        result.push_back({row["input"].get<std::string>(), row["path"].get<std::string>(),
+                          row["bytes"].get<std::uintmax_t>()});
+    }
+    return result;
+}
+
+bool removePart(const std::string& primary, const std::string& text) {
+    auto files = text.empty() ? cli::SavedPart{{"", primary, 0}} : savedPart(text);
+    if (files.empty() || files.front().path != primary) return false;
+    for (auto& file : files) {
+        const auto path = fs::u8path(file.path);
+        if (!cli::isLiveSavedImageName(path.filename().u8string())) return false;
+    }
+    for (auto& file : files) {
+        std::error_code ec;
+        fs::remove(fs::u8path(file.path), ec);
+        if (ec) {
+            logError("[records] remove: " + ec.message());
+            return false;
+        }
+    }
+    return true;
+}
+
 enum class Prune { kRecords, kImages, kSize };
 bool prune(sqlite3* db, Prune kind, std::int64_t bound, const RecordOptions& options) {
     bool records = kind == Prune::kRecords;
@@ -115,27 +151,19 @@ bool prune(sqlite3* db, Prune kind, std::int64_t bound, const RecordOptions& opt
     if (!age && excess <= 0) return false;
     // 记录和图片分别在时间索引、只含图片的部分索引上做范围查找。先固定候选集再删除。
     const std::string source = records ? "WHERE" : "INDEXED BY images WHERE path IS NOT NULL AND";
-    auto sql = "WITH batch AS MATERIALIZED (SELECT id,path,bytes,time_ms FROM records " + source +
+    auto sql = "WITH batch AS MATERIALIZED (SELECT id,path,bytes,time_ms,images FROM records " +
+               source +
                " time_ms<? ORDER BY time_ms,id LIMIT 500) SELECT * FROM batch ORDER BY time_ms,id";
     exec(db, "BEGIN IMMEDIATE");
     Query q(db, sql.c_str());
     if (sqlite3_bind_int64(q.stmt.get(), 1, age ? bound : INT64_MAX) != SQLITE_OK) throw Error(db);
     int changed = 0;
     while ((age || excess > 0) && q.next()) {
-        if (!q.text(1).empty()) {
-            auto path = fs::u8path(q.text(1));
-            std::error_code ec;
-            if (!cli::isLiveSavedImageName(path.filename().u8string())) continue;
-            fs::remove(path, ec);
-            if (ec) {
-                logError("[records] remove: " + ec.message());
-                continue;
-            }
-        }
+        if (!q.text(1).empty() && !removePart(q.text(1), q.text(4))) continue;
         excess -= q.num(2);
         Query(db,
               records ? "DELETE FROM records WHERE id=?"
-                      : "UPDATE records SET path=NULL,bytes=0 WHERE id=?",
+                      : "UPDATE records SET path=NULL,bytes=0,images=NULL WHERE id=?",
               {to_string(q.num())})
             .next();
         ++changed;
@@ -195,20 +223,35 @@ Json summary(Query& q) {
     fields["id"] = q.num();
     fields.emplace("part_id", nullptr);  // 加工件编号以前的记录
     fields["image"] = q.text(3).empty() ? Json(nullptr) : Json::parse(q.text(2));
+    if (fields["image"].is_null() && fields.count("images")) fields["images"] = nullptr;
     return row;
 }
 }  // namespace
 
-Json RecordStore::find(const fs::path& path, std::int64_t id, std::string* file) {
+Json RecordStore::find(const fs::path& path, std::int64_t id, std::string* file,
+                       cli::SavedPart* files) {
     auto db = openDb(path, SQLITE_OPEN_READONLY);
-    Query q(db.get(), file ? "SELECT id,summary,image,path FROM records WHERE id=?"
+    Query q(db.get(), file ? "SELECT id,summary,image,path,images FROM records WHERE id=?"
                            : "SELECT id,summary,image,path,outputs FROM records WHERE id=?");
     if (sqlite3_bind_int64(q.stmt.get(), 1, id) != SQLITE_OK) throw Error(db.get());
     if (!q.next()) return nullptr;
     auto row = summary(q);
-    if (file)
+    if (file) {
         *file = q.text(3);
-    else
+        if (files) files->clear();
+        if (row.contains("images") && !file->empty()) {
+            auto part = savedPart(q.text(4));
+            if (part.empty() || part.size() != row.at("images").size() ||
+                part.front().path != *file)
+                file->clear();
+            for (auto& item : part) {
+                std::error_code ec;
+                if (!fs::is_regular_file(fs::symlink_status(fs::u8path(item.path), ec)))
+                    file->clear();
+            }
+            if (files && !file->empty()) *files = std::move(part);
+        }
+    } else
         row["outputs"] = Json::parse(q.text(4));
     return row;
 }
@@ -332,15 +375,25 @@ Json filteredPage(sqlite3* db, const RecordFilter& f) {
 std::vector<ReplayInput> replayById(sqlite3* db, const std::set<std::int64_t>& ids,
                                     std::int64_t limit) {
     if (ids.empty()) return {};
-    std::string sql = "SELECT id,station,outcome,path,image FROM records WHERE id IN (";
+    std::string sql =
+        "SELECT id,station,outcome,path,image,images,CASE WHEN images IS NOT NULL THEN summary END "
+        "FROM records WHERE id IN (";
     for (auto id : ids) sql += to_string(id) + ",";
     sql.back() = ')';
     sql += " ORDER BY id DESC LIMIT " + to_string(limit);
     Query q(db, sql.c_str());
     std::vector<ReplayInput> rows;
-    while (q.next())
-        rows.push_back(
-            {q.num(), q.text(1), q.text(2), q.text(3), Json::parse(q.text(4), nullptr, false)});
+    while (q.next()) {
+        ReplayInput item{q.num(), q.text(1), q.text(2), q.text(3),
+                         Json::parse(q.text(4), nullptr, false)};
+        if (!q.text(5).empty()) {
+            item.files = savedPart(q.text(5));
+            auto fields = Json::parse(q.text(6), nullptr, false);
+            if (fields.contains("images")) item.images = fields["images"];
+            if (item.files.empty() || item.files.size() != item.images.size()) item.path.clear();
+        }
+        rows.push_back(std::move(item));
+    }
     return rows;
 }
 }  // namespace
@@ -448,7 +501,7 @@ std::vector<cli::SaveCounts> Recorder::counts(bool interval) {
 }
 
 void Recorder::enqueue(std::size_t i, const cli::CycleResult& r, Time t, const std::string& path,
-                       std::uintmax_t bytes) {
+                       std::uintmax_t bytes, const cli::SavedPart& files) {
     std::lock_guard<std::mutex> lock(mutex_);
     // 留出存图队列所有在途图的写成、轮转两种通知的位置。
     auto extra = path.empty() ? 0 : 2 * (cli::LiveImageSaver::kDefaultMaxQueueSize + 1);
@@ -458,7 +511,8 @@ void Recorder::enqueue(std::size_t i, const cli::CycleResult& r, Time t, const s
         ++interval_[i].dropped;
         return;
     }
-    queue_.push_back({i, t, r, path, bytes});
+    queue_.push_back({i, t, r, path, bytes, files});
+    for (auto& item : queue_.back().cycle.images) item.image.data.reset();
     queue_.back().cycle.image.data.reset();  // 只需尺寸，尽早归还相机缓冲区
     cv_.notify_one();
 }
@@ -536,16 +590,32 @@ void Recorder::loop() {
                                r.part_id})
                             .next();
                     } else if (r.seq) {
-                        Query(
-                            db,
-                            "UPDATE records SET path=?,bytes=? WHERE station=? AND seq=? AND id>?",
-                            {fs::absolute(fs::u8path(job.path)).u8string(), to_string(job.bytes),
-                             config_.stations[job.index].id, to_string(r.seq), floor})
+                        Json files = Json::array();
+                        if (job.files.size() > 1)
+                            for (auto& item : job.files)
+                                files.push_back(
+                                    {{"input", item.input},
+                                     {"path", fs::absolute(fs::u8path(item.path)).u8string()},
+                                     {"bytes", item.bytes}});
+                        Query(db,
+                              "UPDATE records SET path=?,bytes=?,images=nullif(?,'') WHERE "
+                              "station=? AND seq=? AND id>?",
+                              {fs::absolute(fs::u8path(job.path)).u8string(), to_string(job.bytes),
+                               files.empty() ? "" : dumpJson(files), config_.stations[job.index].id,
+                               to_string(r.seq), floor})
                             .next();
                     } else {
-                        Query(db, "UPDATE records SET path=NULL,bytes=0 WHERE path=?",
-                              {fs::absolute(fs::u8path(job.path)).u8string()})
-                            .next();
+                        // 启动扫描按文件名排序，第一张未必是主相机。
+                        auto unlink = [&](const std::string& name) {
+                            Query(db,
+                                  "UPDATE records SET path=NULL,bytes=0,images=NULL WHERE path=?",
+                                  {fs::absolute(fs::u8path(name)).u8string()})
+                                .next();
+                        };
+                        if (job.files.empty())
+                            unlink(job.path);
+                        else
+                            for (auto& file : job.files) unlink(file.path);
                     }
                 }
                 exec(db, "COMMIT");
