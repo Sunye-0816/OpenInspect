@@ -343,6 +343,7 @@ Status RunManager::startSession(Session* session, const std::string& by) {
     callbacks.on_cycle = [this, session, saver_ptr](const cli::CycleResult& result) {
         onCycle(session, saver_ptr, result);
     };
+    callbacks.on_pairing_log = [](const std::string& line) { logError("[oi_station] " + line); };
     callbacks.on_camera_event = [this, session](const cli::CameraEvent& event) {
         std::string station_state;
         {

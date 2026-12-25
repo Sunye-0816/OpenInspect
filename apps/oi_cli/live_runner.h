@@ -37,6 +37,13 @@ Verdict overallVerdict(const Context& ctx, const std::vector<std::string>& outpu
 // 对不上时返回 kInvalidArgument，信息带工位 ID。oi_station 替换流程前也用它检查。
 Status checkStationInputs(const StationConfig& station, const std::vector<PortDef>& flow_inputs);
 
+struct CycleImage {
+    std::string input;
+    std::uint64_t frame_id;
+    double offset_ms;
+    Image image;
+};
+
 // 单件检测的最终结果分类（与统计项 PASS / FAIL / 无判定 / 出错 一一对应）。
 enum class CycleOutcome {
     kPass,
@@ -67,6 +74,7 @@ struct CycleResult {
     // 流程输出（Flow::outputs() 的键和值，按流程里的顺序）。只有 LiveRunOptions::collect_outputs
     // 为 true 时才填；图像等大块数据共享缓冲区，不拷贝像素。流程出错时只有出错前已经写出的那些。
     std::vector<std::pair<std::string, Value>> outputs;
+    std::vector<CycleImage> images{};
 };
 
 struct PairingStats {
@@ -121,6 +129,7 @@ struct TriggerEvent {
     TriggerEventKind kind = TriggerEventKind::kNotReady;
     std::uint64_t trigger_id = 0;               // kCaptured、kMissed 时是哪个信号
     TriggerMiss miss = TriggerMiss::kNotReady;  // kMissed 时
+    std::vector<std::string> missing{};
 };
 
 // 单个工位在一段区间或全程内的统计快照（存图张数与丢弃张数由存图线程单独计）。
@@ -140,6 +149,7 @@ struct StationStatsSnapshot {
     TimingSummary flow_ms;                 // 流程耗时（mean / p50 / p95 / max，毫秒）
     TimingSummary latency_ms;              // 端到端延迟（mean / p50 / p95 / max，毫秒）
     double rate_per_sec = 0.0;             // 检测速率（cycles / elapsed_sec）
+    bool multi = false;
 };
 
 struct LiveCallbacks {
@@ -152,6 +162,7 @@ struct LiveCallbacks {
     // 等信号拍照的工位上发生的事，在工位线程里调用。当场被拒绝的信号不在这里报，看 trigger() 的
     // 返回。回调不得抛异常。
     std::function<void(const TriggerEvent&)> on_trigger_event = nullptr;
+    std::function<void(const std::string&)> on_pairing_log = nullptr;
 };
 
 struct LiveRunOptions {
@@ -188,7 +199,7 @@ public:
     // - 调用方必须保证 registry 的生命周期长于 LiveRunner（流程内算子可能通过 HostServices 持有
     //   registry 指针）；
     // - 为每个工位独立加载流程，校验流程输入与相机一对一匹配且类型为 Image；
-    // - 为每个工位独立创建相机驱动实例；
+    // - 为每台相机独立创建驱动实例；
     // - 打开相机并按顺序 setFeature()：open() 失败不退出（发 kWaiting，交工位线程按间隔重试）；
     //   setFeature() 失败报错返回，错误信息带工位 ID、参数名和值；
     // - 任何失败都会关闭此前已经打开的相机。
@@ -209,6 +220,7 @@ public:
 
     // 等信号拍照的工位现在能不能收信号；别的工位总是 false。
     bool triggerReady(std::size_t index) const;
+    std::optional<PairingStats> pairing(std::size_t index) const;
 
     // 全部工位线程是否均已退出（--cycles 模式下主线程可据此及时结束等待）。
     bool allFinished() const noexcept;
@@ -246,7 +258,8 @@ private:
     void emitCameraEvent(const CameraEvent& event) const;
     // 下面几个只在工位线程里调用，等信号拍照的工位用。
     void setReady(StationRuntime& rt, bool ready);
-    void missSignal(StationRuntime& rt, std::uint64_t trigger_id, TriggerMiss miss);
+    void missSignal(StationRuntime& rt, std::uint64_t trigger_id, TriggerMiss miss,
+                    std::vector<std::string> missing = {});
 
     LiveCallbacks callbacks_;
     LiveRunOptions options_;

@@ -581,6 +581,7 @@ void testTrigger() {
     CHECK(c.write(trigger, 7) == "Good");
     CHECK(now() == Json({false, 7, 0, 0, 0}));
     CHECK(f.shotCount() == 1 && f.shots[0] == "top");
+    f.trigger(TriggerEventKind::kMissed, 0, TriggerMiss::kNoImage);
     f.trigger(TriggerEventKind::kCaptured, 1);
     CHECK(becomes({false, 7, 7, 0, 0}));
     // 没等到应答又写一遍：不再拍，正在做的那一件照常答复。
