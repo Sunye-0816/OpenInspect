@@ -127,29 +127,35 @@ OutgoingQueue::OutgoingQueue(std::size_t max_messages, std::size_t max_bytes)
     : max_messages_(std::max<std::size_t>(max_messages, 1)), max_bytes_(max_bytes) {}
 
 void OutgoingQueue::push(OutgoingMessage message) {
-    std::vector<OutgoingMessage> dropped;  // 在锁外放掉
+    std::vector<OutgoingMessage> batch;
+    batch.push_back(std::move(message));
+    pushBatch(std::move(batch));
+}
+
+void OutgoingQueue::pushBatch(std::vector<OutgoingMessage> messages) {
+    if (messages.empty()) return;
     {
         std::lock_guard<std::mutex> lock(mutex_);
         if (overflowed_) return;
-        if (message.kind == OutgoingMessage::Kind::kPreview) {
-            for (auto it = items_.begin(); it != items_.end(); ++it) {
-                if (it->kind == OutgoingMessage::Kind::kPreview && it->station == message.station) {
+        const auto& first = messages.front();
+        if (first.kind == OutgoingMessage::Kind::kPreview) {
+            for (auto it = items_.begin(); it != items_.end();) {
+                if (it->kind == first.kind && it->station == first.station &&
+                    (!first.seq || it->seq != first.seq)) {
                     bytes_ -= it->data->size();
-                    dropped.push_back(std::move(*it));
-                    items_.erase(it);
+                    it = items_.erase(it);
                     ++dropped_previews_;
-                    break;
-                }
+                } else
+                    ++it;
             }
         }
-        bytes_ += message.data->size();
-        items_.push_back(std::move(message));
+        for (auto& msg : messages) {
+            bytes_ += msg.data->size();
+            items_.push_back(std::move(msg));
+        }
         while (items_.size() > 1 && (items_.size() > max_messages_ || bytes_ > max_bytes_)) {
-            if (dropOldestLocked(OutgoingMessage::Kind::kPreview)) {
-                ++dropped_previews_;
-            } else if (dropOldestLocked(OutgoingMessage::Kind::kCycle)) {
-                ++dropped_cycles_;
-            } else {
+            if (!dropOldestLocked(OutgoingMessage::Kind::kPreview) &&
+                !dropOldestLocked(OutgoingMessage::Kind::kCycle)) {
                 overflowed_ = true;
                 break;
             }
@@ -159,28 +165,50 @@ void OutgoingQueue::push(OutgoingMessage message) {
 }
 
 bool OutgoingQueue::dropOldestLocked(OutgoingMessage::Kind kind) {
-    for (auto it = items_.begin(); it != items_.end(); ++it) {
-        if (it->kind == kind) {
+    auto it = std::find_if(items_.begin(), items_.end(),
+                           [kind](const auto& m) { return m.kind == kind; });
+    if (it == items_.end()) return false;
+    const auto seq = it->seq;
+    const auto station = it->station;
+    const bool preview = kind == OutgoingMessage::Kind::kPreview;
+    do {
+        if (it->kind == kind && it->seq == seq && it->station == station) {
             bytes_ -= it->data->size();
-            items_.erase(it);
-            return true;
-        }
-    }
-    return false;
+            it = items_.erase(it);
+            if (!preview) {
+                ++dropped_cycles_;
+                break;
+            }
+            ++dropped_previews_;
+        } else
+            ++it;
+    } while (it != items_.end());
+    return true;
 }
 
 bool OutgoingQueue::pop(OutgoingMessage* out) {
     std::lock_guard<std::mutex> lock(mutex_);
-    if (items_.empty()) return false;
-    *out = std::move(items_.front());
-    items_.pop_front();
-    bytes_ -= out->data->size();
+    if (sending_.empty()) {
+        if (items_.empty()) return false;
+        // 整件从等待队列移到发送中。发第一张时来了下一件，也要把这件发全。
+        do {
+            bytes_ -= items_.front().data->size();
+            sending_.push_back(std::move(items_.front()));
+            items_.pop_front();
+        } while (!items_.empty() && sending_.front().kind == OutgoingMessage::Kind::kPreview &&
+                 items_.front().kind == sending_.front().kind &&
+                 items_.front().seq == sending_.front().seq &&
+                 items_.front().station == sending_.front().station);
+    }
+    *out = std::move(sending_.front());
+    sending_.pop_front();
     return true;
 }
 
 bool OutgoingQueue::waitNonEmpty(std::chrono::milliseconds timeout) {
     std::unique_lock<std::mutex> lock(mutex_);
-    return not_empty_.wait_for(lock, timeout, [this] { return !items_.empty(); });
+    return not_empty_.wait_for(lock, timeout,
+                               [this] { return !sending_.empty() || !items_.empty(); });
 }
 
 bool OutgoingQueue::overflowed() const {
@@ -617,7 +645,7 @@ void EventHub::dispatchCycle(const Event& event,
                              const std::vector<std::shared_ptr<Connection>>& connections) {
     const cli::CycleResult& r = event.cycle;
     std::shared_ptr<const std::string> cycle_text;  // 第一个要的连接来了再转
-    std::map<int, std::shared_ptr<const std::string>> previews;  // 按长边，几个连接共用
+    std::map<int, std::vector<OutgoingMessage>> previews;  // 按长边，几个连接共用
     const auto steady_now = SteadyClock::now();
     for (const auto& c : connections) {
         bool results = false;
@@ -647,7 +675,7 @@ void EventHub::dispatchCycle(const Event& event,
         }
         if (max_side <= 0 || r.image.empty()) continue;
 
-        // 每秒最多 max_fps 张：按时间表发，跟得上时间隔均匀，落后了从现在重新算。
+        // 每秒最多 max_fps 件：按时间表发，跟得上时间隔均匀，落后了从现在重新算。
         const auto interval = std::chrono::duration_cast<SteadyClock::duration>(
             std::chrono::duration<double>(1.0 / max_fps));
         SteadyClock::time_point& next = c->next_preview[r.station_id];
@@ -656,23 +684,34 @@ void EventHub::dispatchCycle(const Event& event,
         const auto scheduled = next + interval;
         next = scheduled > steady_now ? scheduled : steady_now + interval;
 
-        std::shared_ptr<const std::string>& data = previews[max_side];
-        if (!data) {
-            const Image small_image = downscaleTo8Bit(r.image, max_side);
-            data = small_image.empty()
-                       ? std::make_shared<const std::string>()
-                       : std::make_shared<const std::string>(encodeImageMessage(
-                             imageMessageHeader("preview", r.station_id, r.seq, r.frame_id, 0, 0,
-                                                small_image, r.image),
-                             small_image));
+        auto [it, inserted] = previews.try_emplace(max_side);
+        auto& batch = it->second;
+        if (inserted) {
+            auto encode = [&](const Image& image, std::uint64_t frame, const std::string& input) {
+                auto small = downscaleTo8Bit(image, max_side);
+                if (small.empty()) return false;
+                auto header =
+                    imageMessageHeader("preview", r.station_id, r.seq, frame, 0, 0, small, image);
+                if (!input.empty()) header["input"] = input;
+                OutgoingMessage m;
+                m.kind = OutgoingMessage::Kind::kPreview;
+                m.binary = true;
+                m.station = r.station_id;
+                m.seq = r.seq;
+                m.data = std::make_shared<const std::string>(encodeImageMessage(header, small));
+                batch.push_back(std::move(m));
+                return true;
+            };
+            if (r.images.empty())
+                encode(r.image, r.frame_id, "");
+            else
+                for (auto& img : r.images)
+                    if (!encode(img.image, img.frame_id, img.input)) {
+                        batch.clear();
+                        break;
+                    }
         }
-        if (data->empty()) continue;  // 这种图换不成预览图
-        OutgoingMessage m;
-        m.kind = OutgoingMessage::Kind::kPreview;
-        m.binary = true;
-        m.station = r.station_id;
-        m.data = data;
-        c->queue.push(std::move(m));
+        c->queue.pushBatch(batch);
     }
 }
 
