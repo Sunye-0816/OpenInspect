@@ -377,9 +377,9 @@ export const api = {
     // 这一帧已经不在了时 404 frame_gone。
     frames: (station: string) =>
         request<{ frames: FrameInfo[] }>("GET", `/stations/${encodeURIComponent(station)}/frames`),
-    frameImage: (station: string, seq: number, maxSide: number) =>
+    frameImage: (station: string, seq: number, maxSide: number, input?: string) =>
         requestImage(
-            `/stations/${encodeURIComponent(station)}/frames/${seq}/image?max_side=${maxSide}`,
+            `/stations/${encodeURIComponent(station)}/frames/${seq}/image?max_side=${maxSide}${inputQuery(input)}`,
         ),
 
     // 3.12：样图，从新到旧。上传的正文就是图片文件，最大 64 MiB（超过 413）；认不出来 400 bad_image，

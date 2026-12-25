@@ -308,7 +308,8 @@ export const StationTile = memo(function StationTile({
                 pairing.min_interval_ms !== null &&
                 pairing.min_interval_ms < 2 * pairing.window_ms && (
                     <p className="tile-note trigger-missed" data-testid="pair-warning">
-                        两件最短间隔不足配对窗口的两倍，请调小配对窗口。
+                        两件最短隔 {formatFixed(pairing.min_interval_ms, 1)} 毫秒，配对窗口{" "}
+                        {pairing.window_ms} 毫秒，请调小窗口。
                     </p>
                 )}
             {station.camera_message !== "" && (
