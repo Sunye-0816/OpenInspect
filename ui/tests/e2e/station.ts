@@ -63,18 +63,19 @@ export function patternStation(
 export const GRAY_STATION = patternStation("gray", 1);
 export const COLOR_STATION = patternStation("color", 2, "BGR8");
 
-function freePort(): Promise<number> {
-    return new Promise((resolve, reject) => {
-        const server = createServer();
-        server.once("error", reject);
-        server.listen(0, "0.0.0.0", () => {
-            const address = server.address();
-            server.close(() => {
-                if (address !== null && typeof address === "object") resolve(address.port);
-                else reject(new Error("no port"));
-            });
+// 挑一个没人用的端口。不能让系统分（端口 0）：系统分的都在临时端口段里（Linux 从 32768 起，macOS、Windows
+// 从 49152 起），服务还没起来，浏览器往外连时就可能把它占走。
+async function freePort(): Promise<number> {
+    for (let i = 0; i < 100; i++) {
+        const port = 20000 + Math.floor(Math.random() * 12000);
+        const free = await new Promise<boolean>((resolve) => {
+            const server = createServer();
+            server.once("error", () => resolve(false));
+            server.listen(port, "0.0.0.0", () => server.close(() => resolve(true)));
         });
-    });
+        if (free) return port;
+    }
+    throw new Error("no free port");
 }
 
 // 本机的一个局域网 IPv4 地址（不是 127.x）。从这个地址打开页面，服务把它当成别的电脑。
