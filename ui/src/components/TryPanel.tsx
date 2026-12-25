@@ -222,7 +222,7 @@ export function TryPanel({
     const multi = inputs.length > 1;
     const [tab, setTab] = useState<string>();
     const input = multi ? (tab && inputs.includes(tab) ? tab : inputs[0]) : undefined;
-    // 缩略图仍是一件的入口。样图按相机保存各自的选择，第一次选时各台可以共用同一张。
+    // 几台相机的工位：留帧、记录一次选一整件；样图每台相机各选一张，按相机名记着。第一次选的一张先给每台都用上。
     const [picks, setPicks] = useState(new Map<string, string>());
     const base = choices.find((c) => c.key === chosenKey) ?? null;
     const photos = choices.filter((c) => c.sample !== null);
@@ -244,10 +244,14 @@ export function TryPanel({
                   sampleKeys: selectedPhotos.map((c) => c!.key),
               }
             : base;
+    // 传样图要等一会儿，这时候别的相机可能换了图，所以从 latest 里取现在各选了哪张。
     function choosePhoto(name: string, key: string) {
-        const next = new Map(inputs.map((id, i) => [id, selectedPhotos[i]?.key ?? key]));
-        next.set(name, key);
-        setPicks(next);
+        const { chosen } = latest.current;
+        setPicks(
+            new Map(
+                inputs.map((id, i) => [id, id === name ? key : (chosen?.sampleKeys?.[i] ?? key)]),
+            ),
+        );
         setTab(name);
         setNeedReselect(false);
         setNotice(null);

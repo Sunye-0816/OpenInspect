@@ -1735,3 +1735,50 @@ test("留帧和记录一次选择整件，切换相机只换图，换机前的�
     await expect(page.getByTestId("try-error")).toContainText("请重新选一件");
     expect(fake.tryRequests.at(-1)?.body.image).toEqual({ record: 42 });
 });
+
+test("8 台相机：选图框和“试跑”不用滚动就看得见，从留帧换到样图时先给每台都用上", async ({
+    page,
+}, testInfo) => {
+    const names = ["image", "side", "back", "left", "right", "bottom", "angle-45", "angle-135"];
+    fake.stationFile = {
+        revision: "fedcba9876543210",
+        content: {
+            version: 2,
+            stations: [
+                {
+                    id: "top",
+                    flow: "flows/top.json",
+                    cameras: names.map((input) => ({ input })),
+                },
+            ],
+        },
+    };
+    fake.flows.set(
+        "top",
+        flowFile("top", { ...LINE_FLOW, inputs: names.map((name) => ({ name, type: "Image" })) }),
+    );
+    fake.samples.push(sample(1, "上面.png", 320, 240), sample(2, "侧面.png", 480, 300));
+    keepFrames({ seq: 11, second: 3, width: 320, height: 240 });
+    await page.setViewportSize({ width: 1366, height: 768 });
+    await openTry(page);
+    const panel = page.getByTestId("try-panel");
+    const pick = (name: string) => page.getByLabel(`${name} 样图`);
+    for (const name of names) await expect(pick(name)).toHaveValue("");
+    await panel.getByRole("button", { name: "侧面.png", exact: true }).click();
+    for (const name of names) {
+        await expect(pick(name).locator("option:checked")).toHaveText("侧面.png");
+        await expect(pick(name)).toBeInViewport({ ratio: 1 });
+    }
+    await pick("angle-135").selectOption({ label: "上面.png" });
+    await expect(page.getByTestId("try-run")).toBeInViewport({ ratio: 1 });
+    await expect(page.getByTestId("try-image")).toHaveAttribute("data-image", "320x240");
+    await page.screenshot({ path: testInfo.outputPath("try-8-1366x768.png") });
+    await page.getByTestId("try-run").click();
+    await expect(page.getByTestId("try-status")).toContainText("跑完了");
+    expect(fake.tryRequests[0]?.body.image).toEqual({
+        samples: { ...Object.fromEntries(names.map((name) => [name, 2])), "angle-135": 1 },
+    });
+    await page.setViewportSize({ width: 1920, height: 1080 });
+    await expect(page.getByTestId("try-image")).toBeInViewport();
+    await page.screenshot({ path: testInfo.outputPath("try-8-1920x1080.png") });
+});
