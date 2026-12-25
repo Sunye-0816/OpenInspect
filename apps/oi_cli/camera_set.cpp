@@ -39,12 +39,13 @@ Status prepareCamera(ICamera& camera, const std::string& station_id, const Stati
 }
 
 // 丢掉已经到了的帧。返回错误时相机断开了。
-Status dropArrivedFrames(ICamera& camera) {
+Status dropArrivedFrames(ICamera& camera, std::optional<std::uint64_t>* previous = nullptr) {
     Frame frame;
     for (int i = 0; i < kMaxStaleFrames; ++i) {
         const Status st = camera.grab(0, &frame);
         if (st.code() == StatusCode::kDeadlineExceeded) break;
         if (!st.ok()) return st;
+        if (previous) *previous = frame.frame_id;
     }
     return Status::Ok();
 }
@@ -94,6 +95,7 @@ void CameraSet::close() {
         if (ch.camera) ch.camera->stop();
         ch.camera.reset();
         ch.started = false;
+        ch.retry = {};
         ch.previous.reset();
     }
     awaiting_ = false;
@@ -150,7 +152,8 @@ bool CameraSet::drain(const Notify& notify) {
     bool ready = true;
     for (auto& ch : channels_) {
         if (ch.started) {
-            const auto st = dropArrivedFrames(*ch.camera);
+            const auto st = dropArrivedFrames(
+                *ch.camera, ch.cfg->software_trigger_interval_ms > 0 ? &ch.previous : nullptr);
             if (!st.ok()) lost(ch, st, notify);
         }
         if (!ch.started) ready = false;
@@ -268,8 +271,10 @@ bool CameraSet::collect(Part& part, const Notify& notify, Clock::time_point dead
             }
             auto& ns = frame.image.timestamp_ns;
             if (ns <= 0) ns = duration_cast<nanoseconds>(Clock::now().time_since_epoch()).count();
-            if (ch.previous) dropped_ += countDroppedFrames(*ch.previous, frame.frame_id);
-            ch.previous = frame.frame_id;
+            if (ch.cfg->trigger != CameraTrigger::kCommand) {
+                if (ch.previous) dropped_ += countDroppedFrames(*ch.previous, frame.frame_id);
+                ch.previous = frame.frame_id;
+            }
             if (pairing_) {
                 if (ch.last_ns && ns >= ch.last_ns) {
                     auto& minimum = pairing_->min_interval_ms;

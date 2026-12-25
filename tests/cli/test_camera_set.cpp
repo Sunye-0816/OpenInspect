@@ -5,16 +5,53 @@
 #include "camera_set.h"
 #include "fake_cameras.h"
 using namespace oi::cli;
-#define CHECK(test)                                                      \
-    do {                                                                 \
-        if (!(test)) {                                                   \
-            std::cerr << "failed line " << __LINE__ << ": " #test "\\n"; \
-            return 1;                                                    \
-        }                                                                \
+#define CHECK(test)                                                     \
+    do {                                                                \
+        if (!(test)) {                                                  \
+            std::cerr << "failed line " << __LINE__ << ": " #test "\n"; \
+            return 1;                                                   \
+        }                                                               \
     } while (false)
 
 int main() {
     std::atomic<bool> stop{false};
+    {
+        fake::Bank one(1);
+        one.cfg.reconnect_interval_ms = 50;
+        CameraSet single(one.cfg, stop);
+        std::vector<CameraEvent> events;
+        auto notify = [&](const CameraEvent& event) {
+            if (event.kind == CameraEventKind::kDisconnected) one.camera[0].offline = false;
+        };
+        CHECK(single.init(one.registry, events).ok() && single.connect(notify));
+        for (int i = 0; i < 3; ++i) {
+            one.camera[0].offline = true;
+            CHECK(!single.discard().ok());
+            single.close();
+            notify({"box", CameraEventKind::kDisconnected, false, "offline"});
+            const auto start = fake::Clock::now();
+            CHECK(single.connect(notify));
+            CHECK(fake::Clock::now() - start >=
+                  std::chrono::milliseconds(one.cfg.reconnect_interval_ms));
+        }
+    }
+    {
+        fake::Bank command(2);
+        for (auto& cam : command.cfg.cameras) cam.trigger = oi::CameraTrigger::kCommand;
+        command.cfg.grab_timeout_ms = 15;
+        CameraSet triggers(command.cfg, stop);
+        std::vector<CameraEvent> events;
+        auto notify = [](const CameraEvent&) {};
+        CHECK(triggers.init(command.registry, events).ok() && triggers.connect(notify));
+        Part part;
+        CHECK(triggers.take(part, notify));
+        command.camera[1].delay_ms = 1000;
+        CHECK(triggers.take(part, notify) && !part.missing.empty());
+        triggers.restartAll(notify);
+        command.camera[1].delay_ms = 0;
+        command.camera[0].shots = 100;
+        CHECK(triggers.take(part, notify) && triggers.dropped() == 0);
+    }
     fake::Bank bank(3);
     auto& cam = bank.camera;
     CameraSet set(bank.cfg, stop);
