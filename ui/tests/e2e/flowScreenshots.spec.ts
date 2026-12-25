@@ -194,7 +194,7 @@ const OPERATORS: OperatorInfo[] = [
     operator("measure.circle_centers", "取圆心", [], []),
     operator("calib.to_world", "位姿换算到毫米", [], []),
     operator("detect.rf_detr", "目标检测（RF-DETR）", [IMAGE], []),
-    operator("anomaly.dinomaly", "缺陷检测（Dinomaly）", [IMAGE], []),
+    operator("anomaly.dinomaly", "缺陷检测", [IMAGE], []),
 ];
 
 const FIXTURED = { image: "input.image", poses: "locate.poses" };
