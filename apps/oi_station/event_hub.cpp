@@ -154,6 +154,13 @@ void OutgoingQueue::pushBatch(std::vector<OutgoingMessage> messages) {
             items_.push_back(std::move(msg));
         }
         while (items_.size() > 1 && (items_.size() > max_messages_ || bytes_ > max_bytes_)) {
+            // 只剩一件预览时允许超限，和只有一张超大图时一样。
+            const auto& head = items_.front();
+            if (head.kind == OutgoingMessage::Kind::kPreview &&
+                std::all_of(items_.begin(), items_.end(), [&](const auto& m) {
+                    return m.kind == head.kind && m.station == head.station && m.seq == head.seq;
+                }))
+                break;
             if (!dropOldestLocked(OutgoingMessage::Kind::kPreview) &&
                 !dropOldestLocked(OutgoingMessage::Kind::kCycle)) {
                 overflowed_ = true;

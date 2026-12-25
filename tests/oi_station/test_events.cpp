@@ -153,7 +153,8 @@ void testPreviewBatch() {
     CHECK(drain(q) == std::vector<std::string>{"result"});
     OutgoingQueue tiny(20, 3);
     tiny.pushBatch({msg(5, "123"), msg(5, "456")});
-    CHECK(tiny.size() == 0 && tiny.bytes() == 0);
+    CHECK(drain(tiny) == (std::vector<std::string>{"123", "456"}));
+    CHECK(tiny.bytes() == 0);
 }
 void testOutgoingQueue() {
     std::uint64_t previews = 0;
