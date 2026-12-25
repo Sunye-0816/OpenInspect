@@ -11,6 +11,10 @@ import type { RunError, RunStateName } from "../api/types";
 import {
     type CameraRef,
     cameraFeatures,
+    cameraIndex,
+    inputProblem,
+    changeCameras,
+    needsTimer,
     cameraRefOf,
     type FoundCamera,
     isCamera,
@@ -19,6 +23,7 @@ import {
     otherStationUsing,
     withCamera,
 } from "../cameraChoice";
+import { camerasOf, inputOf } from "../stationCamera";
 import "../models.css";
 import { saveError, saveStationFile } from "../stationFileSave";
 import { ModalDialog } from "./ModalDialog";
@@ -96,7 +101,16 @@ function Choice(props: {
 }
 
 export function CameraDialog({ station, content, revision, runState, onSaved, onCancel }: Props) {
-    const saved = cameraRefOf(content, station);
+    const list = camerasOf(content, station);
+    const [index, setIndex] = useState(0);
+    const [name, setName] = useState<string>();
+    const [primary, setPrimary] = useState(false);
+    const [remove, setRemove] = useState(false);
+    const [confirmed, setConfirmed] = useState(false);
+    const adding = index === list.length;
+    const original = list[index] ? inputOf(list[index]) : "";
+    const input = name ?? original;
+    const saved = cameraRefOf(content, station, index);
     const [search, setSearch] = useState<Search>({ state: "searching" });
     const [pick, setPick] = useState<Pick>({ from: "saved" });
     const [manual, setManual] = useState("");
@@ -116,23 +130,48 @@ export function CameraDialog({ station, content, revision, runState, onSaved, on
 
     const cameras = search.state === "done" ? search.cameras : [];
     const choose = (next: Pick) => {
+        setConfirmed(false);
         setPick(next);
         setError(null);
     };
+    function select(i: number) {
+        setIndex(i);
+        setName(undefined);
+        setPrimary(false);
+        setRemove(false);
+        setManual("");
+        setDropFeatures(null);
+        choose({ from: "saved" });
+    }
     let ref = saved;
     if (pick.from === "list") ref = pick.ref;
     if (pick.from === "manual") {
         const driver = saved?.driver ?? cameras[0]?.driver ?? "acquire.aravis";
         ref = { driver, id: manual.trim() };
     }
-    const changed =
+    const replacement =
         ref !== null &&
         ref.id !== "" &&
         (saved === null || ref.driver !== saved.driver || ref.id !== saved.id);
     const sameCamera = ref !== null && saved !== null && isSameCamera(ref, saved, cameras);
     const swapWith = ref === null ? null : otherStationUsing(content, station, ref, cameras);
     // 换成另一台时，写给原来那台的参数不一定合适。模拟相机的一定不合适。
-    const features = changed && !sameCamera ? cameraFeatures(content, station) : [];
+    const duplicate = ref && cameraIndex(content, station, ref, cameras);
+    const problem = remove
+        ? ""
+        : inputProblem(list, index, input) ||
+          (duplicate !== null && duplicate >= 0 && duplicate !== index
+              ? "这个工位已经在用这台相机。"
+              : "");
+    const changed =
+        remove ||
+        (!problem &&
+            ref !== null &&
+            ref.id !== "" &&
+            (replacement || primary || input !== original) &&
+            (!adding || !swapWith || confirmed));
+    const features =
+        !remove && replacement && !sameCamera ? cameraFeatures(content, station, index) : [];
     const drop = features.length > 0 && (dropFeatures ?? isSimulated(saved?.id ?? ""));
     const stopped = runState === "stopped";
     const savedListed = saved !== null && cameras.some((c) => isCamera(saved, c));
@@ -143,7 +182,26 @@ export function CameraDialog({ station, content, revision, runState, onSaved, on
         setBusy(true);
         setError(null);
         try {
-            const next = withCamera(content, station, ref, { swapWith, dropFeatures: drop });
+            const base =
+                !adding && !remove && replacement
+                    ? withCamera(content, station, ref, {
+                          swapWith,
+                          dropFeatures: drop,
+                          index,
+                          found: cameras,
+                      })
+                    : content;
+            const next = changeCameras(
+                base,
+                station,
+                index,
+                input,
+                adding
+                    ? { kind: "add", ref, takeFrom: swapWith }
+                    : remove
+                      ? { kind: "remove" }
+                      : { kind: "edit", primary },
+            );
             await saveStationFile(next, revision);
             onSaved();
         } catch (err) {
@@ -195,95 +253,181 @@ export function CameraDialog({ station, content, revision, runState, onSaved, on
             onCancel={onCancel}
         >
             <form onSubmit={(e) => void submit(e)}>
-                <div className="camera-search">
-                    <span role="status" data-testid="camera-search">
-                        {search.state === "searching"
-                            ? "正在查找接着的相机…"
-                            : `找到 ${cameras.length} 台相机`}
-                    </span>
+                <fieldset className="camera-list" disabled={busy}>
+                    <legend>工位相机</legend>
+                    {list.map((camera, i) => (
+                        <button
+                            type="button"
+                            title={String(camera.id)}
+                            key={i}
+                            aria-pressed={index === i}
+                            onClick={() => select(i)}
+                        >
+                            {i === 0 ? "主 · " : ""}
+                            {inputOf(camera)} · {String(camera.id)}
+                        </button>
+                    ))}
                     <button
                         type="button"
-                        disabled={busy || search.state === "searching"}
-                        onClick={() => {
-                            choose({ from: "saved" });
-                            setSearch({ state: "searching" });
-                            find();
-                        }}
+                        disabled={list.length >= 8}
+                        aria-pressed={adding}
+                        onClick={() => select(list.length)}
                     >
-                        重新查找
+                        添加相机
                     </button>
-                </div>
-                {search.state === "done" &&
-                    search.problems.map((problem) => (
-                        <p key={problem} className="error" data-testid="camera-search-error">
-                            {problem}
-                        </p>
-                    ))}
-                {search.state === "done" && (
-                    <fieldset className="camera-choices" aria-label="相机" disabled={busy}>
-                        {saved !== null && !savedListed && (
-                            <Choice
-                                label={saved.id}
-                                checked={pick.from === "saved"}
-                                onPick={() => choose({ from: "saved" })}
-                            >
-                                <p>
-                                    {isSimulated(saved.id)
-                                        ? "这个工位在用。这是模拟相机，没接真相机时看效果用。"
-                                        : "这个工位在用，现在没找到。看看相机的电源和线。"}
-                                </p>
-                            </Choice>
-                        )}
-                        {cameras.map(row)}
-                        <Choice
-                            label="自己写"
-                            checked={pick.from === "manual"}
-                            onPick={() => choose({ from: "manual" })}
-                        >
-                            <p>相机还没接上，或者在别的网段查不到时，写它的 IP 或编号。</p>
-                            {pick.from === "manual" && (
-                                <input
-                                    type="text"
-                                    aria-label="相机的 IP 或编号"
-                                    autoComplete="off"
-                                    spellCheck={false}
-                                    placeholder="例如 192.168.1.20"
-                                    value={manual}
-                                    onChange={(e) => {
-                                        setManual(e.target.value);
-                                        setError(null);
-                                    }}
-                                />
-                            )}
-                        </Choice>
-                    </fieldset>
-                )}
-                {search.state === "done" && cameras.length === 0 && (
-                    <p className="capture-about" data-testid="camera-none">
-                        查不到时，看看相机的电源和线。网口相机要和工控机在同一个网段；USB3
-                        相机要插在 USB 3.0 的口上。
-                    </p>
-                )}
-                {changed && swapWith !== null && (
-                    <p data-testid="camera-swap">
-                        这台相机现在是工位 {swapWith} 的，保存后两个工位对调：工位 {swapWith} 改用{" "}
-                        {saved?.id}。
-                    </p>
-                )}
-                {features.length > 0 && (
-                    <>
-                        <label className="camera-drop">
+                </fieldset>
+                <div className="camera-actions">
+                    <label>
+                        相机名
+                        <input
+                            disabled={busy || remove}
+                            value={input}
+                            placeholder="例如 side"
+                            onChange={(e) => setName(e.target.value)}
+                        />
+                    </label>
+                    {!adding && index > 0 && (
+                        <label>
                             <input
                                 type="checkbox"
-                                checked={drop}
-                                disabled={busy}
-                                onChange={(e) => setDropFeatures(e.target.checked)}
+                                checked={primary}
+                                disabled={busy || remove}
+                                onChange={(e) => setPrimary(e.target.checked)}
                             />
-                            去掉写给原来那台相机的参数：{features.join("、")}
+                            设为主相机
                         </label>
-                        <p className="capture-about">
-                            去掉以后用新相机里存的设置。换同型号的相机时留着；型号不同时去掉，新相机没有这些参数会开不了。
-                        </p>
+                    )}
+                    {!adding && list.length > 1 && (
+                        <label>
+                            <input
+                                type="checkbox"
+                                checked={remove}
+                                disabled={busy}
+                                onChange={(e) => setRemove(e.target.checked)}
+                            />
+                            删除这台相机
+                        </label>
+                    )}
+                </div>
+                {problem && <p className="error">{problem}</p>}
+                {adding && needsTimer(content, station) && (
+                    <p className="capture-about">
+                        各自连续出图无法配对，保存后改为定时拍照，每 1000 毫秒拍一件。
+                    </p>
+                )}
+                {remove &&
+                    list.length === 2 &&
+                    Number(list[0]?.software_trigger_interval_ms) > 0 && (
+                        <p>只剩一台后恢复连续出图。</p>
+                    )}
+                {!remove && (
+                    <>
+                        <div className="camera-search">
+                            <span role="status" data-testid="camera-search">
+                                {search.state === "searching"
+                                    ? "正在查找接着的相机…"
+                                    : `找到 ${cameras.length} 台相机`}
+                            </span>
+                            <button
+                                type="button"
+                                disabled={busy || search.state === "searching"}
+                                onClick={() => {
+                                    choose({ from: "saved" });
+                                    setSearch({ state: "searching" });
+                                    find();
+                                }}
+                            >
+                                重新查找
+                            </button>
+                        </div>
+                        {search.state === "done" &&
+                            search.problems.map((problem) => (
+                                <p
+                                    key={problem}
+                                    className="error"
+                                    data-testid="camera-search-error"
+                                >
+                                    {problem}
+                                </p>
+                            ))}
+                        {search.state === "done" && (
+                            <fieldset className="camera-choices" aria-label="相机" disabled={busy}>
+                                {saved !== null && !savedListed && (
+                                    <Choice
+                                        label={saved.id}
+                                        checked={pick.from === "saved"}
+                                        onPick={() => choose({ from: "saved" })}
+                                    >
+                                        <p>
+                                            {isSimulated(saved.id)
+                                                ? "这个工位在用。这是模拟相机，没接真相机时看效果用。"
+                                                : "这个工位在用，现在没找到。看看相机的电源和线。"}
+                                        </p>
+                                    </Choice>
+                                )}
+                                {cameras.map(row)}
+                                <Choice
+                                    label="自己写"
+                                    checked={pick.from === "manual"}
+                                    onPick={() => choose({ from: "manual" })}
+                                >
+                                    <p>相机还没接上，或者在别的网段查不到时，写它的 IP 或编号。</p>
+                                    {pick.from === "manual" && (
+                                        <input
+                                            type="text"
+                                            aria-label="相机的 IP 或编号"
+                                            autoComplete="off"
+                                            spellCheck={false}
+                                            placeholder="例如 192.168.1.20"
+                                            value={manual}
+                                            onChange={(e) => {
+                                                setConfirmed(false);
+                                                setManual(e.target.value);
+                                                setError(null);
+                                            }}
+                                        />
+                                    )}
+                                </Choice>
+                            </fieldset>
+                        )}
+                        {search.state === "done" && cameras.length === 0 && (
+                            <p className="capture-about" data-testid="camera-none">
+                                查不到时，看看相机的电源和线。网口相机要和工控机在同一个网段；USB3
+                                相机要插在 USB 3.0 的口上。
+                            </p>
+                        )}
+                        {adding && swapWith && (
+                            <label className="camera-drop">
+                                <input
+                                    type="checkbox"
+                                    checked={confirmed}
+                                    onChange={(e) => setConfirmed(e.target.checked)}
+                                />
+                                确认从工位文件中移除整个工位 {swapWith}，它的流程文件留在原处
+                            </label>
+                        )}
+                        {!adding && changed && swapWith !== null && (
+                            <p data-testid="camera-swap">
+                                这台相机现在是工位 {swapWith} 的，保存后两个工位对调：工位{" "}
+                                {swapWith} 改用 {saved?.id}。
+                            </p>
+                        )}
+                        {features.length > 0 && (
+                            <>
+                                <label className="camera-drop">
+                                    <input
+                                        type="checkbox"
+                                        checked={drop}
+                                        disabled={busy}
+                                        onChange={(e) => setDropFeatures(e.target.checked)}
+                                    />
+                                    去掉写给原来那台相机的参数：{features.join("、")}
+                                </label>
+                                <p className="capture-about">
+                                    去掉以后用新相机里存的设置。换同型号的相机时留着；型号不同时去掉，新相机没有这些参数会开不了。
+                                </p>
+                            </>
+                        )}
                     </>
                 )}
                 {!stopped && (
