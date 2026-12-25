@@ -338,3 +338,40 @@ test("真服务：换一台相机，开始运行用的是新的那台", async ({
         await server.dispose();
     }
 });
+
+test("添加别的工位的相机，确认后移除工位并统一为定时拍照", async ({ page }) => {
+    const fake = await FakeStation.start(["top", "side"]);
+    try {
+        fake.run.state = "stopped";
+        fake.cameraExtras.set("top", { id: BASLER.id, features: list({ TriggerMode: "Off" }) });
+        fake.cameraExtras.set("side", { id: HIKROBOT.id });
+        fake.cameraDrivers[0]!.cameras = [BASLER, HIKROBOT];
+        await openFlow(page, fake);
+        await cameraButton(page).click();
+        await dialog(page).getByText("添加相机").click();
+        await dialog(page).getByLabel("相机名", { exact: true }).fill("side");
+        await dialog(page).getByLabel("Hikrobot MV-CS050-10UC").check();
+        await expect(dialog(page)).toContainText("每 1000 毫秒");
+        await expect(saveButton(page)).toBeDisabled();
+        await dialog(page)
+            .getByLabel(/确认从工位文件中移除整个工位 side/)
+            .check();
+        await saveButton(page).click();
+        await expect(cameraButton(page)).toHaveText("相机：2 台");
+        expect(fake.stationFileContent()).toMatchObject({
+            version: 2,
+            stations: [
+                {
+                    id: "top",
+                    cameras: [
+                        { id: BASLER.id, software_trigger_interval_ms: 1000 },
+                        { input: "side", id: HIKROBOT.id, software_trigger_interval_ms: 1000 },
+                    ],
+                },
+            ],
+        });
+        expect(fake.flows.has("side")).toBe(true);
+    } finally {
+        await fake.dispose();
+    }
+});

@@ -4,8 +4,16 @@
 // 给工位选相机（任务 038）：存在工位文件里相机的 driver 和 id，曝光、触发这些参数留着。
 
 import type { CameraDevice } from "./api/types";
-import { isTriggerFeature } from "./captureMode";
-import { cameraOf, type Fields, featuresOf, stationsOf } from "./stationCamera";
+import { captureOf, isTriggerFeature } from "./captureMode";
+import {
+    cameraOf,
+    camerasOf,
+    inputOf,
+    isRecord,
+    type Fields,
+    featuresOf,
+    stationsOf,
+} from "./stationCamera";
 
 export interface CameraRef {
     driver: string;
@@ -17,8 +25,8 @@ export interface FoundCamera extends CameraDevice {
     driver: string;
 }
 
-export function cameraRefOf(content: unknown, station: string): CameraRef | null {
-    const camera = cameraOf(content, station);
+export function cameraRefOf(content: unknown, station: string, index = 0): CameraRef | null {
+    const camera = cameraOf(content, station, index);
     if (typeof camera?.driver !== "string" || typeof camera.id !== "string") return null;
     return { driver: camera.driver, id: camera.id };
 }
@@ -49,15 +57,14 @@ export function otherStationUsing(
 ): string | null {
     for (const { id } of stationsOf(content)) {
         if (typeof id !== "string" || id === station) continue;
-        const ref = cameraRefOf(content, id);
-        if (ref !== null && isSameCamera(ref, camera, found)) return id;
+        if (cameraIndex(content, id, camera, found) >= 0) return id;
     }
     return null;
 }
 
 // 工位文件里写给现在这台相机的参数，例如 ExposureTime。什么时候拍的不算，那是在“拍照方式”里设的。
-export function cameraFeatures(content: unknown, station: string): string[] {
-    const camera = cameraOf(content, station);
+export function cameraFeatures(content: unknown, station: string, index = 0): string[] {
+    const camera = cameraOf(content, station, index);
     if (camera === null) return [];
     const names = featuresOf(camera).map((f) => f.name);
     return [...new Set(names)].filter((name) => !isTriggerFeature(name));
@@ -75,13 +82,32 @@ export function withCamera(
     content: unknown,
     station: string,
     ref: CameraRef,
-    { swapWith, dropFeatures }: { swapWith: string | null; dropFeatures: boolean },
+    {
+        swapWith,
+        dropFeatures,
+        index = 0,
+        found = [],
+    }: {
+        swapWith: string | null;
+        dropFeatures: boolean;
+        index?: number;
+        found?: readonly FoundCamera[];
+    },
 ): unknown {
     const next = structuredClone(content);
-    const camera = cameraOf(next, station);
-    const old = cameraRefOf(next, station);
+    const camera = cameraOf(next, station, index);
+    const old = cameraRefOf(next, station, index);
     if (camera === null) return next;
-    const other = swapWith === null ? null : cameraOf(next, swapWith);
+    const other =
+        swapWith === null
+            ? null
+            : cameraOf(
+                  next,
+                  swapWith,
+                  camerasOf(next, swapWith).length === 1
+                      ? 0
+                      : cameraIndex(next, swapWith, ref, found),
+              );
     if (other !== null && old !== null) setCamera(other, old);
     setCamera(camera, ref);
     if (dropFeatures) {
@@ -89,5 +115,102 @@ export function withCamera(
         if (features.length > 0) camera.features = features;
         else delete camera.features;
     }
+    return next;
+}
+
+export function cameraIndex(
+    content: unknown,
+    station: string,
+    ref: CameraRef,
+    found: readonly FoundCamera[],
+) {
+    return camerasOf(content, station).findIndex((_, index) => {
+        const old = cameraRefOf(content, station, index);
+        return old !== null && isSameCamera(old, ref, found);
+    });
+}
+
+export function inputProblem(list: Fields[], index: number, name: string) {
+    if (!/^[a-zA-Z_]\w*$/.test(name)) return "相机名只能用字母、数字和下划线，不能以数字开头。";
+    if (list.some((c, i) => i !== index && inputOf(c).toLowerCase() === name.toLowerCase()))
+        return "相机名重复，大小写不同也算同名。";
+    return "";
+}
+
+export function needsTimer(content: unknown, station: string) {
+    const list = camerasOf(content, station);
+    const mode = captureOf(content, station)?.mode;
+    return (
+        list.length === 1 &&
+        !Number(list[0]?.software_trigger_interval_ms) &&
+        (mode === "free" || mode === undefined)
+    );
+}
+
+type Change =
+    | { kind: "add"; ref: CameraRef; takeFrom: string | null }
+    | { kind: "remove" }
+    | { kind: "edit"; primary: boolean };
+
+// 对调只交换设备。新增时要合并工位，由调用者先确认，不移动或删除流程文件。
+export function changeCameras(
+    content: unknown,
+    station: string,
+    index: number,
+    name: string,
+    change: Change,
+) {
+    const next = structuredClone(content);
+    const list = camerasOf(next, station);
+    const target = stationsOf(next).find((s) => s.id === station);
+    if (!target || !isRecord(next) || !list.length) return next;
+    const first = list[0]!;
+    if (change.kind === "add") {
+        if (list.length >= 8 || inputProblem(list, list.length, name)) return next;
+        if (change.takeFrom)
+            next.stations = stationsOf(next).filter((s) => s.id !== change.takeFrom);
+        if (needsTimer(content, station)) {
+            first.software_trigger_interval_ms = 1000;
+            const keep = featuresOf(first).filter((f) => !isTriggerFeature(f.name));
+            if (keep.length) first.features = keep;
+            else delete first.features;
+        }
+        const added: Fields = { ...change.ref, input: name };
+        for (const key of ["trigger", "software_trigger_interval_ms", "buffer_count"])
+            if (first[key] !== undefined) added[key] = first[key];
+        const triggers = featuresOf(first).filter((f) => isTriggerFeature(f.name));
+        if (triggers.length) added.features = triggers;
+        list.push(added);
+    } else if (change.kind === "remove") {
+        if (list.length === 1 || !list[index]) return next;
+        list.splice(index, 1);
+        if (list.length === 1) {
+            delete target.pair_window_ms;
+            const remaining = list[0]!;
+            // 单相机定时触发需要驱动参数。由多台退回单台时还原连续出图。
+            if (Number(remaining.software_trigger_interval_ms) > 0) {
+                delete remaining.software_trigger_interval_ms;
+                remaining.features = [
+                    { name: "TriggerMode", value: "Off" },
+                    ...featuresOf(remaining).filter((f) => !isTriggerFeature(f.name)),
+                ];
+            }
+        }
+    } else {
+        const camera = list[index];
+        if (!camera || inputProblem(list, index, name)) return next;
+        if (name !== inputOf(camera)) camera.input = name;
+        if (change.primary) {
+            list.splice(index, 1);
+            list.unshift(camera);
+        }
+    }
+    target.cameras = list;
+    if (change.kind !== "edit")
+        next.version = stationsOf(next).some(
+            (s) => Array.isArray(s.cameras) && s.cameras.length > 1,
+        )
+            ? 2
+            : 1;
     return next;
 }
