@@ -533,14 +533,34 @@ void testSavedPart() {
     oi::StationFile file;
     file.stations.push_back(cfg);
     LiveImageSaver saver;
+    // 空队列允许整件超限；写线程占用时再放入一件，后面的必须整件丢。
     for (int limit : {1, 2}) {
-        CHECK(saver
-                  .init(file, dummyWriteFile, {}, static_cast<std::size_t>(limit),
-                        limit == 1 ? 1024 : 100)
-                  .ok());
+        std::mutex gate;
+        std::condition_variable wake;
+        bool started = false, ready = false;
+        auto blocked = [&](const std::string& path, const oi::Image& image) {
+            std::unique_lock<std::mutex> lock(gate);
+            started = true;
+            wake.notify_all();
+            wake.wait(lock, [&] { return ready; });
+            return dummyWriteFile(path, image);
+        };
+        CHECK(
+            saver.init(file, blocked, {}, static_cast<std::size_t>(limit), limit == 1 ? 1024 : 100)
+                .ok());
         saver.enqueue(0, make(1), tp);
+        {
+            std::unique_lock<std::mutex> lock(gate);
+            CHECK(wake.wait_for(lock, std::chrono::seconds(3), [&] { return started; }));
+            saver.enqueue(0, make(2), tp);
+            saver.enqueue(0, make(3), tp);
+            CHECK(saver.pendingCount() == 4);
+            ready = true;
+        }
+        wake.notify_all();
         saver.stop();
-        CHECK(saver.totalCounts()[0].dropped == 2 && fs::is_empty(tmp.path));
+        CHECK(saver.totalCounts()[0].saved == 4 && saver.totalCounts()[0].dropped == 2);
+        for (const auto& item : fs::directory_iterator(tmp.path)) fs::remove(item.path());
     }
     auto fail = [](const std::string& path, const oi::Image& image) {
         auto st = dummyWriteFile(path, image);

@@ -46,10 +46,12 @@ bool parseLiveSavedImageName(const std::string& filename, std::string* station_i
 // 判断一个文件名（不含目录）是否符合 oi_cli live 的存图命名规则。
 bool isLiveSavedImageName(const std::string& filename);
 
+// 写成或轮转掉的一张图，单相机时 input 为空，轮转通知里 bytes 为零。
 struct SavedImage {
     std::string input, path;
     std::uintmax_t bytes = 0;
 };
+// 同一件的全部文件，写成时按相机配置顺序排列。
 using SavedPart = std::vector<SavedImage>;
 
 struct SaveCounts {
@@ -79,7 +81,7 @@ public:
     // 启动准备（主线程调用）：为需要存图的工位创建目录、扫描已有匹配文件并启动写盘线程。
     // 若所有工位均为 SaveImagesWhen::kNever，则不创建目录也不启动线程。
     // 队列同时受张数（max_queue_size）和字节数（max_queue_bytes，按 stride * height 计）限制；
-    // 单相机仍允许空队列收下一张超大图。多相机按整件检查两项上限。
+    // 空队列总能收下一整件，避免高分辨率相机的图一直存不下来。
     Status init(const StationFile& station_file, WriteFn writer, ErrorFn on_error = {},
                 std::size_t max_queue_size = kDefaultMaxQueueSize,
                 std::size_t max_queue_bytes = kDefaultMaxQueueBytes);
