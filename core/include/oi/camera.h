@@ -1,7 +1,8 @@
 // Copyright 2026 The OpenInspect Authors
 // SPDX-License-Identifier: Apache-2.0
 //
-// 相机接口（由 acquire.aravis 等采集插件实现）。本文件是契约文件（见 AGENTS.md 第 3 节）。
+// 相机接口（由 acquire.aravis、acquire.gentl 等采集插件实现）。
+// 本文件是契约文件（见 AGENTS.md 第 3 节）。
 //
 // 用法：
 //   - 采集插件在 oi_register_plugin 里调用 Registry::addCameraDriver 注册驱动；
@@ -38,8 +39,10 @@ struct CameraDeviceInfo {
     std::string vendor;
     std::string model;
     std::string serial;
-    std::string transport;  // 接口："gige"、"usb3"，模拟相机用 "sim"
-    std::string address;    // GigE 相机的 IP 地址；没有时为空
+    // 接口："gige"、"usb3"、"cxp"（CoaXPress）、"cl"（Camera Link）、"clhs"（Camera Link HS）；
+    // 别的或者驱动不知道的写 "other"；模拟相机用 "sim"。
+    std::string transport;
+    std::string address;  // GigE 相机的 IP 地址；没有时为空
     // Ok：找到了，能用（本进程正开着的也是 Ok）。不是 Ok：找到了但是现在打不开，message 写明原因，
     // 让人知道相机接上了、差什么：
     // - kFailedPrecondition：系统里的驱动或权限不对，例如 Windows 上 USB3 相机没装 WinUSB 驱动，
@@ -139,10 +142,13 @@ public:
 
     virtual CameraDriverInfo info() const = 0;
 
-    // 本机是否具备所需的运行库（例如找不到 Aravis 的动态库时为 false）。不访问相机，应当很快返回。
+    // 本机是否具备所需的运行库（例如没有装任何厂商的 GenTL 驱动时，acquire.gentl 为 false）。
+    // 不访问相机，应当很快返回。
     virtual bool available() const = 0;
 
     // 列出这个驱动能找到的相机，*out 先清空。GigE 相机要发广播再等回应，可能要几百毫秒。
+    // 有一部分查不了时（例如几个厂商的 GenTL 驱动里坏了一个）返回错误，*out 里留着已经找到的，
+    // 调用方照样可以用它们。
     virtual Status enumerate(std::vector<CameraDeviceInfo>* out) = 0;
 
     // 打开一台相机。同一台相机同时只能打开一次。找不到返回 kNotFound；已经被本进程或别的程序

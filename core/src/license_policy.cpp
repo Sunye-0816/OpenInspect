@@ -31,6 +31,7 @@ const std::set<std::string> kAllowed = {
     "LicenseRef-NVIDIA-TensorRT",
     "LicenseRef-NVIDIA-TensorRT-RTX",  // TensorRT for RTX，用户自己下载，不随软件分发（任务 033）
     "LicenseRef-Microsoft-VC-Redist",  // 微软 VC++ 运行库，随 Windows 安装包分发（任务 025）
+    "LicenseRef-GenTL-Producer",  // 相机厂商的 GenTL 驱动，用户自己装，不随软件分发（任务 043）
 };
 // END-ALLOWED
 // BEGIN-DYNAMIC-ONLY
