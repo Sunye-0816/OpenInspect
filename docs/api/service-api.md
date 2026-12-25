@@ -1977,8 +1977,9 @@ Modbus TCP（`docs/io-plc-trigger.md`）或者 OPC UA（`docs/io-opcua.md`）给
 
 - `state`：`ready` 能用；`unavailable` 安装时没勾“Python 算子”；`broken` 运行环境起不来，原因在 `error`（`{"code", "message"}`），要重新装软件。
   不是 `ready` 时脚本照样列出来，但是不在注册表里，`versions` 为空对象，用到它们的流程加载时报算子不存在。
-- `operators` 按名字排。`problem`：脚本有错、没登记上时为 `{"code", "message", "line"}`，`line` 是第几行，不知道时为 `null`；平时为 `null`。
-  这时 `label` 为空字符串。
+- `operators` 按名字排。`problem` 平时为 `null`，不能用或者用的不是现在这个文件时为 `{"code", "message", "line"}`，`line` 是第几行，不知道时为
+  `null`。`code`：`bad_script` 脚本有错、文件名不合规则、许可证不许可，没登记上，`label` 为空字符串；`not_loaded` 服务启动以后在外面拷进来、
+  改过的，要重启服务、在界面上再存一次或者装删一次包才用上，在这以前注册表里没有它，或者还是原来的。
 - `used_by`：哪些工位保存着的流程在用它。`running_old`：正在运行、用的还是改以前的脚本的工位，停止再开始运行就换成新的。
 - `packages`：管理员另外装的包，软件自带的不列。
 
@@ -1995,7 +1996,8 @@ Modbus TCP（`docs/io-plc-trigger.md`）或者 OPC UA（`docs/io-opcua.md`）给
 - 换掉之前把旧文件复制到数据目录的 `backups/`，写法同 3.4。
 - 运行中也可以存。正在跑的流程接着用原来的脚本，下次开始运行时才用新的；试跑马上用新的。
 - 返回 200，返回头带新的 `ETag`：`{"operator": { ...同上... }, "backup": "backups/20261226_103000_123_python_dark_spots.py", "interface_changed": false}`，
-  新建时 `backup` 为 `null`。`interface_changed`：换掉的和原来的端口或者参数不一样，`used_by` 里的流程要打开看一眼还对不对。
+  新建时 `backup` 为 `null`。`interface_changed`：换掉的和原来的端口或者参数不一样（原来的有错、没法比时也算），`used_by` 里的流程要打开看一眼
+  还对不对。
 
 `DELETE /api/v1/python/operators/{名}`（`admin`）：返回 204；本来就不在也返回 204。还有工位的流程在用时返回 409，`reason` 为
 `operator_in_use`，正文在 `error` 之外再带 `used_by`。删之前也先复制到 `backups/`。
@@ -2014,6 +2016,7 @@ Modbus TCP（`docs/io-plc-trigger.md`）或者 OPC UA（`docs/io-opcua.md`）给
 - 不是 `.whl`、和这个 Python 或者系统对不上、想换掉软件自带的包：400，`reason` 为 `bad_package`。
 - 还缺别的包：409，`reason` 为 `missing_packages`，`error` 里带 `missing`，例如 `["scipy>=1.14"]`，什么都没装，补上一起再传。
 - 装的时候等它装完才返回 200，正文同 `GET /api/v1/python`。已经在跑的进程接着用原来的包，下次开始运行、试跑时用新的。
+- 装完、删完把全部脚本重新读一遍：原来缺包没登记上的，装好就能用了；在外面改过、`not_loaded` 的也一起用上。
 - 装什么包、许可证允不允许，由装的人负责。
 
 `DELETE /api/v1/python/packages/{包名}`（`admin`）：返回 204；本来就没装也返回 204。装着的别的包要用它时返回 409，`reason` 为

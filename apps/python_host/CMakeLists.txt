@@ -19,9 +19,18 @@ endif()
 # 脚本 import 的 openinspect 包放到程序旁边的 python/openinspect/，装的时候也在这里。
 file(GLOB oi_python_sources CONFIGURE_DEPENDS ${PROJECT_SOURCE_DIR}/python/openinspect/*.py)
 set(oi_python_package_dir ${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/python/openinspect)
+set(oi_python_compile)
+if(OI_WITH_PYTHON)
+  # 装好以后跑脚本的账号写不了这个目录，先编译成 .pyc（同 cmake/OiPythonRuntime.cmake）。
+  set(oi_python_compile COMMAND ${OI_PYTHON_EXECUTABLE} -I -m compileall -q
+      --invalidation-mode checked-hash ${oi_python_package_dir})
+endif()
 add_custom_target(oi_python_package ALL
+  COMMAND ${CMAKE_COMMAND} -E rm -rf ${oi_python_package_dir}
   COMMAND ${CMAKE_COMMAND} -E make_directory ${oi_python_package_dir}
-  COMMAND ${CMAKE_COMMAND} -E copy_if_different ${oi_python_sources} ${oi_python_package_dir}
+  COMMAND ${CMAKE_COMMAND} -E copy ${oi_python_sources} ${oi_python_package_dir}
+  ${oi_python_compile}
+  COMMENT "Copying the openinspect Python package"
   VERBATIM)
-install(FILES ${oi_python_sources}
-  DESTINATION ${OI_INSTALL_BIN_DIR}/python/openinspect COMPONENT python)
+install(DIRECTORY ${oi_python_package_dir}
+  DESTINATION ${OI_INSTALL_BIN_DIR}/python COMPONENT python)

@@ -19,8 +19,7 @@
   再写别的图。输出的图放不下时先说 {"need": 要多少字节}，等 {"type": "output", "out"} 给一块够大的。
 
 出错时答 {"error": {"message", "line", "traceback"}}，见 script.explain；run 的还有 "kept"。run() 快
-要超时了还没做完，先说 {"type": "slow", "line", "traceback"}：现在停在哪一行。超时了由 C++ 那边结束
-进程。
+要超时了还没做完，先说 {"type": "slow", "line"}：现在停在哪一行。超时了由 C++ 那边结束进程。
 """
 from __future__ import annotations
 
@@ -170,7 +169,11 @@ class Watchdog:
     def _watch(self) -> None:
         told = None
         while True:
-            time.sleep(_POLL_SEC)
+            running = self._running
+            left = _POLL_SEC
+            if running is not None and running is not told:
+                left = min(left, max(running[2] - time.monotonic(), 0))
+            time.sleep(left)
             # Windows 上由作业对象结束这个进程。
             if sys.platform != "win32" and os.getppid() != self._parent:
                 os._exit(0)
@@ -181,21 +184,18 @@ class Watchdog:
             self._tell(running[0], running[1])
 
     def _tell(self, message_id: int, name: str) -> None:
-        frame = sys._current_frames().get(self._main or 0)
         frames = [
-            f for f in traceback.extract_stack(frame) if not f.filename.startswith(_PACKAGE_DIR)
+            (frame, line)
+            for frame, line in traceback.walk_stack(sys._current_frames()[self._main])
+            if not frame.f_code.co_filename.startswith(_PACKAGE_DIR)
         ]
-        lines = [f.lineno for f in frames if f.filename == script.file_name(name)]
-        text = "".join(traceback.format_list(frames))
+        filename = script.file_name(name)
+        lines = [line for frame, line in frames if frame.f_code.co_filename == filename]
+        # 先说是哪一行，再写日志：脚本一直占着解释器时，每碰一次文件都要等它让出来，Windows 上一次
+        # 十几毫秒，等日志写完可能已经超时了。
+        self._channel.send({"id": message_id, "type": "slow", "line": lines[0] if lines else None})
+        text = "".join(traceback.StackSummary.extract(reversed(frames)).format())
         self._log.write(f"run() takes too long, it is here now:\n{text}")
-        self._channel.send(
-            {
-                "id": message_id,
-                "type": "slow",
-                "line": lines[-1] if lines else None,
-                "traceback": text.encode("utf-8", "replace").decode("utf-8"),
-            }
-        )
 
 
 _PACKAGE_DIR = os.path.dirname(os.path.abspath(__file__))

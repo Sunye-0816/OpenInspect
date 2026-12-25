@@ -232,13 +232,13 @@ void testEverything(const oi::Registry& registry) {
     CHECK(inverted != nullptr && inverted->channels == 3 && inverted->data[59] == 255 - 59);
     CHECK(inverted != nullptr && inverted->calibration_id == "calib");
     // 坏字节换成了 U+FFFD，别的都一样。
+    std::vector<oi::Value> expected = values;
     detection.text = "x\xef\xbf\xbd";
+    expected[5] = std::vector<oi::Detection>{detection, {}};
     for (std::size_t i = 1; i < values.size(); ++i) {
         py::ImageWriter a;
         py::ImageWriter b;
-        const oi::Value expected =
-            i == 5 ? oi::Value(std::vector<oi::Detection>{detection, {}}) : values[i];
-        const py::Json left = py::encodeValue(expected, &a);
+        const py::Json left = py::encodeValue(expected[i], &a);
         const py::Json right = py::encodeValue(*ctx.find(out[i]), &b);
         CHECK(left == right);
         if (left != right) std::cerr << left << "\n" << right << "\n";

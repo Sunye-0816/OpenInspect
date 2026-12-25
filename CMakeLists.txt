@@ -27,6 +27,8 @@ option(OI_WITH_TRAINING_TOOLS
   "Install the training tools and uv for oi_station --training-tools (downloads uv, see AGENTS.md)" OFF)
 option(OI_WITH_OCR_MODELS
   "Ship the PP-OCRv6 text recognition models (downloads about 176 MB, see AGENTS.md)" OFF)
+option(OI_WITH_PYTHON
+  "Ship the Python runtime for Python operators (downloads CPython, numpy and OpenCV, see AGENTS.md)" OFF)
 
 set(CMAKE_RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/bin)
 set(CMAKE_LIBRARY_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/bin)
@@ -100,6 +102,11 @@ endif()
 # 文字识别的模型 PP-OCRv6：配置时下载并校验 SHA256，放到插件旁边，只在打安装包或要用真模型试时打开（cmake/OiOcrModels.cmake）。
 if(OI_WITH_OCR_MODELS)
   include(OiOcrModels)
+endif()
+
+# 跑 Python 算子的运行环境：配置时下载 CPython、numpy、OpenCV 并校验 SHA256，拼到 bin/python/runtime/（cmake/OiPythonRuntime.cmake）。
+if(OI_WITH_PYTHON)
+  include(OiPythonRuntime)
 endif()
 
 if(OI_BUILD_PLUGINS)
