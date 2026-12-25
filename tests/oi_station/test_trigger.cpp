@@ -57,7 +57,8 @@ void testMultiHttp() {
     const auto eng = bearer(loginToken(client, "zhang"));
     auto ws = connectEvents(server.port());
     CHECK(ws->connect());
-    CHECK(ws->send(R"({"type":"hello","subscribe":{"stations":["box"]}})"));
+    CHECK(ws->send(
+        R"({"type":"hello","subscribe":{"stations":["box"],"preview":{"max_side":64,"max_fps":30}}})"));
     CHECK(nextMessageOfType(*ws, "welcome")["run"]["stations"][0]["cameras"].size() == 2);
     CHECK(client.Post("/api/v1/stations/box/trigger", eng)->status == 409);
     auto stopped = nextMessageOfType(*ws, "trigger_missed");
@@ -66,12 +67,26 @@ void testMultiHttp() {
     auto station = [&] { return parseBody(client.Get("/api/v1/run", eng)).at("stations").at(0); };
     CHECK(waitUntil([&] { return station()["trigger_ready"] == true; }));
     CHECK(station()["pairing"].is_null());
+    auto camera = nextMessageOfType(*ws, "camera");
+    CHECK(camera["input"] == "top" && camera["station"] == "box");
     for (int i : {1, 2}) {
         CHECK(client.Post("/api/v1/stations/box/trigger", eng)->status == 200);
         auto cycle = nextMessageOfType(*ws, "cycle");
         CHECK(cycle["seq"] == i && cycle["images"].size() == 2);
         CHECK(cycle["outputs"]["count.measurements"]["input"] == "side");
         CHECK(cycle["outputs"]["primary.measurements"]["input"] == "top");
+        if (i == 1)
+            for (auto& input : {"top", "side"}) {
+                auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+                std::string data;
+                httplib::ws::ReadResult type;
+                do {
+                    type = readUntil(*ws, &data, deadline);
+                } while (type == httplib::ws::Text);
+                CHECK(type == httplib::ws::Binary);
+                auto img = parseImageBytes(data);
+                CHECK(img.ok && img.header["input"] == input && img.header["seq"] == 1);
+            }
     }
     CHECK(client.Post("/api/v1/run/stop", eng)->status == 200);
     const std::string frames = "/api/v1/stations/box/frames";

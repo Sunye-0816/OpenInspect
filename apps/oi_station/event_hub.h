@@ -57,12 +57,13 @@ struct OutgoingMessage {
     enum class Kind {
         kOther,    // 不能丢
         kCycle,    // 也用于 trigger_missed，队列满了可以丢（计入 dropped.cycles）
-        kPreview,  // 每个工位最多排一张，队列满了先丢（计入 dropped.previews）
+        kPreview,  // 每个工位最多排一件，队列满了先丢（计入 dropped.previews）
     };
     Kind kind = Kind::kOther;
     bool binary = false;
     std::string station;  // kCycle、kPreview 时是哪个工位
     std::shared_ptr<const std::string> data;
+    std::uint64_t seq = 0;
 };
 
 // 一个连接的发送队列（4.4）：最多 max_messages 条或者 max_bytes 字节，先到哪个算哪个。
@@ -72,11 +73,13 @@ public:
     OutgoingQueue(std::size_t max_messages, std::size_t max_bytes);
 
     // 排到队尾：
-    // - 预览图每个工位最多排一张：同一工位还没发出去的旧预览图去掉（计入丢掉的预览图），新的排在
+    // - 预览图每个工位最多排一件：同一工位还没发出去的旧预览图去掉（计入丢掉的预览图），新的排在
     //   队尾，所以总在同一件的 cycle 消息之后。
     // - 放不下时先丢最旧的预览图，再丢最旧的 cycle 消息；剩下的全是不能丢的消息还是放不下时，记下
     //   溢出（连接要用 4429 断开），以后放进来的都不要。只有一条消息时，它超过 max_bytes 也行。
     void push(OutgoingMessage message);
+    // 同一件预览图整批入队，连接线程不可能在放入一半时取走。
+    void pushBatch(std::vector<OutgoingMessage> messages);
 
     // 取出最前面的一条；队列空时返回 false。
     bool pop(OutgoingMessage* out);
@@ -103,6 +106,7 @@ private:
     mutable std::mutex mutex_;
     std::condition_variable not_empty_;
     std::deque<OutgoingMessage> items_;
+    std::deque<OutgoingMessage> sending_;  // 已取出的这件预览，发完它再取下一条
     std::size_t bytes_ = 0;
     bool overflowed_ = false;
     std::uint64_t dropped_previews_ = 0;

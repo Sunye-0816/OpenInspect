@@ -128,6 +128,33 @@ std::vector<std::string> drain(OutgoingQueue& q) {
     return out;
 }
 
+void testPreviewBatch() {
+    auto msg = [](std::uint64_t seq, const char* name) {
+        auto m = previewMsg("box", name);
+        m.seq = seq;
+        return m;
+    };
+    OutgoingQueue q(4, 100);
+    q.push(msg(1, "a"));
+    q.push(msg(1, "b"));
+    CHECK(q.size() == 2);
+    q.pushBatch({msg(2, "c"), msg(2, "d")});
+    std::uint64_t photos = 0, cycles = 0;
+    q.takeDropped(&photos, &cycles);
+    CHECK(photos == 2 && cycles == 0);
+    OutgoingMessage m;
+    CHECK(q.pop(&m) && *m.data == "c");
+    q.pushBatch({msg(3, "e"), msg(3, "f")});
+    CHECK(drain(q) == (std::vector<std::string>{"d", "e", "f"}));
+    q.push(cycleMsg("box", "result"));
+    q.pushBatch({msg(4, "a"), msg(4, "b"), msg(4, "c"), msg(4, "d")});
+    q.takeDropped(&photos, &cycles);
+    CHECK(photos == 4 && cycles == 0);
+    CHECK(drain(q) == std::vector<std::string>{"result"});
+    OutgoingQueue tiny(20, 3);
+    tiny.pushBatch({msg(5, "123"), msg(5, "456")});
+    CHECK(tiny.size() == 0 && tiny.bytes() == 0);
+}
 void testOutgoingQueue() {
     std::uint64_t previews = 0;
     std::uint64_t cycles = 0;
@@ -580,6 +607,52 @@ void testTokenRevoked() {
     CHECK(client.socket.waitClosed() == oi::station::kCloseUnauthenticated);
 }
 
+void testManyPreviews() {
+    HubTest t;
+    t.start();
+    Client client(*t.hub, true);
+    auto& socket = client.socket;
+    socket.clientSends(
+        R"({"type":"hello","subscribe":{"preview":{"max_side":640,"max_fps":0.1}}})");
+    CHECK(socket.waitSent(1).size() == 1);
+    auto r = cycleFor("box", 1);
+    for (int i = 0; i < 8; ++i) {
+        auto image = oi::Image::allocate(2448, 2048, 1, oi::PixelDepth::kU8);
+        std::fill_n(image.data.get(), image.stride * 2048, static_cast<std::uint8_t>(i));
+        r.images.push_back(
+            {"cam" + std::to_string(i), static_cast<std::uint64_t>(i + 1), 0, image});
+    }
+    r.image = r.images[0].image;
+    auto start = std::chrono::steady_clock::now();
+    t.hub->onCycle(r, std::chrono::system_clock::now());
+    auto sent = socket.waitSent(10);
+    std::cout << "8 x 2448x2048 -> 640, including dispatch (ms): "
+              << std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start)
+                     .count()
+              << "\n";
+    CHECK(sent.size() == 10 && typeAt(sent, 1) == "cycle");
+    if (sent.size() != 10) return;
+    for (std::size_t j = 0; j < 8; ++j) {
+        const auto image = parseImageBytes(sent[j + 2].data);
+        CHECK(image.ok && image.header["seq"] == 1 &&
+              image.header["input"] == "cam" + std::to_string(j));
+        CHECK(image.ok && pixel(image, 0, 0) == static_cast<int>(j));
+    }
+    r.seq = 2;
+    t.hub->onCycle(r, std::chrono::system_clock::now());
+    oi::cli::TriggerEvent miss;
+    miss.kind = oi::cli::TriggerEventKind::kMissed;
+    miss.miss = oi::cli::TriggerMiss::kNoImage;
+    miss.station_id = "box";
+    miss.missing = {"cam1", "cam5"};
+    t.hub->onTrigger(miss, std::chrono::system_clock::now());
+    sent = socket.waitSent(12);
+    CHECK(sent.size() == 12 && typeAt(sent, 10) == "cycle");
+    auto j = textAt(sent, 11);
+    CHECK(j["type"] == "trigger_missed" && j["missing"] == miss.missing &&
+          j["trigger_id"].is_null());
+}
+
 void testSlowClient() {
     HubTest t;
     t.options.queue_max_messages = 6;
@@ -856,6 +929,8 @@ int main() {
     testRegistry();
     testParseSubscription();
     testOutgoingQueue();
+    testPreviewBatch();
+    testManyPreviews();
     testHello();
     testEvents();
     testTokenRevoked();
