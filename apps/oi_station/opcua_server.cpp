@@ -42,6 +42,7 @@ constexpr std::uint32_t kMaxMessageBytes = 4 * 1024 * 1024;
 struct Piece {
     cli::CycleResult cycle;
     std::vector<Measurement> measurements;
+    std::vector<Json> cameras;  // 几台相机的工位：各项是哪台相机的（outputInput）；一台时为空
     Json texts = Json::array();  // textJson
 };
 
@@ -976,6 +977,7 @@ void OpcUaServer::Impl::forEachResult(
     const auto slots = static_cast<std::size_t>(options.config.max_measurements);
     static const std::string kNoText;
     std::vector<UA_String> names(slots, view(kNoText));  // 空字符串，不是 null
+    std::vector<UA_String> cameras(slots, view(kNoText));
     std::vector<UA_String> units(slots, view(kNoText));
     std::vector<UA_Double> values(slots, 0.0);
     std::vector<UA_Double> lower(slots, 0.0);
@@ -984,6 +986,8 @@ void OpcUaServer::Impl::forEachResult(
     for (std::size_t i = 0; i < std::min(slots, piece.measurements.size()); ++i) {
         const Measurement& m = piece.measurements[i];
         names[i] = view(m.name);
+        if (i < piece.cameras.size() && piece.cameras[i].is_string())
+            cameras[i] = view(piece.cameras[i].get_ref<const std::string&>());
         units[i] = view(m.unit);
         values[i] = m.value;
         lower[i] = m.lower;
@@ -997,9 +1001,13 @@ void OpcUaServer::Impl::forEachResult(
     const UA_String part_id = view(r.part_id);
     const UA_String message = view(r.error_message);
     std::string json;
-    if (s.last)
+    if (s.last) {
+        Json measurements = measurementsJson(piece.measurements);
+        for (std::size_t i = 0; i < piece.cameras.size(); ++i)
+            measurements[i]["camera"] = piece.cameras[i];
         json = dumpJson(pieceMessage(options.device, nullptr, cycleFields(r, s.last_time),
-                                     measurementsJson(piece.measurements), piece.texts));
+                                     std::move(measurements), piece.texts));
+    }
     const UA_String json_view = view(json);
 
     f("Sequence", "服务启动以来的第几件，变了就是有新结果，0 表示还没有",
@@ -1013,6 +1021,8 @@ void OpcUaServer::Impl::forEachResult(
     f("MeasurementCount", "测量项数，比数组长时多出来的只在 Json 里",
       scalar(count, UA_TYPES_INT32));
     f("Names", "测量项的名字", array(names, UA_TYPES_STRING));
+    f("Cameras", "几台相机的工位：各项是在哪台相机的图上量的，一台相机时是空的",
+      array(cameras, UA_TYPES_STRING));
     f("Values", "测量值，没量出来是 NaN", array(values, UA_TYPES_DOUBLE));
     f("Units", "单位", array(units, UA_TYPES_STRING));
     f("Lower", "下限", array(lower, UA_TYPES_DOUBLE));
@@ -1096,9 +1106,12 @@ void OpcUaServer::onCycle(const cli::CycleResult& r, std::chrono::system_clock::
     c.flow_ms = r.flow_ms;
     c.latency_ms = r.latency_ms;
     for (const auto& output : r.outputs) {
-        if (const auto* list = std::get_if<std::vector<Measurement>>(&output.second))
+        if (const auto* list = std::get_if<std::vector<Measurement>>(&output.second)) {
             e.piece.measurements.insert(e.piece.measurements.end(), list->begin(), list->end());
-        else if (const auto* text = std::get_if<std::string>(&output.second))
+            if (r.output_inputs)
+                e.piece.cameras.resize(e.piece.measurements.size(),
+                                       outputInput(*r.output_inputs, output.first));
+        } else if (const auto* text = std::get_if<std::string>(&output.second))
             e.piece.texts.push_back(textJson(output.first, *text));
     }
     impl_->push(std::move(e));

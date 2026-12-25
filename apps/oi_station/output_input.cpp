@@ -55,4 +55,8 @@ OutputInputs outputInputs(const Json& flow, const std::vector<OperatorInfo>& ope
     for (auto& entry : graph.upstream) graph.resolve(entry.first);
     return graph.known;
 }
+Json outputInput(const OutputInputs& sources, const std::string& key) {
+    const auto it = sources.find(key);
+    return it == sources.end() || it->second.empty() ? Json(nullptr) : Json(it->second);
+}
 }  // namespace oi::station

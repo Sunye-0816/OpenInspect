@@ -129,10 +129,10 @@ test("选模型写相对路径，建议阈值点一下填进去，能撤销", as
 
     await select.selectOption("孔检测-第3版");
     await expect(path).toHaveValue("../models/孔检测-第3版/model.onnx");
-    // 模型里存的是单精度数：显示四舍五入，填进去的不变。
+    // 模型里存的是单精度数：显示的和填进去的都是四舍五入过的。
     await expect(panel.locator(".model-threshold")).toContainText(/^建议阈值 0\.43填进去$/);
     await panel.getByRole("button", { name: "填进去" }).click();
-    await expect(panel.getByLabel("置信度阈值")).toHaveValue("0.4300000071525574");
+    await expect(panel.getByLabel("置信度阈值")).toHaveValue("0.43");
     await expect(panel.getByRole("button", { name: "已填" })).toBeDisabled();
     await page.screenshot({ path: testInfo.outputPath("model-picker.png") });
 
