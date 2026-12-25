@@ -23,7 +23,8 @@
 // 8：ModelSpec 加了 static_shapes（文字识别的模型输入宽度不固定，任务 037）。
 // 9：CameraDeviceInfo 加了 problem（USB3 相机，任务 038）。
 // 10：ParamDef 加了 needs_stop，HostServices 加了 previous（运行中改参数，任务 041）。
-#define OI_PLUGIN_ABI_VERSION 10
+// 11：ICamera 加了 getFeatureRange（在界面里调曝光，任务 042）。
+#define OI_PLUGIN_ABI_VERSION 11
 
 // 插件内的写法：
 //   OI_PLUGIN_EXPORT int oi_plugin_abi_version() { return OI_PLUGIN_ABI_VERSION; }

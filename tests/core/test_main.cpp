@@ -87,7 +87,7 @@ void testContext() {
     CHECK(ctx.find("missing") == nullptr);
 
     // 覆盖 Line2D 与 Circle2D 集合在 Context 中的存取及 ABI 版本号递增。
-    CHECK(OI_PLUGIN_ABI_VERSION == 10);
+    CHECK(OI_PLUGIN_ABI_VERSION == 11);
     oi::Line2D line;
     line.p1_px = {10.5, 20.25};
     line.p2_px = {110.5, 20.25};
@@ -513,6 +513,10 @@ void testCameraUsage() {
     CHECK(camera->setFeature("TriggerMode", "On").ok());
     std::string value;
     CHECK(camera->getFeature("TriggerMode", &value).ok() && value == "On");
+    // 没有实现取范围的驱动。
+    oi::CameraFeatureRange range;
+    CHECK(camera->getFeatureRange("ExposureTime", &range).code() ==
+          oi::StatusCode::kFailedPrecondition);
 
     oi::Frame frame;
     CHECK(camera->grab(10, &frame).code() == StatusCode::kFailedPrecondition);
