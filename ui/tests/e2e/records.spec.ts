@@ -118,3 +118,30 @@ test("切换判定后丢掉迟到的旧页，工位文件有错时仍可查询",
         await fake.dispose();
     }
 });
+
+test("同一记录切换相机，叠加和放大局部都跟随页签", async ({ page }) => {
+    const fake = await FakeStation.start(["top"]);
+    try {
+        fake.recordImage = gradient(800, 600);
+        fake.recordInputs = ["top", "side"];
+        fake.recordOutputs["locate.pose"]!.input = "side";
+        await page.goto(fake.url());
+        await fake.accept();
+        await openRecords(page);
+        await page.locator("[data-record]").first().click();
+        const image = page.getByTestId("try-image");
+        await expect(image).toHaveAttribute("data-shapes", "0");
+        await page.getByRole("button", { name: "side", exact: true }).click();
+        await expect(image).toHaveAttribute("data-shapes", "1");
+        const region = page.waitForRequest(
+            (r) =>
+                r.url().includes("/records/42/region?") &&
+                new URL(r.url()).searchParams.get("input") === "side",
+        );
+        await page.getByTestId("try-zoom-open").click();
+        await page.getByText("原图大小", { exact: true }).click();
+        await region;
+    } finally {
+        await fake.dispose();
+    }
+});

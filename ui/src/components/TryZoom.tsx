@@ -84,7 +84,7 @@ export function TryZoom({ title, image, load, shapes, children, onClose, onOffli
     const current: View = view ?? fitView;
 
     // 记录图放大到 1:1 后只取当前可见像素。每块不超过接口的 1048576 像素。
-    const { record } = image.header;
+    const { record, input } = image.header;
     const [tiles, setTiles] = useState<{ x: number; y: number; canvas: HTMLCanvasElement }[]>([]);
     const [regionError, setRegionError] = useState("");
     const { zoom, cx, cy } = current;
@@ -105,11 +105,13 @@ export function TryZoom({ title, image, load, shapes, children, onClose, onOffli
                         y,
                         Math.min(1024, right - x),
                         Math.min(1024, bottom - y),
+                        input,
                     );
                     if (cancelled) return;
                     const h = part.header;
                     if (
                         h.record !== id ||
+                        h.input !== input ||
                         h.type !== "region" ||
                         h.source_width !== sw ||
                         h.source_height !== sh
@@ -133,7 +135,7 @@ export function TryZoom({ title, image, load, shapes, children, onClose, onOffli
             cancelled = true;
             clearTimeout(timer);
         };
-    }, [record, size, zoom, cx, cy, dragging, sw, sh, onOffline]);
+    }, [record, input, size, zoom, cx, cy, dragging, sw, sh, onOffline]);
 
     // 事件里要用最新的（一帧里来好几个滚轮、拖动事件时，按上一个改完的再改）。
     const latest = useRef({ size, fitView });

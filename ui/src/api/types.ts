@@ -780,6 +780,7 @@ export interface TryRequest {
 export type TryNodeState = "ok" | "error" | "not_run" | "skipped";
 
 export interface TryNodeResult {
+    input?: string | null;
     id: string;
     op: string;
     state: TryNodeState;

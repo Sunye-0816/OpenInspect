@@ -1786,3 +1786,20 @@ main {
     bottom: 5px;
     background: #861e1e;
 }
+
+.camera-tabs {
+    display: flex;
+    gap: 4px;
+    flex-wrap: wrap;
+    padding: 4px 0;
+}
+.camera-tabs button {
+    max-width: 100%;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+.camera-tabs button[aria-pressed="true"] {
+    background: #1857a4;
+    color: white;
+    border-color: #1857a4;
+}
