@@ -307,8 +307,13 @@ export const StationTile = memo(function StationTile({
             {pairing &&
                 pairing.min_interval_ms !== null &&
                 pairing.min_interval_ms < 2 * pairing.window_ms && (
-                    <p className="tile-note trigger-missed" data-testid="pair-warning">
-                        两件最短间隔不足配对窗口的两倍，请调小配对窗口。
+                    <p
+                        className="tile-note trigger-missed"
+                        data-testid="pair-warning"
+                        title="窗口要小于两件最短间隔的一半，不然少一张图时会把前后两件凑到一起。在流程页的“拍照方式”里改。"
+                    >
+                        配对窗口 {pairing.window_ms} 毫秒太大，两件最短只隔{" "}
+                        {formatFixed(pairing.min_interval_ms)} 毫秒，请调小。
                     </p>
                 )}
             {station.camera_message !== "" && (

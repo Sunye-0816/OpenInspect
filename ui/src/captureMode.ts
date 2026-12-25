@@ -1,10 +1,13 @@
 // Copyright 2026 The OpenInspect Authors
 // SPDX-License-Identifier: Apache-2.0
 //
-// 工位的拍照方式（任务 034）：连续出图、接线触发、等信号拍照。存在工位文件里相机的 trigger 和 features
-// （ARCHITECTURE.md 的“工位文件”）。这里从文件里认出是哪一种，选好以后改成新的内容，别的参数不动。
+// 工位的拍照方式（任务 034、040）：连续出图、接线触发、等信号拍照，几台相机时连续出图换成定时拍照。存在工位文件里
+// 相机的 trigger、software_trigger_interval_ms 和 features（ARCHITECTURE.md 的“工位文件”）。这里从文件里认出是
+// 哪一种，选好以后改成新的内容，别的参数不动。
 
-import { camerasOf, stationsOf, type Fields, type Feature, featuresOf } from "./stationCamera";
+import type { Pairing } from "./api/types";
+import { camerasOf, type Feature, featuresOf, type Fields, stationsOf } from "./stationCamera";
+import { formatFixed } from "./text";
 
 export type CaptureMode = "free" | "wire" | "command" | "timer";
 
@@ -13,9 +16,10 @@ export interface Capture {
     // 接线触发用的：相机的哪个输入点（TriggerSource）、触发什么（TriggerSelector，空的是不设）。
     line: string;
     selector: string;
-    lines?: string[];
-    windowMs?: number;
-    interval?: number;
+    // 下面几个只有几台相机时才有。
+    lines?: string[]; // 接线触发：每台相机的输入点，次序和工位文件里的相机一样，line 是第一台的
+    windowMs?: number; // 接线触发：配对窗口，工位文件的 pair_window_ms
+    interval?: number; // 定时拍照：每隔多少毫秒拍一件
 }
 
 export const CAPTURE_TEXT: Record<CaptureMode, string> = {
@@ -41,7 +45,8 @@ export function isLineName(text: string): boolean {
     return /^[A-Za-z]\w*$/.test(text) && text !== "Software";
 }
 
-// 单台相机保持原来的识别规则。多台只有接线输入点可以不同。
+// 现在的拍照方式。没设过（按相机里存的），或者不是界面设得出来的时为 null，例如一台相机软件定时触发、几台相机各自
+// 连续出图、几台设得不一样。几台相机只有接线触发的输入点可以各接各的。
 export function captureOf(content: unknown, station: string): Capture | null {
     const list = camerasOf(content, station);
     const modes = list.map((c) => readMode(c, list.length > 1));
@@ -67,6 +72,7 @@ export function captureOf(content: unknown, station: string): Capture | null {
     };
 }
 
+// 从一台相机的设置认出拍照方式，multi 是工位有几台相机。
 function readMode(camera: Fields, multi: boolean): Capture | null {
     const capture: Capture = { mode: "command", line: "", selector: "FrameStart" };
     if (camera.trigger === "command") return capture;
@@ -117,6 +123,7 @@ export function withCapture(content: unknown, station: string, capture: Capture)
     return next;
 }
 
+// 把一台相机改成 capture，line 是这一台的输入点。
 function writeMode(camera: Fields, capture: Capture) {
     const { mode } = capture;
     delete camera.trigger;
@@ -139,4 +146,32 @@ function writeMode(camera: Fields, capture: Capture) {
     const features = [...keep(old.slice(0, split)), ...added, ...keep(old.slice(split))];
     if (features.length > 0) camera.features = features;
     else delete camera.features;
+}
+
+// 按运行时量到的间隔（没运行过时 pairing 为 null）说配对窗口填多少合适；tooWide：现在填的太大，少一张图就可能把
+// 前后两件凑到一起。
+export function pairingAdvice(
+    pairing: Pairing | null,
+    windowMs: number,
+): { text: string; tooWide: boolean } {
+    const offset = pairing?.max_offset_ms ?? null;
+    const gap = pairing?.min_interval_ms ?? null;
+    const tooWide = gap !== null && gap < 2 * windowMs;
+    const rule = "窗口要大于几张图先后到的时间差，小于两件最短间隔的一半。";
+    if (offset === null && gap === null) {
+        return { text: `${rule}这两个数接线触发运行过一次以后才量得到。`, tooWide };
+    }
+    const facts = [
+        offset !== null && `几张图最多差 ${formatFixed(offset)} 毫秒`,
+        gap !== null && `两件最短隔 ${formatFixed(gap)} 毫秒`,
+    ].filter((fact) => fact !== false);
+    const measured = `上次运行量到：${facts.join("，")}。`;
+    if (offset === null || gap === null) return { text: measured + rule, tooWide };
+    const lower = Math.floor(offset) + 1;
+    const upper = Math.min(10_000, Math.ceil(gap / 2) - 1);
+    const advice =
+        lower <= upper
+            ? `建议窗口 ${lower}～${upper} 毫秒。`
+            : "没有合适的窗口：两件隔得太近，或者几张图到得太散，检查触发间隔和曝光时间。";
+    return { text: measured + advice, tooWide };
 }

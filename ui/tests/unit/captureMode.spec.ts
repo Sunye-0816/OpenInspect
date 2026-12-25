@@ -9,6 +9,7 @@ import {
     captureOf,
     droppedFeatures,
     isLineName,
+    pairingAdvice,
     withCapture,
 } from "../../src/captureMode";
 
@@ -195,4 +196,26 @@ test("多相机同拍，接线的输入点可不同，拍照方式不同时先�
         ],
     });
     expect(captureOf(withCapture(timed, "box", COMMAND), "box")).toEqual(COMMAND);
+});
+
+test("配对窗口填多少：没量到时说明，量到的留一位小数，太大时提醒", () => {
+    const pairing = (max: number | null, min: number | null) => ({
+        window_ms: 50,
+        max_offset_ms: max,
+        min_interval_ms: min,
+    });
+    const none = pairingAdvice(null, 50);
+    expect(none.tooWide).toBe(false);
+    expect(none.text).toContain("接线触发运行过一次以后才量得到");
+    expect(pairingAdvice(pairing(null, null), 50)).toEqual(none);
+    expect(pairingAdvice(pairing(12.123456, 480.25), 50)).toEqual({
+        text: "上次运行量到：几张图最多差 12.1 毫秒，两件最短隔 480.3 毫秒。建议窗口 13～240 毫秒。",
+        tooWide: false,
+    });
+    // 正好两倍不算太大；每次都没凑齐时只量得到间隔。
+    expect(pairingAdvice(pairing(null, 100), 50).tooWide).toBe(false);
+    const wide = pairingAdvice(pairing(null, 99), 50);
+    expect(wide.tooWide).toBe(true);
+    expect(wide.text).toMatch(/^上次运行量到：两件最短隔 99\.0 毫秒。窗口要/);
+    expect(pairingAdvice(pairing(40, 60), 50).text).toContain("没有合适的窗口");
 });
