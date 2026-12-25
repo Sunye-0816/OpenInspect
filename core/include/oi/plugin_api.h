@@ -21,7 +21,9 @@
 // 6：Detection 加了 mask_x、mask_y 和 contours，mask 改为只截取目标所在的那一块（分割，任务 027）。
 // 7：Detection 加了 text（读码、OCR，任务 036）。
 // 8：ModelSpec 加了 static_shapes（文字识别的模型输入宽度不固定，任务 037）。
-#define OI_PLUGIN_ABI_VERSION 9
+// 9：CameraDeviceInfo 加了 problem（USB3 相机，任务 038）。
+// 10：ParamDef 加了 needs_stop，HostServices 加了 previous（运行中改参数，任务 041）。
+#define OI_PLUGIN_ABI_VERSION 10
 
 // 插件内的写法：
 //   OI_PLUGIN_EXPORT int oi_plugin_abi_version() { return OI_PLUGIN_ABI_VERSION; }

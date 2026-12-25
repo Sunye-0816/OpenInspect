@@ -39,7 +39,7 @@ Json rangeValue(double v, bool integer_param) {
     return Json(v);
 }
 
-Json paramToJson(const ParamDef& def) {
+Json paramToJson(const ParamDef& def, bool side_effects) {
     Json p;
     p["name"] = def.name;
     p["label"] = def.label;
@@ -78,6 +78,7 @@ Json paramToJson(const ParamDef& def) {
     }
     p["choices"] = std::move(choices);
     p["advanced"] = def.advanced;
+    p["needs_stop"] = def.needs_stop || side_effects;
     return p;
 }
 
@@ -191,7 +192,9 @@ Json registryToJson(const Registry& registry) {
         op["inputs"] = portsToJson(info.inputs);
         op["outputs"] = portsToJson(info.outputs);
         Json params = Json::array();
-        for (const auto& def : info.params) params.push_back(paramToJson(def));
+        for (const auto& def : info.params) {
+            params.push_back(paramToJson(def, info.side_effects));
+        }
         op["params"] = std::move(params);
         operators.push_back(std::move(op));
     }

@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 //
 // 流程（oi/flow.h）的测试。退出码 = 失败的检查数。
+#include <atomic>
 #include <cstddef>
 #include <cstdint>
 #include <filesystem>
@@ -10,6 +11,7 @@
 #include <memory>
 #include <stdexcept>
 #include <string>
+#include <thread>
 #include <vector>
 
 #include "oi/flow.h"
@@ -273,6 +275,56 @@ private:
     std::vector<oi::Tensor> outputs_;
 };
 
+// 加载很慢的算子：模型没换时和同一个节点原来的实例共用（HostServices::previous）。
+// total 是跑过几次的累计，只在实例里，用来看出换没换实例。
+class ModelOp : public oi::IOperator {
+public:
+    static std::atomic<int> model_loads;
+    static std::atomic<int> inits;
+
+    oi::OperatorInfo info() const override {
+        auto i = baseInfo("test.model");
+        i.outputs = {{"above", "bool"}, {"total", "std::int64_t"}};
+        i.params = {{"model_path", "", std::string("a.onnx"), 0, 0},
+                    {"threshold", "", 0.5, 0.0, 1.0}};
+        i.params[0].needs_stop = true;
+        return i;
+    }
+    void setHost(const oi::HostServices& host) override { previous_ = host.previous; }
+    oi::Status init(const oi::Params& p) override {
+        ++inits;
+        const auto* previous = dynamic_cast<const ModelOp*>(previous_);
+        previous_ = nullptr;
+        std::string path = "a.onnx";
+        if (p.count("model_path")) path = std::get<std::string>(p.at("model_path"));
+        if (p.count("threshold")) threshold_ = std::get<double>(p.at("threshold"));
+        if (threshold_ == 0.0) return {oi::StatusCode::kInvalidArgument, "threshold must not be 0"};
+        if (previous != nullptr && previous->path_ == path) {
+            model_ = previous->model_;
+        } else {
+            ++model_loads;
+            model_ = std::make_shared<const double>(0.6);  // 这个“模型”总是给 0.6 分
+        }
+        path_ = path;
+        return oi::Status::Ok();
+    }
+    oi::Status run(oi::Context& ctx, const std::vector<std::string>&,
+                   const std::vector<std::string>& out) override {
+        ctx.set(out[0], *model_ > threshold_);
+        ctx.set(out[1], ++total_);
+        return oi::Status::Ok();
+    }
+
+private:
+    const oi::IOperator* previous_ = nullptr;
+    std::string path_;
+    std::shared_ptr<const double> model_;
+    double threshold_ = 0.5;
+    std::int64_t total_ = 0;
+};
+std::atomic<int> ModelOp::model_loads{0};
+std::atomic<int> ModelOp::inits{0};
+
 template <typename T>
 std::unique_ptr<oi::IOperator> make() {
     return std::make_unique<T>();
@@ -287,6 +339,7 @@ oi::Registry makeRegistry() {
     CHECK(reg.add(&make<ImageMeanOp>).ok());
     CHECK(reg.add(&make<FaultyOp>).ok());
     CHECK(reg.add(&make<InferOp>).ok());
+    CHECK(reg.add(&make<ModelOp>).ok());
     return reg;
 }
 
@@ -720,6 +773,103 @@ void testInferenceBackendInFlow() {
     if (op) CHECK(op->init({}).code() == oi::StatusCode::kFailedPrecondition);
 }
 
+std::string modelNode(const std::string& id, const std::string& params) {
+    return R"({"id": ")" + id + R"(", "op": "test.model", "params": {)" + params + "}}";
+}
+
+// 跑一次，返回某个节点的 above 和 total（写成 "true 3"）。
+std::string runModel(oi::Flow& flow, const std::string& id) {
+    oi::Context ctx;
+    const oi::Status st = flow.run(ctx);
+    if (!st.ok()) return st.message();
+    const auto* above = ctx.get<bool>(id + ".above");
+    const auto* total = ctx.get<std::int64_t>(id + ".total");
+    if (above == nullptr || total == nullptr) return "missing output";
+    return (*above ? "true " : "false ") + std::to_string(*total);
+}
+
+// 只改参数（fromJson 的 previous）：没变的节点共用实例，变了的新建，模型没换就不重新加载。
+void testReusePrevious() {
+    const oi::Registry reg = makeRegistry();
+    const std::string first =
+        flowJson(modelNode("m", R"("threshold": 0.5)") + "," + modelNode("other", ""));
+    std::unique_ptr<oi::Flow> flow;
+    CHECK(oi::Flow::fromJson(first, reg, &flow).ok());
+    if (!flow) return;
+    CHECK(runModel(*flow, "m") == "true 1");
+    CHECK(runModel(*flow, "other") == "true 2");
+
+    // m 的阈值变了：新实例，模型共用；other 没变：还是原来的实例，累计接着加。
+    ModelOp::model_loads = 0;
+    ModelOp::inits = 0;
+    const std::string raised =
+        flowJson(modelNode("m", R"("threshold": 0.7)") + "," + modelNode("other", ""));
+    std::unique_ptr<oi::Flow> next;
+    CHECK(oi::Flow::fromJson(raised, reg, &next, "", flow.get()).ok());
+    CHECK(ModelOp::inits == 1 && ModelOp::model_loads == 0);
+    // 换上以前，原来的照样能跑。
+    CHECK(runModel(*flow, "m") == "true 3");
+    flow = std::move(next);  // 换上新的，放掉原来的
+    if (!flow) return;
+    CHECK(runModel(*flow, "m") == "false 1");
+    CHECK(runModel(*flow, "other") == "true 5");
+
+    // 加载失败：原来的不受影响。
+    std::unique_ptr<oi::Flow> bad;
+    const std::string zero =
+        flowJson(modelNode("m", R"("threshold": 0)") + "," + modelNode("other", ""));
+    const oi::Status st = oi::Flow::fromJson(zero, reg, &bad, "", flow.get());
+    CHECK(st.code() == oi::StatusCode::kInvalidArgument && bad == nullptr);
+    CHECK(contains(st.message(), "node \"m\" (test.model): init failed: threshold must not be 0"));
+    CHECK(runModel(*flow, "m") == "false 3");
+
+    // 换了模型：重新加载。
+    ModelOp::model_loads = 0;
+    const std::string other_model =
+        flowJson(modelNode("m", R"("model_path": "b.onnx")") + "," + modelNode("other", ""));
+    CHECK(oi::Flow::fromJson(other_model, reg, &next, "", flow.get()).ok());
+    CHECK(ModelOp::model_loads == 1);
+
+    // 同一个 ID 换了算子、不给 previous：都从头加载。
+    CHECK(oi::Flow::fromJson(flowJson(R"({"id": "m", "op": "test.const_int"})"), reg, &next, "",
+                             flow.get())
+              .ok());
+    ModelOp::model_loads = 0;
+    CHECK(oi::Flow::fromJson(raised, reg, &next, "", next.get()).ok());
+    CHECK(ModelOp::model_loads == 2);
+    CHECK(oi::Flow::fromJson(raised, reg, &next).ok());
+    CHECK(ModelOp::model_loads == 4);
+}
+
+// 一边跑一边反复换：加载在这个线程里做，另一个线程在跑原来的。
+void testReuseWhileRunning() {
+    const oi::Registry reg = makeRegistry();
+    const auto json = [](int i) {
+        return flowJson(modelNode("m", R"("threshold": 0.)" + std::to_string(1 + i % 9)) + "," +
+                        modelNode("other", ""));
+    };
+    std::unique_ptr<oi::Flow> flow;
+    CHECK(oi::Flow::fromJson(json(0), reg, &flow).ok());
+    if (!flow) return;
+    ModelOp::model_loads = 0;
+    std::int64_t runs = 0;
+    for (int i = 1; i <= 50; ++i) {
+        std::unique_ptr<oi::Flow> next;
+        std::atomic<bool> loaded{false};
+        std::thread worker([&] {
+            do {
+                CHECK(runModel(*flow, "other") == "true " + std::to_string(++runs));
+            } while (!loaded);
+        });
+        const oi::Status st = oi::Flow::fromJson(json(i), reg, &next, "", flow.get());
+        loaded = true;
+        worker.join();
+        CHECK(st.ok() && next != nullptr);
+        if (next) flow = std::move(next);
+    }
+    CHECK(ModelOp::model_loads == 0);
+}
+
 // 用真正的插件跑一遍：example.threshold_count。
 void testWithExamplePlugin() {
 #ifdef OI_TEST_PLUGIN_DIR
@@ -766,6 +916,8 @@ int main() {
     testValueTypeNames();
     testGeometryPortTypes();
     testInferenceBackendInFlow();
+    testReusePrevious();
+    testReuseWhileRunning();
     testWithExamplePlugin();
     std::cout << (g_failures == 0 ? "all tests passed" : "FAILED") << " (" << g_failures
               << " failures)\n";

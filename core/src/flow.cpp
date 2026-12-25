@@ -107,7 +107,7 @@ struct Node {
     std::string id;
     std::string op;
     OperatorInfo info;
-    std::unique_ptr<IOperator> instance;
+    std::shared_ptr<IOperator> instance;  // 只改参数时和原来的流程共用没变的
     Params params;
     std::vector<std::string> input_keys;   // 与 info.inputs 的顺序一致
     std::vector<std::string> output_keys;  // 与 info.outputs 的顺序一致
@@ -235,8 +235,17 @@ struct FlowData {
     std::vector<Node> nodes;  // 按执行顺序
 };
 
+// 只改参数时，原来的流程里 ID 和算子都相同的节点；没有时返回 nullptr。
+const Node* findPrevious(const FlowData* previous, const Node& node) {
+    if (previous == nullptr) return nullptr;
+    for (const Node& old : previous->nodes) {
+        if (old.id == node.id) return old.op == node.op ? &old : nullptr;
+    }
+    return nullptr;
+}
+
 Status buildFlow(const json::Value& root, const Registry& registry, const std::string& base_dir,
-                 FlowData* impl) {
+                 const FlowData* previous, FlowData* impl) {
     if (!root.isObject()) return invalid(root, "a flow must be a JSON object");
     Status st = checkKeys(root,
                           {"format", "version", "name", "description", "inputs", "nodes", "outputs",
@@ -424,19 +433,25 @@ Status buildFlow(const json::Value& root, const Registry& registry, const std::s
         }
     }
 
-    // 按执行顺序初始化算子。
+    // 按执行顺序初始化算子。参数没变的节点共用原来的实例，它已经初始化过了。
     for (std::size_t i : order) {
         Node& node = declared[i];
+        const Node* old = findPrevious(previous, node);
         Status init_status;
-        try {
-            HostServices host;
-            host.registry = &registry;
-            node.instance->setHost(host);
-            init_status = node.instance->init(node.params);
-        } catch (const std::exception& e) {
-            init_status = {StatusCode::kInternal, std::string("exception: ") + e.what()};
-        } catch (...) {
-            init_status = {StatusCode::kInternal, "unknown exception"};
+        if (old != nullptr && old->params == node.params) {
+            node.instance = old->instance;
+        } else {
+            try {
+                HostServices host;
+                host.registry = &registry;
+                host.previous = old != nullptr ? old->instance.get() : nullptr;
+                node.instance->setHost(host);
+                init_status = node.instance->init(node.params);
+            } catch (const std::exception& e) {
+                init_status = {StatusCode::kInternal, std::string("exception: ") + e.what()};
+            } catch (...) {
+                init_status = {StatusCode::kInternal, "unknown exception"};
+            }
         }
         if (!init_status.ok()) {
             return {init_status.code(), nodeLabel(node.id) + " (" + node.op +
@@ -459,14 +474,16 @@ Flow::Flow(std::unique_ptr<Impl> impl) : impl_(std::move(impl)) {}
 Flow::~Flow() = default;
 
 Status Flow::fromJson(const std::string& json_text, const Registry& registry,
-                      std::unique_ptr<Flow>* out, const std::string& base_dir) {
+                      std::unique_ptr<Flow>* out, const std::string& base_dir,
+                      const Flow* previous) {
     if (out == nullptr) return {StatusCode::kInvalidArgument, "Flow::fromJson: out is null"};
     try {
         json::Value root;
         Status st = json::parse(json_text, &root);
         if (!st.ok()) return st;
         auto impl = std::make_unique<Impl>();
-        st = buildFlow(root, registry, base_dir, &impl->data);
+        st = buildFlow(root, registry, base_dir,
+                       previous != nullptr ? &previous->impl_->data : nullptr, &impl->data);
         if (!st.ok()) return st;
         // 构造函数是私有的，make_unique 用不了；new 出来立即交给 unique_ptr。
         out->reset(new Flow(std::move(impl)));

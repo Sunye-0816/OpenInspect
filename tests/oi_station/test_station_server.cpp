@@ -165,6 +165,27 @@ public:
 
 std::unique_ptr<oi::IOperator> makeUiFieldsOp() { return std::make_unique<UiFieldsOp>(); }
 
+// 一个参数运行中能改，一个不能。
+class NeedsStopOp final : public oi::IOperator {
+public:
+    oi::OperatorInfo info() const override {
+        oi::OperatorInfo i;
+        i.name = "test.needs_stop";
+        i.version = "1.0.0";
+        i.license = "Apache-2.0";
+        i.params = {{"model_path", "Model", std::string()}, {"threshold", "Threshold", 0.5}};
+        i.params[0].needs_stop = true;
+        return i;
+    }
+    oi::Status init(const oi::Params&) override { return oi::Status::Ok(); }
+    oi::Status run(oi::Context&, const std::vector<std::string>&,
+                   const std::vector<std::string>&) override {
+        return oi::Status::Ok();
+    }
+};
+
+std::unique_ptr<oi::IOperator> makeNeedsStopOp() { return std::make_unique<NeedsStopOp>(); }
+
 // ---------------------------------------------------------------------------
 // 工具
 // ---------------------------------------------------------------------------
@@ -398,7 +419,19 @@ void testRegistryUiFields() {
         // 没有可选值时是空数组。
         CHECK((*sigma)["choices"].is_array() && (*sigma)["choices"].empty());
         CHECK((*sigma)["advanced"] == true);
+        // 会影响外部的算子，参数都不能在运行中改。
+        CHECK((*sigma)["needs_stop"] == true);
     }
+
+    CHECK(registry.add(&makeNeedsStopOp).ok());
+    j = oi::station::registryToJson(registry);
+    op = findByName(j["operators"], "test.needs_stop");
+    CHECK(op != nullptr);
+    if (op == nullptr) return;
+    Json* model_path = findByName((*op)["params"], "model_path");
+    Json* threshold = findByName((*op)["params"], "threshold");
+    CHECK(model_path != nullptr && (*model_path)["needs_stop"] == true);
+    CHECK(threshold != nullptr && (*threshold)["needs_stop"] == false);
 }
 
 // ---------------------------------------------------------------------------

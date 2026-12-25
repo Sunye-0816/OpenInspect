@@ -40,6 +40,10 @@ struct ParamDef {
     // Registry::add 检查默认值在里面、值不重复，流程加载时检查参数的值在里面。
     std::vector<ParamChoice> choices{};
     bool advanced = false;  // 不常改的参数，参数面板里默认收起
+    // 运行中不能改，要先停止运行。给改了就要重新加载模型的参数（模型文件、推理后端、设备、精度等）用：
+    // 运行中加载又慢又占显存，会拖慢正在做的检测。有 side_effects 的算子不用写，它的参数都不能在
+    // 运行中改。
+    bool needs_stop = false;
 };
 
 struct PortDef {
@@ -67,11 +71,18 @@ struct OperatorInfo {
 };
 
 class Registry;
+class IOperator;
 
 // 宿主在调用 init() 之前交给算子的服务。里面的指针只保证在接下来的 init() 返回之前有效：
 // 算子可以在 setHost() 里记下，在 init() 里使用，init() 之后不要再用。
 struct HostServices {
     const Registry* registry = nullptr;  // 用来创建推理后端，见 Registry::createBackend
+    // 只改参数时（Flow::fromJson 的 previous），同一个节点原来的实例，算子名一定相同；平时为空。
+    // 加载起来慢的算子用它：模型没换就和它共用（例如用 shared_ptr 存推理后端），不重新加载。
+    // init() 期间它可能正在别的线程里 run()，所以只能读它在自己的 init()
+    // 以后不再变的成员，不能调它的 run()，也不能调共用的推理后端的 infer()。新实例的 run()
+    // 开始以后，它不会再 run()。
+    const IOperator* previous = nullptr;
 };
 
 // 一个处理步骤。实例不是线程安全的，每个流水线线程持有自己的实例。

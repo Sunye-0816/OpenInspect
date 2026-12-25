@@ -58,7 +58,7 @@
 | 角色 | 谁 | 能做什么 |
 |---|---|---|
 | `viewer` | 操作工 | 只看：服务信息、注册表、相机、工位文件、流程、运行状态、结果、预览图、原图局部、锁、模型库、字模库、训练任务、显卡加速；登录以后能改自己的密码 |
-| `engineer` | 工程师 | `viewer` 能做的，加上开始和停止运行、锁定和替换工位文件和流程、给下一件的工件编号、给拍照信号、导入和删除模型、教和删除字模、管数据集、标注、转换和训练、做显卡检查、看审计日志 |
+| `engineer` | 工程师 | `viewer` 能做的，加上开始和停止运行、锁定和替换工位文件和流程、运行中改参数、给下一件的工件编号、给拍照信号、导入和删除模型、教和删除字模、管数据集、标注、转换和训练、做显卡检查、看审计日志 |
 | `admin` | 管理员 | `engineer` 能做的，加上解开别人的锁、看和改对接设置、改加密设置和证书、装和删训练环境、开关显卡加速和装它的运行库、管账号（3.26） |
 
 角色不够返回 403 `PermissionDenied`。
@@ -157,6 +157,7 @@
 | `station_file.replace` | 替换工位文件 | 工位文件路径 |
 | `flow.replace` | 替换流程 | 工位 ID |
 | `flow.create` | 新建流程文件（3.5） | 工位 ID |
+| `flow.params` | 改流程的参数（3.30） | 工位 ID；`detail` 里有 `changes`（每个参数的旧值和新值）、`applied`（从第几件起用新参数） |
 | `lock.break` | 管理员解开别人的锁 | 锁住的文件路径 |
 | `integration.replace` | 改对接设置（3.16） | `integration.json` 的路径 |
 | `integration.test` | 给 MES 发测试消息（3.16） | MES 的地址，不带查询参数；`detail` 里有 `outcome` |
@@ -177,7 +178,7 @@
 
 - `user`、`role`：谁做的；本机没登录、服务自己（启动、退出）、命令行时为 `null`。
 - `result`：成功为 `"ok"`，失败为错误的 `code`。`detail` 按 `action` 不同，可以没有。
-- 不写密码、令牌和文件内容。存一张图的标注（3.23）不写：一天能有几千次。
+- 不写密码、令牌和文件内容；`flow.params` 只写改了的那几个参数的值。存一张图的标注（3.23）不写：一天能有几千次。
 
 `GET /api/v1/audit?limit=100&before=<时间>`（`engineer`）：从新到旧给出最多 `limit` 条（1~1000，默认 100）；
 给了 `before` 就只给这个时间以前的。只查当前的 `audit.jsonl`，改过名的旧文件直接打开看。
@@ -200,6 +201,7 @@
 | `GET /api/v1/cameras` | `viewer` | 能找到的相机（3.3） |
 | `GET`、`PUT /api/v1/station-file` | `viewer`、`engineer` | 读、替换工位文件（3.4） |
 | `GET`、`PUT /api/v1/stations/{id}/flow` | `viewer`、`engineer` | 读、替换（新建）工位的流程（3.5） |
+| `PUT /api/v1/stations/{id}/flow/params` | `engineer` | 只改流程的几个参数，运行中也能改（3.30） |
 | `POST /api/v1/stations/{id}/flow/try` | `engineer` | 试跑流程（3.11） |
 | `GET /api/v1/run` | `viewer` | 运行状态和统计（3.6） |
 | `POST /api/v1/run/start`、`POST /api/v1/run/stop` | `engineer` | 开始、停止运行 |
@@ -291,9 +293,9 @@
         {"name": "edges", "type": "std::vector<Pose2D>", "label": "边缘点"}
       ],
       "params": [
-        {"name": "length", "label": "长度", "description": "Caliper length along search direction (px)", "type": "double", "default": 100.0, "min": 3.0, "max": 100000.0, "unit": "px", "choices": [], "advanced": false},
-        {"name": "polarity", "label": "极性", "description": "Edge polarity along search direction: dark_to_light, light_to_dark, any", "type": "std::string", "default": "any", "unit": "", "choices": [{"value": "dark_to_light", "label": "暗到亮"}, {"value": "light_to_dark", "label": "亮到暗"}, {"value": "any", "label": "都可以"}], "advanced": false},
-        {"name": "sigma", "label": "平滑", "description": "1D Gaussian smoothing sigma along search direction (px)", "type": "double", "default": 1.5, "min": 0.3, "max": 20.0, "unit": "px", "choices": [], "advanced": true}
+        {"name": "length", "label": "长度", "description": "Caliper length along search direction (px)", "type": "double", "default": 100.0, "min": 3.0, "max": 100000.0, "unit": "px", "choices": [], "advanced": false, "needs_stop": false},
+        {"name": "polarity", "label": "极性", "description": "Edge polarity along search direction: dark_to_light, light_to_dark, any", "type": "std::string", "default": "any", "unit": "", "choices": [{"value": "dark_to_light", "label": "暗到亮"}, {"value": "light_to_dark", "label": "亮到暗"}, {"value": "any", "label": "都可以"}], "advanced": false, "needs_stop": false},
+        {"name": "sigma", "label": "平滑", "description": "1D Gaussian smoothing sigma along search direction (px)", "type": "double", "default": 1.5, "min": 0.3, "max": 20.0, "unit": "px", "choices": [], "advanced": true, "needs_stop": false}
       ]
     }
   ],
@@ -316,6 +318,7 @@
 - 参数的 `unit`：显示在输入框后面的单位，没有时为空字符串。`choices`：字符串参数的可选值，没有时为空数组；
   不为空时 `type` 一定是 `std::string`，`default` 一定是其中一项的 `value`，流程里的值也只能是其中之一。
   `advanced`：不常改的参数，界面默认收起。这几项的含义见 ARCHITECTURE.md 的“算子信息里给界面用的部分”。
+- 参数的 `needs_stop`：运行中不能改，要先停止运行（3.30）。`side_effects` 为 `true` 的算子，每个参数都是 `true`。
 - `available`：推理后端、相机驱动在本机能不能用，和 `oi_cli` 列出来的一样。
 
 ### 3.3 相机 `GET /api/v1/cameras`
@@ -376,7 +379,7 @@
 
 服务按顺序检查和执行：
 
-1. 正在运行（包括正在开始、正在停止）：409，`reason` 为 `running`。版本 1 要先停止运行。
+1. 正在运行（包括正在开始、正在停止）：409，`reason` 为 `running`。版本 1 要先停止运行；只改流程的参数不用停（3.30）。
 2. 没有锁定：409，`reason` 为 `lock_required`；锁在别人手里：409，`reason` 为 `locked`。
 3. 没带 `If-Match`：428，`reason` 为 `revision_required`；和文件现在的 `revision` 不同（别人改过）：412，
    `reason` 为 `revision_mismatch`，要重新读一遍再改。
@@ -460,6 +463,7 @@
       "trigger": "camera",
       "trigger_ready": null,
       "backends": [{"node": "detect", "backend": "infer.openvino"}],
+      "flow_revision": "5d1e0c7b2a9f4e83",
       "total": {
         "elapsed_sec": 3600.0,
         "cycles": 36012, "pass_count": 35890, "fail_count": 110, "none_count": 0, "error_count": 12,
@@ -504,6 +508,8 @@
   的情况。`trigger` 为 `camera` 时为 `null`。
 - `backends`：流程里每个用深度学习模型的节点，这次运行实际用的推理后端（`auto` 已经换成选中的那个），`infer.tensorrt` 是在显卡上
   跑。没在运行时为空数组。
+- `flow_revision`：正在跑的流程的版本号，同 3.5 的 `revision`。和流程文件现在的不一样，说明开始运行以后文件被别的程序改过，
+  那些改动要停止再开始才生效。没在运行时为 `null`。
 - `total` 是 `StationStatsSnapshot` 的全程统计，字段名和 `apps/oi_cli/live_runner.h` 里的一样；`saved_images`、
   `save_dropped` 是存图线程存下和丢掉的张数（存图按工位文件的 `save_images`，同 `oi_cli live`）；`recorded`、
   `record_dropped` 是记录线程记下和丢掉的条数（3.13），记录库打不开时每件都算丢掉。`missed_triggers` 是没拍成的信号数
@@ -534,7 +540,7 @@
 - 锁属于一次登录（一个令牌）：同一个人在两台电脑上登录，也算两个人。
 - 锁 120 秒后自动失效，持有的客户端每 30 秒 `POST` 一次续期。退出登录、令牌过期或作废时它的锁一起解开。
 - 锁的是文件：几个工位共用一个流程文件时，锁住其中一个工位的流程就锁住了这个文件，别的工位来锁就是 `locked`。
-- 运行中也可以锁定、续期，界面可以先改着，保存要等停止运行（3.4 第 1 步）。
+- 运行中也可以锁定、续期，界面可以先改着，保存要等停止运行（3.4 第 1 步）；只改参数的不用等（3.30）。
 - 每次锁定有一个编号 `id`：续期不变；锁解开或过期以后再锁定（同一个令牌也一样）就是新的编号。编号是不透明的
   字符串，服务重启以后也不会和以前的重复。续期、解锁带上编号就只对这一把锁起作用：锁丢过（过期、被管理员解开）
   以后，续期不会悄悄拿到一把新锁，解锁也不会解开别人后来锁上的。
@@ -1810,6 +1816,55 @@ Modbus TCP（`docs/io-plc-trigger.md`）或者 OPC UA（`docs/io-opcua.md`）给
 - 不行时返回 400，原来的证书不变，`reason` 为：`bad_certificate`（看不懂，或者不能给服务器用）、`bad_password`（密码不对，或者要密码）、
   `key_mismatch`（私钥和证书不是一对）、`certificate_expired`（过期了，或者还没到生效时间）、`bad_names`。
 
+### 3.30 改参数 `PUT /api/v1/stations/{id}/flow/params`
+
+只改流程里几个参数的值，例如判定的上下限、分数的阈值。**运行中也能改，不用停，下一件开始生效**，同时存进流程文件，下次开始运行还是新的值。
+加减节点、改连线还是用 3.5，要先停止运行。
+
+`engineer`，要先锁定这个流程（3.7），请求头带 `If-Match`（3.5 的 `revision`）：
+
+```json
+{"changes": [{"node": "gauge", "param": "upper", "value": 12.08}, {"node": "detect", "param": "score_threshold", "value": null}]}
+```
+
+- `changes`：1~200 项，同一个参数只能写一次。`value` 的类型同流程文件里的写法；`null` 表示从文件里去掉这个参数，用默认值。
+
+返回 200，返回头带新的 `ETag`：
+
+```json
+{"revision": "1c9a7f3e5b2d4068", "backup": "backups/20261225_101500_456_flow_top.json", "shared_with": ["side"], "applied": [{"station": "top", "from_seq": 36013}, {"station": "side", "from_seq": 35877}]}
+```
+
+- `applied`：正在运行的、用这个流程文件的每个工位，从第几件（`cycle` 消息的 `seq`）起用新参数。返回时已经换好了：正在做的那一件用旧参数
+  做完，后面的都用新的。没在运行时为空数组。
+- 值和文件里的完全一样时什么都不做：`revision` 不变，`backup` 为 `null`，`applied` 为空数组，不写审计日志。
+
+检查和执行的顺序。第 7 步以前出错时，文件和正在跑的检测都没有变：
+
+1. 正在停止：409，`reason` 为 `stopping`，停完再改。正在开始运行时等它开始完。
+2. 锁和版本，同 3.4 的第 2、3 步。
+3. `changes` 写得不对，节点不在流程里，或者算子没有这个参数：400。
+4. 正在运行时，参数的 `needs_stop`（3.2）为 `true`：409，`reason` 为 `needs_stop`。
+5. 正在运行时，流程文件和正在跑的不一样（`flow_revision` 和文件的 `revision` 不同）：409，`reason` 为 `flow_file_changed`，要停止再开始
+   运行才能改。
+6. 按新的值加载，不通过时返回它的错误码（多为 400）。正在运行时只重新建改了参数的节点，别的节点不动：模型不重新加载，和 PLC 的连接不断。
+   改了参数的节点会重新读它用的文件（模板、标定、字模）。没在运行时整个加载一遍，同 3.5。
+7. 备份旧文件、写新文件，同 3.4 的第 5 步。
+8. 换到每个正在运行的工位上。
+9. 写审计日志 `flow.params`，WebSocket 推 `config_changed`（`what` 为 `flow`，带 `applied`）。
+
+能对应到节点、参数的错误，`error` 里带 `node`、`param`，界面拿它标出是哪一个：
+
+```json
+{"error": {"code": "FailedPrecondition", "reason": "needs_stop", "message": "parameter 'model_path' of node 'detect' can only be changed while stopped", "node": "detect", "param": "model_path"}}
+```
+
+审计日志里每个参数写旧值和新值，文件里没写的是 `null`（用默认值）；文字超过 200 字节的截掉：
+
+```json
+{"action": "flow.params", "target": "top", "result": "ok", "detail": {"path": "D:/line1/flows/top.json", "shared_with": ["side"], "changes": [{"node": "gauge", "param": "upper", "old": 12.05, "new": 12.08}], "applied": [{"station": "top", "from_seq": 36013}], "old_revision": "5d1e0c7b2a9f4e83", "new_revision": "1c9a7f3e5b2d4068", "backup": "backups/20261225_101500_456_flow_top.json"}}
+```
+
 ## 4. WebSocket `GET /api/v1/events`
 
 - 地址 `ws://<主机>:<端口>/api/v1/events`。同时最多 8 个连接，再多的在握手前返回 503，`reason` 为 `too_many_connections`。
@@ -1931,10 +1986,11 @@ Modbus TCP（`docs/io-plc-trigger.md`）或者 OPC UA（`docs/io-opcua.md`）给
 ```
 
 `config_changed`：工位文件、流程或者对接设置（3.16）被替换了，或者新建了流程文件。`what` 为 `station_file`、`integration`、`https`（3.29）
-时 `stations` 为空数组；`https` 时 `revision` 为 `null`。
+时 `stations` 为空数组；`https` 时 `revision` 为 `null`。`what` 为 `flow` 时多一个 `applied`：运行中改了参数（3.30）时同它的返回，
+别的时候为空数组。
 
 ```json
-{"type": "config_changed", "time": "2026-12-10T13:10:00.456+08:00", "what": "flow", "stations": ["top", "side"], "revision": "1c9a7f3e5b2d4068", "by": "zhang"}
+{"type": "config_changed", "time": "2026-12-10T13:10:00.456+08:00", "what": "flow", "stations": ["top", "side"], "revision": "1c9a7f3e5b2d4068", "applied": [], "by": "zhang"}
 ```
 
 `lock`：锁的变化（锁定、解锁、过期、被管理员解开），`lock` 为 `null` 表示解开了；续期不推。
@@ -2166,4 +2222,4 @@ WebSocket 的预览图和 HTTP 的 `.../image`、`.../region` 用同一种格式
 
 ## 8. 以后加的（只加资源或字段，不升版本）
 
-运行中改参数立即生效、掩膜和热力图的像素；试跑时看中间图像、运行中试跑、样图存盘。
+掩膜和热力图的像素；试跑时看中间图像、运行中试跑、样图存盘。
