@@ -7,11 +7,12 @@ set_target_properties(oi_acquire_aravis_pixel_convert PROPERTIES
   CXX_VISIBILITY_PRESET hidden
   VISIBILITY_INLINES_HIDDEN ON)
 
-# GigE Vision 相机驱动插件（acquire.aravis）：依赖 Aravis（LGPL 动态链接）与 OpenCV（仅用于 Bayer 去马赛克）。
+# GigE Vision、USB3 Vision 相机驱动插件（acquire.aravis）：依赖 Aravis（LGPL 动态链接）与 OpenCV（仅用于 Bayer 去马赛克）。
 oi_add_plugin(acquire_aravis
   COMPONENT camera
   SOURCES
     aravis_driver.cpp
+    usb_cameras.cpp
   LIBS
     oi_acquire_aravis_pixel_convert
     oi::aravis

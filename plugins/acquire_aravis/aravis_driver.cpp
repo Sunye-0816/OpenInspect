@@ -1,8 +1,8 @@
 // Copyright 2026 The OpenInspect Authors
 // SPDX-License-Identifier: Apache-2.0
 //
-// GigE Vision 相机驱动插件（acquire.aravis）：使用 Aravis 0.8 直连 GigE Vision 相机
-// （测试与演示支持 Aravis 内置的模拟相机 Fake_*）。
+// 相机驱动插件（acquire.aravis）：用 Aravis 0.8 直连 GigE Vision 和 USB3 Vision 相机
+// （测试与演示支持 Aravis 内置的模拟相机 Fake_*）。macOS 上编译的 Aravis 不带 USB3 Vision。
 #include <arv.h>
 
 #include <atomic>
@@ -25,22 +25,30 @@
 #include "oi/camera.h"
 #include "oi/plugin_api.h"
 #include "pixel_convert.h"
+#include "usb_cameras.h"
 
 namespace oi {
 namespace acquire_aravis {
 namespace {
 
 constexpr char kDriverName[] = "acquire.aravis";
-constexpr char kDriverVersion[] = "0.1.0";
+constexpr char kDriverVersion[] = "0.2.0";
 constexpr char kDriverLicense[] =
     "Apache-2.0 AND LGPL-2.0-or-later AND LGPL-2.1-or-later AND LGPL-2.1-only AND MIT AND "
     "BSD-3-Clause AND Zlib";
 constexpr char kDriverSummary[] =
-    "Aravis GigE Vision camera driver (GigE Vision only in this version; "
-    "device_timestamp is in nanoseconds)";
+    "Aravis camera driver for "
+#if ARAVIS_HAS_USB
+    "GigE Vision and USB3 Vision cameras"
+#else
+    "GigE Vision cameras (built without USB3 Vision)"
+#endif
+    "; device_timestamp is in nanoseconds";
 constexpr char kOptionPrefix[] = "aravis.";
 constexpr char kFakePrefix[] = "Fake_";
 constexpr int kDefaultBufferCount = 8;
+// USB 相机等不到图时，每隔这么久问一次相机还在不在。
+constexpr std::chrono::seconds kUsbAliveCheckInterval{1};
 
 // Aravis 的设备列表和接口开关（arv_enable_interface / arv_update_device_list /
 // arv_get_n_devices / arv_get_device_* / arv_open_device）操作进程内全局状态，
@@ -180,6 +188,16 @@ bool isLockedDuringAcquisition(const std::string& name) {
            name == "DecimationHorizontal" || name == "DecimationVertical" || name == "PayloadSize";
 }
 
+// 打不开 USB 相机时的错误。能走到这里说明相机在、驱动也对，被占着是最常见的原因。
+Status mapUsbOpenError(GError** error, const std::string& id) {
+    const Status st = mapOpenError(error, id);
+    if (st.message().find("LIBUSB_ERROR_BUSY") == std::string::npos &&
+        st.message().find("LIBUSB_ERROR_ACCESS") == std::string::npos) {
+        return st;
+    }
+    return {StatusCode::kUnavailable, st.message() + " (in use by another program)"};
+}
+
 std::string mapProtocolToTransport(const char* protocol) {
     if (protocol == nullptr) return "";
     if (std::strcmp(protocol, "GigEVision") == 0) return "gige";
@@ -248,9 +266,12 @@ struct BufferReturnGuard {
 
 class AravisCamera final : public ICamera {
 public:
-    AravisCamera(ArvCameraPtr camera, CameraDeviceInfo device_info, int buffer_count,
+    // usb_open 只有 USB 相机有：登记着它正开着，见 usb_cameras.h。
+    AravisCamera(ArvCameraPtr camera, CameraDeviceInfo device_info,
+                 std::shared_ptr<const UsbCamera> usb_open, int buffer_count,
                  std::shared_ptr<std::atomic<bool>> control_lost, gulong control_lost_handler_id)
-        : camera_(std::move(camera)),
+        : usb_open_(std::move(usb_open)),
+          camera_(std::move(camera)),
           device_info_(std::move(device_info)),
           buffer_count_(buffer_count),
           control_lost_(std::move(control_lost)),
@@ -522,26 +543,18 @@ public:
                 }
             } tl_guard{this};
 
-            ArvStreamPtr stream(arv_camera_create_stream(camera_.get(), nullptr, nullptr, &error));
-            if (error != nullptr || !stream) {
-                return mapAravisError(&error, "create Aravis stream", StatusCode::kUnavailable);
-            }
-
-            for (int i = 0; i < buffer_count_; ++i) {
-                arv_stream_push_buffer(stream.get(), arv_buffer_new(payload, nullptr));
-            }
-
-            arv_camera_start_acquisition(camera_.get(), &error);
-            if (error != nullptr) {
-                return mapAravisError(&error, "start acquisition", StatusCode::kUnavailable);
-            }
+            payload_ = payload;
+            Status stream_st = startStream();
+            if (!stream_st.ok()) return stream_st;
 
             tl_guard.self = nullptr;
-            stream_ = std::move(stream);
             pixel_format_ = parsed_format;
             width_ = static_cast<int>(width);
             height_ = static_cast<int>(height);
             expected_row_bytes_ = row_bytes;
+            frame_id_base_ = 0;
+            last_frame_id_ = 0;
+            last_alive_ = std::chrono::steady_clock::now();
             started_ = true;
             return Status::Ok();
         } catch (const std::exception& e) {
@@ -555,11 +568,7 @@ public:
         try {
             if (!started_) return Status::Ok();
 
-            GError* error = nullptr;
-            arv_camera_stop_acquisition(camera_.get(), &error);
-            g_clear_error(&error);
-
-            stream_.reset();  // 同时停止收流线程并释放流中全部缓冲区
+            stopStream();
             started_ = false;
             setTlParamsLocked(false);
             return Status::Ok();
@@ -583,6 +592,11 @@ public:
             }
             if (control_lost_->load(std::memory_order_acquire)) {
                 return {StatusCode::kUnavailable, "camera control lost"};
+            }
+
+            if (stream_ == nullptr) {
+                // 上次重新开始取图没有成功（见下面的 restartStream）
+                return {StatusCode::kUnavailable, "camera stream is not running"};
             }
 
             using Clock = std::chrono::steady_clock;
@@ -614,17 +628,28 @@ public:
                     if (control_lost_->load(std::memory_order_acquire)) {
                         return {StatusCode::kUnavailable, "camera control lost"};
                     }
+                    const Status alive_st = checkUsbAlive();
+                    if (!alive_st.ok()) return alive_st;
                     if (timeout_ms == 0 || Clock::now() >= deadline) {
                         return {StatusCode::kDeadlineExceeded,
                                 "timed out waiting for camera frame"};
                     }
                     continue;
                 }
+                last_alive_ = Clock::now();
 
                 // 无论该帧成功、残缺或出错，都立即把 ArvBuffer 还回流，不让调用方占住驱动缓冲区。
                 BufferReturnGuard guard{stream_.get(), buffer};
 
-                if (arv_buffer_get_status(buffer) != ARV_BUFFER_STATUS_SUCCESS) {
+                const ArvBufferStatus buffer_status = arv_buffer_get_status(buffer);
+                if (buffer_status != ARV_BUFFER_STATUS_SUCCESS) {
+                    // USB 上一帧少了一截以后，后面每一帧的数据都会错位，Aravis 不会自己对齐，
+                    // 要重新开始取图。只是长度不对（SIZE_MISMATCH）说明帧尾还在原位，不用重来。
+                    if (isUsb() && buffer_status == ARV_BUFFER_STATUS_MISSING_PACKETS) {
+                        guard.releaseNow();
+                        const Status restart_st = restartStream();
+                        if (!restart_st.ok()) return restart_st;
+                    }
                     continue;
                 }
                 const ArvBufferPayloadType payload_type = arv_buffer_get_payload_type(buffer);
@@ -661,8 +686,14 @@ public:
                     convertPixelBuffer(pixel_format_, static_cast<const std::uint8_t*>(raw_data),
                                        data_size, width_, height_, src_stride, &dst);
 
-                const std::uint64_t frame_id =
+                std::uint64_t frame_id =
                     static_cast<std::uint64_t>(arv_buffer_get_frame_id(buffer));
+                if (isUsb()) {
+                    // USB3 Vision 每次开始取图都从 0 数，加 1 让 0 只表示不提供；中途重新开始过的
+                    // 接着上次的往后数。
+                    frame_id += frame_id_base_ + 1;
+                    last_frame_id_ = frame_id;
+                }
                 const std::uint64_t device_ts =
                     static_cast<std::uint64_t>(arv_buffer_get_timestamp(buffer));
                 const std::uint64_t system_ts_ns =
@@ -690,6 +721,65 @@ public:
     }
 
 private:
+    bool isUsb() const { return usb_open_ != nullptr; }
+
+    // 建一条流、放好缓冲区、让相机开始出图。
+    Status startStream() {
+        GError* error = nullptr;
+        ArvStreamPtr stream(arv_camera_create_stream(camera_.get(), nullptr, nullptr, &error));
+        if (error != nullptr || !stream) {
+            return mapAravisError(&error, "create Aravis stream", StatusCode::kUnavailable);
+        }
+
+        for (int i = 0; i < buffer_count_; ++i) {
+            arv_stream_push_buffer(stream.get(), arv_buffer_new(payload_, nullptr));
+        }
+
+        arv_camera_start_acquisition(camera_.get(), &error);
+        if (error != nullptr) {
+            return mapAravisError(&error, "start acquisition", StatusCode::kUnavailable);
+        }
+        stream_ = std::move(stream);
+        return Status::Ok();
+    }
+
+    void stopStream() {
+        GError* error = nullptr;
+        arv_camera_stop_acquisition(camera_.get(), &error);
+        g_clear_error(&error);
+
+        stream_.reset();  // 同时停止收流线程并释放流中全部缓冲区
+    }
+
+    // 停下再开始，帧号接着往后数。这一次坏掉的帧算丢了一帧。
+    Status restartStream() {
+        frame_id_base_ = last_frame_id_ + 1;
+        last_frame_id_ = frame_id_base_;
+        stopStream();
+        if (control_lost_->load(std::memory_order_acquire)) {
+            return {StatusCode::kUnavailable, "camera control lost"};
+        }
+        return startStream();
+    }
+
+    // 拔掉 USB 相机时系统不一定通知到，等不到图时就读一次相机的寄存器看它还在不在。
+    Status checkUsbAlive() {
+        if (!isUsb()) return Status::Ok();
+        const auto now = std::chrono::steady_clock::now();
+        if (now - last_alive_ < kUsbAliveCheckInterval) return Status::Ok();
+        last_alive_ = now;
+
+        std::uint32_t version = 0;  // 地址 0 是协议版本，每台 USB3 Vision 相机都有，读它没有副作用
+        GError* error = nullptr;
+        if (arv_device_read_memory(arv_camera_get_device(camera_.get()), 0, sizeof(version),
+                                   &version, &error) &&
+            error == nullptr) {
+            return Status::Ok();
+        }
+        return {StatusCode::kUnavailable,
+                "camera does not respond: " + takeGErrorMessage(&error, "no answer")};
+    }
+
     Status checkFeatureWritable(ArvGcFeatureNode* feature_node, const std::string& name) const {
         GError* error = nullptr;
         const gboolean implemented = arv_gc_feature_node_is_implemented(feature_node, &error);
@@ -814,6 +904,7 @@ private:
         return fresh;
     }
 
+    std::shared_ptr<const UsbCamera> usb_open_;  // 写在 camera_ 前面，相机关掉以后才放掉
     ArvCameraPtr camera_;
     ArvStreamPtr stream_;
     CameraDeviceInfo device_info_;
@@ -823,6 +914,11 @@ private:
     int width_ = 0;
     int height_ = 0;
     std::size_t expected_row_bytes_ = 0;
+    guint payload_ = 0;
+    // 下面三个只有 USB 相机用
+    std::uint64_t frame_id_base_ = 0;
+    std::uint64_t last_frame_id_ = 0;
+    std::chrono::steady_clock::time_point last_alive_{};
     std::vector<Image> image_pool_;
     std::shared_ptr<std::atomic<bool>> control_lost_;
     gulong control_lost_handler_id_ = 0;
@@ -849,7 +945,7 @@ public:
             out->clear();
 
             std::lock_guard<std::mutex> lock(aravisGlobalMutex());
-            arv_update_device_list();
+            updateDeviceListLocked();
             const unsigned int count = arv_get_n_devices();
             out->reserve(count);
 
@@ -867,6 +963,11 @@ public:
                 dev.address = safeStr(arv_get_device_address(i));
                 out->push_back(std::move(dev));
             }
+
+            // 查 USB 失败（例如系统里没有 USB 控制器）不影响用 GigE 相机，不算出错。
+            std::vector<UsbCamera> usb_cameras;
+            listUsbCameras(&usb_cameras);
+            for (UsbCamera& usb : usb_cameras) out->push_back(std::move(usb.info));
             return Status::Ok();
         } catch (const std::exception& e) {
             return {StatusCode::kInternal, e.what()};
@@ -901,19 +1002,28 @@ public:
 
             ArvCameraPtr camera;
             CameraDeviceInfo device_info;
+            std::shared_ptr<const UsbCamera> usb_open;
 
             {
                 std::lock_guard<std::mutex> lock(aravisGlobalMutex());
                 if (is_fake) {
                     arv_enable_interface("Fake");
                 }
-                GError* error = nullptr;
-                camera.reset(arv_camera_new(spec.id.c_str(), &error));
-                if (!camera || error != nullptr) {
-                    return mapOpenError(&error, spec.id);
+                UsbCamera usb;
+                if (!is_fake && findUsbCameraLocked(spec.id, &usb)) {
+                    const Status usb_st = openUsbLocked(usb, &camera);
+                    if (!usb_st.ok()) return usb_st;
+                    usb_open = markUsbCameraOpen(usb);
+                    device_info = usb.info;
+                } else {
+                    disableAravisUsbLocked();
+                    GError* error = nullptr;
+                    camera.reset(arv_camera_new(spec.id.c_str(), &error));
+                    if (!camera || error != nullptr) {
+                        return mapOpenError(&error, spec.id);
+                    }
+                    device_info = queryDeviceInfoLocked(camera.get(), spec.id, is_fake);
                 }
-
-                device_info = queryDeviceInfoLocked(camera.get(), spec.id, is_fake);
             }
 
             ArvDevice* dev = arv_camera_get_device(camera.get());
@@ -949,9 +1059,9 @@ public:
                                       &destroyControlLostData, static_cast<GConnectFlags>(0));
             if (handler_id == 0) delete cb_data;
 
-            *out =
-                std::make_unique<AravisCamera>(std::move(camera), std::move(device_info),
-                                               buffer_count, std::move(control_lost), handler_id);
+            *out = std::make_unique<AravisCamera>(std::move(camera), std::move(device_info),
+                                                  std::move(usb_open), buffer_count,
+                                                  std::move(control_lost), handler_id);
             return Status::Ok();
         } catch (const std::exception& e) {
             return {StatusCode::kInternal, e.what()};
@@ -961,6 +1071,52 @@ public:
     }
 
 private:
+    // USB 相机由 usb_cameras.cpp 找，Aravis 只管 GigE 和模拟相机：Aravis 的 ID 用的是
+    // GUID，和机身上写的型号对不上，打不开的相机它也不列。
+    static void disableAravisUsbLocked() {
+#if ARAVIS_HAS_USB
+        arv_disable_interface("USB3Vision");
+#endif
+    }
+
+    static void updateDeviceListLocked() {
+        disableAravisUsbLocked();
+        arv_update_device_list();
+    }
+
+    static bool findUsbCameraLocked(const std::string& id, UsbCamera* out) {
+        std::vector<UsbCamera> cameras;
+        listUsbCameras(&cameras);
+        for (UsbCamera& camera : cameras) {
+            if (camera.info.id != id) continue;
+            *out = std::move(camera);
+            return true;
+        }
+        return false;
+    }
+
+    static Status openUsbLocked(const UsbCamera& usb, ArvCameraPtr* out) {
+#if ARAVIS_HAS_USB
+        if (usb.open_here) {
+            return {StatusCode::kUnavailable, "camera '" + usb.info.id + "' is already open"};
+        }
+        if (!usb.info.problem.ok()) {
+            return {usb.info.problem.code(),
+                    "camera '" + usb.info.id + "': " + usb.info.problem.message()};
+        }
+        GError* error = nullptr;
+        const std::unique_ptr<ArvDevice, GObjectDeleter> device(
+            arv_uv_device_new(usb.vendor.c_str(), usb.product.c_str(), usb.serial.c_str(), &error));
+        if (!device || error != nullptr) return mapUsbOpenError(&error, usb.info.id);
+        out->reset(arv_camera_new_with_device(device.get(), &error));
+        if (!*out || error != nullptr) return mapUsbOpenError(&error, usb.info.id);
+        return Status::Ok();
+#else
+        (void)out;
+        return {StatusCode::kUnavailable, "camera '" + usb.info.id + "': no USB3 Vision support"};
+#endif
+    }
+
     static CameraDeviceInfo queryDeviceInfoLocked(ArvCamera* camera,
                                                   const std::string& requested_id, bool is_fake) {
         CameraDeviceInfo info;
@@ -1027,7 +1183,7 @@ private:
         };
 
         if (!matchFromDeviceList(/*strict_cached_match=*/true) && !is_fake) {
-            arv_update_device_list();
+            updateDeviceListLocked();
             matchFromDeviceList(/*strict_cached_match=*/false);
         }
 

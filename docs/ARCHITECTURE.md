@@ -750,15 +750,25 @@ while (running) {
 }
 ```
 
-**`acquire.aravis`**（`plugins/acquire_aravis/`，在 `OI_WITH_ARAVIS=ON` 且 `OI_WITH_OPENCV=ON` 时编译，动态链接 LGPL 的 Aravis 和 GLib）：
+**`acquire.aravis`**（`plugins/acquire_aravis/`，在 `OI_WITH_ARAVIS=ON` 且 `OI_WITH_OPENCV=ON` 时编译，动态链接 LGPL 的 Aravis、GLib 和 libusb）：
 
-- 这一版只支持 GigE Vision（测试与演示时，打开以 `Fake_` 开头的 ID 例如 `Fake_1` 会启用 Aravis 内置模拟相机，`enumerate()` 不列出它）。
+- 支持 GigE Vision 和 USB3 Vision；macOS 上只有 GigE Vision（原因见任务单 038）。测试与演示时，打开以 `Fake_` 开头的 ID 例如 `Fake_1`
+  会启用 Aravis 内置模拟相机，`enumerate()` 不列出它。
+- USB3 相机的 ID 是“厂商-型号-序列号”，取自相机的 USB 描述符，换 USB 口、重新上电都不变。
+- 查找 USB3 相机不用 Aravis 的列表，插件自己用 libusb 查（`usb_cameras.cpp`）：接上了但打不开的也列出来，`CameraDeviceInfo::problem`
+  写明原因（Windows 上没有 WinUSB 驱动、被别的程序占着，Linux 上没有权限）。本进程正开着的相机不去碰它，照样列出来。
+  Linux 上被别的程序占着要到 `open()` 时才知道。
+- USB3 相机拔掉时系统不一定通知到，所以等不到图时每秒读一次相机的寄存器，读不到就返回 `kUnavailable`。
+- USB3 的一帧少了一截时，后面的数据会错位，Aravis 自己对不齐；插件发现以后停下再重新开始取图，帧号接着往后数，中间丢的帧
+  看得出来。
 - 支持的像素格式：`Mono8`、`Mono10`/`12`/`14`/`16`、`Mono10p`/`Mono12p`、`Mono10Packed`/`Mono12Packed`（打包格式要求每行“宽 × 每像素位数”为 8 的倍数）、`BayerRG8`/`BayerGR8`/`BayerGB8`/`BayerBG8`（由 OpenCV 去马赛克为 BGR）、`RGB8`/`RGB8Packed`、`BGR8`/`BGR8Packed`。
 - `CameraOpenSpec::buffer_count` 为 0 时默认分配 8 个帧缓冲区；打开 GigE 相机后会自动调用 `arv_camera_gv_auto_packet_size` 协商包大小（协商失败不算错误）。
 - 现场注意：
   - 一台相机接一个网口，并在网卡上开启巨型帧（Jumbo Frames）；
   - Windows 防火墙可能挡住相机发来的 UDP 图像包（GVSP），需要给程序放行；
-  - 相机和对应网卡的 IP 要在同一网段。
+  - 相机和对应网卡的 IP 要在同一网段；
+  - Windows 上 USB3 相机要换成 WinUSB 驱动才能用，步骤见 `docs/install-windows.md` 第 10 节；
+  - Linux 上要有读写 USB 设备的权限（按相机的厂商编号加一条 udev 规则：`SUBSYSTEM=="usb", ATTR{idVendor}=="<编号>", GROUP="plugdev", MODE="0660"`）。
 
 **`acquire.test_pattern`**（`tests/test_pattern/`，只给测试和演示用，不随发行版）：不接相机也能连续出图。
 编译测试时输出到 `bin/test_plugins/`，同一目录里还有一份 `example_threshold`，`oi_cli live` 和 `oi_station`
@@ -962,7 +972,7 @@ while (running) {
     --plugins build/dev-camera/bin/plugins
 ```
 
-- `oi_cli cameras [--plugins <目录>]`：列出已注册的相机驱动（版本、本机是否可用、许可证）以及每个驱动 `enumerate()` 找到的相机（ID、厂商、型号、序列号、接口、IP）。
+- `oi_cli cameras [--plugins <目录>]`：列出已注册的相机驱动（版本、本机是否可用、许可证）以及每个驱动 `enumerate()` 找到的相机（ID、厂商、型号、序列号、接口、IP），现在打不开的写明原因。
 - `oi_cli grab --driver <驱动> --camera <ID 或 IP> [--feature <名>=<值>]... [--count <N>] [--trigger software] [--timeout <毫秒>] --out <目录> [--plugins <目录>]`：
   - 按命令行给出的顺序调用 `setFeature()` 配置参数；`--trigger software` 会在未显式指定 `TriggerSelector` 和 `TriggerMode` 时先关闭 `AcquisitionStart`/`FrameBurstStart`/`FrameStart`，再按 `FrameStart` → `FrameBurstStart` → `AcquisitionStart` 选中第一个受支持的触发选择器设为 `TriggerMode=On`（没有 `TriggerSelector` 时直接设 `TriggerMode=On`），未指定 `TriggerSource` 时设为 `Software`，并在每帧 `grab()` 前执行一次 `TriggerSoftware`；
   - `start()` 后抓取 N 帧（默认 1，超时默认 5000 ms），逐帧打印帧号、尺寸、位深与上一帧间隔。保存文件命名规则：帧号非 0 时存成 `<目录>/frame_<帧号>.png`，相机不提供帧号（`frame_id == 0`）时按取图序号（从 1 开始）存成 `<目录>/frame_seq<序号>.png`（U16 自动存成 16 位 PNG，支持 UTF-8 中文目录）；
@@ -1448,7 +1458,7 @@ start msedge --kiosk http://127.0.0.1:8640/ --edge-kiosk-type=fullscreen
 - 装出来的和编译目录里 `bin/` 一个样子，程序按同样的相对位置找插件和库。CTest 的 `oi_install_tree` 装一遍，检查
   文件都在，测试程序、`bin/test_plugins/` 和导入库没装进去，装好的 `oi_cli` 能加载装好的全部插件（推理后端是
   available），装好的 `oi_station --help` 能运行。
-- 组件：`core` 是核心、两个程序、其余插件、界面和许可证；`camera` 是 `acquire.aravis` 和 Aravis、GLib 等 DLL；
+- 组件：`core` 是核心、两个程序、其余插件、界面和许可证；`camera` 是 `acquire.aravis` 和 Aravis、GLib、libusb 等 DLL；
   `onnxruntime`、`openvino` 是推理后端插件和运行库；`training` 是训练工具，只装在训练电脑上；`ocr` 是文字识别的模型。安装包按组件取（`cmake --install ... --component camera`）。
   同一个 DLL 可能几个组件都有（例如 OpenCV 和 zlib 的 DLL，用它们的插件分在不同组件里），装的是同一个文件。
   Windows 的导入库（`.lib`）在组件 `devel`，默认不装。
@@ -1456,7 +1466,7 @@ start msedge --kiosk http://127.0.0.1:8640/ --edge-kiosk-type=fullscreen
   和编译时 vcpkg 复制进编译目录的一样。插件按完整路径加载，它要的 DLL 先在插件自己的目录里找，不找 `bin/`，所以
   `bin/plugins/` 里也有一份。VC++ 运行库不装，安装包带微软的 `vc_redist.x64.exe`（`third_party/dependencies.json`）。
 - macOS、Linux：RPATH 是相对的（`@loader_path`、`$ORIGIN`；插件另加上一级目录），整个目录挪走也能用。只有相机插件
-  还按绝对路径找编译目录里 vcpkg 编成动态库的 Aravis、GLib；出 macOS、Linux 的发行版时再把它们带上。
+  还按绝对路径找编译目录里 vcpkg 编成动态库的 Aravis、GLib、libusb；出 macOS、Linux 的发行版时再把它们带上。
 - `licenses/` 下：`OpenInspect/`（本仓库的 LICENSE、NOTICE）；`third_party/` 下每个带源码的组件一个目录；
   `vcpkg/<包>/copyright`；`onnxruntime/`、`openvino/`、`uv/`；`ui/licenses.txt`（界面打包进去的 npm 包）。
   `vcpkg/` 只收 `third_party/dependencies.json` 里登记为随程序带的包（`kind` 为 `cpp`，`use` 为 `link-static` 或

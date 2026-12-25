@@ -475,8 +475,8 @@ Section "核心和界面" SecCore
   WriteUninstaller "$INSTDIR\uninstall.exe"
 SectionEnd
 
-Section "GigE 相机（Aravis）" SecCamera
-  DetailPrint "正在安装 GigE 相机驱动（Aravis）..."
+Section "工业相机（网口、USB3）" SecCamera
+  DetailPrint "正在安装工业相机组件（Aravis）..."
   SetOutPath "$INSTDIR"
   File /r "${STAGE}\camera\*"
 SectionEnd
@@ -516,7 +516,7 @@ SectionEnd
 
 !insertmacro MUI_FUNCTION_DESCRIPTION_BEGIN
   !insertmacro MUI_DESCRIPTION_TEXT ${SecCore} "OpenInspect 检测服务（oi_station）、命令行工具（oi_cli）、核心库、网页界面、基础插件与许可证文件（必装）。"
-  !insertmacro MUI_DESCRIPTION_TEXT ${SecCamera} "Aravis GigE Vision 相机驱动插件（acquire.aravis）及其运行库，含模拟相机 Fake_1。"
+  !insertmacro MUI_DESCRIPTION_TEXT ${SecCamera} "接 GigE Vision 和 USB3 Vision 相机的插件（acquire.aravis）及其运行库，含模拟相机 Fake_1。USB3 相机第一次用要换驱动，见安装指南。"
   !insertmacro MUI_DESCRIPTION_TEXT ${SecOnnxRuntime} "ONNX Runtime 推理后端插件（infer.onnxruntime）及官方运行库。"
   !insertmacro MUI_DESCRIPTION_TEXT ${SecOpenVino} "OpenVINO 推理后端插件（infer.openvino）及 Intel CPU/GPU 运行库。"
   !insertmacro MUI_DESCRIPTION_TEXT ${SecOcr} "“读文字（深度学习）”用的模型 PP-OCRv6（微型、小、中三种，约 176 MB），能读中文、英文和数字。不读文字的电脑可以不勾。"

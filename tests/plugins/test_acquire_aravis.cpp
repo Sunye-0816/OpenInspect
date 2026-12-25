@@ -264,7 +264,7 @@ void testRegistrationAndOpenErrors(const oi::Registry& registry) {
     CHECK(drivers.size() == 1);
     if (!drivers.empty()) {
         CHECK(drivers[0].name == "acquire.aravis");
-        CHECK(drivers[0].version == "0.1.0");
+        CHECK(drivers[0].version == "0.2.0");
         CHECK(drivers[0].license == kExpectedLicense);
         CHECK(drivers[0].summary.find("GigE") != std::string::npos);
         CHECK(drivers[0].summary.find("nanosecond") != std::string::npos);

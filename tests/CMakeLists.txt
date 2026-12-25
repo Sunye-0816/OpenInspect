@@ -182,6 +182,43 @@ if(TARGET oi_plugin_acquire_aravis)
   set_tests_properties(oi_acquire_aravis_tests PROPERTIES TIMEOUT 120)
 endif()
 
+# acquire.aravis 用 USB3 相机：真的插件和 Aravis，下面换成假的 libusb。假的和真的文件名一样，先加载它，
+# 插件和 Aravis 就都用它，所以测试程序不能链接 Aravis、libusb。
+if(TARGET oi_plugin_acquire_aravis AND OI_ARAVIS_USB)
+  add_library(oi_fake_libusb SHARED plugins/fake_libusb.cpp)
+  target_include_directories(oi_fake_libusb SYSTEM PRIVATE
+    $<TARGET_PROPERTY:PkgConfig::OI_LIBUSB,INTERFACE_INCLUDE_DIRECTORIES>)
+  target_compile_features(oi_fake_libusb PRIVATE cxx_std_17)
+  target_link_libraries(oi_fake_libusb PRIVATE Threads::Threads)
+  set(oi_fake_libusb_dir ${CMAKE_BINARY_DIR}/bin/fake_libusb)
+  set_target_properties(oi_fake_libusb PROPERTIES
+    WINDOWS_EXPORT_ALL_SYMBOLS ON
+    LIBRARY_OUTPUT_DIRECTORY ${oi_fake_libusb_dir}
+    RUNTIME_OUTPUT_DIRECTORY ${oi_fake_libusb_dir})
+  foreach(cfg Debug Release RelWithDebInfo MinSizeRel)
+    string(TOUPPER ${cfg} CFG)
+    set_target_properties(oi_fake_libusb PROPERTIES
+      LIBRARY_OUTPUT_DIRECTORY_${CFG} ${oi_fake_libusb_dir}
+      RUNTIME_OUTPUT_DIRECTORY_${CFG} ${oi_fake_libusb_dir})
+  endforeach()
+  if(WIN32)
+    set_target_properties(oi_fake_libusb PROPERTIES OUTPUT_NAME libusb-1.0)
+  else()
+    set_target_properties(oi_fake_libusb PROPERTIES OUTPUT_NAME usb-1.0 SOVERSION 0)
+  endif()
+
+  add_executable(oi_acquire_aravis_usb_tests plugins/test_acquire_aravis_usb.cpp)
+  target_link_libraries(oi_acquire_aravis_usb_tests PRIVATE oi::core Threads::Threads)
+  add_dependencies(oi_acquire_aravis_usb_tests oi_plugin_acquire_aravis oi_fake_libusb)
+  target_compile_definitions(oi_acquire_aravis_usb_tests PRIVATE
+    OI_FAKE_LIBUSB_PATH="$<TARGET_FILE:oi_fake_libusb>"
+    OI_ACQUIRE_ARAVIS_PLUGIN_PATH="$<TARGET_FILE:oi_plugin_acquire_aravis>")
+  add_test(NAME oi_acquire_aravis_usb_tests COMMAND oi_acquire_aravis_usb_tests)
+  set_tests_properties(oi_acquire_aravis_usb_tests PROPERTIES TIMEOUT 120)
+  add_test(NAME oi_acquire_aravis_usb_busy COMMAND oi_acquire_aravis_usb_tests busy)
+  set_tests_properties(oi_acquire_aravis_usb_busy PROPERTIES TIMEOUT 120 RUN_SERIAL TRUE)
+endif()
+
 # infer.onnxruntime 推理后端插件测试：运行时拼装 ONNX protobuf 字节写入中文临时目录。
 if(TARGET oi_plugin_infer_onnxruntime)
   add_executable(oi_infer_onnxruntime_tests plugins/test_infer_onnxruntime.cpp)
@@ -635,7 +672,7 @@ if(TARGET oi_cli AND TARGET oi_plugin_example_threshold)
       "-DSUBCMD=cameras"
       "-DPLUGINS=$<TARGET_FILE_DIR:oi_plugin_acquire_aravis>"
       "-DEXPECT_RC=0"
-      "-DEXPECT_STDOUT=acquire\\.aravis[ ]+0\\.1\\.0[ ]+available"
+      "-DEXPECT_STDOUT=acquire\\.aravis[ ]+0\\.2\\.0[ ]+available"
       "-DFORBID_STDOUT=Fake_"
       -P ${CMAKE_CURRENT_SOURCE_DIR}/cli/check_cli_camera.cmake)
     set_tests_properties(oi_cli_cameras PROPERTIES TIMEOUT 120)
