@@ -483,6 +483,7 @@ export function App() {
                     {ready && view === "flow" && (
                         <Suspense fallback={<p className="placeholder">正在加载流程页…</p>}>
                             <FlowView
+                                runs={run?.stations}
                                 key={editEpoch}
                                 station={flowStation}
                                 recordId={me.role !== "viewer" ? flowRecord : undefined}
