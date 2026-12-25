@@ -45,6 +45,7 @@ import type {
 } from "../../src/api/types";
 import type { CycleMessage, OutputValue } from "../../src/live/messages";
 import type { ImageHeader } from "../../src/live/oiim";
+import { FakeTune } from "./fakeTune";
 import { previewSize } from "./parts";
 
 const UI_DIST = path.resolve(import.meta.dirname, "..", "..", "dist");
@@ -418,6 +419,8 @@ export class FakeStation {
     cameraGate: Promise<void> | null = null;
     // 工位文件里相机的其它键（features、trigger 等），按工位。
     readonly cameraExtras = new Map<string, Record<string, unknown>>();
+    // 调曝光（3.31）。
+    readonly tune = new FakeTune(gradient(640, 480));
     // 保存过的工位文件，没保存过时按 run 里的工位拼一个；收到的保存请求；工位文件的锁。
     stationFile: { revision: string; content: unknown } | null = null;
     readonly stationFileSaves: { ifMatch: string | null; content: unknown }[] = [];
@@ -1421,6 +1424,16 @@ export class FakeStation {
                 ),
             );
         };
+        const tune = /^\/api\/v1\/stations\/([^/]+)\/camera\/tune(\/.*)?$/.exec(url.pathname);
+        if (tune !== null) {
+            if (!engineer) forbidden();
+            else {
+                const body = (await readJson(req)) as Record<string, unknown> | null;
+                const station = decodeURIComponent(tune[1] ?? "");
+                await this.tune.route(method, station, tune[2] ?? "", body, json, sendImage);
+            }
+            return true;
+        }
         if (url.pathname.startsWith("/api/v1/records")) {
             const { type: _, outputs, ...summary } = cycle("top", 7, "fail", this.recordOutputs);
             const input = url.searchParams.get("input") ?? this.recordInputs[0];

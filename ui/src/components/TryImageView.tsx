@@ -13,8 +13,8 @@ import { drawPreview, type PreviewImage } from "../live/previewStore";
 interface Props {
     image: DecodedImage | null;
     shapes: readonly Shape[];
-    // 点“放大”或者双击图时调。
-    onZoom(): void;
+    // 点“放大”或者双击图时调；没有时不能放大。
+    onZoom?(): void;
 }
 
 // 图的像素先放进一张和它一样大的画布，画的时候再缩放。
@@ -69,7 +69,7 @@ export function TryImageView({ image, shapes, onZoom }: Props) {
     return (
         <div className="try-view" ref={boxRef} onDoubleClick={image === null ? undefined : onZoom}>
             <canvas ref={canvasRef} data-testid="try-image" />
-            {image !== null && (
+            {image !== null && onZoom !== undefined && (
                 <button
                     type="button"
                     className="try-zoom-open"

@@ -218,3 +218,22 @@ test("10：downscaleFactor 算回服务的整数缩小倍数 k，和 ⌈长边/k
         }),
     ).toBe(1);
 });
+
+test("调曝光拍的图：没有 seq、frame_id，带着曝光、增益和亮度", () => {
+    const { seq: _, frame_id: __, ...rest } = header({ type: "image" });
+    const tune = { exposure: 5000, gain: null, mean: 0.4, saturated: 0 };
+    const pixels = new Uint8Array(4);
+    expect(decodeImage(encode({ ...rest, tune }, pixels)).header).toMatchObject({
+        station: "top",
+        seq: 0,
+        frame_id: 0,
+        tune,
+    });
+    const bad = [
+        { ...rest, tune: { ...tune, exposure: "5000" } },
+        { ...rest, tune: { exposure: 1, gain: 1, mean: 1 } },
+        { ...rest, tune: null },
+        { ...rest, type: "preview", tune },
+    ];
+    for (const h of bad) expect(() => decodeImage(encode(h, pixels))).toThrow(ImageFormatError);
+});
