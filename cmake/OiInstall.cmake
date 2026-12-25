@@ -17,7 +17,7 @@
 #
 # 组件（安装包按组件取文件）：
 #   core          核心、两个程序、不属于下面几项的插件、界面、许可证
-#   camera        相机驱动插件 acquire.aravis，以及它要用的 Aravis、GLib 等 DLL
+#   camera        相机驱动插件 acquire.aravis、acquire.gentl，以及它们要用的 Aravis、GLib 等 DLL
 #   onnxruntime   infer.onnxruntime 插件和 ONNX Runtime（cmake/OiOnnxRuntime.cmake）
 #   openvino      infer.openvino 插件和 OpenVINO（cmake/OiOpenVINO.cmake）
 #   tensorrt      infer.tensorrt 插件，不带 NVIDIA 的运行库（cmake/OiTensorRT.cmake）
@@ -30,7 +30,7 @@
 # vc_redist.x64.exe（third_party/dependencies.json）。
 #
 # macOS、Linux：RPATH 改成相对位置（@loader_path、$ORIGIN），bin/ 整个挪走也能用。用 vcpkg 编成动态库的
-# Aravis、GLib 还留在编译目录的 vcpkg_installed 里，装好的相机插件按绝对路径找它们（plugins/acquire_aravis）；
+# Aravis、GLib 还留在编译目录的 vcpkg_installed 里，装好的相机插件按绝对路径找它们（plugins/acquire_aravis、plugins/acquire_gentl）；
 # 出 macOS、Linux 的发行版时再把它们带上。
 
 set(OI_INSTALL_BIN_DIR bin)
