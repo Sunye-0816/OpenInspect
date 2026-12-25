@@ -232,7 +232,7 @@ private:
 
     bool readFirstRegister() const {
         std::uint32_t value = 0;
-        return arv_device_read_memory(arv_.get(), 0, sizeof(value), &value, nullptr) == TRUE;
+        return arv_device_read_memory(arv_.get(), 0, sizeof(value), &value, nullptr) != FALSE;
     }
 
     // 相机拔掉时驱动不一定说，等不到图就读一下寄存器。
