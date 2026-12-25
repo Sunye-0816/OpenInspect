@@ -27,6 +27,8 @@ const STATION_BIN = path.join(BUILD_DIR, "bin", `oi_station${EXE}`);
 const TEST_PLUGINS = path.join(BUILD_DIR, "bin", "test_plugins");
 // 假的训练程序（tests/oi_station/fake_child.cpp）：照 script 一步一步做。
 const FAKE_CHILD = path.join(BUILD_DIR, "bin", `oi_fake_child${EXE}`);
+// 假的 Python（tests/python_host/fake_python.cpp）：脚本里写着什么词，它就照着做。
+const FAKE_PYTHON = path.join(BUILD_DIR, "bin", `oi_fake_python${EXE}`);
 const START_TIMEOUT_MS = 20_000;
 
 export const ENGINEER = { name: "eng", password: "engineer-pass-1" };
@@ -224,6 +226,34 @@ export class TestStation {
         this.addUser(ADMIN, "admin");
         this.moreArgs = ["--training-tools", tools];
         await this.restart();
+    }
+
+    // 当成安装时勾了“Python 算子”的电脑，Python 是假的；broken 是装了但起不来。加上管理员，重新起服务。
+    async addPython(broken = false): Promise<void> {
+        this.addUser(ADMIN, "admin");
+        this.moreArgs = ["--python", broken ? FAKE_CHILD : FAKE_PYTHON];
+        await this.restart();
+    }
+
+    // 脚本目录里的一个文件。
+    scriptPath(name: string): string {
+        return path.join(this.dir, "python", `${name}.py`);
+    }
+
+    // 不经过页面，存一个 Python 算子（要管理员的令牌）；已经有的换掉。
+    async saveScript(name: string, source: string, token: string): Promise<void> {
+        const url = `${this.url()}api/v1/python/operators/${name}`;
+        const headers = { Authorization: `Bearer ${token}`, "Content-Type": "application/json" };
+        const etag = (await fetch(url, { headers })).headers.get("ETag");
+        const res = await fetch(url, {
+            method: "PUT",
+            headers: {
+                ...headers,
+                ...(etag === null ? { "If-None-Match": "*" } : { "If-Match": etag }),
+            },
+            body: JSON.stringify({ source }),
+        });
+        if (!res.ok) throw new Error(`PUT ${url}: ${res.status} ${await res.text()}`);
     }
 
     // 当成下好了标注助手的一个权重；空的文件助手打不开。

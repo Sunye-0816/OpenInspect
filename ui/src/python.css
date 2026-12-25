@@ -1,0 +1,100 @@
+/* Copyright 2026 The OpenInspect Authors
+ * SPDX-License-Identifier: Apache-2.0 */
+.models-view > header .python-versions {
+    flex: 1;
+    margin: 0 16px;
+    color: var(--muted);
+    font-size: 14px;
+}
+.models-view > header button + input + button {
+    margin-left: 8px;
+}
+.script-note {
+    color: var(--warn);
+}
+.form-dialog .script-templates {
+    display: grid;
+    gap: 8px;
+    margin: 0;
+    padding: 0;
+    border: 0;
+}
+.script-templates legend {
+    margin-bottom: 4px;
+    padding: 0;
+}
+.form-dialog .script-templates label {
+    flex-direction: row;
+    align-items: center;
+    gap: 8px;
+}
+.script-editor {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    flex: 1;
+    min-height: 0;
+}
+.script-editor > header {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+}
+.script-editor h2 {
+    flex: 1;
+    margin: 0;
+}
+.script-editor p {
+    margin: 0;
+}
+.script-editor .error button {
+    margin-left: 12px;
+}
+.script-unsaved {
+    color: var(--warn);
+    font-size: 14px;
+}
+.code-area {
+    display: flex;
+    flex: 1;
+    min-height: 0;
+    overflow: hidden;
+    border: 1px solid var(--line);
+    border-radius: 8px;
+    background: var(--panel);
+    font:
+        15px/22px ui-monospace,
+        Consolas,
+        "Microsoft YaHei",
+        monospace;
+}
+.code-lines {
+    overflow: hidden;
+    /* 下面留出横滚动条的高度，滚到底时行号才对得上。 */
+    padding: 8px 8px 40px;
+    border-right: 1px solid var(--line);
+    background: var(--bg);
+    color: var(--muted);
+    text-align: right;
+    user-select: none;
+}
+.code-lines .wrong {
+    margin: 0 -8px;
+    padding: 0 8px;
+    background: var(--ng);
+    color: #fff;
+}
+.code-area textarea {
+    flex: 1;
+    padding: 8px 12px;
+    border: 0;
+    outline: none;
+    background: none;
+    color: inherit;
+    font: inherit;
+    resize: none;
+    tab-size: 4;
+}
+.code-area:focus-within {
+    border-color: var(--accent);
+}

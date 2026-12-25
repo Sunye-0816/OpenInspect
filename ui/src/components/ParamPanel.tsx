@@ -11,6 +11,7 @@ import type { OperatorInfo, ParamInfo, TryNodeResult } from "../api/types";
 import { nodeIdError } from "../flow/edit";
 import type { NodeView } from "../flow/graph";
 import { paramState, unknownParams } from "../flow/params";
+import { PYTHON_PREFIX } from "../python";
 import type { TeachControl } from "./FontPicker";
 import { type DraftProps, ParamRow, useDraftFlag } from "./ParamRow";
 import { TryOutputs } from "./TryOutputs";
@@ -146,6 +147,8 @@ interface Props extends DraftProps {
     flowDir: string;
     // “教字模…”按钮。
     teach: TeachControl;
+    // 去“Python 算子”页看这个脚本。
+    onOpenScript(name: string): void;
     onSet(name: string, value: unknown): void;
     onReset(name: string): void;
     // 节点改名（新 ID 已经查过能用）。
@@ -237,12 +240,18 @@ export function ParamPanel(props: Props) {
         );
     }
 
+    const script = node?.op.startsWith(PYTHON_PREFIX) ? node.op.slice(PYTHON_PREFIX.length) : null;
     return (
         <aside className="param-panel" aria-label="参数" data-testid="param-panel">
             {node !== null && (
                 <header>
                     <h3 title={node.tooltip}>{node.title}</h3>
                     {node.kind === "input" && <p className="param-node-id">{node.subtitle}</p>}
+                    {script !== null && (
+                        <button type="button" onClick={() => props.onOpenScript(script)}>
+                            看脚本
+                        </button>
+                    )}
                 </header>
             )}
             {node !== null && node.kind === "operator" && (

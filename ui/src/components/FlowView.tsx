@@ -38,6 +38,10 @@ interface Props {
     stationFileKey: number;
     // 收到 welcome（含重连）的次数，试跑面板据此核对留帧。
     welcomeCount: number;
+    // 变了就重新读注册表：存了、删了 Python 算子。
+    registryKey: number;
+    // 去“Python 算子”页看这个脚本。
+    onOpenScript(name: string): void;
     // 服务上现在的锁（WebSocket 推来的）。
     locks: readonly LockInfo[];
     // 运行状态（WebSocket 推来的）；还不知道时为 null。
@@ -138,12 +142,14 @@ export function FlowView(props: Props) {
     const [stations, setStations] = useState<Stations>({ state: "loading" });
     const [flow, setFlow] = useState<FlowLoad>({ state: "loading" });
 
-    // 注册表在服务运行期间不变，读一次。
+    // 注册表里只有 Python 算子会变。
     useEffect(() => {
         let cancelled = false;
         api.registry().then(
             (r) => {
-                if (!cancelled) setOperators(new Map(r.operators.map((o) => [o.name, o])));
+                if (cancelled) return;
+                setOperators(new Map(r.operators.map((o) => [o.name, o])));
+                setRegistryError(null);
             },
             (e: unknown) => {
                 if (!cancelled) setRegistryError(errorText(e));
@@ -152,7 +158,7 @@ export function FlowView(props: Props) {
         return () => {
             cancelled = true;
         };
-    }, []);
+    }, [props.registryKey]);
 
     useEffect(() => {
         let cancelled = false;
@@ -425,6 +431,7 @@ export function FlowView(props: Props) {
                     }}
                     onNeedsReload={markStale}
                     onSharedWithChange={setLiveSharedWith}
+                    onOpenScript={props.onOpenScript}
                     creating={file === blank}
                 />
             )}

@@ -104,6 +104,8 @@ interface Props {
     onNeedsReload(): void;
     // 编辑期间工位文件变更重读到的最新共用名单，同步给外层提示条。
     onSharedWithChange(sharedWith: readonly string[] | null): void;
+    // 去“Python 算子”页看这个脚本。
+    onOpenScript(name: string): void;
     // 流程文件还不在：file 是流程页给的空流程，第一次保存用 If-None-Match: * 新建文件，以后照常保存。
     creating: boolean;
 }
@@ -1051,6 +1053,7 @@ export function FlowEditor(props: Props) {
                                 setTryOpen(true);
                             },
                         }}
+                        onOpenScript={props.onOpenScript}
                         onSet={(name, value) => {
                             if (picked !== null) apply((c) => setParam(c, picked.id, name, value));
                         }}

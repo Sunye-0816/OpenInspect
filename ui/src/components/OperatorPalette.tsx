@@ -21,6 +21,7 @@ const LAYERS: [string, string][] = [
     ["measure", "测量"],
     ["judge", "判定"],
     ["io", "对外输出"],
+    ["python", "自己写的（Python）"],
 ];
 
 export function layerOfOperator(name: string): string {
