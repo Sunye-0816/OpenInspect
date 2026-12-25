@@ -219,6 +219,37 @@ if(TARGET oi_plugin_acquire_aravis AND OI_ARAVIS_USB)
   set_tests_properties(oi_acquire_aravis_usb_busy PROPERTIES TIMEOUT 120 RUN_SERIAL TRUE)
 endif()
 
+# acquire.gentl：真的插件和 Aravis，相机厂商的驱动换成假的。假驱动和真的一样叫 .cti，测试把它复制成两份。
+if(TARGET oi_plugin_acquire_gentl)
+  add_library(oi_fake_gentl MODULE plugins/fake_gentl.cpp)
+  target_include_directories(oi_fake_gentl PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/../plugins/acquire_gentl)
+  target_compile_features(oi_fake_gentl PRIVATE cxx_std_17)
+  target_link_libraries(oi_fake_gentl PRIVATE Threads::Threads)
+  set(oi_fake_gentl_dir ${CMAKE_BINARY_DIR}/bin/fake_gentl)
+  set_target_properties(oi_fake_gentl PROPERTIES
+    PREFIX ""
+    SUFFIX ".cti"
+    WINDOWS_EXPORT_ALL_SYMBOLS ON
+    LIBRARY_OUTPUT_DIRECTORY ${oi_fake_gentl_dir})
+  foreach(cfg Debug Release RelWithDebInfo MinSizeRel)
+    string(TOUPPER ${cfg} CFG)
+    set_target_properties(oi_fake_gentl PROPERTIES
+      LIBRARY_OUTPUT_DIRECTORY_${CFG} ${oi_fake_gentl_dir})
+  endforeach()
+
+  add_executable(oi_acquire_gentl_tests plugins/test_acquire_gentl.cpp)
+  target_link_libraries(oi_acquire_gentl_tests PRIVATE oi::core Threads::Threads)
+  add_dependencies(oi_acquire_gentl_tests
+    oi_plugin_acquire_gentl oi_plugin_example_threshold oi_fake_gentl)
+  target_compile_definitions(oi_acquire_gentl_tests PRIVATE
+    OI_FAKE_GENTL_PATH="$<TARGET_FILE:oi_fake_gentl>"
+    OI_TEST_PLUGIN_PATH="$<TARGET_FILE:oi_plugin_example_threshold>"
+    OI_ACQUIRE_GENTL_PLUGIN_PATH="$<TARGET_FILE:oi_plugin_acquire_gentl>")
+  add_test(NAME oi_acquire_gentl_tests COMMAND oi_acquire_gentl_tests)
+  set_tests_properties(oi_acquire_gentl_tests PROPERTIES TIMEOUT 120)
+endif()
+
 # infer.onnxruntime 推理后端插件测试：运行时拼装 ONNX protobuf 字节写入中文临时目录。
 if(TARGET oi_plugin_infer_onnxruntime)
   add_executable(oi_infer_onnxruntime_tests plugins/test_infer_onnxruntime.cpp)
