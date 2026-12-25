@@ -1,7 +1,8 @@
 // Copyright 2026 The OpenInspect Authors
 // SPDX-License-Identifier: Apache-2.0
 //
-// 给工位选相机（任务 038）：存在工位文件里相机的 driver 和 id，曝光、触发这些参数留着。
+// 给工位配相机（任务 038、040）：存在工位文件里相机的 driver 和 id，曝光、触发这些参数留着；几台相机时 input 是
+// 相机名，也是流程里图像输入的名字。
 
 import type { CameraDevice } from "./api/types";
 import { captureOf, isTriggerFeature } from "./captureMode";
@@ -15,6 +16,8 @@ import {
     stationsOf,
 } from "./stationCamera";
 
+export const MAX_CAMERAS = 8;
+
 export interface CameraRef {
     driver: string;
     id: string; // 相机的编号，网口相机也可以是 IP
@@ -25,6 +28,7 @@ export interface FoundCamera extends CameraDevice {
     driver: string;
 }
 
+// 工位的第 index 台相机。没有这一台、字段不对时为 null。
 export function cameraRefOf(content: unknown, station: string, index = 0): CameraRef | null {
     const camera = cameraOf(content, station, index);
     if (typeof camera?.driver !== "string" || typeof camera.id !== "string") return null;
@@ -118,6 +122,7 @@ export function withCamera(
     return next;
 }
 
+// 相机 ref 是工位的第几台，没在用时为 -1。
 export function cameraIndex(
     content: unknown,
     station: string,
@@ -130,6 +135,7 @@ export function cameraIndex(
     });
 }
 
+// 第 index 台叫 name 哪里不对，没问题时为空。规则和服务检查工位文件时一样。
 export function inputProblem(list: Fields[], index: number, name: string) {
     if (!/^[a-zA-Z_]\w*$/.test(name)) return "相机名只能用字母、数字和下划线，不能以数字开头。";
     if (list.some((c, i) => i !== index && inputOf(c).toLowerCase() === name.toLowerCase()))
@@ -137,6 +143,7 @@ export function inputProblem(list: Fields[], index: number, name: string) {
     return "";
 }
 
+// 一台相机的工位加第二台时，要不要改成定时拍照：连续出图的、认不出拍照方式的凑不成一件。
 export function needsTimer(content: unknown, station: string) {
     const list = camerasOf(content, station);
     const mode = captureOf(content, station)?.mode;
@@ -147,12 +154,13 @@ export function needsTimer(content: unknown, station: string) {
     );
 }
 
+// takeFrom：新加的相机原来是哪个工位的，那个工位从工位文件里去掉。
 type Change =
     | { kind: "add"; ref: CameraRef; takeFrom: string | null }
     | { kind: "remove" }
     | { kind: "edit"; primary: boolean };
 
-// 对调只交换设备。新增时要合并工位，由调用者先确认，不移动或删除流程文件。
+// 加、删、改第 index 台相机以后的工位文件，name 是它的名字。只改工位文件，不动流程文件；换成哪台相机由 withCamera 改。
 export function changeCameras(
     content: unknown,
     station: string,
@@ -166,7 +174,7 @@ export function changeCameras(
     if (!target || !isRecord(next) || !list.length) return next;
     const first = list[0]!;
     if (change.kind === "add") {
-        if (list.length >= 8 || inputProblem(list, list.length, name)) return next;
+        if (list.length >= MAX_CAMERAS || inputProblem(list, list.length, name)) return next;
         if (change.takeFrom)
             next.stations = stationsOf(next).filter((s) => s.id !== change.takeFrom);
         if (needsTimer(content, station)) {
