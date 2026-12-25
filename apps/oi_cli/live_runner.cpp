@@ -365,7 +365,7 @@ Status LiveRunner::init(const StationFile& station_file, const Registry& registr
         if (cfg.cameras.size() != 1) {
             return cleanupAndFail(
                 {StatusCode::kInvalidArgument,
-                 "station '" + cfg.id + "': format version 1 requires exactly 1 camera"});
+                 "station '" + cfg.id + "': this build cannot run several cameras in one station"});
         }
         if (cfg.grab_timeout_ms <= 0) {
             return cleanupAndFail({StatusCode::kInvalidArgument,

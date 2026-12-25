@@ -4,6 +4,7 @@
 // 工位文件的解析（oi/station.h）。格式见 docs/ARCHITECTURE.md 的“工位文件”一节。
 #include "oi/station.h"
 
+#include <algorithm>
 #include <cstddef>
 #include <cstdint>
 #include <exception>
@@ -21,13 +22,16 @@ namespace oi {
 namespace {
 
 constexpr const char* kFormatName = "openinspect.station";
-constexpr std::int64_t kFormatVersion = 1;
+// 版本 2 只比版本 1 多了一个工位几台相机。
+constexpr std::int64_t kMinFormatVersion = 1;
+constexpr std::int64_t kMaxFormatVersion = 2;
 constexpr const char* kCameraDriverPrefix = "acquire.";
 
 // 各个整数字段的取值范围。
 constexpr std::int64_t kMaxBufferCount = 1024;
 constexpr std::int64_t kMinGrabTimeoutMs = 10;
 constexpr std::int64_t kMaxGrabTimeoutMs = 60000;
+constexpr std::int64_t kMaxPairWindowMs = 10000;
 constexpr std::int64_t kMinReconnectIntervalMs = 100;
 constexpr std::int64_t kMaxReconnectIntervalMs = 600000;
 constexpr std::int64_t kMaxSoftwareTriggerIntervalMs = 3600000;
@@ -248,11 +252,65 @@ Status parseRecords(const json::Value& v, RecordsConfig* out) {
     return Status::Ok();
 }
 
-Status parseStation(const json::Value& v, const std::string& base_dir, StationConfig* out) {
+// 两个名字用在文件名里会不会是同一个：Windows 和 macOS
+// 的文件名不分大小写。名字里只有字母、数字、下划线。
+bool sameFileName(const std::string& a, const std::string& b) {
+    const auto lower = [](char c) {
+        return c >= 'A' && c <= 'Z' ? static_cast<char>(c - 'A' + 'a') : c;
+    };
+    return a.size() == b.size() && std::equal(a.begin(), a.end(), b.begin(),
+                                              [&](char x, char y) { return lower(x) == lower(y); });
+}
+
+// 一个工位的相机数组。几台相机拍同一个工件，所以各自放进流程的一个输入，拍照方式都一样。
+// 输入的名字还用在存图的文件名里，所以只差大小写也不行。
+Status parseCameras(const json::Value& v, const std::string& label, std::int64_t version,
+                    std::vector<StationCamera>* out) {
+    if (!v.isArray()) return invalid(v, label + " \"cameras\" must be an array");
+    const std::size_t count = v.asArray().size();
+    if (count == 0) return invalid(v, label + " must have at least one camera");
+    if (count > 1 && version < 2) {
+        return invalid(v, label + " has " + std::to_string(count) +
+                              " cameras; several cameras in one station need \"version\": 2");
+    }
+    if (count > kMaxStationCameras) {
+        return invalid(
+            v, label + " must have at most " + std::to_string(kMaxStationCameras) + " cameras");
+    }
+    std::vector<StationCamera> cameras;
+    for (const json::Value& item : v.asArray()) {
+        StationCamera camera;
+        const Status st = parseCamera(item, label, &camera);
+        if (!st.ok()) return st;
+        for (const StationCamera& other : cameras) {
+            if (sameFileName(other.input, camera.input)) {
+                return invalid(
+                    item, label + " has two cameras with \"input\": " + inQuotes(camera.input) +
+                              "; each camera needs its own flow input (upper and lower "
+                              "case count as the same)");
+            }
+        }
+        if (!cameras.empty()) {
+            const StationCamera& first = cameras.front();
+            if (first.trigger != camera.trigger ||
+                first.software_trigger_interval_ms != camera.software_trigger_interval_ms) {
+                return invalid(item, label +
+                                         ": all cameras of a station must have the same "
+                                         "\"trigger\" and \"software_trigger_interval_ms\"");
+            }
+        }
+        cameras.push_back(std::move(camera));
+    }
+    *out = std::move(cameras);
+    return Status::Ok();
+}
+
+Status parseStation(const json::Value& v, const std::string& base_dir, std::int64_t version,
+                    StationConfig* out) {
     if (!v.isObject()) return invalid(v, "each station must be an object");
     Status st = checkKeys(v,
-                          {"id", "flow", "cameras", "grab_timeout_ms", "reconnect_interval_ms",
-                           "save_images", "description", "ui"},
+                          {"id", "flow", "cameras", "pair_window_ms", "grab_timeout_ms",
+                           "reconnect_interval_ms", "save_images", "description", "ui"},
                           "a station");
     if (!st.ok()) return st;
 
@@ -274,17 +332,17 @@ Status parseStation(const json::Value& v, const std::string& base_dir, StationCo
 
     const json::Value* cameras = v.find("cameras");
     if (cameras == nullptr) return invalid(v, label + " is missing \"cameras\"");
-    if (!cameras->isArray()) return invalid(*cameras, label + " \"cameras\" must be an array");
-    if (cameras->asArray().size() != 1) {
-        return invalid(*cameras, label + " must have exactly one camera (station file version 1)");
-    }
-    for (const json::Value& item : cameras->asArray()) {
-        StationCamera camera;
-        st = parseCamera(item, label, &camera);
-        if (!st.ok()) return st;
-        station.cameras.push_back(std::move(camera));
-    }
+    st = parseCameras(*cameras, label, version, &station.cameras);
+    if (!st.ok()) return st;
 
+    st = optionalInt(v, "pair_window_ms", label, 1, kMaxPairWindowMs, &station.pair_window_ms);
+    if (!st.ok()) return st;
+    // 只有一台相机时不起作用，多半是写错了。
+    if (const json::Value* window = v.find("pair_window_ms")) {
+        if (station.cameras.size() < 2) {
+            return invalid(*window, label + " \"pair_window_ms\" needs more than one camera");
+        }
+    }
     st = optionalInt(v, "grab_timeout_ms", label, kMinGrabTimeoutMs, kMaxGrabTimeoutMs,
                      &station.grab_timeout_ms);
     if (!st.ok()) return st;
@@ -315,10 +373,11 @@ Status buildStationFile(const json::Value& root, const std::string& base_dir, St
     if (version == nullptr || !version->isInt()) {
         return invalid(version != nullptr ? *version : root, "\"version\" must be an integer");
     }
-    if (version->asInt() != kFormatVersion) {
+    if (version->asInt() < kMinFormatVersion || version->asInt() > kMaxFormatVersion) {
         return invalid(*version, "unsupported station file version " +
                                      std::to_string(version->asInt()) + " (this build reads " +
-                                     std::to_string(kFormatVersion) + ")");
+                                     std::to_string(kMinFormatVersion) + " to " +
+                                     std::to_string(kMaxFormatVersion) + ")");
     }
 
     StationFile file;
@@ -338,11 +397,11 @@ Status buildStationFile(const json::Value& root, const std::string& base_dir, St
     }
 
     std::set<std::string> ids;
-    // 同一台相机（驱动名和 ID 都相同）只能给一个工位用：key 为 "<驱动>\n<ID>"，值为工位 ID。
+    // 同一台相机（驱动名和 ID 都相同）只能写一次：key 为 "<驱动>\n<ID>"，值为工位 ID。
     std::vector<std::pair<std::string, std::string>> camera_owners;
     for (const json::Value& item : stations->asArray()) {
         StationConfig station;
-        st = parseStation(item, base_dir, &station);
+        st = parseStation(item, base_dir, version->asInt(), &station);
         if (!st.ok()) return st;
         if (!ids.insert(station.id).second) {
             return invalid(*item.find("id"), "duplicate station id " + inQuotes(station.id));
@@ -353,6 +412,12 @@ Status buildStationFile(const json::Value& root, const std::string& base_dir, St
             for (const auto& owner : camera_owners) {
                 if (owner.first == key) {
                     const json::Value& at = *item.find("cameras")->asArray()[i].find("id");
+                    if (owner.second == station.id) {
+                        return invalid(at, "camera " + inQuotes(camera.open.id) + " (driver " +
+                                               inQuotes(camera.driver) +
+                                               ") is listed twice in station " +
+                                               inQuotes(station.id));
+                    }
                     return invalid(at, "camera " + inQuotes(camera.open.id) + " (driver " +
                                            inQuotes(camera.driver) + ") is used by both station " +
                                            inQuotes(owner.second) + " and station " +
