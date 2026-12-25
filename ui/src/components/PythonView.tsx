@@ -1,7 +1,7 @@
 // Copyright 2026 The OpenInspect Authors
 // SPDX-License-Identifier: Apache-2.0
 //
-// “Python 算子”：左边是脚本列表，右边是选中的那个的情况。管理员能新建、上传、改、删，工程师能看脚本和日志。
+// “Python 算子”：左边是脚本列表，右边是选中的那个的情况。管理员能新建、上传、改、删、装别的包，工程师能看脚本和日志。
 // 改脚本时整页换成编辑框（ScriptEditor）。
 
 import { useCallback, useRef, useState } from "react";
@@ -18,6 +18,7 @@ import { ConfirmDialog } from "./ConfirmDialog";
 import { LogText } from "./LogText";
 import { ModalDialog } from "./ModalDialog";
 import { NewScriptDialog, type ScriptFile } from "./NewScriptDialog";
+import { PackagesDialog } from "./PackagesDialog";
 import { type OpenedScript, ScriptEditor } from "./ScriptEditor";
 
 const LOG_LINES = 500;
@@ -195,6 +196,7 @@ export function PythonView({ python, canEdit, isAdmin, initial, onDirtyChange }:
     const [opened, setOpened] = useState<OpenedScript | null>(null);
     // 新建的对话框：null 是没开，file 是传上来的文件。
     const [creating, setCreating] = useState<{ file: ScriptFile | null } | null>(null);
+    const [showPackages, setShowPackages] = useState(false);
     const picker = useRef<HTMLInputElement>(null);
     if (state === null) {
         return error === null ? (
@@ -231,6 +233,9 @@ export function PythonView({ python, canEdit, isAdmin, initial, onDirtyChange }:
                 <span className="python-versions">{versionsText(state)}</span>
                 {writable && (
                     <>
+                        <button type="button" onClick={() => setShowPackages(true)}>
+                            装别的包
+                        </button>
                         <button type="button" onClick={() => picker.current?.click()}>
                             上传 .py 文件
                         </button>
@@ -338,6 +343,13 @@ export function PythonView({ python, canEdit, isAdmin, initial, onDirtyChange }:
                         <p className="placeholder model-detail">点一个算子，在这里看它的情况。</p>
                     )}
                 </div>
+            )}
+            {showPackages && (
+                <PackagesDialog
+                    python={state}
+                    onChanged={reload}
+                    onClose={() => setShowPackages(false)}
+                />
             )}
             {creating !== null && (
                 <NewScriptDialog

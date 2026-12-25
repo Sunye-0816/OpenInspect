@@ -481,6 +481,19 @@ ApiError noSuchPythonOperator(const std::string& name) {
     return {404, "NotFound", "operator_not_found", "no Python operator '" + name + "'"};
 }
 
+// a 里有、b 里没有的包，写进审计日志。
+Json packagesOnlyIn(const std::vector<python::Package>& a, const std::vector<python::Package>& b) {
+    Json list = Json::array();
+    for (const python::Package& p : a) {
+        const bool in_both = std::any_of(b.begin(), b.end(), [&p](const python::Package& other) {
+            return other.name == p.name && other.sha256 == p.sha256;
+        });
+        if (in_both) continue;
+        list.push_back({{"name", p.name}, {"version", p.version}, {"sha256", p.sha256}});
+    }
+    return list;
+}
+
 // 3.28 的 font 对象。
 Json fontJson(const FontInfo& font, const std::vector<FlowPaths>& flows) {
     Json j;
@@ -816,7 +829,8 @@ struct StationServer::Impl {
     const StationServerOptions options;
     // Python 算子（3.32）。登记、去掉时拿着 edit_mutex。
     PythonScripts scripts;
-    std::mutex python_mutex;  // 一次只存、删一个。在 edit_mutex 之前拿：检查脚本可能要很久
+    // 一次只存、删一个脚本，或者装一次包。在 edit_mutex 之前拿：检查脚本、装包可能要很久。
+    std::mutex python_mutex;
     std::thread python_loader;  // 服务启动时登记全部脚本，做完以前一直拿着 edit_mutex
     Authenticator auth;
     // hub 要比 run、locks 活得久：它们变化时会通知它。
@@ -1055,6 +1069,12 @@ struct StationServer::Impl {
     void putPythonOperator(const Request& req, Response& res, const Identity& who);
     void deletePythonOperator(const Request& req, Response& res, const Identity& who);
     void getPythonLog(const Request& req, Response& res, const Identity& who);
+    void postPythonPackages(const Request& req, Response& res, const Identity& who);
+    void deletePythonPackage(const Request& req, Response& res, const Identity& who);
+    // 装、删包，写审计日志、推消息。不行时写好错误返回，返回 false。
+    bool changePythonPackages(Response& res, const Identity& who,
+                              const std::vector<python::PackageFile>& add,
+                              const std::string& remove, AuditRecord* record);
     // 3.25。状态和上次推的不一样，或者 who 改了设置时推给界面。
     Json accelerationJson(const Identity* who = nullptr);
     // 有没有别的事占着显卡。拿着 edit_mutex 时调用，结果才不会马上变。
@@ -1248,6 +1268,9 @@ void StationServer::Impl::setup() {
     addRoute("DELETE", "/api/v1/python/operators/:name", Access::kAdmin,
              &Impl::deletePythonOperator);
     addRoute("GET", "/api/v1/python/operators/:name/log", Access::kEngineer, &Impl::getPythonLog);
+    addRoute("POST", "/api/v1/python/packages", Access::kAdmin, &Impl::postPythonPackages);
+    addRoute("DELETE", "/api/v1/python/packages/:package", Access::kAdmin,
+             &Impl::deletePythonPackage);
     addRoute("GET", "/api/v1/acceleration", Access::kViewer, &Impl::getAcceleration);
     addRoute("PUT", "/api/v1/acceleration", Access::kAdmin, &Impl::putAcceleration);
     addRoute("POST", "/api/v1/acceleration/runtime", Access::kAdmin, &Impl::postRuntime);
@@ -4193,6 +4216,12 @@ void StationServer::Impl::getPython(const Request&, Response& res, const Identit
     j["operators"] = Json::array();
     for (const auto& script : scripts.list()) j["operators"].push_back(pythonJson(script, flows));
     j["packages"] = Json::array();
+    for (const python::Package& p : scripts.packages()) {
+        j["packages"].push_back({{"name", p.name},
+                                 {"version", p.version},
+                                 {"file", p.file},
+                                 {"size_bytes", p.size_bytes}});
+    }
     sendJson(res, 200, j);
 }
 
@@ -4324,6 +4353,84 @@ void StationServer::Impl::deletePythonOperator(const Request& req, Response& res
     writeAudit(record);
     hub.pythonChanged(name, "deleted", who.user, now());
     res.status = 204;
+}
+
+bool StationServer::Impl::changePythonPackages(Response& res, const Identity& who,
+                                               const std::vector<python::PackageFile>& add,
+                                               const std::string& remove, AuditRecord* record) {
+    std::lock_guard<std::mutex> one_at_a_time(python_mutex);
+    scripts.waitLoaded();
+    const std::vector<python::Package> before = scripts.packages();
+    python::PackageProblem problem;
+    bool changed = false;
+    const Status st = scripts.changePackages(add, remove, &problem, &changed);
+    if (!st.ok()) {
+        ApiError e = errorFor(st, problem.reason);
+        if (st.code() == StatusCode::kUnavailable) {
+            e = {409, "FailedPrecondition", "python_unavailable", st.message()};
+        } else if (problem.reason == "missing_packages") {
+            e.extra["missing"] = stringsJson(problem.names);
+        } else if (problem.reason == "package_in_use") {
+            e.extra["needed_by"] = stringsJson(problem.names);
+        }
+        failReplace(res, e, record);
+        return false;
+    }
+    if (!changed) return true;  // 要删的本来就没装
+    {
+        std::lock_guard<std::mutex> edit(edit_mutex);
+        scripts.registerRead();
+        releaseIdleTriedFlow();  // 下次试跑要用新的包
+    }
+    scripts.sweepPackages();
+    // 装的记新来的，删的记没了的。
+    const std::vector<python::Package> after = scripts.packages();
+    record->detail["packages"] =
+        add.empty() ? packagesOnlyIn(before, after) : packagesOnlyIn(after, before);
+    writeAudit(*record);
+    hub.pythonChanged("", "packages", who.user, now());
+    return true;
+}
+
+void StationServer::Impl::postPythonPackages(const Request& req, Response& res,
+                                             const Identity& who) {
+    const Json body = Json::parse(req.body, nullptr, false);
+    std::set<std::string> ids;
+    bool valid = body.is_object() && body.contains("uploads") && body["uploads"].is_array() &&
+                 !body["uploads"].empty();
+    if (valid) {
+        for (const Json& id : body["uploads"]) {
+            valid = valid && id.is_string() && ids.insert(id.get<std::string>()).second;
+        }
+    }
+    if (!valid) {
+        sendError(res, {400, "InvalidArgument", "",
+                        "the request body must be {\"uploads\": [...]} with different upload ids"});
+        return;
+    }
+    AuditRecord record = auditRecord(who, "python.package_install", "");
+    std::vector<python::PackageFile> files;
+    for (const std::string& id : ids) {
+        Upload upload;
+        if (!uploads.find(id, &upload)) {
+            failReplace(res,
+                        {404, "NotFound", "upload_not_found",
+                         "the upload " + id + " is not kept, upload the file again"},
+                        &record);
+            return;
+        }
+        files.push_back({upload.path, upload.name});
+    }
+    if (!changePythonPackages(res, who, files, "", &record)) return;
+    for (const std::string& id : ids) uploads.remove(id);
+    getPython(req, res, who);
+}
+
+void StationServer::Impl::deletePythonPackage(const Request& req, Response& res,
+                                              const Identity& who) {
+    const std::string name = req.path_params.at("package");
+    AuditRecord record = auditRecord(who, "python.package_remove", name);
+    if (changePythonPackages(res, who, {}, name, &record)) res.status = 204;
 }
 
 void StationServer::Impl::getPythonLog(const Request& req, Response& res, const Identity&) {

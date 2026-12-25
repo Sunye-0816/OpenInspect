@@ -1,10 +1,9 @@
 // Copyright 2026 The OpenInspect Authors
 // SPDX-License-Identifier: Apache-2.0
 //
-// Python
-// 算子的接口（docs/api/service-api.md 3.32）：列出、存、删、看日志，运行中换脚本，没装和起不来。
-// 用假的 Python（tests/python_host/fake_python.cpp），脚本的内容是要它做什么。退出码 =
-// 失败的检查数。
+// Python 算子的接口（docs/api/service-api.md 3.32）：列出、存、删、看日志，运行中换脚本，装包，
+// 没装和起不来。用假的 Python（tests/python_host/fake_python.cpp），脚本的内容是要它做什么。
+// 退出码 = 失败的检查数。
 #include <httplib.h>
 
 #include <chrono>
@@ -366,6 +365,117 @@ void testChangeWhileRunning() {
     CHECK(!reused && after == 0);
 }
 
+void testPackages() {
+    Setup s;
+    writeFile(s.scripts / "needs.py", "import extra");
+    writeFile(s.scripts / "good.py", "x");
+    s.start();
+    CHECK(s.listed("needs")["problem"]["code"] == "bad_script" && !s.registered("python.needs"));
+    auto ws = connectEvents(s.server->port());
+    CHECK(ws->connect() && ws->send(std::string("{\"type\":\"hello\"}")));
+    CHECK(!nextMessageOfType(*ws, "welcome").is_null());
+
+    const std::string url = kApi + "/packages";
+    const auto upload = [&](const std::string& name) {
+        const auto res = s.cli->Post("/api/v1/uploads?name=" + name, s.engineer, "wheel",
+                                     "application/octet-stream");
+        CHECK(res && res->status == 200);
+        return parseBody(res)["upload"]["id"].get<std::string>();
+    };
+    const auto install = [&](const Json& ids) {
+        return s.cli->Post(url, s.admin, Json{{"uploads", ids}}.dump(), "application/json");
+    };
+
+    const std::string extra = upload("extra-1.0.whl");
+    checkError(s.cli->Post(url, s.engineer, Json{{"uploads", {extra}}}.dump(), "application/json"),
+               403, "PermissionDenied", "", "an engineer installs");
+    for (const Json& bad : {Json::array(), Json({extra, extra}), Json({1}), Json("x")}) {
+        checkError(install(bad), 400, "InvalidArgument", "", "bad body");
+    }
+    checkError(install({"gone"}), 404, "NotFound", "upload_not_found", "gone upload");
+    checkError(install({extra, upload("bad-1.0.whl")}), 400, "InvalidArgument", "bad_package",
+               "bad wheel");
+    auto res = install({extra, upload("lonely-1.0.whl")});
+    checkError(res, 409, "FailedPrecondition", "missing_packages", "missing");
+    CHECK(parseBody(res)["error"]["missing"] == Json({"scipy>=1.14"}));
+    CHECK(s.list()["packages"].empty());
+
+    // 没装成的时候传上来的还在，接着用。装好以后原来缺包的脚本能用了，别的照旧。
+    res = install({extra, upload("other-2.0.whl")});
+    CHECK(res && res->status == 200);
+    const Json packages = parseBody(res)["packages"];
+    CHECK(packages.size() == 2);
+    CHECK(
+        packages[0] ==
+        Json(
+            {{"name", "extra"}, {"version", "1.0"}, {"file", "extra-1.0.whl"}, {"size_bytes", 5}}));
+    CHECK(s.listed("needs")["problem"].is_null() && s.registered("python.needs"));
+    CHECK(s.registered("python.good"));
+    const Json message = nextMessageOfType(*ws, "python_changed");
+    CHECK(message["change"] == "packages" && message["operator"].is_null() &&
+          message["by"] == "li");
+    checkError(install({extra}), 404, "NotFound", "upload_not_found", "used upload");
+
+    // 重启以后还在。
+    s.server.reset();
+    s.start();
+    CHECK(s.list()["packages"] == packages && s.registered("python.needs"));
+
+    res = s.cli->Delete(url + "/needed", s.admin);
+    checkError(res, 409, "FailedPrecondition", "package_in_use", "needed");
+    CHECK(parseBody(res)["error"]["needed_by"] == Json({"user"}));
+    CHECK(s.cli->Delete(url + "/nothing", s.admin)->status == 204);
+    checkError(s.cli->Delete(url + "/extra", s.engineer), 403, "PermissionDenied", "", "engineer");
+    CHECK(s.cli->Delete(url + "/extra", s.admin)->status == 204);
+    CHECK(s.list()["packages"].size() == 1);
+    CHECK(s.listed("needs")["problem"]["code"] == "bad_script" && !s.registered("python.needs"));
+    CHECK(s.registered("python.good"));
+
+    std::vector<Json> audit;
+    for (const Json& e : readAuditFile(s.temp.path / "data" / "audit.jsonl")) {
+        if (e["action"].get<std::string>().rfind("python.package", 0) == 0) audit.push_back(e);
+    }
+    CHECK(audit.size() == 7);
+    if (audit.size() != 7) return;
+    CHECK(audit[2]["detail"]["reason"] == "missing_packages");
+    CHECK(audit[3]["action"] == "python.package_install" && audit[3]["target"] == "");
+    CHECK(audit[3]["detail"]["packages"][1] ==
+          Json({{"name", "other"}, {"version", "1.0"}, {"sha256", "sha of other-2.0.whl"}}));
+    CHECK(audit[5]["detail"]["reason"] == "package_in_use");
+    CHECK(audit[6]["action"] == "python.package_remove" && audit[6]["target"] == "extra");
+    CHECK(audit[6]["detail"]["packages"].size() == 1 &&
+          audit[6]["detail"]["packages"][0]["name"] == "extra");
+}
+
+// 正在跑的接着用原来的包，那套不会被删；停了、换过以后才删。
+void testPackagesWhileRunning() {
+    Setup s;
+    writeFile(s.scripts / "shift.py", "import extra");
+    writeFile(s.flow, flowText("python.shift"));
+    fs::create_directories(s.scripts / ".packages" / "7" / "site");
+    fs::create_directories(s.scripts / ".packages" / "7" / "wheels");
+    writeFile(s.scripts / ".packages" / "7" / "site" / "extra", "");
+    writeFile(s.scripts / ".packages" / "7" / "wheels" / "extra-1.0.whl", "");
+    writeFile(s.scripts / ".packages" / "7" / "packages.json",
+              R"([{"name": "extra", "version": "1.0", "file": "extra-1.0.whl", "sha256": "s",
+                   "size_bytes": 5}])");
+    s.start();
+    CHECK(s.cli->Post("/api/v1/run/start", s.engineer, "", "application/json")->status == 200);
+    const auto passed = [&] {
+        const Json run = parseBody(s.cli->Get("/api/v1/run"));
+        return run["stations"][0]["total"]["pass_count"].get<std::uint64_t>();
+    };
+    CHECK(waitUntil([&] { return passed() > 2; }));
+    CHECK(s.cli->Delete(kApi + "/packages/extra", s.admin)->status == 204);
+    CHECK(!s.registered("python.shift"));
+    CHECK(fs::exists(s.scripts / ".packages" / "7" / "site" / "extra"));
+    const std::uint64_t before = passed();
+    CHECK(waitUntil([&] { return passed() > before + 2; }));
+    CHECK(s.cli->Post("/api/v1/run/stop", s.engineer, "", "application/json")->status == 200);
+    CHECK(s.cli->Delete(kApi + "/packages/extra", s.admin)->status == 204);
+    CHECK(!fs::exists(s.scripts / ".packages" / "7"));
+}
+
 void testNotInstalled() {
     Setup s;
     writeFile(s.scripts / "good.py", "x");
@@ -426,6 +536,8 @@ int main() {
     RUN_TEST(testLoadedAtStart);
     RUN_TEST(testSaveAndDelete);
     RUN_TEST(testChangeWhileRunning);
+    RUN_TEST(testPackages);
+    RUN_TEST(testPackagesWhileRunning);
     RUN_TEST(testNotInstalled);
     RUN_TEST(testBroken);
     RUN_TEST(testHangingScript);

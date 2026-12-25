@@ -25,8 +25,8 @@
 //               [--stats-interval <秒>] [--quiet]
 //       按工位文件连续取图运行流程、按需异步存图、定时统计与 Ctrl+C 停止，见 live_cli.h。
 //
-// run、bench、live 也能跑用 Python 写的算子（任务 045）：脚本在流程（工位）文件旁边的 python/ 里，或者用 --python-dir <目录>；
-// --python <解释器> 指定用哪个 Python，见 python_cli.h。
+// run、bench、live 也能跑用 Python 写的算子（任务 045），见 python_cli.h：--python-dir <目录>
+// 是脚本在哪，不写时是流程（工位）文件旁边的 python/；--python <解释器> 指定用哪个 Python。
 //
 // 总判定只看流程输出里的测量：有一项 FAIL 就是 FAIL，否则有 PASS 就是 PASS，都没有时为 -。
 // run 的退出码：0 表示运行成功且总判定不是 FAIL，1 表示出错，2 表示总判定为 FAIL。

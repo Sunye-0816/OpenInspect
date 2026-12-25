@@ -188,6 +188,8 @@ def _parse_choices(what: str, choices: Any) -> list[tuple[str, str]]:
             and all(isinstance(text, str) for text in pair)
         ):
             raise ScriptError(f"{what}: choices must be strings or (value, label) pairs")
+        for text in pair:
+            _check_text(f"choice of {what}", text)
         if pair[0] in [v for v, _ in parsed]:
             raise ScriptError(f"{what}: choice {pair[0]!r} is there twice")
         parsed.append((pair[0], pair[1]))

@@ -24,6 +24,8 @@ export function ModalDialog({ title, className = "", onCancel, children }: Props
             className={`confirm-dialog form-dialog ${className}`}
             aria-label={title}
             onCancel={(e) => {
+                // 里面选文件的窗口点了取消，也会冒上来一个 cancel。
+                if (e.target !== e.currentTarget) return;
                 e.preventDefault();
                 onCancel();
             }}

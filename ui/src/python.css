@@ -6,6 +6,7 @@
     color: var(--muted);
     font-size: 14px;
 }
+.models-view > header button + button,
 .models-view > header button + input + button {
     margin-left: 8px;
 }
@@ -97,4 +98,37 @@
 }
 .code-area:focus-within {
     border-color: var(--accent);
+}
+.confirm-dialog.packages-dialog {
+    width: 720px;
+}
+.form-dialog.packages-dialog > p,
+.packages-dialog > .package-list {
+    margin-bottom: 16px;
+}
+.package-list {
+    display: grid;
+    gap: 6px;
+    max-height: 30vh;
+    margin: 0;
+    padding: 0;
+    overflow-y: auto;
+    list-style: none;
+}
+.package-list li {
+    display: grid;
+    grid-template-columns: 1fr auto auto;
+    align-items: center;
+    gap: 16px;
+}
+.package-list li span:first-child {
+    overflow-wrap: anywhere;
+}
+.package-command {
+    padding: 8px 12px;
+    border: 1px solid var(--line);
+    border-radius: 8px;
+    background: var(--bg);
+    overflow-wrap: anywhere;
+    user-select: all;
 }

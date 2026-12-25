@@ -49,7 +49,7 @@ bool sameInterface(const OperatorInfo& a, const OperatorInfo& b) {
 }  // namespace
 
 PythonScripts::PythonScripts(Registry* registry, Options options)
-    : registry_(registry), options_(std::move(options)) {}
+    : registry_(registry), options_(std::move(options)), store_(options_.dir) {}
 
 class PythonScripts::Using {
 public:
@@ -70,44 +70,61 @@ private:
 };
 
 void PythonScripts::load() {
-    State state = State::kUnavailable;
     Status st(StatusCode::kUnavailable, "Python operators are not installed");
     if (!options_.home.empty()) {
         st = python::findRuntime(options_.home, options_.interpreter, &runtime_);
     }
-    python::Versions versions;
-    std::vector<python::ReadScript> read;
     if (st.ok()) {
-        try {
-            python::ScriptReader reader(runtime_, options_.dir);
-            const Using using_reader(this, &reader);
-            st = reader.versions(&versions);
-            if (st.ok()) st = python::registerScripts(&reader, registry_, &read);
-        } catch (const std::exception& e) {
-            st = Status(StatusCode::kInternal, e.what());
-        }
-        state = st.ok() ? State::kReady : State::kBroken;
+        store_.load();
+        store_.sweep();
+        readAll();
+        registerRead();
     }
-    std::map<std::string, Loaded> scripts;
-    for (python::ReadScript& s : read) {
-        if (state != State::kReady) {
-            registry_->remove(kPrefix + s.name);
-            continue;
+    std::lock_guard<std::mutex> lock(mutex_);
+    loaded_ = true;
+    loaded_changed_.notify_all();
+}
+
+void PythonScripts::readAll() {
+    runtime_.packages = store_.dir();
+    read_ = Read{};
+    try {
+        python::ScriptReader reader(runtime_, options_.dir);
+        const Using using_reader(this, &reader);
+        read_.status = reader.versions(&read_.versions);
+        Registry checked;  // 许可证等检查和真的登记时一样
+        if (read_.status.ok()) {
+            read_.status = python::registerScripts(&reader, &checked, &read_.scripts);
         }
-        if (!s.script) logError("[python error] " + s.name + ".py: " + s.problem.text());
+    } catch (const std::exception& e) {
+        read_.status = Status(StatusCode::kInternal, e.what());
+    }
+}
+
+void PythonScripts::registerRead() {
+    Read read = std::exchange(read_, Read{});
+    if (!read.status.ok()) read.scripts.clear();
+    std::map<std::string, Loaded> scripts;
+    for (python::ReadScript& s : read.scripts) {
+        if (s.script) {
+            registry_->replace(factoryOf(s.script));
+        } else {
+            logError("[python error] " + s.name + ".py: " + s.problem.text());
+        }
         scripts[s.name] = {contentRevision(s.source), std::move(s.script), std::move(s.problem)};
     }
 
     std::lock_guard<std::mutex> lock(mutex_);
-    state_ = state;
-    if (state == State::kBroken) {
-        error_ = st;
-        if (!cancelled_) logError("[python error] " + st.message());
+    for (const auto& item : scripts_) {
+        const auto it = scripts.find(item.first);
+        if (it == scripts.end() || !it->second.script) registry_->remove(kPrefix + item.first);
     }
-    if (state == State::kReady) versions_ = versions;
+    if (!read.status.ok() && !cancelled_) logError("[python error] " + read.status.message());
+    state_ = read.status.ok() ? State::kReady : State::kBroken;
+    error_ = read.status;
+    versions_ = read.versions;
+    packages_ = store_.list();
     scripts_ = std::move(scripts);
-    loaded_ = true;
-    loaded_changed_.notify_all();
 }
 
 void PythonScripts::waitLoaded() {
@@ -119,6 +136,7 @@ void PythonScripts::cancel() {
     std::lock_guard<std::mutex> lock(mutex_);
     cancelled_ = true;
     if (reader_ != nullptr) reader_->cancel();
+    store_.cancel();
 }
 
 PythonScripts::State PythonScripts::state() const {
@@ -134,6 +152,11 @@ Status PythonScripts::error() const {
 python::Versions PythonScripts::versions() const {
     std::lock_guard<std::mutex> lock(mutex_);
     return versions_;
+}
+
+std::vector<python::Package> PythonScripts::packages() const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return packages_;
 }
 
 std::string PythonScripts::pathOf(const std::string& name) const {
@@ -208,14 +231,16 @@ std::string PythonScripts::loadedRevision(const std::string& op) const {
     return it != scripts_.end() && it->second.script ? it->second.revision : std::string();
 }
 
+Status PythonScripts::notReady() const {
+    return Status(StatusCode::kUnavailable, state() == State::kBroken
+                                                ? error().message()
+                                                : "Python operators are not installed");
+}
+
 Status PythonScripts::check(const std::string& name, const std::string& source,
                             std::shared_ptr<const python::Script>* script,
                             python::ScriptProblem* problem) {
-    if (state() != State::kReady) {
-        return Status(StatusCode::kUnavailable, state() == State::kBroken
-                                                    ? error().message()
-                                                    : "Python operators are not installed");
-    }
+    if (state() != State::kReady) return notReady();
     // 每次都是新的进程，不受以前的脚本影响。
     python::ScriptReader reader(runtime_, options_.dir);
     const Using using_reader(this, &reader);
@@ -254,6 +279,16 @@ Status PythonScripts::remove(const std::string& name) {
     std::lock_guard<std::mutex> lock(mutex_);
     scripts_.erase(name);
     return Status::Ok();
+}
+
+Status PythonScripts::changePackages(const std::vector<python::PackageFile>& add,
+                                     const std::string& remove, python::PackageProblem* problem,
+                                     bool* changed) {
+    *changed = false;
+    if (state() != State::kReady) return notReady();
+    const Status st = store_.change(runtime_, add, remove, problem, changed);
+    if (*changed) readAll();
+    return st;
 }
 
 }  // namespace station

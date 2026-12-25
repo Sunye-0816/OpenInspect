@@ -1008,6 +1008,10 @@ if(TARGET oi_station_server)
   # Python 算子 C++ 这一头（任务 045）：用一个假的 Python，不用装 Python。
   add_executable(oi_fake_python python_host/fake_python.cpp)
   target_link_libraries(oi_fake_python PRIVATE oi_python_host)
+  if(WIN32)
+    # 命令行参数按 UTF-8 传进来，同 oi_station。
+    target_sources(oi_fake_python PRIVATE ${PROJECT_SOURCE_DIR}/apps/oi_station/oi_station.manifest)
+  endif()
   add_executable(oi_python_host_tests python_host/test_python_host.cpp)
   target_link_libraries(oi_python_host_tests PRIVATE oi_python_host)
   add_dependencies(oi_python_host_tests oi_fake_python)

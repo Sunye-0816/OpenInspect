@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 //
 // “模型”页的 Python 算子。用真服务和假的 Python：从模板新建、有错时跳到那一行、存好以后流程编辑器里就有；没存的
-// 改动不会不声不响丢掉；上传、下载、删除、日志；别人改过的不盖掉；工程师只能看；没装、装坏了怎么显示。
+// 改动不会不声不响丢掉；上传、下载、删除、日志；别人改过的不盖掉；装别的包；工程师只能看；没装、装坏了怎么显示。
 
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { readFile } from "node:fs/promises";
@@ -246,6 +246,96 @@ test("上传（GBK 编码的也行）、下载、日志、删除；别人刚改�
     await button(page, "删除").click();
     await page.getByTestId("confirm-dialog").getByRole("button", { name: "删除" }).click();
     await expect(page.getByTestId("no-scripts")).toBeVisible();
+});
+
+test("装别的包：缺的补选了再装，原来缺包的脚本就能用；有人要用的删不掉", async ({
+    page,
+}, testInfo) => {
+    await station.addPython();
+    writeFileSync(station.scriptPath("needs"), "import extra");
+    await station.restart();
+    await open(page, await station.login(ADMIN));
+    await tab(page).click();
+    await expect(row(page, "needs.py")).toContainText("脚本有错");
+
+    await button(page, "装别的包").click();
+    const dialog = page.getByRole("dialog", { name: "脚本要用的别的包" });
+    await expect(dialog).toContainText("还没有装过别的");
+    await expect(dialog).toContainText("--python-version 3.12");
+    const wheel = (name: string) => ({ name, mimeType: "", buffer: Buffer.from("wheel") });
+    const file = dialog.getByLabel("把下好的 .whl 文件全部选上");
+    const picked = dialog.getByTestId("picked-wheels");
+    const alert = dialog.getByRole("alert");
+    await file.setInputFiles([wheel("numpy-2.5.5.whl")]);
+    await expect(alert).toContainText("软件自带");
+    await expect(button(page, "安装")).toBeDisabled();
+    await file.setInputFiles([wheel("extra-1.0.whl"), wheel("lonely-1.0.whl")]);
+    await expect(picked.getByRole("listitem")).toHaveCount(2);
+    await button(page, "安装").click();
+    await expect(alert).toHaveText("还缺别的包：scipy>=1.14。也下载好，再选上一起装。");
+
+    // 选好的还在。打开选文件的窗口又取消，不关对话框。
+    await file.dispatchEvent("cancel", { bubbles: true });
+    await file.setInputFiles([wheel("needed-2.0.whl")]);
+    await expect(picked.getByRole("listitem")).toHaveCount(3);
+    await page.setViewportSize({ width: 1366, height: 768 });
+    await page.screenshot({ path: testInfo.outputPath("python-packages.png") });
+    await picked
+        .getByRole("listitem")
+        .filter({ hasText: "lonely" })
+        .getByRole("button", { name: "不装" })
+        .click();
+    await button(page, "安装").click();
+    const packages = dialog.getByTestId("packages");
+    await expect(packages.getByRole("listitem")).toHaveText([/^extra 1\.0/, /^needed 1\.0/]);
+    await expect(picked).toHaveCount(0);
+
+    const remove = async (name: string) => {
+        await packages
+            .getByRole("listitem")
+            .filter({ hasText: name })
+            .getByRole("button", { name: "删除" })
+            .click();
+        await page.getByTestId("confirm-dialog").getByRole("button", { name: "删除" }).click();
+    };
+    await remove("needed");
+    await expect(alert).toHaveText("user 要用它，先删那个");
+    await button(page, "关闭").click();
+    await expect(row(page, "needs.py")).not.toContainText("脚本有错");
+
+    await button(page, "装别的包").click();
+    await remove("extra");
+    await expect(packages.getByRole("listitem")).toHaveCount(1);
+    await button(page, "关闭").click();
+    await expect(row(page, "needs.py")).toContainText("脚本有错");
+});
+
+test("正在装包时关掉对话框，照样装完", async ({ page }) => {
+    await station.addPython();
+    await open(page, await station.login(ADMIN));
+    await tab(page).click();
+    await button(page, "装别的包").click();
+    const dialog = page.getByRole("dialog", { name: "脚本要用的别的包" });
+    const wheel = { name: "extra-1.0.whl", mimeType: "", buffer: Buffer.from("wheel") };
+    await dialog.getByLabel("把下好的 .whl 文件全部选上").setInputFiles([wheel]);
+
+    let goOn = () => {};
+    const closed = new Promise<void>((resolve) => (goOn = resolve));
+    await page.route("**/api/v1/python/packages", async (route) => {
+        await closed;
+        await route.continue();
+    });
+    const installing = page.waitForRequest("**/api/v1/python/packages");
+    await button(page, "安装").click();
+    await installing;
+    await button(page, "关闭").click();
+    await expect(dialog).toHaveCount(0);
+    await page.waitForTimeout(300); // 等它把该删的删完
+    const answer = page.waitForResponse("**/api/v1/python/packages");
+    goOn();
+    expect((await answer).status()).toBe(200);
+    await button(page, "装别的包").click();
+    await expect(dialog.getByTestId("packages").getByRole("listitem")).toHaveText([/^extra 1\.0/]);
 });
 
 test("工程师能看脚本和日志，不能改；操作工只看得到列表", async ({ page }) => {

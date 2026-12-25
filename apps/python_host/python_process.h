@@ -24,9 +24,10 @@ namespace python {
 
 // 用哪个 Python。路径都是绝对路径，UTF-8。
 struct Runtime {
-    std::string python;    // 解释器
-    std::string worker;    // openinspect/worker.py
-    std::string packages;  // 另外装的包的目录，没有时为空
+    std::string python;  // 解释器
+    std::string worker;  // openinspect/worker.py
+    // 另外装的包的目录（packages.h），没有时为空。有人拿着的不会被删。
+    std::shared_ptr<const std::string> packages;
 };
 
 // 脚本出的错。
