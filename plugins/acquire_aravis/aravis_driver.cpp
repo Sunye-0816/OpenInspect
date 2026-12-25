@@ -188,6 +188,7 @@ bool isLockedDuringAcquisition(const std::string& name) {
            name == "DecimationHorizontal" || name == "DecimationVertical" || name == "PayloadSize";
 }
 
+#if ARAVIS_HAS_USB
 // 打不开 USB 相机时的错误。能走到这里说明相机在、驱动也对，被占着是最常见的原因。
 Status mapUsbOpenError(GError** error, const std::string& id) {
     const Status st = mapOpenError(error, id);
@@ -197,6 +198,7 @@ Status mapUsbOpenError(GError** error, const std::string& id) {
     }
     return {StatusCode::kUnavailable, st.message() + " (in use by another program)"};
 }
+#endif
 
 std::string mapProtocolToTransport(const char* protocol) {
     if (protocol == nullptr) return "";
