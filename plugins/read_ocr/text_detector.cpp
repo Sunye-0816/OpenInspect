@@ -32,29 +32,50 @@ double length(const cv::Point2d& p) { return std::hypot(p.x, p.y); }
 
 }  // namespace
 
-oi::Status TextDetector::load(const BackendChoice& choice, const std::string& onnx_path,
-                              const DetectorOptions& options) {
+oi::Status TextDetector::loadModel(const BackendChoice& choice, const std::string& onnx_path,
+                                   int max_side, std::shared_ptr<const LoadedTextDetector>* out) {
     oi::ModelMeta meta;
     oi::Status st = loadOcrMeta(onnx_path, "text_detect", &meta);
     if (!st.ok()) return st;
-    options_ = options;
-    options_.max_side = std::min({options.max_side, meta.input_width, meta.input_height});
-    options_.max_side = std::max(kStride, options_.max_side / kStride * kStride);
+
+    auto loaded = std::make_shared<LoadedTextDetector>();
+    loaded->max_side = std::min({max_side, meta.input_width, meta.input_height});
+    loaded->max_side = std::max(kStride, loaded->max_side / kStride * kStride);
 
     std::unique_ptr<oi::IInferenceBackend> backend;
-    st = loadOcrBackend(choice, onnx_path, {1, 3, options_.max_side, options_.max_side}, &backend,
-                        &fixed_);
+    st = loadOcrBackend(choice, onnx_path, {1, 3, loaded->max_side, loaded->max_side}, &backend,
+                        &loaded->fixed);
     if (!st.ok()) return st;
-    normalizer_.init(meta);
-    inputs_.resize(1);
-    inputs_[0].name = backend->inputs()[0].name;
-    backend_ = std::move(backend);
+    loaded->normalizer.init(meta);
+    loaded->input_name = backend->inputs()[0].name;
+    loaded->backend = std::shared_ptr<oi::IInferenceBackend>(std::move(backend));
+    *out = std::move(loaded);
     return oi::Status::Ok();
+}
+
+void TextDetector::init(std::shared_ptr<const LoadedTextDetector> model, double box_threshold) {
+    model_ = std::move(model);
+    box_threshold_ = box_threshold;
+    inputs_.clear();
+    outputs_.clear();
+    if (model_) {
+        inputs_.resize(1);
+        inputs_[0].name = model_->input_name;
+    }
+}
+
+void TextDetector::reset() {
+    model_.reset();
+    inputs_.clear();
+    outputs_.clear();
 }
 
 oi::Status TextDetector::detect(const cv::Mat& image, std::vector<TextLine>* lines) {
     lines->clear();
-    const int limit = options_.max_side;
+    if (!model_ || !model_->backend) {
+        return {oi::StatusCode::kFailedPrecondition, "text detector is not initialized"};
+    }
+    const int limit = model_->max_side;
     const double long_side = std::max(image.cols, image.rows);
     const double short_side = std::min(image.cols, image.rows);
     double scale = std::min(1.0, limit / long_side);
@@ -64,10 +85,10 @@ oi::Status TextDetector::detect(const cv::Mat& image, std::vector<TextLine>* lin
     cv::resize(image, resized_, size, 0.0, 0.0, cv::INTER_LINEAR);
 
     // 后端只支持固定尺寸时，图放在左上角，其余补 0。
-    const int height = fixed_ ? limit : size.height;
-    const int width = fixed_ ? limit : size.width;
-    normalizer_.write(resized_, height, width, &inputs_[0]);
-    const oi::Status st = backend_->infer(inputs_, &outputs_);
+    const int height = model_->fixed ? limit : size.height;
+    const int width = model_->fixed ? limit : size.width;
+    model_->normalizer.write(resized_, height, width, &inputs_[0]);
+    const oi::Status st = model_->backend->infer(inputs_, &outputs_);
     if (!st.ok()) return st;
     const std::size_t expected = static_cast<std::size_t>(height) * static_cast<std::size_t>(width);
     if (outputs_.size() != 1 || outputs_[0].data.size() != expected) {
@@ -105,7 +126,7 @@ oi::Status TextDetector::findLines(const cv::Mat& prob, double scale_x, double s
         box_mask_.setTo(0);
         cv::fillConvexPoly(box_mask_, polygon, 255);
         const double score = cv::mean(prob(bounds), box_mask_)[0];
-        if (score < options_.box_threshold) continue;
+        if (score < box_threshold_) continue;
 
         // 模型给的是缩小过的文字行，往外扩：距离 = 面积 × 系数 ÷ 周长。
         const double grow = static_cast<double>(rect.size.area()) * kUnclipRatio /

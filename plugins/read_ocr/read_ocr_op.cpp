@@ -36,6 +36,12 @@ constexpr int kRegionPadding = 32;
 // （合成的 5×7 点阵试过 0.25、0.35 一样好，0.45 就糊了）。
 constexpr double kDotSmoothing = 0.3;
 
+// 改了要重新加载模型或增减模型的参数：须先停止运行再改。
+oi::ParamDef needsStopParam(oi::ParamDef def) {
+    def.needs_stop = true;
+    return def;
+}
+
 struct Line {
     TextLine place;  // 原图坐标
     ReadResult read;
@@ -90,13 +96,15 @@ public:
                                                      {"custom", "自己的模型"}};
         const std::vector<oi::ParamChoice> layouts = {{"auto", "自动找文字行"},
                                                       {"line", "整个区域就是一行字"}};
-        i.params.push_back({"model", "PP-OCRv6 model size, or custom to use the two model paths",
-                            std::string("small"), 0.0, 0.0, "模型", "", models});
+        i.params.push_back(
+            needsStopParam({"model", "PP-OCRv6 model size, or custom to use the two model paths",
+                            std::string("small"), 0.0, 0.0, "模型", "", models}));
         oi::addTextRegionParams(fixtured_, &i.params);
-        i.params.push_back({"layout",
-                            "auto finds the text lines in the region; line reads the whole region "
-                            "as one line, which is faster",
-                            std::string("auto"), 0.0, 0.0, "怎么找字", "", layouts});
+        i.params.push_back(needsStopParam(
+            {"layout",
+             "auto finds the text lines in the region; line reads the whole region as one line, "
+             "which is faster",
+             std::string("auto"), 0.0, 0.0, "怎么找字", "", layouts}));
         i.params.push_back({"charset",
                             "Characters that can occur, with ranges, e.g. 0-9A-Z/- (a dash at "
                             "either end is a dash); empty allows everything the model knows",
@@ -112,43 +120,63 @@ public:
                             "Read uncertain lines again rotated by 180 degrees and keep the better "
                             "result",
                             true, 0.0, 0.0, "倒着的字也读"});
-        i.params.push_back(oi::advancedParam(
+        i.params.push_back(needsStopParam(oi::advancedParam(
             {"max_side",
              "Long side of the image given to the detection model; larger finds smaller text but "
              "takes longer",
-             std::int64_t{1280}, 320.0, 4000.0, "找字的图片长边", "px"}));
+             std::int64_t{1280}, 320.0, 4000.0, "找字的图片长边", "px"})));
         i.params.push_back(
             oi::advancedParam({"box_threshold", "Drop detected boxes with a lower average score",
                                0.45, 0.0, 1.0, "找字的把握"}));
-        i.params.push_back(
+        i.params.push_back(needsStopParam(
             oi::advancedParam({"det_model_path", "Detection model.onnx used when model is custom",
-                               std::string(), 0.0, 0.0, "找字的模型文件"}));
-        i.params.push_back(
+                               std::string(), 0.0, 0.0, "找字的模型文件"})));
+        i.params.push_back(needsStopParam(
             oi::advancedParam({"rec_model_path", "Recognition model.onnx used when model is custom",
-                               std::string(), 0.0, 0.0, "读字的模型文件"}));
-        i.params.push_back(oi::advancedParam(
+                               std::string(), 0.0, 0.0, "读字的模型文件"})));
+        i.params.push_back(needsStopParam(oi::advancedParam(
             {"backend", "Inference backend name passed to Registry::createBackend",
-             std::string("auto"), 0.0, 0.0, "推理后端"}));
-        i.params.push_back(oi::advancedParam({"device", "Target device, e.g. auto, cpu, gpu, gpu:0",
-                                              std::string("auto"), 0.0, 0.0, "设备"}));
+             std::string("auto"), 0.0, 0.0, "推理后端"})));
+        i.params.push_back(
+            needsStopParam(oi::advancedParam({"device", "Target device, e.g. auto, cpu, gpu, gpu:0",
+                                              std::string("auto"), 0.0, 0.0, "设备"})));
         return i;
     }
 
-    void setHost(const oi::HostServices& host) override { registry_ = host.registry; }
+    void setHost(const oi::HostServices& host) override {
+        registry_ = host.registry;
+        previous_ = host.previous;
+    }
 
     oi::Status init(const oi::Params& params) override {
         try {
-            // 注册表只保证在 init() 返回前有效。
+            // 宿主指针只保证在 init() 返回前有效，取出后立即清空。
             BackendChoice choice;
             choice.registry = registry_;
+            const oi::IOperator* previous = previous_;
             registry_ = nullptr;
+            previous_ = nullptr;
             initialized_ = false;
-            const oi::Status st = load(params, &choice);
+            loaded_models_.reset();
+            detector_.reset();
+            recognizer_.reset();
+            const oi::Status st = load(params, &choice, previous);
+            if (!st.ok()) {
+                loaded_models_.reset();
+                detector_.reset();
+                recognizer_.reset();
+            }
             initialized_ = st.ok();
             return st;
         } catch (const std::exception& e) {
+            loaded_models_.reset();
+            detector_.reset();
+            recognizer_.reset();
             return {oi::StatusCode::kInternal, e.what()};
         } catch (...) {
+            loaded_models_.reset();
+            detector_.reset();
+            recognizer_.reset();
             return {oi::StatusCode::kInternal, "unknown exception in read.ocr::init"};
         }
     }
@@ -199,7 +227,28 @@ public:
     }
 
 private:
-    oi::Status load(const oi::Params& params, BackendChoice* choice) {
+    // 加载完成后只读，改非 needs_stop 参数的新实例共用它，不重新加载检测与识别模型。
+    struct LoadedModels {
+        std::string model;
+        std::string layout;
+        std::string det_model_path;
+        std::string rec_model_path;
+        std::string backend_name;
+        std::string device;
+        int max_side = 1280;
+        std::shared_ptr<const LoadedTextDetector> detector;
+        std::shared_ptr<const LoadedTextRecognizer> recognizer;
+
+        bool matchesKey(const std::string& m, const std::string& l, const std::string& det_p,
+                        const std::string& rec_p, const std::string& b, const std::string& d,
+                        int side) const {
+            return model == m && layout == l && det_model_path == det_p &&
+                   rec_model_path == rec_p && backend_name == b && device == d && max_side == side;
+        }
+    };
+
+    oi::Status load(const oi::Params& params, BackendChoice* choice,
+                    const oi::IOperator* previous) {
         std::string model, layout, charset, det_path, rec_path;
         DetectorOptions detector;
         std::int64_t max_side = 0;
@@ -237,18 +286,56 @@ private:
             if (rec_path.empty()) {
                 return oi::paramError("rec_model_path", "is required when model is custom");
             }
-        } else if (model == "tiny" || model == "small" || model == "medium") {
-            if (find_lines_) st = bundledModelPath(model, "det", &det_path);
-            if (st.ok()) st = bundledModelPath(model, "rec", &rec_path);
-            if (!st.ok()) return st;
-        } else {
+        } else if (model != "tiny" && model != "small" && model != "medium") {
             return oi::paramError("model", "must be tiny, small, medium or custom");
         }
-        if (find_lines_) {
-            st = detector_.load(*choice, det_path, detector);
-            if (!st.ok()) return st;
+
+        std::shared_ptr<const LoadedModels> loaded;
+        if (const auto* prev = dynamic_cast<const ReadOcrOp*>(previous)) {
+            if (prev->fixtured_ == fixtured_) {
+                // 旧实例可能正在另一线程 run()，只读它 init() 后不再变的 loaded_models_ 共享指针。
+                const std::shared_ptr<const LoadedModels> prev_models = prev->loaded_models_;
+                if (prev_models &&
+                    prev_models->matchesKey(model, layout, det_path, rec_path, choice->backend,
+                                            choice->device, detector.max_side)) {
+                    loaded = prev_models;
+                }
+            }
         }
-        return recognizer_.load(*choice, rec_path, charset);
+
+        if (!loaded) {
+            std::string resolved_det = det_path;
+            std::string resolved_rec = rec_path;
+            if (model != "custom") {
+                if (find_lines_) st = bundledModelPath(model, "det", &resolved_det);
+                if (st.ok()) st = bundledModelPath(model, "rec", &resolved_rec);
+                if (!st.ok()) return st;
+            }
+            auto fresh = std::make_shared<LoadedModels>();
+            fresh->model = model;
+            fresh->layout = layout;
+            fresh->det_model_path = det_path;
+            fresh->rec_model_path = rec_path;
+            fresh->backend_name = choice->backend;
+            fresh->device = choice->device;
+            fresh->max_side = detector.max_side;
+            if (find_lines_) {
+                st = TextDetector::loadModel(*choice, resolved_det, detector.max_side,
+                                             &fresh->detector);
+                if (!st.ok()) return st;
+            }
+            st = TextRecognizer::loadModel(*choice, resolved_rec, &fresh->recognizer);
+            if (!st.ok()) return st;
+            loaded = std::move(fresh);
+        }
+
+        if (find_lines_) {
+            detector_.init(loaded->detector, detector.box_threshold);
+        }
+        st = recognizer_.init(loaded->recognizer, charset);
+        if (!st.ok()) return st;
+        loaded_models_ = std::move(loaded);
+        return oi::Status::Ok();
     }
 
     oi::Status readRegion(const oi::Image& image, const oi::TextRegion& region,
@@ -339,7 +426,9 @@ private:
 
     const bool fixtured_;
     const oi::Registry* registry_ = nullptr;
+    const oi::IOperator* previous_ = nullptr;
     bool initialized_ = false;
+    std::shared_ptr<const LoadedModels> loaded_models_;
     oi::TextRegion region_;
     std::int64_t pose_index_ = 0;
     bool find_lines_ = true;

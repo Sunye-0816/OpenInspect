@@ -97,15 +97,20 @@ public:
         return i;
     }
 
-    void setHost(const oi::HostServices& host) override { host_registry_ = host.registry; }
+    void setHost(const oi::HostServices& host) override {
+        host_registry_ = host.registry;
+        host_previous_ = host.previous;
+    }
 
     oi::Status init(const oi::Params& params) override {
         try {
-            // 注册表只保证在 init() 返回前有效，取出后立即清空成员指针。
+            // 宿主指针只保证在 init() 返回前有效，取出后立即清空成员指针。
             const oi::Registry* registry = host_registry_;
+            const oi::IOperator* previous = host_previous_;
             host_registry_ = nullptr;
+            host_previous_ = nullptr;
             initialized_ = false;
-            backend_.reset();
+            model_.reset();
 
             CommonParams common;
             oi::Status st = parseCommonParams(params, &common);
@@ -116,60 +121,81 @@ public:
                                  &contour_tolerance_px);
             if (!st.ok()) return st;
 
-            oi::ModelMeta meta;
-            std::string meta_path;
-            st = loadAndCheckModelMeta(common.model_path, "segment", kSegArchPrefix, &meta,
-                                       &meta_path);
-            if (!st.ok()) return st;
-
-            std::unique_ptr<oi::IInferenceBackend> backend;
-            st = createAndLoadBackend(registry, kOpName, common, meta_path, &backend);
-            if (!st.ok()) return st;
-
-            std::string input_name;
-            st = validateInputTensor(backend->inputs(), meta, &input_name);
-            if (!st.ok()) return st;
-
-            const auto backend_outputs = backend->outputs();
-            DetsLabelsBinding binding;
-            st = validateDetsLabelsOutputs(backend_outputs, meta.classes.size(), 3, &binding);
-            if (!st.ok()) return st;
-
-            // 单独核对第 3 个输出张量 masks：[1, Q, Mh, Mw]，Mh/Mw > 0 且 Q 与 dets 一致。
-            std::size_t masks_idx = 0;
-            for (std::size_t idx = 0; idx < 3; ++idx) {
-                if (idx != binding.dets_index && idx != binding.labels_index) {
-                    masks_idx = idx;
-                    break;
+            const ModelLoadKey key{common.model_path, common.backend_name, common.device,
+                                   common.precision};
+            std::shared_ptr<const LoadedModel> loaded;
+            if (const auto* prev = dynamic_cast<const SegmentRfDetrOp*>(previous)) {
+                // 旧实例可能正在另一线程 run()，只读它 init() 后不再变的 model_ 共享指针。
+                const std::shared_ptr<const LoadedModel> prev_model = prev->model_;
+                if (prev_model && prev_model->key == key) {
+                    loaded = prev_model;
                 }
             }
-            const auto& masks_desc = backend_outputs[masks_idx];
-            if (masks_desc.name != "masks") {
-                return {oi::StatusCode::kInvalidArgument,
+
+            if (!loaded) {
+                auto fresh = std::make_shared<LoadedModel>();
+                fresh->key = key;
+                std::string meta_path;
+                st = loadAndCheckModelMeta(common.model_path, "segment", kSegArchPrefix,
+                                           &fresh->meta, &meta_path);
+                if (!st.ok()) return st;
+
+                std::unique_ptr<oi::IInferenceBackend> backend;
+                st = createAndLoadBackend(registry, kOpName, common, meta_path, &backend);
+                if (!st.ok()) return st;
+
+                fresh->inputs = backend->inputs();
+                fresh->outputs = backend->outputs();
+                st = validateInputTensor(fresh->inputs, fresh->meta, &fresh->input_name);
+                if (!st.ok()) return st;
+
+                st = validateDetsLabelsOutputs(fresh->outputs, fresh->meta.classes.size(), 3,
+                                               &fresh->binding);
+                if (!st.ok()) return st;
+
+                // 单独核对第 3 个输出张量 masks：[1, Q, Mh, Mw]，Mh/Mw > 0 且 Q 与 dets 一致。
+                std::size_t masks_idx = 0;
+                for (std::size_t idx = 0; idx < 3; ++idx) {
+                    if (idx != fresh->binding.dets_index && idx != fresh->binding.labels_index) {
+                        masks_idx = idx;
+                        break;
+                    }
+                }
+                const auto& masks_desc = fresh->outputs[masks_idx];
+                if (masks_desc.name != "masks") {
+                    return {
+                        oi::StatusCode::kInvalidArgument,
                         "expected third model output named 'masks', got '" + masks_desc.name + "'"};
-            }
-            if (masks_desc.shape.size() != 4 || masks_desc.shape[0] != 1 ||
-                masks_desc.shape[1] != static_cast<std::int64_t>(binding.num_queries) ||
-                masks_desc.shape[2] <= 0 || masks_desc.shape[3] <= 0 ||
-                masks_desc.shape[2] > kMaxMaskDim || masks_desc.shape[3] > kMaxMaskDim) {
-                return {oi::StatusCode::kInvalidArgument,
-                        "output 'masks' shape mismatch: expected [1, " +
-                            std::to_string(binding.num_queries) +
-                            ", Mh, Mw] with positive Mh/Mw, "
-                            "got " +
-                            formatShape(masks_desc.shape)};
+                }
+                if (masks_desc.shape.size() != 4 || masks_desc.shape[0] != 1 ||
+                    masks_desc.shape[1] != static_cast<std::int64_t>(fresh->binding.num_queries) ||
+                    masks_desc.shape[2] <= 0 || masks_desc.shape[3] <= 0 ||
+                    masks_desc.shape[2] > kMaxMaskDim || masks_desc.shape[3] > kMaxMaskDim) {
+                    return {oi::StatusCode::kInvalidArgument,
+                            "output 'masks' shape mismatch: expected [1, " +
+                                std::to_string(fresh->binding.num_queries) +
+                                ", Mh, Mw] with positive Mh/Mw, "
+                                "got " +
+                                formatShape(masks_desc.shape)};
+                }
+
+                fresh->masks_index = masks_idx;
+                fresh->mask_height = static_cast<int>(masks_desc.shape[2]);
+                fresh->mask_width = static_cast<int>(masks_desc.shape[3]);
+                fresh->mask_plane_size = static_cast<std::size_t>(fresh->mask_height) *
+                                         static_cast<std::size_t>(fresh->mask_width);
+                fresh->backend = std::shared_ptr<oi::IInferenceBackend>(std::move(backend));
+                loaded = std::move(fresh);
             }
 
-            const int mask_h = static_cast<int>(masks_desc.shape[2]);
-            const int mask_w = static_cast<int>(masks_desc.shape[3]);
-            const std::size_t mask_plane_size =
-                static_cast<std::size_t>(mask_h) * static_cast<std::size_t>(mask_w);
-
-            // 预分配输入张量、预处理缓冲、输出张量与后处理工作缓冲，避免 run() 反复分配。
+            // 预分配本实例独立的输入张量、预处理缓冲、输出张量与后处理工作缓冲，避免 run()
+            // 反复分配。
             input_tensors_.resize(1);
-            st = preprocessor_.init(meta, input_name, &input_tensors_[0]);
+            st = preprocessor_.init(loaded->meta, loaded->input_name, &input_tensors_[0]);
             if (!st.ok()) return st;
 
+            const DetsLabelsBinding& binding = loaded->binding;
+            output_tensors_.clear();
             output_tensors_.resize(3);
             output_tensors_[binding.dets_index].name = "dets";
             output_tensors_[binding.dets_index].shape.reserve(3);
@@ -178,9 +204,10 @@ public:
             output_tensors_[binding.labels_index].shape.reserve(3);
             output_tensors_[binding.labels_index].data.reserve(binding.num_queries *
                                                                binding.num_classes);
-            output_tensors_[masks_idx].name = "masks";
-            output_tensors_[masks_idx].shape.reserve(4);
-            output_tensors_[masks_idx].data.reserve(binding.num_queries * mask_plane_size);
+            output_tensors_[loaded->masks_index].name = "masks";
+            output_tensors_[loaded->masks_index].shape.reserve(4);
+            output_tensors_[loaded->masks_index].data.reserve(binding.num_queries *
+                                                              loaded->mask_plane_size);
 
             candidates_.clear();
             candidates_.reserve(
@@ -189,19 +216,13 @@ public:
             selected_.reserve(binding.num_queries);
             query_to_det_idx_.assign(binding.num_queries, -1);
 
-            meta_ = std::move(meta);
             score_threshold_ = common.score_threshold;
             contour_tolerance_px_ = contour_tolerance_px;
             effective_max_detections_ =
                 common.max_detections > 0
                     ? static_cast<std::size_t>(common.max_detections)
-                    : static_cast<std::size_t>(std::max(0, meta_.max_detections));
-            binding_ = binding;
-            masks_index_ = masks_idx;
-            mask_height_ = mask_h;
-            mask_width_ = mask_w;
-            mask_plane_size_ = mask_plane_size;
-            backend_ = std::move(backend);
+                    : static_cast<std::size_t>(std::max(0, loaded->meta.max_detections));
+            model_ = std::move(loaded);
             initialized_ = true;
             return oi::Status::Ok();
         } catch (const std::exception& e) {
@@ -214,7 +235,7 @@ public:
     oi::Status run(oi::Context& ctx, const std::vector<std::string>& input_keys,
                    const std::vector<std::string>& output_keys) override {
         try {
-            if (!initialized_ || !backend_) {
+            if (!initialized_ || !model_ || !model_->backend) {
                 return {oi::StatusCode::kFailedPrecondition, "segment.rf_detr is not initialized"};
             }
             if (input_keys.size() != 1 || output_keys.size() != 2) {
@@ -229,25 +250,26 @@ public:
             const oi::Status pre_st = preprocessor_.preprocess(*image, &input_tensors_[0]);
             if (!pre_st.ok()) return pre_st;
 
-            const oi::Status infer_st = backend_->infer(input_tensors_, &output_tensors_);
+            const oi::Status infer_st = model_->backend->infer(input_tensors_, &output_tensors_);
             if (!infer_st.ok()) return infer_st;
 
             if (output_tensors_.size() != 3) {
                 return {oi::StatusCode::kInternal, "inference backend returned unexpected outputs"};
             }
-            const oi::Tensor& dets_tensor = output_tensors_[binding_.dets_index];
-            const oi::Tensor& labels_tensor = output_tensors_[binding_.labels_index];
-            const oi::Tensor& masks_tensor = output_tensors_[masks_index_];
-            if (dets_tensor.data.size() != binding_.num_queries * 4 ||
-                labels_tensor.data.size() != binding_.num_queries * binding_.num_classes ||
-                masks_tensor.data.size() != binding_.num_queries * mask_plane_size_) {
+            const DetsLabelsBinding& binding = model_->binding;
+            const oi::Tensor& dets_tensor = output_tensors_[binding.dets_index];
+            const oi::Tensor& labels_tensor = output_tensors_[binding.labels_index];
+            const oi::Tensor& masks_tensor = output_tensors_[model_->masks_index];
+            if (dets_tensor.data.size() != binding.num_queries * 4 ||
+                labels_tensor.data.size() != binding.num_queries * binding.num_classes ||
+                masks_tensor.data.size() != binding.num_queries * model_->mask_plane_size) {
                 return {oi::StatusCode::kInternal,
                         "inference backend returned output tensor with unexpected element count"};
             }
 
-            selectQueries(labels_tensor.data, binding_.num_queries, binding_.num_classes,
-                          meta_.classes, score_threshold_, effective_max_detections_, &candidates_,
-                          &selected_);
+            selectQueries(labels_tensor.data, binding.num_queries, binding.num_classes,
+                          model_->meta.classes, score_threshold_, effective_max_detections_,
+                          &candidates_, &selected_);
 
             std::vector<oi::Detection> detections;
             detections.reserve(selected_.size());
@@ -256,7 +278,7 @@ public:
             for (const SelectedQuery& item : selected_) {
                 oi::Detection det;
                 det.class_id = item.class_id;
-                det.class_name = meta_.classes[static_cast<std::size_t>(item.class_id)];
+                det.class_name = model_->meta.classes[static_cast<std::size_t>(item.class_id)];
                 det.confidence = item.score;
                 det.box = decodeBox(dets_tensor.data.data(), item.query_index, image->width,
                                     image->height);
@@ -271,7 +293,7 @@ public:
                     det.contours = first.contours;
                 } else {
                     const float* logits =
-                        masks_tensor.data.data() + item.query_index * mask_plane_size_;
+                        masks_tensor.data.data() + item.query_index * model_->mask_plane_size;
                     decodeMaskAndContours(logits, image->width, image->height, &det.mask,
                                           &det.mask_x, &det.mask_y, &det.contours);
                     query_to_det_idx_[item.query_index] = static_cast<int>(detections.size());
@@ -300,14 +322,16 @@ private:
         out_contours->clear();
 
         // 1. 找出大于 0 的掩膜格子的外接范围；全部 <= 0 时双线性插值不可能出现正值。
-        int pos_x_min = mask_width_;
+        const int mask_width = model_->mask_width;
+        const int mask_height = model_->mask_height;
+        int pos_x_min = mask_width;
         int pos_x_max = -1;
-        int pos_y_min = mask_height_;
+        int pos_y_min = mask_height;
         int pos_y_max = -1;
-        for (int gy = 0; gy < mask_height_; ++gy) {
+        for (int gy = 0; gy < mask_height; ++gy) {
             const float* row =
-                logits + static_cast<std::size_t>(gy) * static_cast<std::size_t>(mask_width_);
-            for (int gx = 0; gx < mask_width_; ++gx) {
+                logits + static_cast<std::size_t>(gy) * static_cast<std::size_t>(mask_width);
+            for (int gx = 0; gx < mask_width; ++gx) {
                 if (row[gx] > 0.0f) {
                     if (gy < pos_y_min) pos_y_min = gy;
                     pos_y_max = gy;
@@ -321,8 +345,8 @@ private:
         // 2. 四周各扩 1 格并按 INTER_LINEAR 逆映射到原图像素范围（再留 1 像素防浮点边界舍入）。
         // 原图像素 x 对应的格子坐标 sx = (x + 0.5) * Mw / W - 0.5：
         // 只有 pos_x_min - 1 < sx < pos_x_max + 1（或贴边钳位到 0 / Mw-1）时才会用到正值格子。
-        const double inv_scale_x = static_cast<double>(img_w) / static_cast<double>(mask_width_);
-        const double inv_scale_y = static_cast<double>(img_h) / static_cast<double>(mask_height_);
+        const double inv_scale_x = static_cast<double>(img_w) / static_cast<double>(mask_width);
+        const double inv_scale_y = static_cast<double>(img_h) / static_cast<double>(mask_height);
         const int x_lo =
             pos_x_min == 0
                 ? 0
@@ -331,7 +355,7 @@ private:
                                  1,
                              0, img_w - 1);
         const int x_hi =
-            pos_x_max == mask_width_ - 1
+            pos_x_max == mask_width - 1
                 ? img_w - 1
                 : std::clamp(static_cast<int>(std::ceil(
                                  (static_cast<double>(pos_x_max) + 1.5) * inv_scale_x - 0.5)) +
@@ -345,7 +369,7 @@ private:
                                  1,
                              0, img_h - 1);
         const int y_hi =
-            pos_y_max == mask_height_ - 1
+            pos_y_max == mask_height - 1
                 ? img_h - 1
                 : std::clamp(static_cast<int>(std::ceil(
                                  (static_cast<double>(pos_y_max) + 1.5) * inv_scale_y - 0.5)) +
@@ -356,8 +380,8 @@ private:
         const int roi_h = y_hi - y_lo + 1;
 
         // 3. 预计算局部 ROI 的横纵下标与权重（每列、每行只算一次）。
-        fillLinearTable(x_lo, roi_w, img_w, mask_width_, &x_idx0_, &x_idx1_, &x_w1_);
-        fillLinearTable(y_lo, roi_h, img_h, mask_height_, &y_idx0_, &y_idx1_, &y_w1_);
+        fillLinearTable(x_lo, roi_w, img_w, mask_width, &x_idx0_, &x_idx1_, &x_w1_);
+        fillLinearTable(y_lo, roi_h, img_h, mask_height, &y_idx0_, &y_idx1_, &y_w1_);
 
         // 4. 先横向插值：只算竖向插值会访问到的格子行 [gy_lo, gy_hi]。
         const int gy_lo = y_idx0_.front();
@@ -366,7 +390,7 @@ private:
         horiz_buf_.resize(static_cast<std::size_t>(gy_count) * static_cast<std::size_t>(roi_w));
         for (int gy = gy_lo; gy <= gy_hi; ++gy) {
             const float* src =
-                logits + static_cast<std::size_t>(gy) * static_cast<std::size_t>(mask_width_);
+                logits + static_cast<std::size_t>(gy) * static_cast<std::size_t>(mask_width);
             float* dst = horiz_buf_.data() +
                          static_cast<std::size_t>(gy - gy_lo) * static_cast<std::size_t>(roi_w);
             for (int u = 0; u < roi_w; ++u) {
@@ -516,20 +540,30 @@ private:
         }
     }
 
+    // 加载完成后只读，可被改参数的新实例安全共享。
+    struct LoadedModel {
+        ModelLoadKey key;
+        oi::ModelMeta meta;
+        std::vector<oi::TensorDesc> inputs;
+        std::vector<oi::TensorDesc> outputs;
+        std::string input_name;
+        DetsLabelsBinding binding;
+        std::size_t masks_index = 2;
+        int mask_height = 0;
+        int mask_width = 0;
+        std::size_t mask_plane_size = 0;
+        std::shared_ptr<oi::IInferenceBackend> backend;
+    };
+
     const oi::Registry* host_registry_ = nullptr;
+    const oi::IOperator* host_previous_ = nullptr;
     bool initialized_ = false;
-    oi::ModelMeta meta_;
+    std::shared_ptr<const LoadedModel> model_;
     double score_threshold_ = 0.5;
     double contour_tolerance_px_ = 2.0;
     std::size_t effective_max_detections_ = 0;
-    DetsLabelsBinding binding_;
-    std::size_t masks_index_ = 2;
-    int mask_height_ = 0;
-    int mask_width_ = 0;
-    std::size_t mask_plane_size_ = 0;
-    std::unique_ptr<oi::IInferenceBackend> backend_;
 
-    // 预分配与热路径复用的中间缓冲区。
+    // 预分配与热路径复用的中间缓冲区，每个实例各自一份。
     oi::ModelInputPreprocessor preprocessor_;
     std::vector<oi::Tensor> input_tensors_;
     std::vector<oi::Tensor> output_tensors_;

@@ -43,26 +43,34 @@ oi::ParamDef makeAdvancedParam(oi::ParamDef def) {
     return def;
 }
 
+oi::ParamDef makeNeedsStopParam(oi::ParamDef def) {
+    def.needs_stop = true;
+    return def;
+}
+
 std::vector<oi::ParamDef> commonParams() {
     // 和 oi/inference.h 里 ModelSpec::precision 的取值一致。
     const std::vector<oi::ParamChoice> precision_choices = {
         {"fp32", "fp32（32 位浮点）"}, {"fp16", "fp16（16 位浮点）"}, {"int8", "int8（8 位整数）"}};
     // 第六项起是界面用的中文名、单位等，见 oi/operator.h 的 ParamDef。
     return {
-        {"model_path",
-         "Path to model.onnx (model.json is loaded from the same directory; relative paths "
-         "are resolved against the flow file)",
-         std::string(), 0, 0, "模型文件"},
-        makeAdvancedParam({"backend", "Inference backend name passed to Registry::createBackend",
-                           std::string("auto"), 0, 0, "推理后端"}),
-        makeAdvancedParam({"device",
-                           "Target device passed verbatim to ModelSpec::device (e.g. \"auto\", "
-                           "\"cpu\", \"gpu\", \"gpu:0\")",
-                           std::string("auto"), 0, 0, "设备"}),
-        makeAdvancedParam({"precision",
-                           "Inference precision passed verbatim to ModelSpec::precision; backends "
-                           "reject values they do not support",
-                           std::string("fp32"), 0, 0, "精度", "", precision_choices}),
+        makeNeedsStopParam({"model_path",
+                            "Path to model.onnx (model.json is loaded from the same directory; "
+                            "relative paths are resolved against the flow file)",
+                            std::string(), 0, 0, "模型文件"}),
+        makeNeedsStopParam(makeAdvancedParam(
+            {"backend", "Inference backend name passed to Registry::createBackend",
+             std::string("auto"), 0, 0, "推理后端"})),
+        makeNeedsStopParam(makeAdvancedParam(
+            {"device",
+             "Target device passed verbatim to ModelSpec::device (e.g. \"auto\", \"cpu\", "
+             "\"gpu\", \"gpu:0\")",
+             std::string("auto"), 0, 0, "设备"})),
+        makeNeedsStopParam(makeAdvancedParam(
+            {"precision",
+             "Inference precision passed verbatim to ModelSpec::precision; backends reject values "
+             "they do not support",
+             std::string("fp32"), 0, 0, "精度", "", precision_choices})),
         {"score_threshold", "Keep detections with sigmoid score strictly greater than this", 0.5,
          0.0, 1.0, "最低置信度"},
         makeAdvancedParam(

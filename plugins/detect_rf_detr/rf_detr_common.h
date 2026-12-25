@@ -35,6 +35,19 @@ struct CommonParams {
     std::int64_t max_detections = 0;
 };
 
+// 决定是否需要重新加载模型的参数集合（与标上 needs_stop 的参数一致）。
+struct ModelLoadKey {
+    std::string model_path;
+    std::string backend_name;
+    std::string device;
+    std::string precision;
+
+    bool operator==(const ModelLoadKey& other) const {
+        return model_path == other.model_path && backend_name == other.backend_name &&
+               device == other.device && precision == other.precision;
+    }
+};
+
 // 后端输出张量中 dets / labels 的下标与维度信息。
 struct DetsLabelsBinding {
     std::size_t dets_index = 0;
@@ -58,6 +71,9 @@ struct SelectedQuery {
 
 // 将参数标为“高级”（界面的参数面板里默认收起）。
 oi::ParamDef makeAdvancedParam(oi::ParamDef def);
+
+// 将参数标为“运行中不可修改”（改动后会重新加载模型，须先停止运行）。
+oi::ParamDef makeNeedsStopParam(oi::ParamDef def);
 
 // 返回 detect.rf_detr 与 segment.rf_detr 共用的 6 个参数定义。
 std::vector<oi::ParamDef> commonParams();

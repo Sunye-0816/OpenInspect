@@ -6,6 +6,7 @@
 //   - 读字的假模型：一种颜色代表一个字。色块画在白底的上半截，倒过来时在下半截，得分就低。
 // 这样从图到结果的坐标换算、裁剪、方向、解码都是真的在跑。退出码 = 失败的检查数。
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <cmath>
 #include <cstdint>
@@ -16,11 +17,14 @@
 #include <memory>
 #include <opencv2/imgproc.hpp>
 #include <random>
+#include <set>
 #include <string>
 #include <system_error>
+#include <thread>
 #include <vector>
 
 #include "oi/cv_bridge.h"
+#include "oi/flow.h"
 #include "oi/inference.h"
 #include "oi/plugin_loader.h"
 
@@ -60,6 +64,9 @@ struct Fake {
     std::vector<std::vector<std::int64_t>> rec_shapes;
 };
 Fake g_fake;
+std::atomic<int> g_load_calls{0};
+std::atomic<int> g_inputs_calls{0};
+std::atomic<int> g_outputs_calls{0};
 
 class FakeOcrBackend : public oi::IInferenceBackend {
 public:
@@ -73,6 +80,7 @@ public:
     }
     bool available() const override { return true; }
     oi::Status load(const oi::ModelSpec& spec) override {
+        g_load_calls.fetch_add(1, std::memory_order_relaxed);
         g_fake.loads.push_back(spec);
         if (!g_fake.load_status.ok()) return g_fake.load_status;
         detects_ = contains(spec.onnx_path, "det");
@@ -81,8 +89,12 @@ public:
         if (g_fake.fixed) shape_ = spec.static_shapes.at(0);
         return oi::Status::Ok();
     }
-    std::vector<oi::TensorDesc> inputs() const override { return {{"x", shape_}}; }
+    std::vector<oi::TensorDesc> inputs() const override {
+        g_inputs_calls.fetch_add(1, std::memory_order_relaxed);
+        return {{"x", shape_}};
+    }
     std::vector<oi::TensorDesc> outputs() const override {
+        g_outputs_calls.fetch_add(1, std::memory_order_relaxed);
         if (detects_) return {{"out", {-1, 1, -1, -1}}};
         return {{"out", {-1, -1, static_cast<std::int64_t>(kClasses.size())}}};
     }
@@ -657,6 +669,324 @@ void testErrors(const oi::Registry& reg) {
     g_fake = Fake{};
 }
 
+std::string jsonEscape(const std::string& s) {
+    std::string out;
+    out.reserve(s.size() + 8);
+    for (char c : s) {
+        if (c == '\\') {
+            out += "\\\\";
+        } else if (c == '"') {
+            out += "\\\"";
+        } else {
+            out += c;
+        }
+    }
+    return out;
+}
+
+std::string makeOcrFlowJson(const std::string& op_name, bool fixtured,
+                            const std::string& params_json) {
+    const std::string flow_inputs =
+        fixtured ? "[{\"name\": \"image\", \"type\": \"Image\"}, "
+                   "{\"name\": \"poses\", \"type\": \"std::vector<Pose2D>\"}]"
+                 : "[{\"name\": \"image\", \"type\": \"Image\"}]";
+    const std::string node_inputs = fixtured
+                                        ? "{\"image\": \"input.image\", \"poses\": \"input.poses\"}"
+                                        : "{\"image\": \"input.image\"}";
+    return "{\n"
+           "  \"format\": \"openinspect.flow\",\n"
+           "  \"version\": 1,\n"
+           "  \"inputs\": " +
+           flow_inputs +
+           ",\n"
+           "  \"nodes\": [{\n"
+           "    \"id\": \"ocr\",\n"
+           "    \"op\": \"" +
+           op_name +
+           "\",\n"
+           "    \"params\": {" +
+           params_json +
+           "},\n"
+           "    \"inputs\": " +
+           node_inputs +
+           "\n"
+           "  }],\n"
+           "  \"outputs\": [\"ocr.detections\", \"ocr.count\", \"ocr.text\"]\n"
+           "}\n";
+}
+
+void testModelReuseForOp(const oi::Registry& reg, const std::string& op_name, bool fixtured) {
+    // 1. 核对 needs_stop 标记与预期完全一致。
+    auto probe = reg.create(op_name);
+    CHECK(probe != nullptr);
+    if (!probe) return;
+    const oi::OperatorInfo info = probe->info();
+    const std::set<std::string> expected_needs_stop = {
+        "model", "det_model_path", "rec_model_path", "backend", "device", "max_side", "layout"};
+    for (const auto& p : info.params) {
+        const bool want = expected_needs_stop.count(p.name) > 0;
+        CHECK(p.needs_stop == want);
+    }
+
+    const std::string det_a = modelPath("det");
+    const std::string rec_a = modelPath("rec");
+    const std::string det_b = modelPath("det_alt");
+    const std::string rec_b = modelPath("rec_alt");
+    const std::string base_params = "\"model\": \"custom\", \"det_model_path\": \"" +
+                                    jsonEscape(det_a) + "\", \"rec_model_path\": \"" +
+                                    jsonEscape(rec_a) + "\"";
+
+    g_fake = Fake{};
+    g_load_calls = 0;
+    std::unique_ptr<oi::Flow> flow;
+    CHECK(oi::Flow::fromJson(makeOcrFlowJson(op_name, fixtured, base_params), reg, &flow).ok());
+    CHECK(g_load_calls.load() == 2);  // det + rec
+
+    // 2. 循环注册表里每个非 needs_stop 参数，改值后加载次数必须是 0，且不触碰后端方法。
+    for (const auto& p : info.params) {
+        if (p.needs_stop) continue;
+        std::string extra;
+        if (p.name == "center_x") {
+            extra = ", \"center_x\": 400.0";
+        } else if (p.name == "center_y") {
+            extra = ", \"center_y\": 100.0";
+        } else if (p.name == "width") {
+            extra = ", \"width\": 600.0";
+        } else if (p.name == "height") {
+            extra = ", \"height\": 160.0";
+        } else if (p.name == "angle_deg") {
+            extra = ", \"angle_deg\": 5.0";
+        } else if (p.name == "pose_index") {
+            extra = ", \"pose_index\": 1";
+        } else if (p.name == "charset") {
+            extra = ", \"charset\": \"0-9\"";
+        } else if (p.name == "dot_pitch") {
+            extra = ", \"dot_pitch\": 12.0";
+        } else if (p.name == "min_score") {
+            extra = ", \"min_score\": 0.7";
+        } else if (p.name == "read_flipped") {
+            extra = ", \"read_flipped\": false";
+        } else if (p.name == "box_threshold") {
+            extra = ", \"box_threshold\": 0.8";
+        } else {
+            CHECK(false);
+        }
+        g_load_calls = 0;
+        g_inputs_calls = 0;
+        g_outputs_calls = 0;
+        std::unique_ptr<oi::Flow> next;
+        CHECK(oi::Flow::fromJson(makeOcrFlowJson(op_name, fixtured, base_params + extra), reg,
+                                 &next, "", flow.get())
+                  .ok());
+        CHECK(g_load_calls.load() == 0);
+        CHECK(g_inputs_calls.load() == 0);
+        CHECK(g_outputs_calls.load() == 0);
+    }
+
+    // 3. 改每一个带 needs_stop 的参数都重新加载（或尝试加载内置模型而不复用）。
+    for (const auto& p : info.params) {
+        if (!p.needs_stop) continue;
+        std::string changed;
+        if (p.name == "model") {
+            // 改回内置 small：不复用 custom，尝试找随程序带的模型（未装时报错）。
+            changed = "\"model\": \"small\"";
+            g_load_calls = 0;
+            std::unique_ptr<oi::Flow> reloaded;
+            const oi::Status st = oi::Flow::fromJson(makeOcrFlowJson(op_name, fixtured, changed),
+                                                     reg, &reloaded, "", flow.get());
+            CHECK(!st.ok() && contains(st.message(), "bundled text model"));
+            continue;
+        }
+        const std::string det_use = p.name == "det_model_path" ? det_b : det_a;
+        const std::string rec_use = p.name == "rec_model_path" ? rec_b : rec_a;
+        changed = "\"model\": \"custom\", \"det_model_path\": \"" + jsonEscape(det_use) +
+                  "\", \"rec_model_path\": \"" + jsonEscape(rec_use) + "\"";
+        if (p.name == "backend") changed += ", \"backend\": \"infer.fake_ocr\"";
+        if (p.name == "device") changed += ", \"device\": \"cpu\"";
+        if (p.name == "max_side") changed += ", \"max_side\": 640";
+        if (p.name == "layout") changed += ", \"layout\": \"line\"";
+        g_load_calls = 0;
+        std::unique_ptr<oi::Flow> reloaded;
+        CHECK(oi::Flow::fromJson(makeOcrFlowJson(op_name, fixtured, changed), reg, &reloaded, "",
+                                 flow.get())
+                  .ok());
+        CHECK(g_load_calls.load() == (p.name == "layout" ? 1 : 2));
+    }
+
+    // 4. 改非 needs_stop
+    // 参数后结果按新参数出：charset、min_score、read_flipped、box_threshold、dot_pitch。
+    cv::Mat img_mat = black(800, 200);
+    drawLine(&img_mat, "7O 0", {400, 100});
+    oi::Image oi_img;
+    CHECK(oi::fromMat(img_mat, &oi_img).ok());
+    oi::Pose2D pose0;
+    pose0.x_px = 0.0;
+    pose0.y_px = 0.0;
+    pose0.scale = 1.0;
+    oi::Pose2D pose1;
+    pose1.x_px = 400.0;
+    pose1.y_px = 100.0;
+    pose1.scale = 1.0;
+    const std::vector<oi::Pose2D> poses = {pose0, pose1};
+    auto runText = [&](oi::Flow& f, const oi::Image& image) -> std::string {
+        oi::Context ctx;
+        ctx.set("input.image", image);
+        if (fixtured) ctx.set("input.poses", poses);
+        if (!f.run(ctx).ok()) return "<ERR>";
+        const auto* t = ctx.get<std::string>("ocr.text");
+        return t != nullptr ? *t : "<NONE>";
+    };
+    CHECK(runText(*flow, oi_img) == "7O 0");
+
+    // charset 改成 "0-9" -> "700"，加载 0 次。
+    g_load_calls = 0;
+    std::unique_ptr<oi::Flow> digits_flow;
+    CHECK(oi::Flow::fromJson(
+              makeOcrFlowJson(op_name, fixtured, base_params + ", \"charset\": \"0-9\""), reg,
+              &digits_flow, "", flow.get())
+              .ok());
+    CHECK(g_load_calls.load() == 0);
+    CHECK(digits_flow && runText(*digits_flow, oi_img) == "700");
+
+    // min_score 调到 0.9 -> "7O 0" 里 O 得分 0.6 被过滤掉，加载 0 次。
+    g_load_calls = 0;
+    std::unique_ptr<oi::Flow> strict_flow;
+    CHECK(
+        oi::Flow::fromJson(makeOcrFlowJson(op_name, fixtured, base_params + ", \"min_score\": 0.9"),
+                           reg, &strict_flow, "", flow.get())
+            .ok());
+    CHECK(g_load_calls.load() == 0);
+    CHECK(strict_flow && runText(*strict_flow, oi_img).empty());
+
+    // box_threshold 调到 0.99 -> 找字全过滤，加载 0 次。
+    g_load_calls = 0;
+    std::unique_ptr<oi::Flow> high_box_flow;
+    CHECK(oi::Flow::fromJson(
+              makeOcrFlowJson(op_name, fixtured, base_params + ", \"box_threshold\": 0.99"), reg,
+              &high_box_flow, "", flow.get())
+              .ok());
+    CHECK(g_load_calls.load() == 0);
+    CHECK(high_box_flow && runText(*high_box_flow, oi_img).empty());
+
+    // 5. 固定尺寸模式（找字 1 个 + 读字 3 个宽度后端 = 4 次加载）：改参数后 4 个后端全部共用（0
+    // 次加载）。
+    {
+        g_fake = Fake{};
+        g_fake.fixed = true;
+        g_load_calls = 0;
+        std::unique_ptr<oi::Flow> fixed_old;
+        CHECK(oi::Flow::fromJson(makeOcrFlowJson(op_name, fixtured, base_params), reg, &fixed_old)
+                  .ok());
+        CHECK(g_load_calls.load() == 4);
+        CHECK(runText(*fixed_old, oi_img) == "7O 0");
+
+        g_load_calls = 0;
+        g_inputs_calls = 0;
+        g_outputs_calls = 0;
+        std::unique_ptr<oi::Flow> fixed_new;
+        CHECK(oi::Flow::fromJson(
+                  makeOcrFlowJson(op_name, fixtured, base_params + ", \"charset\": \"0-9\""), reg,
+                  &fixed_new, "", fixed_old.get())
+                  .ok());
+        CHECK(g_load_calls.load() == 0);
+        CHECK(g_inputs_calls.load() == 0);
+        CHECK(g_outputs_calls.load() == 0);
+        // 放掉旧实例，3 个宽度的后端在短行、长行上照样能跑。
+        fixed_old.reset();
+        CHECK(runText(*fixed_new, oi_img) == "700");
+        cv::Mat long_mat = black(900, 120);
+        drawLine(&long_mat, "0707070707", {450, 60});
+        oi::Image long_img;
+        CHECK(oi::fromMat(long_mat, &long_img).ok());
+        CHECK(runText(*fixed_new, long_img) == "0707070707");
+        g_fake = Fake{};
+    }
+
+    // 6. 生命周期独立（先放新实例，旧实例照常跑）。
+    {
+        std::unique_ptr<oi::Flow> f_old;
+        CHECK(
+            oi::Flow::fromJson(makeOcrFlowJson(op_name, fixtured, base_params), reg, &f_old).ok());
+        g_load_calls = 0;
+        std::unique_ptr<oi::Flow> f_new;
+        CHECK(oi::Flow::fromJson(
+                  makeOcrFlowJson(op_name, fixtured, base_params + ", \"charset\": \"0-9\""), reg,
+                  &f_new, "", f_old.get())
+                  .ok());
+        CHECK(g_load_calls.load() == 0);
+        f_new.reset();
+        CHECK(runText(*f_old, oi_img) == "7O 0");
+    }
+
+    // 7. 旧实例 init() 失败时不共用。
+    {
+        auto failed_op = reg.create(op_name);
+        failed_op->setHost({&reg, nullptr});
+        CHECK(!failed_op->init(customParams({{"charset", std::string("A中")}})).ok());
+
+        g_load_calls = 0;
+        auto fresh_op = reg.create(op_name);
+        fresh_op->setHost({&reg, failed_op.get()});
+        CHECK(fresh_op->init(customParams()).ok());
+        CHECK(g_load_calls.load() == 2);
+    }
+
+    // 8. 并发安全（TSan）：旧实例在一线程一直 run()，另一线程连着建 200 个新实例再放掉。
+    {
+        g_fake = Fake{};
+        std::unique_ptr<oi::Flow> running_flow;
+        CHECK(
+            oi::Flow::fromJson(makeOcrFlowJson(op_name, fixtured, base_params), reg, &running_flow)
+                .ok());
+        g_load_calls = 0;
+        g_inputs_calls = 0;
+        g_outputs_calls = 0;
+
+        std::atomic<bool> stop_worker{false};
+        std::atomic<bool> worker_ok{true};
+        std::atomic<int> runs{0};
+        std::thread worker([&] {
+            while (!stop_worker.load(std::memory_order_acquire) ||
+                   runs.load(std::memory_order_relaxed) < 5) {
+                if (runText(*running_flow, oi_img) != "7O 0") {
+                    worker_ok.store(false, std::memory_order_relaxed);
+                }
+                runs.fetch_add(1, std::memory_order_relaxed);
+            }
+        });
+
+        for (int i = 0; i < 200; ++i) {
+            const std::string extra =
+                ", \"min_score\": " + std::to_string(0.1 + static_cast<double>(i % 7) * 0.1) +
+                (i % 2 == 0 ? ", \"charset\": \"0-9\"" : ", \"charset\": \"\"");
+            std::unique_ptr<oi::Flow> tmp;
+            CHECK(oi::Flow::fromJson(makeOcrFlowJson(op_name, fixtured, base_params + extra), reg,
+                                     &tmp, "", running_flow.get())
+                      .ok());
+            tmp.reset();
+        }
+        stop_worker.store(true, std::memory_order_release);
+        worker.join();
+        CHECK(worker_ok.load());
+        CHECK(runs.load() >= 5);
+        CHECK(g_load_calls.load() == 0);
+        CHECK(g_inputs_calls.load() == 0);
+        CHECK(g_outputs_calls.load() == 0);
+    }
+}
+
+void testModelReuseAndNeedsStop(const oi::Registry& reg) {
+    std::string classes = "[";
+    for (std::size_t i = 0; i < kClasses.size(); ++i) {
+        classes += (i ? ", \"" : "\"") + kClasses[i] + "\"";
+    }
+    writeModel("det_alt", "text_detect", "keep_ratio", "[\"text\"]");
+    writeModel("rec_alt", "text_recognize", "fit_height", classes + "]");
+
+    testModelReuseForOp(reg, "read.ocr", false);
+    testModelReuseForOp(reg, "read.ocr_fixtured", true);
+}
+
 }  // namespace
 
 int main() {
@@ -689,6 +1019,7 @@ int main() {
     testFixedShapes(reg);
     testPixelTypes(reg);
     testErrors(reg);
+    testModelReuseAndNeedsStop(reg);
 
     std::error_code ec;
     fs::remove_all(g_dir, ec);
