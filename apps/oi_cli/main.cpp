@@ -3,7 +3,7 @@
 //
 // oi_cli：OpenInspect 命令行工具。
 //
-//   oi_cli [插件目录]
+//   oi_cli [插件目录] [--python-dir <脚本目录>]
 //       列出插件提供的算子（含中文名和每个参数的类型、默认值、范围、单位、可选值）和推理后端。
 //       插件目录默认为当前工作目录下的 plugins。
 //   oi_cli run <流程.json> <图片> [--plugins <插件目录>]
@@ -24,6 +24,9 @@
 //   oi_cli live <工位文件> [--plugins <目录>] [--cycles <N>] [--duration <秒>]
 //               [--stats-interval <秒>] [--quiet]
 //       按工位文件连续取图运行流程、按需异步存图、定时统计与 Ctrl+C 停止，见 live_cli.h。
+//
+// run、bench、live 也能跑用 Python 写的算子（任务 045）：脚本在流程（工位）文件旁边的 python/ 里，或者用 --python-dir <目录>；
+// --python <解释器> 指定用哪个 Python，见 python_cli.h。
 //
 // 总判定只看流程输出里的测量：有一项 FAIL 就是 FAIL，否则有 PASS 就是 PASS，都没有时为 -。
 // run 的退出码：0 表示运行成功且总判定不是 FAIL，1 表示出错，2 表示总判定为 FAIL。
@@ -46,6 +49,7 @@
 #include "live_runner.h"
 #include "oi/flow.h"
 #include "oi/plugin_loader.h"
+#include "python_cli.h"
 #if defined(OI_CLI_WITH_OPENCV)
 #include "calibrate.h"
 #endif
@@ -71,7 +75,11 @@ void printUsage() {
            "              [--count <N>] [--trigger software] [--timeout <ms>] --out <dir>\n"
            "              [--plugins <dir>]                     grab frames from a camera to PNG\n"
            "  oi_cli live <station.json> [--plugins <dir>] [--cycles <N>] [--duration <sec>]\n"
-           "              [--stats-interval <sec>] [--quiet]    run stations continuously\n";
+           "              [--stats-interval <sec>] [--quiet]    run stations continuously\n"
+           "options for Python operators (all but calibrate, cameras and grab):\n"
+           "  --python-dir <dir>      where the scripts are (default: python/ next to the flow or\n"
+           "                          station file)\n"
+           "  --python <interpreter>  use this Python instead of the installed one\n";
 }
 
 std::string fmt(double v, int precision = 3) {
@@ -262,9 +270,15 @@ std::string describeParamDef(const oi::ParamDef& def) {
     return os.str();
 }
 
-int listOperators(const std::string& dir) {
+void reportPython(const std::string& line) { std::cerr << line << "\n"; }
+
+int listOperators(const std::string& dir, const oi::cli::PythonArgs& python) {
     oi::Registry registry;
-    const bool ok = loadPlugins(dir, registry).empty();
+    bool ok = loadPlugins(dir, registry).empty();
+    oi::cli::loadPythonOperators(python, "", &registry, [&ok](const std::string& line) {
+        reportPython(line);
+        ok = false;
+    });
     for (const auto& info : registry.list()) {
         std::cout << info.name << "  " << info.version << "  [" << info.license << "]  "
                   << info.summary << "\n";
@@ -289,9 +303,10 @@ int listOperators(const std::string& dir) {
 }
 
 int runFlow(const std::string& flow_path, const std::string& image_path,
-            const std::string& plugin_dir) {
+            const std::string& plugin_dir, const oi::cli::PythonArgs& python) {
     oi::Registry registry;
     loadPlugins(plugin_dir, registry);  // 个别插件加载失败时继续，用到它的流程会在加载时报错
+    oi::cli::loadPythonOperators(python, flow_path, &registry, reportPython);
 
     std::unique_ptr<oi::Flow> flow;
     oi::Status st = oi::Flow::fromFile(flow_path, registry, &flow);
@@ -357,11 +372,12 @@ int runCommand(const std::vector<std::string>& args) {
     }
     if (!args.empty() && args[0] == "run") {
         std::string plugin_dir = "plugins";
+        oi::cli::PythonArgs python;
         std::vector<std::string> positional;
         for (std::size_t i = 1; i < args.size(); ++i) {
             if (args[i] == "--plugins" && i + 1 < args.size()) {
                 plugin_dir = args[++i];
-            } else {
+            } else if (!oi::cli::parsePythonArg(args, &i, &python)) {
                 positional.push_back(args[i]);
             }
         }
@@ -369,7 +385,7 @@ int runCommand(const std::vector<std::string>& args) {
             printUsage();
             return kExitError;
         }
-        return runFlow(positional[0], positional[1], plugin_dir);
+        return runFlow(positional[0], positional[1], plugin_dir, python);
     }
     if (!args.empty() && args[0] == "bench") {
         return oi::cli::runBenchCommand(std::vector<std::string>(args.begin() + 1, args.end()));
@@ -391,11 +407,16 @@ int runCommand(const std::vector<std::string>& args) {
     if (!args.empty() && args[0] == "live") {
         return oi::cli::runLiveCommand(std::vector<std::string>(args.begin() + 1, args.end()));
     }
-    if (args.size() > 1) {
+    oi::cli::PythonArgs python;
+    std::vector<std::string> positional;
+    for (std::size_t i = 0; i < args.size(); ++i) {
+        if (!oi::cli::parsePythonArg(args, &i, &python)) positional.push_back(args[i]);
+    }
+    if (positional.size() > 1) {
         printUsage();
         return kExitError;
     }
-    return listOperators(args.empty() ? "plugins" : args[0]);
+    return listOperators(positional.empty() ? "plugins" : positional[0], python);
 }
 
 }  // namespace

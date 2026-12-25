@@ -1,12 +1,13 @@
 // Copyright 2026 The OpenInspect Authors
 // SPDX-License-Identifier: Apache-2.0
 //
-// 起一个子进程，读它的标准输出，管好它的一生（任务 030：训练程序）。
+// 起一个子进程，读它的标准输出，管好它的一生：训练程序（任务 030）、Python 算子（任务 045）。
 // - 直接起程序，不经过命令行解释器，参数里有什么字符都不会被当成命令。
 // - 标准输出一行一行交给调用者；标准错误直接写进日志文件；标准输入用来发命令，也告诉它服务还在。
 // - 它再开的进程（训练时的读图进程）和它一起结束：Windows 用作业对象，macOS、Linux 用进程组。
-// - 服务崩溃时：Windows 上系统关掉作业对象，里面的进程全部结束；macOS、Linux
-// 上子进程看到标准输入断了自己退出。 平台相关的代码都在 child_process.cpp 里。
+// - 服务崩溃时：Windows 上系统关掉作业对象，里面的进程全部结束；macOS、Linux 上子进程看到
+//   标准输入断了自己退出。
+// 平台相关的代码都在 child_process.cpp 里。
 #pragma once
 
 #include <cstddef>
@@ -19,7 +20,6 @@
 #include "oi/status.h"
 
 namespace oi {
-namespace station {
 
 struct ChildOptions {
     std::string program;  // 程序的绝对路径，UTF-8
@@ -34,6 +34,8 @@ struct ChildOptions {
     std::function<void(const std::string& line)> on_line;
     // 一行最长多少字节，更长的整行扔掉。
     std::size_t max_line_bytes = 1024 * 1024;
+    // 标准输出断了，也就是它退出了：最后一行交出去以后，在同一个线程里调用一次。
+    std::function<void()> on_end;
 };
 
 struct ChildResult {
@@ -54,11 +56,14 @@ public:
     // 往标准输入写一行。它已经退出或者不读了时返回错误。
     virtual Status writeLine(const std::string& line) = 0;
 
+    // 关掉标准输入，它看到以后自己退出。
+    virtual void closeInput() = 0;
+
     // 马上结束它和它开的所有进程，不等它们退出。可以在任何线程调用，已经退出的话什么也不做。
     virtual void kill() = 0;
 
-    // 等它退出，结束它留下的进程，读完输出。返回以后不再调用
-    // on_line。只能在一个线程里等，等过了再调用返回 同样的结果。
+    // 等它退出，结束它留下的进程，读完输出。返回以后不再调用 on_line。
+    // 只能在一个线程里等，等过了再调用返回同样的结果。
     virtual ChildResult wait() = 0;
 
 protected:
@@ -66,6 +71,9 @@ protected:
     ChildProcess(const ChildProcess&) = delete;
     ChildProcess& operator=(const ChildProcess&) = delete;
 };
+
+// 按 Windows CommandLineToArgvW 逆规则给单个参数加引号和反斜杠转义。
+std::string quoteWindowsArg(const std::string& arg);
 
 // 把一段段的输出拆成行：去掉行尾的 \r\n，太长的整行扔掉。
 class LineSplitter {
@@ -87,5 +95,4 @@ private:
     bool too_long_ = false;
 };
 
-}  // namespace station
 }  // namespace oi

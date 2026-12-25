@@ -38,7 +38,6 @@
 namespace oi {
 namespace station {
 
-class ChildProcess;
 
 struct JobStart {
     std::string program;            // 训练程序的绝对路径，一般是 Python

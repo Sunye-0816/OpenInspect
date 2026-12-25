@@ -21,8 +21,8 @@ target_link_libraries(oi_cli_live
   PUBLIC oi::core oi_cli_bench_stats oi_cli_camera_utils
   PRIVATE Threads::Threads)
 
-add_executable(oi_cli main.cpp image_io.cpp bench.cpp camera_cli.cpp live_cli.cpp)
-target_link_libraries(oi_cli PRIVATE oi_cli_netpbm oi_cli_live oi::core)
+add_executable(oi_cli main.cpp image_io.cpp bench.cpp camera_cli.cpp live_cli.cpp python_cli.cpp)
+target_link_libraries(oi_cli PRIVATE oi_cli_netpbm oi_cli_live oi_python_host oi::core)
 if(WIN32)
   # 让命令行参数按 UTF-8 传进来（中文路径），见 oi_cli.manifest。
   target_sources(oi_cli PRIVATE oi_cli.manifest)

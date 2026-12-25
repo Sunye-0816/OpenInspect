@@ -24,9 +24,6 @@ constexpr char kDefaultServiceName[] = "OpenInspect";
 // 校验服务名（非空、不超过 256 字节、不含 / \ 及控制字符）。
 bool isValidServiceName(const std::string& name);
 
-// 按 Windows CommandLineToArgvW 逆规则给单个参数加引号和反斜杠转义。
-std::string quoteWindowsArg(const std::string& arg);
-
 // 拼出服务管理器启动用的完整命令行：<exe_path> <startup_args...> [--service-name <name>]
 // --service。
 std::string buildServiceCommandLine(const std::string& exe_path, const std::string& service_name,

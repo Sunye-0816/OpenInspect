@@ -28,10 +28,10 @@
 namespace {
 
 namespace fs = std::filesystem;
-using oi::station::ChildOptions;
-using oi::station::ChildProcess;
-using oi::station::ChildResult;
-using oi::station::LineSplitter;
+using oi::ChildOptions;
+using oi::ChildProcess;
+using oi::ChildResult;
+using oi::LineSplitter;
 
 std::atomic<int> g_failures{0};
 

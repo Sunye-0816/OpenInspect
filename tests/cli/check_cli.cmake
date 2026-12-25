@@ -4,7 +4,7 @@
 #   MODE                   可选：run（默认）、list 或 live
 #   FLOW、IMAGE            MODE=run 时必填：流程文件和图片
 #   STATION                MODE=live 时必填：工位文件
-#   EXTRA_ARGS             MODE=live 时可选：附加参数，多个用 | 分隔
+#   EXTRA_ARGS             MODE=run、list、live 时可选：附加参数，多个用 | 分隔
 #   SAVE_DIR               MODE=live 时可选：存图目录（运行前先清空）
 #   SEED_FILES             MODE=live 时可选：运行前在 SAVE_DIR 内创建的无关文件名（| 分隔），运行后须仍存在
 #   EXPECT_LIVE_PNG_COUNT  MODE=live 时可选：期望 SAVE_DIR 中符合 live 命名规则的 .png 文件个数
@@ -22,6 +22,11 @@ foreach(var OI_CLI PLUGINS EXPECT_RC)
   endif()
 endforeach()
 
+set(extra_list)
+if(DEFINED EXTRA_ARGS)
+  string(REPLACE "|" ";" extra_list "${EXTRA_ARGS}")
+endif()
+
 if(MODE STREQUAL "run")
   foreach(var FLOW IMAGE)
     if(NOT DEFINED ${var})
@@ -29,14 +34,14 @@ if(MODE STREQUAL "run")
     endif()
   endforeach()
   execute_process(
-    COMMAND "${OI_CLI}" run "${FLOW}" "${IMAGE}" --plugins "${PLUGINS}"
+    COMMAND "${OI_CLI}" run "${FLOW}" "${IMAGE}" --plugins "${PLUGINS}" ${extra_list}
     RESULT_VARIABLE rc
     OUTPUT_VARIABLE out
     ERROR_VARIABLE err
     ENCODING UTF-8)
 elseif(MODE STREQUAL "list")
   execute_process(
-    COMMAND "${OI_CLI}" "${PLUGINS}"
+    COMMAND "${OI_CLI}" "${PLUGINS}" ${extra_list}
     RESULT_VARIABLE rc
     OUTPUT_VARIABLE out
     ERROR_VARIABLE err
@@ -57,11 +62,7 @@ elseif(MODE STREQUAL "live")
       endforeach()
     endif()
   endif()
-  set(cmd "${OI_CLI}" live "${STATION}" --plugins "${PLUGINS}")
-  if(DEFINED EXTRA_ARGS)
-    string(REPLACE "|" ";" extra_list "${EXTRA_ARGS}")
-    list(APPEND cmd ${extra_list})
-  endif()
+  set(cmd "${OI_CLI}" live "${STATION}" --plugins "${PLUGINS}" ${extra_list})
   execute_process(
     COMMAND ${cmd}
     RESULT_VARIABLE rc

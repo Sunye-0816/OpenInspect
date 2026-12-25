@@ -80,7 +80,6 @@ add_library(oi_station_server STATIC
   auth.cpp
   base64.cpp
   camera_tuner.cpp
-  child_process.cpp
   config_files.cpp
   console_input.cpp
   dataset_store.cpp
@@ -143,7 +142,8 @@ target_include_directories(oi_station_server PUBLIC
 # 工位的运行和存图用 oi_cli live 的 LiveRunner、LiveImageSaver，样图的 PGM、PPM 用 oi_cli 读
 # PGM、PPM 的代码（都在 apps/oi_cli）。
 target_link_libraries(oi_station_server
-  PUBLIC oi::core oi::modbus_tcp oi_cli_live oi_station_third_party oi_monocypher oi_sqlite
+  PUBLIC oi::core oi::modbus_tcp oi_cli_live oi_python_host oi_station_third_party oi_monocypher
+         oi_sqlite
   PRIVATE oi_cli_netpbm oi_open62541 oi::ocr_font_file)
 target_compile_definitions(oi_station_server PUBLIC OI_STATION_VERSION="${PROJECT_VERSION}")
 if(WIN32)
