@@ -84,6 +84,12 @@ export function liveParamErrorOf(e: unknown): LiveParamError {
             return { ...base, text: "别人改过这个流程，重新读一遍再改。", needsReload: true };
         case "needs_stop":
             return { ...base, text: "这个参数要先停止运行才能改。", node, param };
+        case "operator_changed":
+            return {
+                ...base,
+                text: "这个算子的脚本改过了，停止再开始运行才能在这里改它的参数。",
+                node,
+            };
         case "flow_file_changed":
             return {
                 ...base,

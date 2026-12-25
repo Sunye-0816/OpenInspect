@@ -37,6 +37,7 @@ import { LiveStore } from "./live/stationLive";
 import { isLocalClient, liveSubscription } from "./live/subscription";
 import { fontsChanged } from "./fontList";
 import { modelsChanged } from "./modelList";
+import { pythonChanged } from "./pythonList";
 import { trainingReconnected, updateJob } from "./trainingJob";
 import { accelerationReconnected, updateAcceleration, updateGpuCheck } from "./accelerationState";
 
@@ -52,17 +53,25 @@ const SESSION_LOST_DRAFT = "登录已失效（服务重启过，或者账号改�
 // 订阅变了（格子大小变了、切换页面）以后等这么久再发，拖动窗口时不连着发。
 const SUBSCRIBE_DELAY_MS = 150;
 
+// script：到模型页去看哪一个 Python 算子。
+interface Destination {
+    view: View;
+    script?: string;
+}
+
 type LeaveAction =
-    { view: View } | { logout: true } | { switchLogin: LoginResult } | { cancelRelogin: true };
+    Destination | { logout: true } | { switchLogin: LoginResult } | { cancelRelogin: true };
 
 // page：有没保存的改动的那一页。
 function leaveDialogText(leave: LeaveAction, page: View): { title: string; message: string } {
     const [name, unsaved] =
         page === "integration"
             ? ["对接页", "对接设置有改动还没保存"]
-            : page === "run"
-              ? ["运行页", "调参数栏里有改动还没应用"]
-              : ["流程页", "流程有改动还没保存"];
+            : page === "models"
+              ? ["模型页", "Python 脚本有改动还没保存"]
+              : page === "run"
+                ? ["运行页", "调参数栏里有改动还没应用"]
+                : ["流程页", "流程有改动还没保存"];
     if ("logout" in leave) {
         return { title: "退出登录", message: `${unsaved}，退出登录会丢掉这些改动。` };
     }
@@ -159,7 +168,8 @@ export function App() {
         };
     }, [watchPairing]);
     const [connection, setConnection] = useState<ConnectionStatus | null>(null);
-    const [view, setView] = useState<View>("run");
+    const [{ view, script }, setPlace] = useState<Destination>({ view: "run" });
+    const setView = useCallback((to: View) => setPlace({ view: to }), []);
     const [loginOpen, setLoginOpen] = useState(false);
     const [notice, setNotice] = useState<string | null>(null);
     const [pending, setPending] = useState<RunAction | null>(null);
@@ -176,18 +186,20 @@ export function App() {
     const [stationFileChanges, setStationFileChanges] = useState(0);
     // 最近一次流程变更推送（what === "flow"），供运行画面“调参数”栏判断外部改动。
     const [flowConfigEvent, setFlowConfigEvent] = useState<FlowConfigEvent | null>(null);
+    // 注册表可能变了（存了、删了 Python 算子，服务重启过）就加一，流程页重新读。
+    const [registryChanges, setRegistryChanges] = useState(0);
     // 对接的状态和设置要重新读：连上服务、有人改了对接设置就加一。
     const [integrationKey, setIntegrationKey] = useState(0);
     // 每次收到 welcome（含断线重连）就加一，试跑面板据此重读并核对留帧。
     const [welcomes, setWelcomes] = useState(0);
     // 服务上现在的锁：welcome 给全部，之后按 lock 消息改。
     const [locks, setLocks] = useState<readonly LockInfo[]>([]);
-    // 流程页、对接页有没保存的改动时，换页面、退出登录、换账号或取消重登先确认：等确认的操作。
+    // 流程页、对接页、模型页（Python 脚本）有没保存的改动时，换页面、退出登录、换账号或取消重登先确认：等确认的操作。
     const [dirty, setDirty] = useState(false);
     const [leave, setLeave] = useState<LeaveAction | null>(null);
     // 运行画面的调参数栏里有没应用的改动。和 dirty 分开：登录失效时运行画面不能停在那里等重新登录。
     const [paramsUnsaved, setParamsUnsaved] = useState(false);
-    // 流程页、对接页的实例代次：需要重建（登录、退出、无改动失效、丢掉草稿）时加一；同账号重登保留草稿时不加。
+    // 流程页、对接页、模型页的实例代次：需要重建（登录、退出、无改动失效、丢掉草稿）时加一；同账号重登保留草稿时不加。
     const [editEpoch, setEditEpoch] = useState(0);
     // 有未保存改动时登录失效：记下原用户名，不重建页面、不切登录页，等重新登录或确认丢掉。
     const [authHold, setAuthHold] = useState<{ user: string } | null>(null);
@@ -329,6 +341,17 @@ export function App() {
             if (m.type === "fonts_changed" || m.type === "config_changed" || m.type === "welcome") {
                 fontsChanged();
             }
+            if (
+                m.type === "python_changed" ||
+                m.type === "config_changed" ||
+                m.type === "run_state" ||
+                m.type === "welcome"
+            ) {
+                pythonChanged();
+            }
+            if (m.type === "python_changed" || m.type === "welcome") {
+                setRegistryChanges((n) => n + 1);
+            }
             if (m.type === "config_changed" && (m.what === "integration" || m.what === "https")) {
                 setIntegrationKey((n) => n + 1);
                 return;
@@ -447,6 +470,9 @@ export function App() {
     // 和服务断开了：画面留着不清空，整页盖一层提示。
     const disconnected = ready && !authPaused && connection?.state === "retrying";
     const leaveDialog = leave === null ? null : leaveDialogText(leave, view);
+    // 有没保存的改动时先确认。
+    const goTo = (to: Destination) => (dirty || paramsUnsaved ? setLeave(to) : setPlace(to));
+
     return (
         <div className="app">
             <TopBar
@@ -457,9 +483,9 @@ export function App() {
                 view={ready ? view : null}
                 pending={pending}
                 authExpired={authPaused}
-                onView={(v) =>
-                    (dirty || paramsUnsaved) && v !== view ? setLeave({ view: v }) : setView(v)
-                }
+                onView={(v) => {
+                    if (v !== view) goTo({ view: v });
+                }}
                 onRun={(action) => void control(action)}
                 onLogin={() => setLoginOpen(true)}
                 onLogout={() =>
@@ -523,6 +549,8 @@ export function App() {
                                 authPaused={authPaused}
                                 onRelogin={() => setLoginOpen(true)}
                                 onDirtyChange={handleDirtyChange}
+                                registryKey={registryChanges}
+                                onOpenScript={(name) => goTo({ view: "models", script: name })}
                             />
                         </Suspense>
                     )}
@@ -542,9 +570,11 @@ export function App() {
                     )}
                     {ready && view === "models" && (
                         <ModelsPage
-                            key={token ?? ""}
+                            key={editEpoch}
+                            script={script ?? null}
                             canEdit={me.role !== "viewer"}
                             isAdmin={me.role === "admin"}
+                            onDirtyChange={handleDirtyChange}
                             runState={runConfirmed ? (run?.state ?? null) : null}
                         />
                     )}
@@ -624,7 +654,7 @@ export function App() {
                             void logout();
                         } else if ("view" in leave) {
                             if (authHoldRef.current !== null) discardHeldAuth(leave.view);
-                            else setView(leave.view);
+                            else setPlace(leave);
                         } else if ("switchLogin" in leave) {
                             const next = leave.switchLogin;
                             authHoldRef.current = null;

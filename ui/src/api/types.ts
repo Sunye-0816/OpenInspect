@@ -471,6 +471,39 @@ export interface ModelDetail extends ModelInfo {
     report: Record<string, unknown> | null;
 }
 
+// 3.32：一个 Python 脚本。problem 不为 null 时不能用（bad_script），或者用的不是现在这个文件（not_loaded）。
+export interface PythonOperator {
+    name: string;
+    op: string; // 算子名：python.<name>
+    label: string; // 脚本有错时为空
+    revision: string;
+    problem: {
+        code: "bad_script" | "not_loaded";
+        message: string;
+        line: number | null;
+    } | null;
+    size_bytes: number;
+    time: string;
+    used_by: string[];
+    running_old: string[]; // 正在运行、用的还是改以前的脚本的工位
+}
+
+export interface PythonState {
+    // unavailable：安装时没勾“Python 算子”；broken：运行环境起不来，原因在 error。
+    state: "ready" | "unavailable" | "broken";
+    error: { code: string; message: string } | null;
+    versions: { python?: string; numpy?: string; opencv?: string | null };
+    dir: string;
+    operators: PythonOperator[];
+}
+
+export interface PythonSaved {
+    operator: PythonOperator;
+    backup: string | null;
+    // 端口或者参数和原来的不一样，用着它的流程要打开看一眼。
+    interface_changed: boolean;
+}
+
 // 3.28 字模库里的一个字模文件：教字模读文字（read.ocr_font）用。
 export interface FontInfo {
     name: string;

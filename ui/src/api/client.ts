@@ -48,6 +48,9 @@ import type {
     OpcUaClient,
     OpcUaClients,
     Outline,
+    PythonOperator,
+    PythonSaved,
+    PythonState,
     Registry,
     Role,
     RunState,
@@ -242,6 +245,8 @@ function datasetUrl(name: string, what: string, path?: string): string {
     const url = `/training/datasets/${encodeURIComponent(name)}/${what}`;
     return path === undefined ? url : `${url}?path=${encodeURIComponent(path)}`;
 }
+
+const pythonPath = (name: string) => `/python/operators/${encodeURIComponent(name)}`;
 
 function tuneUrl(station: string, id: string): string {
     return `/stations/${encodeURIComponent(station)}/camera/tune/${encodeURIComponent(id)}`;
@@ -452,6 +457,26 @@ export const api = {
             revision === null ? { "If-None-Match": "*" } : { "If-Match": `"${revision}"` },
         ),
     deleteFont: (name: string) => request<null>("DELETE", `/fonts/${encodeURIComponent(name)}`),
+
+    // 3.32：Python 算子。看脚本、日志要 engineer，存、删要 admin；版本的规矩同字模。脚本有错时 400 bad_script，
+    // ApiError 的 body.error 里有 line 和 traceback。
+    python: () => request<PythonState>("GET", "/python"),
+    // 不是 UTF-8 的文件 source 为 null。
+    pythonOperator: (name: string) =>
+        request<{ operator: PythonOperator; source: string | null }>("GET", pythonPath(name)),
+    savePythonOperator: (name: string, source: string, revision: string | null) =>
+        request<PythonSaved>(
+            "PUT",
+            pythonPath(name),
+            { source },
+            revision === null ? { "If-None-Match": "*" } : { "If-Match": `"${revision}"` },
+        ),
+    deletePythonOperator: (name: string) => request<null>("DELETE", pythonPath(name)),
+    pythonLog: (name: string, tail: number) =>
+        request<{ lines: string[]; truncated: boolean }>(
+            "GET",
+            `${pythonPath(name)}/log?tail=${tail}`,
+        ),
 
     // 3.19~3.22：训练电脑上的训练环境、数据集、权重和任务。没装的电脑上除了 training 和 jobs 都是
     // 409 training_unavailable。有别的任务在跑时开始不了（409 job_running）。

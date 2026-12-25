@@ -1,13 +1,13 @@
 // Copyright 2026 The OpenInspect Authors
 // SPDX-License-Identifier: Apache-2.0
 //
-// 模型库、字模库的列表：几个页面都用，库变了、重新连上时各自重新读。
+// 模型库、字模库、Python 算子的列表：几个页面都用，库变了、重新连上时各自重新读。
 
 import { useCallback, useEffect, useState } from "react";
 import { ApiError, describeError } from "./api/errors";
 
 export interface LibraryList<T> {
-    items: T[] | null; // null：还没读到
+    items: T | null; // null：还没读到
     error: string | null;
     reload(): void;
 }
@@ -19,11 +19,11 @@ export interface Library<T> {
 }
 
 // failed：读的时候出了界面自己的错时怎么说。
-export function makeLibrary<T>(read: () => Promise<T[]>, failed: string): Library<T> {
+export function makeLibrary<T>(read: () => Promise<T>, failed: string): Library<T> {
     const listeners = new Set<() => void>();
 
     function useList(): LibraryList<T> {
-        const [items, setItems] = useState<T[] | null>(null);
+        const [items, setItems] = useState<T | null>(null);
         const [error, setError] = useState<string | null>(null);
         const [loads, setLoads] = useState(0);
         const reload = useCallback(() => setLoads((n) => n + 1), []);
@@ -36,9 +36,9 @@ export function makeLibrary<T>(read: () => Promise<T[]>, failed: string): Librar
         useEffect(() => {
             let cancelled = false;
             read().then(
-                (list) => {
+                (value) => {
                     if (cancelled) return;
-                    setItems(list);
+                    setItems(() => value);
                     setError(null);
                 },
                 (e: unknown) => {

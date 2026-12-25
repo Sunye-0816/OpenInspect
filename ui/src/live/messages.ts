@@ -128,6 +128,15 @@ export interface FontsChangedMessage {
     by: string | null;
 }
 
+// Python 算子的脚本存了、删了。
+export interface PythonChangedMessage {
+    type: "python_changed";
+    time: string;
+    operator: string | null;
+    change: "saved" | "deleted" | "packages";
+    by: string | null;
+}
+
 // 训练任务的状态变了、有新进度。
 export interface TrainingJobMessage {
     type: "training_job";
@@ -185,6 +194,7 @@ export type ServerMessage =
     | ConfigChangedMessage
     | ModelsChangedMessage
     | FontsChangedMessage
+    | PythonChangedMessage
     | TrainingJobMessage
     | AccelerationMessage
     | AccelerationCheckMessage

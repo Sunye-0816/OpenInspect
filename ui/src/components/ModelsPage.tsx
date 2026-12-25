@@ -1,26 +1,37 @@
 // Copyright 2026 The OpenInspect Authors
 // SPDX-License-Identifier: Apache-2.0
 //
-// “模型”页的外壳：模型库、字模库每台电脑都有；装了训练环境的电脑上，工程师另有数据集、训练、权重和转换，最上面
+// “模型”页的外壳：模型库、字模库每台电脑都有，装了“Python 算子”的另有它的脚本；装了训练环境的电脑上，工程师另有数据集、训练、权重和转换，最上面
 // 是正在跑的任务；安装时勾了“NVIDIA 显卡推理”的，工程师另有显卡加速。别的工控机上只看得到这两个库。
 
 import { type ReactNode, useEffect, useState } from "react";
 import { api } from "../api/client";
 import { useAcceleration } from "../accelerationState";
 import type { RunStateName, TrainingEnvironment } from "../api/types";
+import { usePython } from "../pythonList";
 import { environmentNote } from "../training";
 import { jobPhase, useLatestJob } from "../trainingJob";
 import { AccelerationView } from "./AccelerationView";
 import { DatasetsView } from "./DatasetsView";
 import { EnvironmentView } from "./EnvironmentView";
 import { FontsView } from "./FontsView";
+import { ConfirmDialog } from "./ConfirmDialog";
 import { ModelsView } from "./ModelsView";
+import { PythonView } from "./PythonView";
 import { SetupDialog } from "./SetupDialog";
 import { TrainView } from "./TrainView";
 import { TrainingBar } from "./TrainingBar";
 import { WeightsView } from "./WeightsView";
 
-type Tab = "library" | "fonts" | "datasets" | "train" | "weights" | "environment" | "acceleration";
+type Tab =
+    | "library"
+    | "fonts"
+    | "python"
+    | "datasets"
+    | "train"
+    | "weights"
+    | "environment"
+    | "acceleration";
 
 const TRAINING_TABS: { id: Tab; text: string }[] = [
     { id: "datasets", text: "数据集" },
@@ -33,13 +44,19 @@ interface Props {
     canEdit: boolean;
     isAdmin: boolean;
     runState: RunStateName | null; // 检测的运行状态；null：还不知道
+    script: string | null; // 从流程页点过来，先看这个 Python 算子
+    // 有没有没保存的脚本（离开这一页时要确认）。
+    onDirtyChange(dirty: boolean): void;
 }
 
-export function ModelsPage({ canEdit, isAdmin, runState }: Props) {
+export function ModelsPage({ canEdit, isAdmin, runState, script, onDirtyChange }: Props) {
     const latest = useLatestJob();
     const phase = jobPhase(latest);
     const [env, setEnv] = useState<TrainingEnvironment | null>(null);
-    const [tab, setTab] = useState<Tab>("library");
+    const [tab, setTab] = useState<Tab>(script === null ? "library" : "python");
+    const python = usePython();
+    const [dirty, setDirty] = useState(false); // 脚本有改动没保存
+    const [leaving, setLeaving] = useState<Tab | null>(null); // 等确认的：要换到哪一栏
     const [selected, setSelected] = useState<string | null>(null);
     const [settingUp, setSettingUp] = useState(false);
     const [removals, setRemovals] = useState(0); // 删掉过几次训练环境，变了就重新读
@@ -63,9 +80,14 @@ export function ModelsPage({ canEdit, isAdmin, runState }: Props) {
         canEdit && env !== null && env.state !== "unavailable" && env.state !== "not_installed";
     const { acceleration } = useAcceleration();
     const gpu = canEdit && acceleration !== null && acceleration.state !== "unavailable";
+    // 没装的电脑上不显示，除非留着以前的脚本。
+    const scripts =
+        python.items !== null &&
+        (python.items.state !== "unavailable" || python.items.operators.length > 0);
     const tabs: { id: Tab; text: string }[] = [
         { id: "library", text: "模型库" },
         { id: "fonts", text: "字模库" },
+        ...(scripts ? [{ id: "python", text: "Python 算子" } as const] : []),
         ...(training ? TRAINING_TABS : []),
         ...(gpu ? [{ id: "acceleration", text: "显卡加速" } as const] : []),
     ];
@@ -86,6 +108,18 @@ export function ModelsPage({ canEdit, isAdmin, runState }: Props) {
             />
         ),
         fonts: () => <FontsView canEdit={canEdit} />,
+        python: () => (
+            <PythonView
+                python={python}
+                canEdit={canEdit}
+                isAdmin={isAdmin}
+                initial={script}
+                onDirtyChange={(d) => {
+                    setDirty(d);
+                    onDirtyChange(d);
+                }}
+            />
+        ),
         datasets: () => <DatasetsView phase={phase} blocked={blocked} runState={runState} />,
         train: () =>
             env !== null && (
@@ -148,13 +182,25 @@ export function ModelsPage({ canEdit, isAdmin, runState }: Props) {
                         type="button"
                         role="tab"
                         aria-selected={t.id === shown}
-                        onClick={() => setTab(t.id)}
+                        onClick={() => (dirty && t.id !== shown ? setLeaving(t.id) : setTab(t.id))}
                     >
                         {t.text}
                     </button>
                 ))}
             </div>
             {views[shown]()}
+            {leaving !== null && (
+                <ConfirmDialog
+                    title="离开 Python 算子"
+                    message="脚本有改动还没保存，离开会丢掉这些改动。"
+                    confirmText="丢掉改动"
+                    onConfirm={() => {
+                        setLeaving(null);
+                        setTab(leaving);
+                    }}
+                    onCancel={() => setLeaving(null)}
+                />
+            )}
         </div>
     );
 }
