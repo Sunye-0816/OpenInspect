@@ -53,9 +53,9 @@ OpenInspect 是一套开源的机器视觉标准检测软件：C++17 核心框�
 | 采集 | Aravis 直连 GigE Vision、USB3 Vision 相机（动态链接） | 相机厂商自带的 GenTL 驱动 `.cti`（用户自己装，不随产品发布；不用 GenICam 官方运行库，它的许可证不在白名单） | LGPL-2.0-or-later |
 | 预处理与标定 | OpenCV | | Apache-2.0 |
 | 亚像素精定位 | shape_based_matching subpixel 分支 | OpenCV cornerSubPix 等 | BSD-2-Clause |
-| 检测 | RF-DETR-L（小设备用 S/N；官方预训练权重只用于开发测试，不随产品发布） | D-FINE（COCO 权重） | Apache-2.0 |
+| 检测 | RF-DETR-L（小设备用 S/N；官方预训练权重只用于开发测试，不随产品发布） | D-FINE N/S（没有显卡时更快；从 COCO 权重开始训练） | Apache-2.0 |
 | 分割 | RF-DETR-Seg（官方预训练权重只用于开发测试，不随产品发布） | | Apache-2.0 |
-| 缺陷 | Dinomaly2（预览版期间先用 anomalib 的 Dinomaly） | PatchCore | Apache-2.0 |
+| 缺陷 | anomalib 的 Dinomaly（Dinomaly2 还是预览版，先不用） | PatchCore，特征用 DINOv2（良品少、要快时用） | Apache-2.0 |
 | 读码（一维码、二维码） | ZXing-C++，外面加找斜条码、点阵码的步骤 | | Apache-2.0 AND BSD-3-Clause |
 | 文字识别 | PP-OCRv6（百度官方 ONNX，随产品发布） | 自研字模匹配 `read.ocr_font`（固定字体） | Apache-2.0、本仓库 |
 | 测量与判定 | 自研规则引擎 | | 本仓库 |
