@@ -6,7 +6,7 @@
 Open-source machine vision inspection software. C++17 core with pluggable C++ operators.
 Licensed under Apache-2.0; every dependency permits closed-source commercial use.
 
-> 状态：v0.1.0，开发中。已有核心框架、17 个插件（GigE Vision 和 USB3 Vision 相机、标定换算、形状匹配、卡尺、找线找圆、几何测量、
+> 状态：v0.1.0，开发中。已有核心框架、18 个插件（GigE Vision 和 USB3 Vision 相机、通过厂商的 GenTL 驱动接相机、标定换算、形状匹配、卡尺、找线找圆、几何测量、
 > RF-DETR 检测和分割、Dinomaly 缺陷检测、读一维码和二维码、读文字、按个数和面积判定、按读到的内容判定、
 > ONNX Runtime、OpenVINO 和 TensorRT for RTX 推理后端、Modbus TCP 输出，加一个示例插件）、检测服务 `oi_station`、
 > 网页界面（能搭流程、标注图片、训练和转换模型）、运行记录、[OPC UA](docs/io-opcua.md) 和 [MES](docs/io-mes-http.md) 对接、

@@ -281,21 +281,18 @@ Json camerasToJson(const Registry& registry) {
             std::vector<CameraDeviceInfo> devices;
             const Status enum_st = driver->enumerate(&devices);
             d["available"] = true;
-            if (enum_st.ok()) {
-                d["error"] = nullptr;
-                for (const auto& dev : devices) {
-                    Json c;
-                    c["id"] = dev.id;
-                    c["vendor"] = dev.vendor;
-                    c["model"] = dev.model;
-                    c["serial"] = dev.serial;
-                    c["transport"] = dev.transport;
-                    c["address"] = dev.address;
-                    c["problem"] = dev.problem.ok() ? Json(nullptr) : statusToJson(dev.problem);
-                    cameras.push_back(std::move(c));
-                }
-            } else {
-                d["error"] = statusToJson(enum_st);
+            // 出错时列表里是出错以前找到的，照样给出来。
+            d["error"] = enum_st.ok() ? Json(nullptr) : statusToJson(enum_st);
+            for (const auto& dev : devices) {
+                Json c;
+                c["id"] = dev.id;
+                c["vendor"] = dev.vendor;
+                c["model"] = dev.model;
+                c["serial"] = dev.serial;
+                c["transport"] = dev.transport;
+                c["address"] = dev.address;
+                c["problem"] = dev.problem.ok() ? Json(nullptr) : statusToJson(dev.problem);
+                cameras.push_back(std::move(c));
             }
         }
         d["cameras"] = std::move(cameras);

@@ -7,17 +7,20 @@ import { expect, test } from "@playwright/test";
 import {
     cameraFeatures,
     changeCameras,
+    countCameras,
     inputProblem,
     cameraRefOf,
     type FoundCamera,
     isCamera,
     isSameCamera,
     otherStationUsing,
+    typedCamera,
     withCamera,
 } from "../../src/cameraChoice";
 
 import { cameraOf, camerasOf, stationsOf } from "../../src/stationCamera";
 const ARAVIS = "acquire.aravis";
+const GENTL = "acquire.gentl";
 
 const list = (features: Record<string, string>) =>
     Object.entries(features).map(([name, value]) => ({ name, value }));
@@ -77,6 +80,56 @@ test("写 IP 的和写编号的认得出是同一台", () => {
     expect(otherStationUsing(file(), "top", ref("Basler-1"), [gige])).toBe("side");
     expect(otherStationUsing(file(), "side", ref("Basler-1"), [gige])).toBeNull();
     expect(otherStationUsing(file(), "top", ref("Hik-1"), [gige])).toBeNull();
+});
+
+test("直连和厂商驱动查到的认得出是同一台", () => {
+    const direct = { ...found("Basler-1", "192.168.1.20"), model: "acA", serial: "240" };
+    const vendor = { ...found("Basler-1", "", GENTL), model: "acA", serial: "240" };
+    const both = [direct, vendor];
+    // 编号一样；一边写的是 IP；没查到时只看编号
+    expect(isSameCamera(ref("Basler-1"), ref("Basler-1", GENTL), both)).toBe(true);
+    expect(isSameCamera(ref("192.168.1.20"), ref("Basler-1", GENTL), both)).toBe(true);
+    expect(isSameCamera(ref("Basler-1", GENTL), ref("Basler-1"), [])).toBe(true);
+    expect(isSameCamera(ref("Basler-1", GENTL), ref("Basler-2"), both)).toBe(false);
+    expect(isSameCamera(ref("1", "acquire.a"), ref("1", "acquire.b"), [])).toBe(false);
+    expect(otherStationUsing(file(), "top", ref("Basler-1", GENTL), both)).toBe("side");
+    expect(countCameras([...both, found("Hik-1")])).toBe(2);
+
+    // 厂商名写得不一样时看型号和序列号，序列号是一串 0 的不算
+    const renamed = { ...vendor, id: "Basler AG-1" };
+    expect(isSameCamera(ref("Basler-1"), ref("Basler AG-1", GENTL), [direct, renamed])).toBe(true);
+    const zero = { serial: "000" };
+    expect(countCameras([direct, renamed])).toBe(1);
+    expect(
+        countCameras([
+            { ...direct, ...zero },
+            { ...renamed, ...zero },
+        ]),
+    ).toBe(2);
+
+    // 和别的工位对调时，两边的驱动跟着相机走
+    const next = withCamera(file(), "top", ref("Basler-1", GENTL), {
+        ...KEEP,
+        swapWith: "side",
+        found: both,
+    });
+    expect(cameraRefOf(next, "top")).toEqual(ref("Basler-1", GENTL));
+    expect(cameraRefOf(next, "side")).toEqual(ref("Fake_1"));
+});
+
+test("手写的编号或者 IP 用哪个驱动", () => {
+    const direct = found("Basler-1", "192.168.1.20");
+    const vendor = found("Hik-1", "", GENTL);
+    const both = [direct, vendor];
+    expect(typedCamera("10.0.0.5", null, [])).toEqual(ref("10.0.0.5"));
+    expect(typedCamera("10.0.0.5", ref("Hik-1", GENTL), both)).toEqual(ref("10.0.0.5"));
+    expect(typedCamera("Hik-2", ref("Hik-1", GENTL), both)).toEqual(ref("Hik-2", GENTL));
+    expect(typedCamera("Hik-2", ref("Basler-1"), both)).toEqual(ref("Hik-2"));
+    // 查到过的用查到它的那个；两个都查到时用现在的
+    expect(typedCamera("Hik-1", ref("Basler-1"), both)).toEqual(ref("Hik-1", GENTL));
+    const twice = [direct, { ...direct, driver: GENTL, address: "" }];
+    expect(typedCamera("Basler-1", ref("x"), twice)).toEqual(ref("Basler-1"));
+    expect(typedCamera("Basler-1", ref("x", GENTL), twice)).toEqual(ref("Basler-1", GENTL));
 });
 
 test("只换 driver 和 id，别的都不动，原来的内容不改", () => {

@@ -1,8 +1,8 @@
 // Copyright 2026 The OpenInspect Authors
 // SPDX-License-Identifier: Apache-2.0
 //
-// 给工位选相机（任务 038）：流程页上列出找到的网口、USB3 相机，选一台存进工位文件；打不开的写明原因；没找到、
-// 查找出错、运行中、别人先改了怎么说。最后一个用真的 oi_station：换一台相机接着出图。
+// 给工位选相机（任务 038、043）：流程页上列出找到的相机，选一台存进工位文件；直连和厂商驱动两种方式怎么换；打不开的
+// 写明原因；没找到、查找出错、运行中、别人先改了怎么说。最后一个用真的 oi_station：换一台相机接着出图。
 
 import { readFileSync } from "node:fs";
 import path from "node:path";
@@ -34,6 +34,17 @@ const HIKROBOT: CameraDevice = {
     model: "MV-CS050-10UC",
     serial: "00D12345678",
     transport: "usb3",
+    address: "",
+    problem: null,
+};
+
+// 要采集卡的相机，只有厂商驱动找得到。
+const COAXPRESS: CameraDevice = {
+    id: "Acme-CXP-25M-A1002003",
+    vendor: "Acme",
+    model: "CXP-25M",
+    serial: "A1002003",
+    transport: "cxp",
     address: "",
     problem: null,
 };
@@ -158,6 +169,114 @@ test("打不开的相机选不了，写明原因；处理好以后重新查找",
         await dialog(page).getByRole("button", { name: "重新查找" }).click();
         await expect(usb).toBeEnabled();
         expect(fake.cameraSearches).toBe(2);
+    } finally {
+        await fake.dispose();
+    }
+});
+
+test("厂商驱动找到的相机：同一台能在直连和厂商驱动之间换，参数留着", async ({ page }) => {
+    const fake = await FakeStation.start(["top", "side"]);
+    try {
+        fake.run.state = "stopped";
+        const features = list({ ExposureTime: "5000" });
+        fake.cameraExtras.set("top", {
+            id: BASLER.address,
+            features,
+            options: { "aravis.x": "1" },
+        });
+        fake.cameraExtras.set("side", { id: "Fake_1" });
+        const noDriver = { code: "FailedPrecondition" as const, message: "no WinUSB driver" };
+        fake.cameraDrivers[0]!.cameras = [BASLER, { ...HIKROBOT, problem: noDriver }];
+        const viaVendor = { ...BASLER, address: "" };
+        fake.cameraDrivers.push({
+            name: "acquire.gentl",
+            available: true,
+            error: null,
+            cameras: [viaVendor, HIKROBOT, COAXPRESS],
+        });
+        await openFlow(page, fake);
+        await cameraButton(page).click();
+        await expect(searched(page)).toHaveText("找到 3 台相机");
+        await expect(page.getByTestId("camera-search-error")).toHaveCount(0);
+        await expect(dialog(page).getByLabel("Acme CXP-25M")).toBeEnabled();
+        await expect(dialog(page)).toContainText("CoaXPress，厂商驱动");
+        // 没换 WinUSB 的 USB3 相机，直连打不开，厂商驱动能用
+        await expect(dialog(page).getByLabel(/Hikrobot.*USB3$/)).toBeDisabled();
+        await expect(dialog(page).getByLabel(/Hikrobot.*USB3，厂商驱动/)).toBeEnabled();
+
+        const direct = dialog(page).getByLabel(/Basler.*网口$/);
+        const vendor = dialog(page).getByLabel(/Basler.*网口，厂商驱动/);
+        await expect(direct).toBeChecked();
+        await expect(vendor).toHaveAccessibleDescription(
+            /就是这个工位在用的那台，选这行改成用厂商驱动/,
+        );
+        await vendor.check();
+        await expect(dialog(page).getByRole("checkbox")).toHaveCount(0); // 还是那台，不问参数
+        await saveButton(page).click();
+        await expect(cameraButton(page)).toHaveText(`相机：${BASLER.id}`);
+        expect(camera(fake.stationFileSaves[0]!.content)).toEqual({
+            driver: "acquire.gentl",
+            id: BASLER.id,
+            features,
+        });
+        await cameraButton(page).click();
+        await expect(vendor).toBeChecked();
+        await expect(direct).toHaveAccessibleDescription(/选这行改成直连/);
+
+        // 别的工位用着的，换一种方式也算同一台
+        await dialog(page).getByRole("button", { name: "取消" }).click();
+        await page.getByLabel("工位").selectOption("side");
+        await cameraButton(page).click();
+        await expect(direct).toHaveAccessibleDescription(/工位 top 在用/);
+        await direct.check();
+        await expect(page.getByTestId("camera-swap")).toContainText("工位 top 改用 Fake_1");
+    } finally {
+        await fake.dispose();
+    }
+});
+
+test("厂商驱动：没装不算出错；有一家出错时别的照样列；连不上、正在用的说得清楚", async ({
+    page,
+}) => {
+    const fake = await FakeStation.start(["top"]);
+    try {
+        fake.run.state = "stopped";
+        fake.cameraExtras.set("top", { id: BASLER.id });
+        const gentl = {
+            name: "acquire.gentl",
+            available: false,
+            error: null as { code: "Internal"; message: string } | null,
+            cameras: [] as CameraDevice[],
+        };
+        fake.cameraDrivers.push(gentl);
+        await openFlow(page, fake);
+        await cameraButton(page).click();
+        await expect(page.getByTestId("camera-none")).toContainText("先装厂商的软件");
+        const problem = page.getByTestId("camera-search-error");
+        await expect(problem).toHaveCount(0);
+
+        const again = dialog(page).getByRole("button", { name: "重新查找" });
+        gentl.available = true;
+        gentl.error = { code: "Internal", message: "old.cti: cannot initialize the driver" };
+        gentl.cameras = [
+            { ...COAXPRESS, problem: { code: "FailedPrecondition", message: "no access" } },
+        ];
+        await again.click();
+        await expect(problem).toHaveText(
+            "有的厂商驱动出错，它的相机可能没列出来：old.cti: cannot initialize the driver",
+        );
+        const other = dialog(page).getByLabel("Acme CXP-25M");
+        await expect(other).toBeDisabled();
+        await expect(other).toHaveAccessibleDescription(/厂商驱动连不上它/);
+
+        // 运行中：直连占着，厂商驱动说它被占用
+        fake.setRunState("running");
+        gentl.error = null;
+        gentl.cameras = [{ ...BASLER, problem: { code: "Unavailable", message: "in use" } }];
+        await again.click();
+        await expect(dialog(page).getByLabel(/Basler.*厂商驱动/)).toHaveAccessibleDescription(
+            /OpenInspect 正在用它取图。先停止运行/,
+        );
     } finally {
         await fake.dispose();
     }
@@ -289,17 +408,32 @@ for (const viewport of [
                 },
                 ...more,
             ];
+            fake.cameraDrivers.push({
+                name: "acquire.gentl",
+                available: true,
+                error: null,
+                cameras: [{ ...BASLER, address: "" }, HIKROBOT, COAXPRESS],
+            });
             await page.setViewportSize(viewport);
             await openFlow(page, fake);
             await expect(cameraButton(page)).toBeInViewport({ ratio: 1 });
             await cameraButton(page).click();
-            await dialog(page).getByLabel("Hikrobot MV-CS050-10UC").check();
+            await dialog(page)
+                .getByLabel(/Hikrobot.*USB3$/)
+                .check();
             await expect(saveButton(page)).toBeInViewport({ ratio: 1 });
             // 小屏幕上放不下的相机在列表里滚动，不能盖到下面的字上。
             const below = dialog(page).getByText("IP 192.168.1.22");
             if (viewport.height < 800) await expect(below).not.toBeInViewport();
             const name = `camera-${viewport.width}x${viewport.height}`;
             await page.screenshot({ path: testInfo.outputPath(`${name}-dialog.png`) });
+            await dialog(page)
+                .getByLabel(/Hikrobot.*厂商驱动/)
+                .check();
+            await dialog(page)
+                .getByLabel(/CXP-25M/)
+                .scrollIntoViewIfNeeded();
+            await page.screenshot({ path: testInfo.outputPath(`${name}-vendor.png`) });
             await saveButton(page).click();
             await expect(dialog(page)).toHaveCount(0);
             await expect(cameraButton(page)).toBeInViewport({ ratio: 1 });
