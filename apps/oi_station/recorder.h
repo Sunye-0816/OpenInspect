@@ -41,6 +41,7 @@ struct ReplayInput {
     std::int64_t id;
     std::string station, outcome, path;
     Json image;
+    // 多相机有存图时按配置顺序给出文件及尺寸，单图和未存图时为空。
     cli::SavedPart files{};
     Json images = nullptr;
 };

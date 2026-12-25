@@ -285,10 +285,10 @@ void LiveImageSaver::enqueue(std::size_t station_index, const CycleResult& resul
     const auto count = job.files.size();
     {
         std::lock_guard<std::mutex> lock(mutex_);
-        const bool oversized = count > max_queue_size_ - queued_count_ ||
+        const bool oversized = count > max_queue_size_ || queued_count_ > max_queue_size_ - count ||
                                job.bytes > max_queue_bytes_ ||
                                queued_bytes_ > max_queue_bytes_ - job.bytes;
-        if (stopping_ || (oversized && (!single || !queue_.empty()))) {
+        if (stopping_ || (oversized && !queue_.empty())) {
             interval_counts_[station_index].dropped += count;
             total_counts_[station_index].dropped += count;
             return;

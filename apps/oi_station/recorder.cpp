@@ -113,7 +113,7 @@ auto millis(Recorder::Time time) {
 cli::SavedPart savedPart(const std::string& text) {
     cli::SavedPart result;
     auto rows = Json::parse(text, nullptr, false);
-    if (!rows.is_array() || rows.size() < 2 || rows.size() > 8) return {};
+    if (!rows.is_array() || rows.size() < 2 || rows.size() > kMaxStationCameras) return {};
     for (const auto& row : rows) {
         if (!row.is_object() || !row.contains("input") || !row["input"].is_string() ||
             !row.contains("path") || !row["path"].is_string() || !row.contains("bytes") ||
