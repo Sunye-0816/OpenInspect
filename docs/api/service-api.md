@@ -1237,13 +1237,15 @@ model.json”），可以另有训练时写的 `train_report.json` 和 `checkpoi
 {
   "weights": [
     {"id": "dinov2-small", "use": "init", "tasks": ["detect", "segment"], "variant": null, "license": "Apache-2.0", "evaluation_only": false, "url": "https://huggingface.co/facebook/dinov2-small", "download_url": "https://huggingface.co/facebook/dinov2-small/resolve/<版本>/model.safetensors", "size_bytes": 88249856, "state": "ready"},
+    {"id": "d-fine-nano-coco", "use": "init", "tasks": ["detect"], "variant": "d-fine-nano", "license": "Apache-2.0", "evaluation_only": false, "url": "https://huggingface.co/ustc-community/dfine-nano-coco", "download_url": "https://huggingface.co/ustc-community/dfine-nano-coco/resolve/<版本>/model.safetensors", "size_bytes": 15278996, "state": "missing"},
     {"id": "rf-detr-nano-coco", "use": "convert", "tasks": ["detect"], "variant": "nano", "license": "Apache-2.0", "evaluation_only": true, "url": "https://github.com/roboflow/rf-detr", "download_url": "https://repo.roboflow.com/rfdetr/<文件>", "size_bytes": null, "state": "missing"}
   ]
 }
 ```
 
 - `use`：`init` 是训练的初始权重，`convert` 是能直接转成模型的，`annotate` 是标注助手（3.24）用的，只能用来标注，不能训练和
-  转换。`variant`：模型尺寸，不分尺寸的为 `null`。
+  转换。`variant`：模型尺寸，不分尺寸的为 `null`。`init` 里 `variant` 为 `null` 的 `dinov2-small` 只给 RF-DETR 用；D-FINE 的
+  每个尺寸有自己的一个，`d-fine-nano-coco`、`d-fine-small-coco`；`patchcore-small` 用缺陷检测 `small` 的那一个（`dinov2-reg-small`）。
 - `gated`：为 `true` 时要自己去 `url` 向发布方申请，服务不能替用户下载，只能从文件导入；这样的权重另有 `license_url`，是许可证
   全文的网址，导入前要用户看过并同意。没有这个字段时是 `false`。现在只有 `sam3`。
 - `evaluation_only`：为 `true` 的只能用来开发测试，转出来的模型也是，不能拿来训练。
@@ -1279,19 +1281,27 @@ model.json”），可以另有训练时写的 `train_report.json` 和 `checkpoi
   和 `source` 必填。传上来的其实是 RF-DETR 官方权重时，照官方权重算：没带 `accept_evaluation_only` 就失败，带了就把转出的模型
   标成 `evaluation_only`。
 - `train`：
-  - `task`：`detect`、`segment` 或 `anomaly`。`variant`：检测 `nano`~`large`，分割 `seg-nano`~`seg-2xlarge`，缺陷检测 `small`、
-    `base`、`large`。
-  - `init`：从哪开始，`{"weights": "dinov2-small"}` 或者 `{"model": "零件A-第2版"}`（`can_continue` 的模型，任务和尺寸要一样）。
-    缺陷检测不写。
+  - `task`：`detect`、`segment` 或 `anomaly`。`variant` 是模型的种类和尺寸，做出来的 `model.json` 里的 `architecture` 跟着它走：
+
+    | 任务 | `variant` | `architecture` | 是什么 |
+    |---|---|---|---|
+    | 检测 | `nano`、`small`、`medium`、`large` | `rf-detr-` 加 `variant` | RF-DETR |
+    | 检测 | `d-fine-nano`、`d-fine-small` | 同 `variant` | D-FINE，输入 640×640，适合没有显卡的工控机 |
+    | 分割 | `seg-nano`~`seg-2xlarge` | `rf-detr-` 加 `variant` | RF-DETR |
+    | 缺陷检测 | `small`、`base`、`large` | `dinomaly-` 加 `variant` | Dinomaly |
+    | 缺陷检测 | `patchcore-small` | 同 `variant` | 良品比对：不训练，记下良品的特征，检测时比哪里不像 |
+  - `init`：从哪开始，`{"weights": "dinov2-small"}` 或者 `{"model": "零件A-第2版"}`（`can_continue` 的模型，任务和 `variant` 要一样）。
+    权重要对得上 `variant`（3.21），不对返回 400。缺陷检测不写。
   - `options`：可选，没写的用默认值，不认识的键返回 400：
 
     | 键 | 任务 | 默认 | 说明 |
     |---|---|---|---|
     | `epochs` | 检测、分割 | 100 | 轮数，1~10000 |
-    | `max_steps`、`size` | 缺陷检测 | 5000、392 | 步数；输入边长（14 的倍数，112~1008） |
+    | `max_steps` | 缺陷检测，`patchcore-small` 没有 | 5000 | 步数 |
+    | `size` | 缺陷检测 | 392 | 输入边长（14 的倍数，112~1008） |
     | `batch_size` | 全部 | 8 | 批大小，1~256，显存不够时调小 |
     | `lr`、`flip` | 检测、分割 | 0.0001、`true` | 学习率；做不做左右翻转（分左右的零件要关掉） |
-    | `val_ratio` | 全部 | 0.2 | 留多少图做验证，大于 0、小于 1 |
+    | `val_ratio` | 全部，`patchcore-small` 没有 | 0.2 | 留多少图做验证，大于 0、小于 1。`patchcore-small` 不留：每张良品和别的良品比，算出它的分数 |
     | `val_dataset` | 检测、分割 | `null` | 用另一个数据集做验证，这时不看 `val_ratio` |
     | `seed` | 全部 | 0 | 随机种子 |
     | `device` | 全部 | `auto` | `auto`、`cpu`、`cuda`、`mps` |
@@ -1350,7 +1360,7 @@ model.json”），可以另有训练时写的 `train_report.json` 和 `checkpoi
 `{"jobs": [ ... ], "more": false}`。
 
 `GET /api/v1/training/jobs/12`（`viewer`）：`{"job": { ... }}`，训练任务另带 `history`，每轮一条，画曲线用：
-`[{"epoch": 1, "loss": 14.2, "val_ap50": 0.31}]`，缺陷检测是 `{"step", "loss"}`。没有这个任务返回 404，`reason` 为 `job_not_found`，下同。
+`[{"epoch": 1, "loss": 14.2, "val_ap50": 0.31}]`，缺陷检测是 `{"step", "loss"}`，`patchcore-small` 没有，是空数组。没有这个任务返回 404，`reason` 为 `job_not_found`，下同。
 
 `GET /api/v1/training/jobs/12/log?tail=200`（`engineer`）：日志的最后几行（1~2000，默认 200），`{"lines": ["..."], "truncated": true}`。
 
