@@ -42,6 +42,8 @@ struct KeptFrame {
     std::uint64_t frame_id = 0;                  // 相机帧号，0 表示相机不提供
     std::chrono::system_clock::time_point time;  // 流程跑完的时间
     Image image;  // 和相机给的帧共享缓冲区，不拷贝像素
+    std::string input{};  // 默认主相机的输入名，按名称取图时改成选中的相机
+    std::vector<cli::CycleImage> images{};  // 仅多相机工位保存，按配置顺序排列
 };
 
 enum class FrameLookup {
@@ -83,6 +85,7 @@ const char* cycleOutcomeName(cli::CycleOutcome outcome);
 Json cycleError(StatusCode code, const std::string& message);
 
 // WebSocket 和记录库共用的单件摘要。
+Json cycleImages(const std::vector<cli::CycleImage>& images);
 Json cycleFields(const cli::CycleResult& r, std::chrono::system_clock::time_point time);
 
 struct RunManagerOptions {

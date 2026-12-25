@@ -603,6 +603,7 @@ void LiveRunner::missSignal(StationRuntime& rt, std::uint64_t trigger_id, Trigge
     event.trigger_id = trigger_id;
     event.miss = miss;
     event.missing = std::move(missing);
+    event.multi = rt.config.cameras.size() > 1;
     callbacks_.on_trigger_event(event);
 }
 
@@ -900,6 +901,8 @@ void LiveRunner::runStation(StationRuntime& rt) {
                 result.images.push_back({std::move(item.input), item.frame.frame_id, item.offset_ms,
                                          std::move(item.frame.image)});
             result.outputs = std::move(outputs);
+            if (auto it = options_.output_inputs.find(cfg.id); it != options_.output_inputs.end())
+                result.output_inputs = it->second;
             callbacks_.on_cycle(result);
         } else {
             frame.image = Image{};

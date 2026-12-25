@@ -22,8 +22,10 @@
 #include <string>
 #include <vector>
 
+#include "../cli/fake_cameras.h"
 #include "api_json.h"
 #include "image_file.h"
+#include "multi_test.h"
 #include "output_json.h"
 #include "run_manager.h"
 #include "run_test_support.h"
@@ -744,6 +746,82 @@ void checkReplaySelection(sqlite3* db, const fs::path& path, const RecordFilter&
     CHECK(actual == expected);
 }
 
+void testOutputInputs() {
+    std::vector<oi::OperatorInfo> ops;
+    auto add = [&](const std::string& name, std::vector<oi::PortDef> ports) {
+        oi::OperatorInfo op;
+        op.name = name;
+        op.inputs = std::move(ports);
+        op.outputs = {{"out", "Image"}};
+        ops.push_back(op);
+    };
+    add("filter", {{"src", "Image"}});
+    add("judge", {{"src", "double"}});
+    add("two", {{"a", "Image"}, {"b", "Image"}});
+    add("roi", {{"a", "Image"}, {"b", "double"}});
+    auto flow = Json::parse(R"({
+    "inputs":[{"name":"top","type":"Image"},{"name":"side","type":"Image"}],
+    "nodes":[
+        {"id":"judge","op":"judge","inputs":{"src":"b.out"}},
+        {"id":"a","op":"filter","inputs":{"src":"input.side"}},
+        {"id":"b","op":"filter","inputs":{"src":"a.out"}},
+        {"id":"mix","op":"two","inputs":{"a":"input.top","b":"b.out"}},
+        {"id":"roi","op":"roi","inputs":{"a":"input.top","b":"b.out"}},
+        {"id":"bad","op":"filter","inputs":{"src":"a.unknown"}},
+        {"id":"loop","op":"filter","inputs":{"src":"loop.out"}}
+    ]})");
+    auto map = outputInputs(flow, ops);
+    CHECK(map.at("a.out") == "side" && map.at("b.out") == "side" && map.at("judge.out") == "side");
+    CHECK(map.at("mix.out").empty() && map.at("roi.out") == "top");
+    CHECK(map.at("bad.out").empty() && map.at("loop.out").empty());
+    auto j = outputsToJson({{"mix.out", true}, {"judge.out", true}}, &map);
+    CHECK(j["mix.out"]["input"].is_null() && j["judge.out"]["input"] == "side");
+    CHECK(outputInputs(Json::parse(R"({"nodes":[null,{}]})"), ops).empty());
+}
+
+void testMultiState() {
+    TempDir dir;
+    fake::Bank bank(2);
+    oi::PluginLoader loader;
+    CHECK(loader.load(OI_TEST_PLUGIN_PATH, bank.registry).ok());
+    bank.camera[1].offline = true;
+    multiStation(dir.path, true);
+    RunManagerOptions options;
+    options.station_file = (dir.path / "station.json").u8string();
+    options.data_dir = dir.path.u8string();
+    RunManager run(bank.registry, options);
+    auto current = [&] { return run.toJson().at("stations").at(0); };
+    CHECK(current().at("cameras").size() == 2);
+    bool changed = false;
+    auto st = run.start("operator", &changed);
+    CHECK(st.ok());
+    if (!st.ok()) {
+        std::cerr << st.message() << "\n";
+        return;
+    }
+    CHECK(current()["state"] == "waiting_camera" && current()["camera_message"] == "side: offline");
+    bank.camera[0].offline = true;
+    CHECK(waitUntil([&] { return current()["state"] == "reconnecting"; }));
+    CHECK(current()["camera_message"] == "top: offline");
+    bank.camera[0].offline = false;
+    bank.camera[1].offline = false;
+    CHECK(waitUntil([&] { return current()["state"] == "running" && bank.camera[1].reads > 2; }));
+    auto ns = fake::nowNs();
+    for (int i : {1, 2}) {
+        bank.camera[0].send(i, ns);
+        bank.camera[1].send(i, ns + 2000000);
+        ns += 150000000;
+    }
+    CHECK(waitUntil([&] { return cyclesOf(run.toJson(), 0) == 2; }));
+    CHECK(current()["pairing"]["max_offset_ms"] == 2);
+    CHECK(run.stop("operator", &changed).ok());
+    auto j = current();
+    CHECK(j["cameras"][1]["state"] == "stopped" && j["pairing"]["min_interval_ms"] == 150);
+    auto rows = latestRows(dir.path / "records" / "records.db");
+    CHECK(rows.size() == 2);
+    auto result = RecordStore::find(dir.path / "records" / "records.db", 1);
+    CHECK(result["outputs"]["count.measurements"]["input"] == "side");
+}
 void testMultiRecords() {
     TempDir dir;
     auto root = dir.path / "records";
@@ -1038,6 +1116,8 @@ int main() {
     testRecordsApi();
     testRecordsUnavailable();
     testRotatedRecord();
+    testOutputInputs();
+    testMultiState();
     testMultiRecords();
     testRecordPlan();
     testIdleCleanup();

@@ -8,6 +8,7 @@
 #include <cstdint>
 #include <string>
 
+#include "multi_test.h"
 #include "run_test_support.h"
 #include "station_server.h"
 
@@ -31,6 +32,69 @@ Json patternStation(const std::string& id, const std::string& camera, const std:
     return s;
 }
 
+void testMultiHttp() {
+    TempDir dir;
+    StationServerOptions opts;
+    opts.station_file = (dir.path / "station.json").u8string();
+    opts.data_dir = dir.path.u8string();
+    opts.users_file = (dir.path / "users.json").u8string();
+    writeUsersFile(dir.path / "users.json");
+    auto config = multiStation(dir.path);
+    config["stations"][0]["save_images"] = {{"when", "all"}, {"dir", "images"}};
+    writeFile(dir.path / "station.json", config.dump());
+    opts.keep_frames = 1;
+    opts.write_image = [](const std::string& path, const oi::Image& im) {
+        std::string pgm =
+            "P5 " + std::to_string(im.width) + " " + std::to_string(im.height) + " 255\n";
+        pgm.append(static_cast<std::size_t>(im.width) * im.height,
+                   path.find(".top.") != std::string::npos ? 'T' : 'S');
+        writeFile(fs::u8path(path), pgm);
+        return oi::Status::Ok();
+    };
+    StationServer server(testRegistry(), opts);
+    CHECK(server.start("127.0.0.1", 0).ok());
+    httplib::Client client("127.0.0.1", server.port());
+    const auto eng = bearer(loginToken(client, "zhang"));
+    auto ws = connectEvents(server.port());
+    CHECK(ws->connect());
+    CHECK(ws->send(R"({"type":"hello","subscribe":{"stations":["box"]}})"));
+    CHECK(nextMessageOfType(*ws, "welcome")["run"]["stations"][0]["cameras"].size() == 2);
+    CHECK(client.Post("/api/v1/stations/box/trigger", eng)->status == 409);
+    auto stopped = nextMessageOfType(*ws, "trigger_missed");
+    CHECK(stopped["reason"] == "not_running" && stopped["missing"] == Json::array());
+    CHECK(client.Post("/api/v1/run/start", eng)->status == 200);
+    auto station = [&] { return parseBody(client.Get("/api/v1/run", eng)).at("stations").at(0); };
+    CHECK(waitUntil([&] { return station()["trigger_ready"] == true; }));
+    CHECK(station()["pairing"].is_null());
+    for (int i : {1, 2}) {
+        CHECK(client.Post("/api/v1/stations/box/trigger", eng)->status == 200);
+        auto cycle = nextMessageOfType(*ws, "cycle");
+        CHECK(cycle["seq"] == i && cycle["images"].size() == 2);
+        CHECK(cycle["outputs"]["count.measurements"]["input"] == "side");
+        CHECK(cycle["outputs"]["primary.measurements"]["input"] == "top");
+    }
+    CHECK(client.Post("/api/v1/run/stop", eng)->status == 200);
+    const std::string frames = "/api/v1/stations/box/frames";
+    auto list = parseBody(client.Get(frames, eng))["frames"];
+    CHECK(list.size() == 1 && list[0]["seq"] == 2 && list[0]["images"][1]["input"] == "side");
+    const std::string record = "/api/v1/records/2";
+    for (auto& path : {frames + "/2", record}) {
+        auto primary = parseImageMessage(client.Get(path + "/image?max_side=32", eng));
+        CHECK(primary.ok && primary.header["input"] == "top");
+        auto side = parseImageMessage(client.Get(path + "/region?input=side&x=0&y=0&w=4&h=4", eng));
+        CHECK(side.ok && side.header["input"] == "side");
+        if (path == record && side.ok) CHECK(side.pixels[0] == 'S');
+        checkError(client.Get(path + "/image?input=absent&max_side=32", eng), 404, "NotFound",
+                   "input_not_found", "absent");
+    }
+    auto row = parseBody(client.Get(record, eng)).at("record");
+    CHECK(row["images"].size() == 2 && row["outputs"]["count.measurements"]["input"] == "side");
+    for (auto& item : fs::directory_iterator(dir.path / "images"))
+        if (item.path().u8string().find(".side.png") != std::string::npos) fs::remove(item.path());
+    checkError(client.Get(record + "/image?input=top&max_side=32", eng), 404, "NotFound",
+               "image_gone", "partial");
+    server.stop();
+}
 void testTrigger() {
     TempDir dir;
     StationServerOptions opts;
@@ -62,6 +126,7 @@ void testTrigger() {
         CHECK(m["station"] == id);
         CHECK(m["trigger_id"] == trigger_id);
         CHECK(m["reason"] == reason);
+        CHECK(!m.contains("missing"));
         CHECK(m["time"].is_string());
     };
 
@@ -135,6 +200,7 @@ int main() {
     oi::PluginLoader loader;
     CHECK(loader.load(OI_TEST_PATTERN_PLUGIN_PATH, testRegistry()).ok());
     RUN_TEST(testTrigger);
+    RUN_TEST(testMultiHttp);
     if (g_failures == 0) std::cout << "all trigger tests passed\n";
     return g_failures == 0 ? 0 : 1;
 }

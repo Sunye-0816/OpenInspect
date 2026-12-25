@@ -415,7 +415,10 @@ std::string joinComma(const std::vector<std::string>& items) {
 // 第 5 节的头。
 Json imageHeader(const char* type, const std::string& station, const KeptFrame& frame, int x, int y,
                  const Image& pixels) {
-    return imageMessageHeader(type, station, frame.seq, frame.frame_id, x, y, pixels, frame.image);
+    auto header =
+        imageMessageHeader(type, station, frame.seq, frame.frame_id, x, y, pixels, frame.image);
+    if (!frame.images.empty()) header["input"] = frame.input;
+    return header;
 }
 
 // 3.12、3.17 的 name 参数：给人看的名字，可以不带。不合要求时写好错误返回，返回 false。
@@ -962,8 +965,8 @@ struct StationServer::Impl {
     void postOpcUaClient(const Request& req, Response& res, const Identity& who);
     void deleteOpcUaClient(const Request& req, Response& res, const Identity& who);
     bool queryRecords(Response&, const RecordFilter*, std::int64_t, Json*,
-                      std::string* file = nullptr);
-    bool recordImage(Response&, std::int64_t, Json*, Image*);
+                      std::string* file = nullptr, cli::SavedPart* files = nullptr);
+    bool recordImage(Response&, std::int64_t, Json*, Image*, const Request* req = nullptr);
     void getRecords(const Request&, Response&, const Identity&);
     void getRecord(const Request&, Response&, const Identity&);
     void getHttps(const Request& req, Response& res, const Identity& who);
@@ -1936,6 +1939,7 @@ void StationServer::Impl::getFrames(const Request& req, Response& res, const Ide
         j["height"] = frame.image.height;
         j["channels"] = frame.image.channels;
         j["depth"] = depthName(frame.image.depth);
+        if (!frame.images.empty()) j["images"] = cycleImages(frame.images);
         list.push_back(std::move(j));
     }
     Json body;
@@ -1952,8 +1956,20 @@ bool StationServer::Impl::lookupFrame(const Request& req, Response& res, std::st
         return false;
     }
     switch (run.findFrame(*station, seq, frame)) {
-        case FrameLookup::kFound:
-            return true;
+        case FrameLookup::kFound: {
+            if (!req.has_param("input")) return true;
+            const auto input = req.get_param_value("input");
+            if (frame->input == input) return true;
+            for (auto& img : frame->images)
+                if (img.input == input) {
+                    frame->image = img.image;
+                    frame->frame_id = img.frame_id;
+                    frame->input = input;
+                    return true;
+                }
+            sendError(res, {404, "NotFound", "input_not_found", "unknown camera input"});
+            return false;
+        }
         case FrameLookup::kNoStation:
             sendError(res, {404, "NotFound", "station_not_found",
                             "no station '" + *station + "' in the current or last run"});
@@ -3242,11 +3258,11 @@ void StationServer::Impl::postTrigger(const Request& req, Response& res, const I
 
 // 3.13 的查询只用独立只读连接；记录线程失败后即使文件还在，也不能返回过时的结果。
 bool StationServer::Impl::queryRecords(Response& res, const RecordFilter* filter, std::int64_t id,
-                                       Json* row, std::string* file) {
+                                       Json* row, std::string* file, cli::SavedPart* files) {
     if (run.recordsAvailable()) {
         try {
             auto db = fs::u8path(options.data_dir) / "records" / "records.db";
-            *row = filter ? RecordStore::list(db, *filter) : RecordStore::find(db, id, file);
+            *row = filter ? RecordStore::list(db, *filter) : RecordStore::find(db, id, file, files);
             if (!row->is_null()) return true;
             sendError(res, {404, "NotFound", "record_not_found",
                             "record " + std::to_string(id) + " not found"});
@@ -3296,9 +3312,37 @@ void StationServer::Impl::getRecords(const Request& req, Response& res, const Id
     if (queryRecords(res, &f, 0, &page)) sendJson(res, 200, page);
 }
 
-bool StationServer::Impl::recordImage(Response& res, std::int64_t id, Json* row, Image* image) {
+bool StationServer::Impl::recordImage(Response& res, std::int64_t id, Json* row, Image* image,
+                                      const Request* req) {
     std::string file;
-    if (!queryRecords(res, nullptr, id, row, &file)) return false;
+    cli::SavedPart files;
+    if (!queryRecords(res, nullptr, id, row, &file, &files)) return false;
+    const bool selected = req && req->has_param("input");
+    bool found = !selected;
+    if (!files.empty()) {
+        for (std::size_t i = 0; i < files.size(); ++i) {
+            if (selected && files[i].input != req->get_param_value("input")) continue;
+            const auto meta = row->at("images").at(i);
+            (*row)["input"] = files[i].input;
+            (*row)["image"] = meta;
+            (*row)["frame_id"] = meta.at("frame_id");
+            file = files[i].path;
+            found = true;
+            break;
+        }
+    } else if (selected && !file.empty()) {
+        // 单相机旧记录不存相机名，按当前工位的唯一输入核对。
+        StationFile cfg;
+        if (loadStationFile(options.station_file, &cfg).ok())
+            for (auto& station : cfg.stations)
+                if (station.id == row->at("station") && station.cameras.size() == 1 &&
+                    station.cameras.front().input == req->get_param_value("input"))
+                    found = true;
+    }
+    if (!found && !file.empty()) {
+        sendError(res, {404, "NotFound", "input_not_found", "unknown camera input"});
+        return false;
+    }
     std::string why;
     if (decodeRecord(id, file, row->at("image"), image, &why)) return true;
     sendError(res, {404, "NotFound", "image_gone", why});
@@ -3343,7 +3387,12 @@ bool StationServer::Impl::decodeRecord(std::int64_t id, const std::string& file,
         if (!decodeImageFile(data, kMaxSampleImageBytes, image, &reason).ok())
             return gone("cannot decode image file", true);
     }
-    if (imageSizeJson(*image) != expected)
+    auto dimensions = imageSizeJson(*image);
+    if (expected.contains("input")) {
+        for (const auto& field : dimensions.items())
+            if (!expected.contains(field.key()) || expected.at(field.key()) != field.value())
+                return gone("image dimensions, channels or depth changed", true);
+    } else if (dimensions != expected)
         return gone("image dimensions, channels or depth changed", true);
     if (!use_cache) return true;
     if (record_cache.size() == 2) record_cache.pop_back();
@@ -3373,13 +3422,14 @@ void StationServer::Impl::getRecord(const Request& req, Response& res, const Ide
     RegionQuery q;
     if (region ? !parseRegionQuery(req, res, &q) : !parseMaxSide(req, res, &max_side)) return;
     Image image;
-    if (!recordImage(res, id, &row, &image)) return;
+    if (!recordImage(res, id, &row, &image, &req)) return;
     auto header = [&](int x, int y, const Image& pixels) {
         auto h =
             imageMessageHeader(region ? "region" : "image", row.at("station").get<std::string>(),
                                row.at("seq").get<std::uint64_t>(),
                                row.at("frame_id").get<std::uint64_t>(), x, y, pixels, image);
         h["record"] = id;
+        if (row.contains("input")) h["input"] = row["input"];
         return h;
     };
     if (region)
