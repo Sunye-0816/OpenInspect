@@ -147,8 +147,8 @@ void testFeatures(oi::ICameraDriver& driver) {
     }
     CHECK(camera->setFeature("AcquisitionFrameRate", "12.5").ok());
     CHECK(camera->getFeature("AcquisitionFrameRate", &v).ok() && v == "12.5");
-    CHECK(camera->setFeature("Gain", "1").code() == StatusCode::kNotFound);
-    CHECK(camera->getFeature("Gain", &v).code() == StatusCode::kNotFound);
+    CHECK(camera->setFeature("NoSuch", "1").code() == StatusCode::kNotFound);
+    CHECK(camera->getFeature("NoSuch", &v).code() == StatusCode::kNotFound);
     CHECK(camera->executeCommand("DeviceReset").code() == StatusCode::kNotFound);
     CHECK(camera->getFeature("Width", &v).ok() && v == "640");  // 失败的写入不改值
 
@@ -300,6 +300,54 @@ void testTrigger(oi::ICameraDriver& driver) {
     CHECK(camera->grab(5000, &frame).ok() && frame.frame_id == 1);
 }
 
+// 曝光和增益（调曝光用，任务 042）：范围、自动模式、图的亮度跟着变。
+void testExposure(oi::ICameraDriver& driver) {
+    auto camera = openCamera(driver, "pattern-7");
+    if (!camera) return;
+    setFeatures(*camera, 32, 32, "Mono8", "1000");
+    oi::CameraFeatureRange range;
+    CHECK(camera->getFeatureRange("ExposureTime", &range).ok());
+    CHECK(range.min == 1.0 && range.max == 1e7 && range.step == 1.0 && range.unit == "us");
+    CHECK(camera->getFeatureRange("Gain", &range).ok());
+    CHECK(range.min == 0.0 && range.max == 24.0 && range.step == 0.0 && range.unit == "dB");
+    CHECK(camera->getFeatureRange("GainAuto", &range).code() == StatusCode::kInvalidArgument);
+    CHECK(camera->getFeatureRange("NoSuch", &range).code() == StatusCode::kNotFound);
+    for (const char* bad : {"-1", "24.5", "x"}) {
+        CHECK(camera->setFeature("Gain", bad).code() == StatusCode::kInvalidArgument);
+    }
+    CHECK(camera->setFeature("ExposureAuto", "on").code() == StatusCode::kInvalidArgument);
+
+    // 看左上角的网格线：平时 80。
+    CHECK(camera->start().ok());
+    const auto corner = [&camera] {
+        oi::Frame frame;
+        CHECK(camera->grab(1000, &frame).ok());
+        return frame.image.empty() ? -1 : static_cast<int>(frame.image.data[0]);
+    };
+    CHECK(camera->setFeature("ExposureTime", "10000").ok());
+    CHECK(corner() == 80);  // 平时亮度不管曝光
+    CHECK(camera->setFeature("SceneLight", "Real").ok());
+    CHECK(corner() == 160);
+    CHECK(camera->setFeature("Gain", "6.5").ok());  // 约 2.1 倍，到了最亮
+    CHECK(corner() == 255);
+    CHECK(camera->setFeature("ExposureTime", "2500").ok());
+    CHECK(corner() == 85);
+
+    // 自动的时候相机自己调，不让设；关掉以后停在那个值上。
+    std::string value;
+    CHECK(camera->setFeature("Gain", "0").ok());
+    CHECK(camera->setFeature("GainAuto", "Continuous").ok());
+    CHECK(camera->setFeature("Gain", "3").code() == StatusCode::kFailedPrecondition);
+    CHECK(camera->setFeature("ExposureAuto", "Continuous").ok());
+    CHECK(camera->setFeature("ExposureTime", "100").code() == StatusCode::kFailedPrecondition);
+    CHECK(corner() == 180);
+    CHECK(camera->getFeature("ExposureTime", &value).ok() && value == "11250");
+    CHECK(camera->setFeature("ExposureAuto", "Off").ok());
+    CHECK(corner() == 180);
+    CHECK(camera->setFeature("ExposureTime", "5000").ok());
+    CHECK(corner() == 80);
+}
+
 int main() {
     oi::Registry registry;
     oi::PluginLoader loader;
@@ -318,6 +366,7 @@ int main() {
         testMono16AndBgr8(*driver);
         testTiming(*driver);
         testTrigger(*driver);
+        testExposure(*driver);
     }
     if (g_failures == 0) std::cout << "all test_pattern checks passed\n";
     return g_failures;

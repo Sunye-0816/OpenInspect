@@ -17,9 +17,17 @@
 //   TriggerSelector（只有 FrameStart）、TriggerMode（Off、On）、TriggerSource（Software、Line1）、
 //   ExposureTime（微秒，默认 5000）：TriggerMode 为 On 时不自己出图。TriggerSource 为 Software
 //   时每执行一次 TriggerSoftware 出一帧，过了曝光时间才到；为 Line1 时没有人给信号，一直不出图。
+//   Gain（dB，0~24，默认 0）、ExposureAuto、GainAuto（Off、Once、Continuous，默认 Off）：
+//   ExposureAuto 不是 Off 时不能设 ExposureTime，每出一帧它自己往 20000 走一半；GainAuto 不是 Off
+//   时不能设 Gain；
+//   SceneLight（Fixed、Real，默认 Fixed）：Fixed 时图的亮度就是上面写的，不管曝光和增益；Real 时像
+//   真的相机，亮度和曝光时间、增益的倍数成正比，默认的曝光和增益拍出来和 Fixed
+//   一样亮，太亮时停在最亮。
 // 采集中不能改宽高和像素格式。帧号从 1 起连续递增，不丢帧：取图跟不上帧率时下一帧马上给，
 // 之后从那一刻起重新按帧率算，不补发积压的帧（节拍由取图的一方决定，测试的结果才稳定）。
+#include <algorithm>
 #include <chrono>
+#include <cmath>
 #include <cstdint>
 #include <cstring>
 #include <deque>
@@ -56,6 +64,10 @@ const char* const kIdPrefix = "pattern-";
 
 // 曝光时间的范围（微秒）。
 constexpr int kMaxExposureUs = 10000000;
+// 这个曝光时间、增益 0 时，图的亮度是文件开头写的那样。
+constexpr int kNormalExposureUs = 5000;
+constexpr int kAutoExposureUs = 20000;
+constexpr double kMaxGainDb = 24.0;
 
 enum class Format { kMono8, kMono16, kBgr8 };
 
@@ -97,20 +109,21 @@ bool parseInt(const std::string& s, int lo, int hi, int* out) {
 }
 
 // 十进制小数，不受全局 locale 影响。
-bool parseRate(const std::string& s, double* out) {
+bool parseDecimal(const std::string& s, double lo, double hi, double* out) {
     if (s.empty() || s.find_first_not_of("0123456789.") != std::string::npos) return false;
     std::istringstream in(s);
     in.imbue(std::locale::classic());
     double v = 0.0;
     in >> v;
-    if (in.fail() || !in.eof() || !(v >= kMinRate && v <= kMaxRate)) return false;
+    if (in.fail() || !in.eof() || !(v >= lo && v <= hi)) return false;
     *out = v;
     return true;
 }
 
-std::string formatRate(double v) {
+std::string formatDecimal(double v) {
     std::ostringstream out;
     out.imbue(std::locale::classic());
+    out.precision(15);
     out << v;
     return out.str();
 }
@@ -155,6 +168,10 @@ public:
             return {oi::StatusCode::kFailedPrecondition,
                     name + " cannot change during acquisition"};
         }
+        if ((name == "ExposureTime" && exposure_auto_ != "Off") ||
+            (name == "Gain" && gain_auto_ != "Off")) {
+            return {oi::StatusCode::kFailedPrecondition, name + " is controlled by the camera"};
+        }
         bool ok = false;
         if (name == "Width") {
             ok = parseInt(value, kMinSide, kMaxSide, &width_);
@@ -164,7 +181,7 @@ public:
             ok = parseFormat(value, &format_);
         } else if (name == "AcquisitionFrameRate") {
             double rate = 0.0;
-            ok = parseRate(value, &rate);
+            ok = parseDecimal(value, kMinRate, kMaxRate, &rate);
             if (ok) {
                 rate_ = rate;
                 // 改帧率从下一帧起算，已经出的帧号不变。
@@ -184,12 +201,21 @@ public:
             if (ok) software_ = value == "Software";
         } else if (name == "ExposureTime") {
             ok = parseInt(value, 1, kMaxExposureUs, &exposure_us_);
+        } else if (name == "Gain") {
+            ok = parseDecimal(value, 0.0, kMaxGainDb, &gain_db_);
+        } else if (name == "ExposureAuto" || name == "GainAuto") {
+            ok = value == "Off" || value == "Once" || value == "Continuous";
+            if (ok) (name == "GainAuto" ? gain_auto_ : exposure_auto_) = value;
+        } else if (name == "SceneLight") {
+            ok = value == "Fixed" || value == "Real";
+            if (ok) real_light_ = value == "Real";
         } else {
             return {oi::StatusCode::kNotFound, "the test pattern camera has no feature " + name};
         }
         if (!ok) {
             return {oi::StatusCode::kInvalidArgument, "bad value for " + name + ": " + value};
         }
+        if (started_ && real_light_) makeBackground();
         return oi::Status::Ok();
     }
 
@@ -201,7 +227,7 @@ public:
         } else if (name == "PixelFormat") {
             *value = formatName(format_);
         } else if (name == "AcquisitionFrameRate") {
-            *value = formatRate(rate_);
+            *value = formatDecimal(rate_);
         } else if (name == "TriggerSelector") {
             *value = "FrameStart";
         } else if (name == "TriggerMode") {
@@ -210,8 +236,34 @@ public:
             *value = software_ ? "Software" : "Line1";
         } else if (name == "ExposureTime") {
             *value = std::to_string(exposure_us_);
+        } else if (name == "Gain") {
+            *value = formatDecimal(gain_db_);
+        } else if (name == "ExposureAuto") {
+            *value = exposure_auto_;
+        } else if (name == "GainAuto") {
+            *value = gain_auto_;
+        } else if (name == "SceneLight") {
+            *value = real_light_ ? "Real" : "Fixed";
         } else {
             return {oi::StatusCode::kNotFound, "the test pattern camera has no feature " + name};
+        }
+        return oi::Status::Ok();
+    }
+
+    oi::Status getFeatureRange(const std::string& name, oi::CameraFeatureRange* out) override {
+        if (name == "Width" || name == "Height") {
+            *out = {kMinSide, kMaxSide, 1.0, ""};
+        } else if (name == "AcquisitionFrameRate") {
+            *out = {kMinRate, kMaxRate, 0.0, "Hz"};
+        } else if (name == "ExposureTime") {
+            *out = {1.0, kMaxExposureUs, 1.0, "us"};
+        } else if (name == "Gain") {
+            *out = {0.0, kMaxGainDb, 0.0, "dB"};
+        } else {
+            std::string value;
+            const oi::Status st = getFeature(name, &value);
+            if (!st.ok()) return st;
+            return {oi::StatusCode::kInvalidArgument, name + " is not a number"};
         }
         return oi::Status::Ok();
     }
@@ -269,6 +321,11 @@ public:
             due = now;
         }
         frames_ = next;
+        if (exposure_auto_ != "Off" && exposure_us_ != kAutoExposureUs) {
+            const int left = kAutoExposureUs - exposure_us_;
+            exposure_us_ += left / 2 != 0 ? left / 2 : left;
+            makeBackground();
+        }
         out->frame_id = next;
         out->device_timestamp = static_cast<std::uint64_t>(
             std::chrono::duration_cast<std::chrono::nanoseconds>(due - epoch_).count());
@@ -316,22 +373,31 @@ private:
         }
     }
 
+    // 平时亮度为 v 的地方，在现在的曝光和增益下是多亮，最多 top。
+    double exposed(double v, double top) const {
+        if (!real_light_) return v;
+        const double gain = std::pow(10.0, gain_db_ / 20.0);
+        return std::min(top, std::floor(v * gain * exposure_us_ / kNormalExposureUs + 0.5));
+    }
+    std::uint8_t exposed8(int v) const { return static_cast<std::uint8_t>(exposed(v, 255.0)); }
+
     // 写一个像素：灰度值 v 换成当前像素格式。彩色时背景偏蓝、亮块是黄色（B、G、R 的顺序）。
     void writePixel(std::uint8_t* row, int x, std::uint8_t v, bool block) const {
         switch (format_) {
             case Format::kMono8:
-                row[x] = v;
+                row[x] = exposed8(v);
                 break;
             case Format::kMono16: {
-                const std::uint16_t s = static_cast<std::uint16_t>(v << 8);
+                // 最亮是 65520，同左移到高位的 12 位相机。
+                const std::uint16_t s = static_cast<std::uint16_t>(exposed(v * 256.0, 65520.0));
                 std::memcpy(row + static_cast<std::size_t>(x) * 2, &s, sizeof(s));
                 break;
             }
             case Format::kBgr8: {
                 std::uint8_t* p = row + static_cast<std::size_t>(x) * 3;
-                p[0] = block ? static_cast<std::uint8_t>(40) : v;
-                p[1] = v;
-                p[2] = block ? static_cast<std::uint8_t>(255) : static_cast<std::uint8_t>(v / 2);
+                p[0] = exposed8(block ? 40 : v);
+                p[1] = exposed8(v);
+                p[2] = exposed8(block ? 255 : v / 2);
                 break;
             }
         }
@@ -361,7 +427,11 @@ private:
     double rate_ = 10.0;
     bool triggered_ = false;  // TriggerMode
     bool software_ = true;    // TriggerSource
-    int exposure_us_ = 5000;
+    int exposure_us_ = kNormalExposureUs;
+    double gain_db_ = 0.0;
+    bool real_light_ = false;  // SceneLight
+    std::string exposure_auto_ = "Off";
+    std::string gain_auto_ = "Off";
     std::deque<Clock::time_point> shots_;  // 触发过、还没取走的帧各什么时候到
     bool started_ = false;
     std::uint64_t frames_ = 0;  // 已经交出的最后一帧的帧号

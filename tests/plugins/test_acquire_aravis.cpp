@@ -264,7 +264,7 @@ void testRegistrationAndOpenErrors(const oi::Registry& registry) {
     CHECK(drivers.size() == 1);
     if (!drivers.empty()) {
         CHECK(drivers[0].name == "acquire.aravis");
-        CHECK(drivers[0].version == "0.2.0");
+        CHECK(drivers[0].version == "0.3.0");
         CHECK(drivers[0].license == kExpectedLicense);
         CHECK(drivers[0].summary.find("GigE") != std::string::npos);
         CHECK(drivers[0].summary.find("nanosecond") != std::string::npos);
@@ -361,6 +361,19 @@ void testFakeCameraFeaturesAndAcquisition(const oi::Registry& registry) {
     CHECK(std::abs(fps_read - (1000000.0 / 33333.0)) < 1e-12);
     CHECK(cam->setFeature("ExposureTimeAbs", "5000").ok());
     CHECK(cam->getFeature("ExposureTimeAbs", &val).ok() && val == "5000");
+
+    // 数值特性的范围：曝光是浮点数，没写步长；增益是整数。
+    oi::CameraFeatureRange range;
+    CHECK(cam->getFeatureRange("ExposureTimeAbs", &range).ok());
+    CHECK(range.min == 10.0 && range.max == 10000000.0 && range.step == 0.0 && range.unit.empty());
+    CHECK(cam->getFeatureRange("GainRaw", &range).ok());
+    CHECK(range.min == 0.0 && range.max == 10.0 && range.step == 1.0);
+    CHECK(cam->getFeatureRange("GainAuto", &range).code() == oi::StatusCode::kInvalidArgument);
+    CHECK(cam->getFeatureRange("TestBoolean", &range).code() == oi::StatusCode::kInvalidArgument);
+    CHECK(cam->getFeatureRange("TriggerSoftware", &range).code() ==
+          oi::StatusCode::kInvalidArgument);
+    CHECK(cam->getFeatureRange("NoSuchFeature", &range).code() == oi::StatusCode::kNotFound);
+    CHECK(cam->getFeatureRange("GainRaw", nullptr).code() == oi::StatusCode::kInvalidArgument);
 
     CHECK(cam->setFeature("TestBoolean", "true").ok());
     CHECK(cam->getFeature("TestBoolean", &val).ok() && val == "true");

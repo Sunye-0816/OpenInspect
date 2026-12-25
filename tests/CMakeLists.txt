@@ -687,7 +687,7 @@ if(TARGET oi_cli AND TARGET oi_plugin_example_threshold)
       "-DSUBCMD=cameras"
       "-DPLUGINS=$<TARGET_FILE_DIR:oi_plugin_acquire_aravis>"
       "-DEXPECT_RC=0"
-      "-DEXPECT_STDOUT=acquire\\.aravis[ ]+0\\.2\\.0[ ]+available"
+      "-DEXPECT_STDOUT=acquire\\.aravis[ ]+0\\.3\\.0[ ]+available"
       "-DFORBID_STDOUT=Fake_"
       -P ${CMAKE_CURRENT_SOURCE_DIR}/cli/check_cli_camera.cmake)
     set_tests_properties(oi_cli_cameras PROPERTIES TIMEOUT 120)

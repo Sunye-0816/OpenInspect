@@ -32,7 +32,7 @@ namespace acquire_aravis {
 namespace {
 
 constexpr char kDriverName[] = "acquire.aravis";
-constexpr char kDriverVersion[] = "0.2.0";
+constexpr char kDriverVersion[] = "0.3.0";
 constexpr char kDriverLicense[] =
     "Apache-2.0 AND LGPL-2.0-or-later AND LGPL-2.1-or-later AND LGPL-2.1-only AND MIT AND "
     "BSD-3-Clause AND Zlib";
@@ -177,6 +177,34 @@ std::string formatRoundTripDouble(double value) {
         g_ascii_formatd(buf, sizeof(buf), "%.17g", value);
     }
     return std::string(buf);
+}
+
+constexpr double kInfinity = std::numeric_limits<double>::infinity();
+// 相机没写上限、下限时，Aravis 给的是 double 或者 int64 的最大、最小值。
+constexpr double kUnlimited = 9.2e18;
+
+// 取数值特性的上限、下限或者步长。相机没写、或者写的算不出来时是 undefined；相机不答话时返回错误。
+template <typename Read>
+Status readLimit(const std::string& name, double undefined, double* out, Read read) {
+    GError* error = nullptr;
+    const double value = static_cast<double>(read(&error));
+    if (error != nullptr && error->domain != ARV_GC_ERROR) {
+        return mapAravisError(&error, "getFeatureRange('" + name + "')", StatusCode::kUnavailable);
+    }
+    const bool defined = error == nullptr && std::fabs(value) < kUnlimited;  // NaN 也不算
+    g_clear_error(&error);
+    *out = defined ? value : undefined;
+    return Status::Ok();
+}
+
+// 相机的描述文件里，这个特性自己写没写步长。
+bool hasOwnStep(ArvGcNode* node) {
+    for (ArvDomNode* child = arv_dom_node_get_first_child(ARV_DOM_NODE(node)); child != nullptr;
+         child = arv_dom_node_get_next_sibling(child)) {
+        const std::string tag = safeStr(arv_dom_node_get_node_name(child));
+        if (tag == "Inc" || tag == "pInc") return true;
+    }
+    return false;
 }
 
 // 采集期间会改变帧尺寸或像素布局的常见 GenICam 特性名。
@@ -462,6 +490,72 @@ public:
             return {StatusCode::kInternal, e.what()};
         } catch (...) {
             return {StatusCode::kInternal, "unknown exception in getFeature()"};
+        }
+    }
+
+    Status getFeatureRange(const std::string& name, CameraFeatureRange* out) override {
+        try {
+            if (out == nullptr) return {StatusCode::kInvalidArgument, "out is null"};
+            if (name.empty()) return {StatusCode::kNotFound, "feature name is empty"};
+            ArvDevice* dev = arv_camera_get_device(camera_.get());
+            ArvGcNode* node = arv_device_get_feature(dev, name.c_str());
+            if (node == nullptr || !ARV_IS_GC_FEATURE_NODE(node)) {
+                return {StatusCode::kNotFound, "feature '" + name + "' not found"};
+            }
+            // ArvGcEnumeration 同时实现 ArvGcInteger，要先排除枚举。
+            const bool is_integer = !ARV_IS_GC_ENUMERATION(node) && ARV_IS_GC_INTEGER(node);
+            if (!is_integer && !ARV_IS_GC_FLOAT(node)) {
+                return {StatusCode::kInvalidArgument, "feature '" + name + "' is not a number"};
+            }
+            Status st = checkFeatureReadable(ARV_GC_FEATURE_NODE(node), name);
+            if (!st.ok()) return st;
+
+            CameraFeatureRange range;
+            const char* unit = nullptr;
+            // 步长只信这个特性自己写的：没写时 Aravis 把后面那个寄存器的步长套进换算公式，公式里有
+            // 加减、对数时算出来的不对。整数至少隔 1。
+            const bool has_step = hasOwnStep(node);
+            range.step = is_integer ? 1.0 : 0.0;
+            if (is_integer) {
+                ArvGcInteger* n = ARV_GC_INTEGER(node);
+                st = readLimit(name, -kInfinity, &range.min,
+                               [n](GError** e) { return arv_gc_integer_get_min(n, e); });
+                if (st.ok()) {
+                    st = readLimit(name, kInfinity, &range.max,
+                                   [n](GError** e) { return arv_gc_integer_get_max(n, e); });
+                }
+                if (st.ok() && has_step) {
+                    st = readLimit(name, 1.0, &range.step,
+                                   [n](GError** e) { return arv_gc_integer_get_inc(n, e); });
+                }
+                unit = arv_gc_integer_get_unit(n);
+            } else {
+                ArvGcFloat* n = ARV_GC_FLOAT(node);
+                st = readLimit(name, -kInfinity, &range.min,
+                               [n](GError** e) { return arv_gc_float_get_min(n, e); });
+                if (st.ok()) {
+                    st = readLimit(name, kInfinity, &range.max,
+                                   [n](GError** e) { return arv_gc_float_get_max(n, e); });
+                }
+                if (st.ok() && has_step) {
+                    st = readLimit(name, 0.0, &range.step,
+                                   [n](GError** e) { return arv_gc_float_get_inc(n, e); });
+                }
+                unit = arv_gc_float_get_unit(n);
+            }
+            if (!st.ok()) return st;
+            // 换算公式是递减的时候（例如寄存器里是倒数），上限、下限是反的。
+            if (range.min > range.max) std::swap(range.min, range.max);
+            if (!std::isfinite(range.step) || range.step <= G_MINDOUBLE) {
+                range.step = is_integer ? 1.0 : 0.0;
+            }
+            range.unit = safeStr(unit);
+            *out = std::move(range);
+            return Status::Ok();
+        } catch (const std::exception& e) {
+            return {StatusCode::kInternal, e.what()};
+        } catch (...) {
+            return {StatusCode::kInternal, "unknown exception in getFeatureRange()"};
         }
     }
 

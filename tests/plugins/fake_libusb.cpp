@@ -67,6 +67,9 @@ constexpr std::uint32_t kFrameRate = 0x401C;  // float
 constexpr std::uint32_t kTriggerMode = 0x4020;
 constexpr std::uint32_t kTriggerSource = 0x4024;
 constexpr std::uint32_t kTriggerSoftware = 0x4028;
+constexpr std::uint32_t kExposureTime = 0x402C;  // float
+constexpr std::uint32_t kGainRegister = 0x4030;
+constexpr std::uint32_t kExposureAuto = 0x4034;
 constexpr std::uint32_t kXml = 0x8000;
 
 constexpr std::uint32_t kLeaderSize = 52;
@@ -127,7 +130,8 @@ std::string makeXml() {
     for (const char* name :
          {"DeviceVendorName", "DeviceModelName", "DeviceSerialNumber", "Width", "Height",
           "PixelFormat", "PayloadSize", "AcquisitionMode", "AcquisitionStart", "AcquisitionStop",
-          "AcquisitionFrameRate", "TriggerMode", "TriggerSource", "TriggerSoftware"}) {
+          "AcquisitionFrameRate", "TriggerMode", "TriggerSource", "TriggerSoftware", "ExposureAuto",
+          "ExposureTime", "Gain", "GainRaw", "BlackLevel"}) {
         xml += std::string("<pFeature>") + name + "</pFeature>";
     }
     xml += "</Category>\n";
@@ -148,6 +152,30 @@ std::string makeXml() {
     xml += enumNode("TriggerMode", kTriggerMode, {{"Off", 0}, {"On", 1}});
     xml += enumNode("TriggerSource", kTriggerSource, {{"Line0", 0}, {"Software", 7}});
     xml += commandNode("TriggerSoftware", kTriggerSoftware);
+    xml += enumNode("ExposureAuto", kExposureAuto, {{"Off", 0}, {"Once", 1}, {"Continuous", 2}});
+    // 曝光自己写着范围、步长和单位。
+    xml +=
+        "<Float Name=\"ExposureTime\" NameSpace=\"Standard\"><pValue>ExposureTimeReg</pValue>"
+        "<Min>20</Min><Max>1000000</Max><Inc>10</Inc><Unit>us</Unit></Float>\n"
+        "<FloatReg Name=\"ExposureTimeReg\" NameSpace=\"Custom\"><Address>" +
+        std::to_string(kExposureTime) +
+        "</Address><Length>4</Length><AccessMode>RW</AccessMode><pPort>Device</pPort>"
+        "<Endianess>LittleEndian</Endianess></FloatReg>\n";
+    // 增益（dB）由寄存器的整数换算，寄存器越大增益越小：范围要由公式倒过来算，步长没写。
+    xml +=
+        "<Float Name=\"Gain\" NameSpace=\"Standard\"><pValue>GainConverter</pValue>"
+        "<Unit>dB</Unit></Float>\n"
+        "<Converter Name=\"GainConverter\" NameSpace=\"Custom\">"
+        "<FormulaTo>(24 - FROM) * 10</FormulaTo><FormulaFrom>24 - TO * 0.1</FormulaFrom>"
+        "<pValue>GainRaw</pValue></Converter>\n"
+        "<Integer Name=\"GainRaw\" NameSpace=\"Standard\"><pValue>GainRegister</pValue>"
+        "<Min>0</Min><Max>240</Max><Inc>4</Inc></Integer>\n" +
+        integerNode("GainRegister", kGainRegister, "RW");
+    // 什么都没写的浮点数。
+    xml += "<FloatReg Name=\"BlackLevel\" NameSpace=\"Standard\"><Address>" +
+           std::to_string(kExposureTime) +
+           "</Address><Length>4</Length><AccessMode>RW</AccessMode><pPort>Device</pPort>"
+           "<Endianess>LittleEndian</Endianess></FloatReg>\n";
     xml += "<Port Name=\"Device\" NameSpace=\"Standard\"/>\n</RegisterDescription>\n";
     return xml;
 }
@@ -215,6 +243,8 @@ struct Device {
         write<std::uint32_t>(kHeight, 48);
         write<std::uint32_t>(kPixelFormat, kPixelFormatMono8);
         write<float>(kFrameRate, 200.0F);
+        write<float>(kExposureTime, 5000.0F);
+        write<std::uint32_t>(kGainRegister, 240);
         updatePayload();
     }
 

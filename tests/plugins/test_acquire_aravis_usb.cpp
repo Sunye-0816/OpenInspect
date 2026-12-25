@@ -9,6 +9,7 @@
 #include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <iostream>
@@ -221,6 +222,21 @@ void testOpenAndGrab(oi::Registry& registry) {
     CHECK_OK(camera->setFeature("Width", "32"));
     CHECK_OK(camera->setFeature("Height", "20"));
     CHECK_OK(camera->setFeature("PixelFormat", "Mono8"));
+
+    // 范围：自己写着的照原样；增益是换算出来的，公式递减，上限、下限要掉个头，步长不能信。
+    oi::CameraFeatureRange range;
+    CHECK_OK(camera->getFeatureRange("ExposureTime", &range));
+    CHECK(range.min == 20.0 && range.max == 1e6 && range.step == 10.0 && range.unit == "us");
+    CHECK_OK(camera->getFeatureRange("Gain", &range));
+    CHECK(range.min == 0.0 && range.max == 24.0 && range.step == 0.0 && range.unit == "dB");
+    CHECK_OK(camera->getFeatureRange("GainRaw", &range));
+    CHECK(range.min == 0.0 && range.max == 240.0 && range.step == 4.0 && range.unit.empty());
+    CHECK_OK(camera->getFeatureRange("BlackLevel", &range));  // 相机什么都没写
+    CHECK(std::isinf(range.min) && range.min < 0 && std::isinf(range.max) && range.max > 0);
+    CHECK(range.step == 0.0);
+    CHECK_OK(camera->setFeature("Gain", "6"));
+    CHECK_OK(camera->getFeature("GainRaw", &value));
+    CHECK(value == "180");
 
     // 停下再开始两次，帧号都从 1 开始。
     for (int run = 0; run < 2; ++run) {
