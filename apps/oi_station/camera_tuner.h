@@ -1,9 +1,8 @@
 // Copyright 2026 The OpenInspect Authors
 // SPDX-License-Identifier: Apache-2.0
 //
-// 调曝光（任务
-// 042，docs/api/service-api.md 3.31）：停着的时候打开工位的一台相机，一边拍一边改曝光和
-// 增益。只改相机里的值，不碰工位文件；放开时改回调之前的值。同一时间只调一台。
+// 调曝光（任务 042，接口文档 3.31）：停着的时候打开工位的一台相机，一边拍一边改曝光和增益。
+// 只改相机里的值，不碰工位文件；放开时改回调之前的值。同一时间只调一台。
 #pragma once
 
 #include <atomic>
