@@ -26,6 +26,7 @@
 #include "oi/plugin_loader.h"
 #include "oi/registry.h"
 #include "oi/station.h"
+#include "python_cli.h"
 
 namespace oi {
 namespace cli {
@@ -69,7 +70,8 @@ void printLiveUsage() {
     std::cerr
         << "usage:\n"
            "  oi_cli live <station.json> [--plugins <dir>] [--cycles <N>] [--duration <sec>]\n"
-           "              [--stats-interval <sec>] [--quiet]\n";
+           "              [--stats-interval <sec>] [--quiet]\n"
+           "              [--python-dir <dir>] [--python <interpreter>]\n";
 }
 
 bool parseIntInRange(const std::string& text, std::int64_t lo, std::int64_t hi, std::int64_t* out) {
@@ -157,6 +159,7 @@ void loadPlugins(const std::string& dir, Registry& registry, LivePrinter& printe
 int runLiveCommand(const std::vector<std::string>& args) {
     std::string station_path;
     std::string plugin_dir = "plugins";
+    PythonArgs python;
     std::int64_t cycles = 0;
     double duration_sec = 0.0;
     double stats_interval_sec = kDefaultStatsIntervalSec;
@@ -171,6 +174,8 @@ int runLiveCommand(const std::vector<std::string>& args) {
         const bool has_value = i + 1 < args.size();
         if (a == "--plugins" && has_value) {
             plugin_dir = args[++i];
+        } else if (parsePythonArg(args, &i, &python)) {
+            continue;
         } else if (a == "--cycles" && has_value) {
             if (!parseIntInRange(args[++i], 1, kMaxCycles, &cycles)) {
                 std::cerr << "error: --cycles must be an integer in [1, " << kMaxCycles << "]\n";
@@ -251,6 +256,9 @@ int runLiveCommand(const std::vector<std::string>& args) {
     // Registry 声明在 LiveRunner 之前，保证生命周期长于 LiveRunner。
     Registry registry;
     loadPlugins(plugin_dir, registry, printer);
+    loadPythonOperators(python, station_path, &registry, [&printer](const std::string& line) {
+        printer.printBlock(line + "\n", /*to_stderr=*/true);
+    });
 
     std::map<std::string, std::size_t> station_index_by_id;
     for (std::size_t i = 0; i < station_file.stations.size(); ++i) {

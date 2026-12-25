@@ -243,13 +243,13 @@ int run(const std::string& self, const std::string& mode, int argc, char** argv)
         for (;;) std::this_thread::sleep_for(std::chrono::seconds(1));
     }
     if (mode == "owner") {
-        oi::station::ChildOptions options;
+        oi::ChildOptions options;
         options.program = self;
         options.args = {"beat", file};
         options.work_dir = fs::current_path().u8string();
         options.log_path = file + ".log";
-        std::unique_ptr<oi::station::ChildProcess> child;
-        if (!oi::station::ChildProcess::start(options, &child).ok()) return 8;
+        std::unique_ptr<oi::ChildProcess> child;
+        if (!oi::ChildProcess::start(options, &child).ok()) return 8;
         waitForFile(file);
         std::_Exit(0);  // 不调用析构函数
     }

@@ -8,6 +8,7 @@
 #include <string>
 #include <vector>
 
+#include "child_process.h"
 #include "windows_service.h"
 
 namespace {
@@ -33,16 +34,16 @@ void testServiceNameValidation() {
 }
 
 void testQuoteWindowsArg() {
-    CHECK(oi::station::quoteWindowsArg("--auto-start") == "--auto-start");
-    CHECK(oi::station::quoteWindowsArg("") == "\"\"");
-    CHECK(oi::station::quoteWindowsArg("C:\\Program Files\\OpenInspect\\oi_station.exe") ==
+    CHECK(oi::quoteWindowsArg("--auto-start") == "--auto-start");
+    CHECK(oi::quoteWindowsArg("") == "\"\"");
+    CHECK(oi::quoteWindowsArg("C:\\Program Files\\OpenInspect\\oi_station.exe") ==
           "\"C:\\Program Files\\OpenInspect\\oi_station.exe\"");
     // 末尾反斜杠在闭合引号前必须加倍，防止 CommandLineToArgvW 把闭合引号当转义字符。
-    CHECK(oi::station::quoteWindowsArg("C:\\Program Files\\OpenInspect\\") ==
+    CHECK(oi::quoteWindowsArg("C:\\Program Files\\OpenInspect\\") ==
           "\"C:\\Program Files\\OpenInspect\\\\\"");
-    CHECK(oi::station::quoteWindowsArg("a\\\"b c") == "\"a\\\\\\\"b c\"");
-    CHECK(oi::station::quoteWindowsArg("D:\\一号线\\station.json") == "D:\\一号线\\station.json");
-    CHECK(oi::station::quoteWindowsArg("D:\\一号线 目录\\station.json") ==
+    CHECK(oi::quoteWindowsArg("a\\\"b c") == "\"a\\\\\\\"b c\"");
+    CHECK(oi::quoteWindowsArg("D:\\一号线\\station.json") == "D:\\一号线\\station.json");
+    CHECK(oi::quoteWindowsArg("D:\\一号线 目录\\station.json") ==
           "\"D:\\一号线 目录\\station.json\"");
 }
 

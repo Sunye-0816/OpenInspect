@@ -24,6 +24,7 @@
 #include "image_io.h"
 #include "oi/flow.h"
 #include "oi/plugin_loader.h"
+#include "python_cli.h"
 
 namespace oi {
 namespace cli {
@@ -38,7 +39,8 @@ constexpr std::int64_t kMaxWarmup = 1000;
 void printBenchUsage() {
     std::cerr << "usage:\n"
                  "  oi_cli bench <flow.json> <image-or-dir>... [--plugins <dir>] "
-                 "[--repeat <N>] [--warmup <M>] [--csv <file>]\n";
+                 "[--repeat <N>] [--warmup <M>] [--csv <file>]\n"
+                 "               [--python-dir <dir>] [--python <interpreter>]\n";
 }
 
 bool parseIntInRange(const std::string& text, std::int64_t lo, std::int64_t hi, std::int64_t* out) {
@@ -180,6 +182,7 @@ void printTiming(const std::vector<NodeTiming>& nodes, const std::vector<double>
 
 int runBenchCommand(const std::vector<std::string>& args) {
     std::string plugin_dir = "plugins";
+    PythonArgs python;
     std::string csv_path;
     std::int64_t repeat = 1;
     std::int64_t warmup = 1;
@@ -194,6 +197,8 @@ int runBenchCommand(const std::vector<std::string>& args) {
         const bool has_value = i + 1 < args.size();
         if (a == "--plugins" && has_value) {
             plugin_dir = args[++i];
+        } else if (parsePythonArg(args, &i, &python)) {
+            continue;
         } else if (a == "--repeat" && has_value) {
             if (!parseIntInRange(args[++i], 1, kMaxRepeat, &repeat)) {
                 std::cerr << "error: --repeat must be an integer in [1, " << kMaxRepeat << "]\n";
@@ -248,6 +253,8 @@ int runBenchCommand(const std::vector<std::string>& args) {
     for (const auto& st : loader.loadDirectory(plugin_dir, registry)) {
         std::cerr << "[plugin error] " << st.message() << "\n";
     }
+    loadPythonOperators(python, flow_path, &registry,
+                        [](const std::string& line) { std::cerr << line << "\n"; });
 
     std::unique_ptr<Flow> flow;
     Status st = Flow::fromFile(flow_path, registry, &flow);

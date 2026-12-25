@@ -640,6 +640,25 @@ if(TARGET oi_cli AND TARGET oi_plugin_example_threshold)
     "-DEXPECT_STDERR=cannot open image file")
   oi_add_cli_test(oi_cli_run_chinese_path "${oi_cli_cn_dir}/亮点计数.json" "${oi_cli_cn_dir}/图片.pgm" 0
     "-DEXPECT_STDOUT=verdict: PASS")
+  # Python 算子：流程文件旁边 python/ 里的脚本。放在编译目录里，跑的时候要在 python/ 里建工作目录和日志。
+  set(oi_python_data ${CMAKE_CURRENT_SOURCE_DIR}/data/python)
+  configure_file(${oi_python_data}/brightness.json "${oi_cli_cn_dir}/脚本/flow.json" COPYONLY)
+  configure_file(${oi_python_data}/brightness.py "${oi_cli_cn_dir}/脚本/python/brightness.py" COPYONLY)
+  if(OI_TEST_PYTHON)
+    oi_add_cli_test(oi_cli_run_python "${oi_cli_cn_dir}/脚本/flow.json" ${oi_cli_data}/bright6.pgm 0
+      "-DEXTRA_ARGS=--python|${OI_TEST_PYTHON}"
+      "-DEXPECT_STDOUT=gray.measurements: 1 measurement.*mean = [0-9.]+  .-inf, 100. PASS.*verdict: PASS")
+    add_test(NAME oi_cli_list_python COMMAND ${CMAKE_COMMAND}
+      "-DOI_CLI=$<TARGET_FILE:oi_cli>" -DMODE=list
+      "-DPLUGINS=$<TARGET_FILE_DIR:oi_plugin_example_threshold>"
+      "-DEXTRA_ARGS=--python|${OI_TEST_PYTHON}|--python-dir|${oi_cli_cn_dir}/脚本/python" -DEXPECT_RC=0
+      "-DEXPECT_STDOUT=python.brightness  1.0.0.*LicenseRef-User-Script.*平均亮度.*timeout_ms: int = 2000"
+      -P ${CMAKE_CURRENT_SOURCE_DIR}/cli/check_cli.cmake)
+  endif()
+  # 没有这个 Python：说清楚，别的算子照常。
+  oi_add_cli_test(oi_cli_run_no_python "${oi_cli_cn_dir}/脚本/flow.json" ${oi_cli_data}/bright6.pgm 1
+    "-DEXTRA_ARGS=--python|/no/such/python"
+    "-DEXPECT_STDERR=Python operators are not installed.*unknown operator .python.brightness")
   # 标准输出写不进去时要报错，不能还返回 0。/dev/full 只有 Linux 有，写它总是报磁盘已满。
   if(EXISTS /dev/full)
     add_test(NAME oi_cli_run_stdout_full COMMAND sh -c
@@ -980,6 +999,44 @@ if(TARGET oi_station_server)
   add_executable(oi_station_sqlite_tests oi_station/test_sqlite.cpp)
   target_link_libraries(oi_station_sqlite_tests PRIVATE oi_station_server)
   add_test(NAME oi_station_sqlite_tests COMMAND oi_station_sqlite_tests)
+
+  # Python 算子 C++ 这一头（任务 045）：用一个假的 Python，不用装 Python。
+  add_executable(oi_fake_python python_host/fake_python.cpp)
+  target_link_libraries(oi_fake_python PRIVATE oi_python_host)
+  add_executable(oi_python_host_tests python_host/test_python_host.cpp)
+  target_link_libraries(oi_python_host_tests PRIVATE oi_python_host)
+  add_dependencies(oi_python_host_tests oi_fake_python)
+  target_compile_definitions(oi_python_host_tests PRIVATE
+    OI_FAKE_PYTHON_PATH="$<TARGET_FILE:oi_fake_python>")
+  add_test(NAME oi_python_host_tests COMMAND oi_python_host_tests)
+  set_tests_properties(oi_python_host_tests PROPERTIES TIMEOUT 120)
+
+  # 用真的 Python（要有 numpy）再测一遍。没指定时用找得到的 python3；没有就不测。
+  if(NOT DEFINED CACHE{OI_TEST_PYTHON})
+    find_program(oi_system_python NAMES python3 python)
+    set(oi_test_python "")
+    if(oi_system_python)
+      execute_process(COMMAND ${oi_system_python} -I -c "import numpy, sys; assert sys.version_info >= (3, 10)"
+        RESULT_VARIABLE oi_python_result OUTPUT_QUIET ERROR_QUIET)
+      if(oi_python_result EQUAL 0)
+        set(oi_test_python ${oi_system_python})
+      endif()
+    endif()
+    set(OI_TEST_PYTHON "${oi_test_python}" CACHE FILEPATH
+      "Python 3.10+ with numpy for the Python operator tests; empty skips them")
+  endif()
+  if(OI_TEST_PYTHON)
+    add_executable(oi_python_scripts_tests python_host/test_python_scripts.cpp)
+    target_link_libraries(oi_python_scripts_tests PRIVATE oi_python_host)
+    add_dependencies(oi_python_scripts_tests oi_python_package)
+    target_compile_definitions(oi_python_scripts_tests PRIVATE
+      OI_TEST_PYTHON="${OI_TEST_PYTHON}"
+      OI_TEST_PYTHON_HOME="${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/python")
+    add_test(NAME oi_python_scripts_tests COMMAND oi_python_scripts_tests)
+    set_tests_properties(oi_python_scripts_tests PROPERTIES TIMEOUT 120)
+  else()
+    message(STATUS "OI_TEST_PYTHON is empty: Python operators are only tested with a fake Python")
+  endif()
 
   # 起停子进程（训练程序）：用一个假的训练程序，不用装 Python。
   add_executable(oi_fake_child oi_station/fake_child.cpp)

@@ -10,6 +10,7 @@
 #include <utility>
 #include <vector>
 
+#include "child_process.h"
 #include "station_log.h"
 
 #if defined(_WIN32)
@@ -31,32 +32,6 @@ bool isValidServiceName(const std::string& name) {
         if (c < 0x20 || c == '/' || c == '\\') return false;
     }
     return true;
-}
-
-std::string quoteWindowsArg(const std::string& arg) {
-    if (!arg.empty() && arg.find_first_of(" \t\n\v\"") == std::string::npos) return arg;
-    std::string out;
-    out.push_back('"');
-    for (std::size_t i = 0; i < arg.size(); ++i) {
-        std::size_t backslashes = 0;
-        while (i < arg.size() && arg[i] == '\\') {
-            ++backslashes;
-            ++i;
-        }
-        if (i == arg.size()) {
-            out.append(backslashes * 2, '\\');
-            break;
-        }
-        if (arg[i] == '"') {
-            out.append(backslashes * 2 + 1, '\\');
-            out.push_back('"');
-        } else {
-            out.append(backslashes, '\\');
-            out.push_back(arg[i]);
-        }
-    }
-    out.push_back('"');
-    return out;
 }
 
 std::string buildServiceCommandLine(const std::string& exe_path, const std::string& service_name,

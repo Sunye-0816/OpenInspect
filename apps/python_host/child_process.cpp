@@ -19,8 +19,6 @@
 
 #include <cwchar>
 #include <map>
-
-#include "windows_service.h"
 #else
 #include <fcntl.h>
 #include <signal.h>
@@ -38,7 +36,6 @@ extern char** environ;  // macOS 的头文件里没有声明
 #endif
 
 namespace oi {
-namespace station {
 namespace {
 
 namespace fs = std::filesystem;
@@ -50,6 +47,32 @@ Status systemError(const std::string& what, int code) {
 }
 
 }  // namespace
+
+std::string quoteWindowsArg(const std::string& arg) {
+    if (!arg.empty() && arg.find_first_of(" \t\n\v\"") == std::string::npos) return arg;
+    std::string out;
+    out.push_back('"');
+    for (std::size_t i = 0; i < arg.size(); ++i) {
+        std::size_t backslashes = 0;
+        while (i < arg.size() && arg[i] == '\\') {
+            ++backslashes;
+            ++i;
+        }
+        if (i == arg.size()) {
+            out.append(backslashes * 2, '\\');
+            break;
+        }
+        if (arg[i] == '"') {
+            out.append(backslashes * 2 + 1, '\\');
+            out.push_back('"');
+        } else {
+            out.append(backslashes, '\\');
+            out.push_back(arg[i]);
+        }
+    }
+    out.push_back('"');
+    return out;
+}
 
 // ---------------------------------------------------------------------------
 // 拆行
@@ -163,6 +186,9 @@ std::wstring environmentBlock(const std::vector<std::pair<std::string, std::stri
     return block;
 }
 
+// 管子里能放下多少，和 Linux 一样；默认只有 4 KB。
+constexpr DWORD kPipeBytes = 64 * 1024;
+
 // 一根管子；child_reads 为 true 时子进程读，否则子进程写。只有给子进程的那一头能继承。
 Status makePipe(bool child_reads, Handle* ours, Handle* child) {
     SECURITY_ATTRIBUTES inherit{};
@@ -170,7 +196,7 @@ Status makePipe(bool child_reads, Handle* ours, Handle* child) {
     inherit.bInheritHandle = TRUE;
     HANDLE read = nullptr;
     HANDLE write = nullptr;
-    if (!CreatePipe(&read, &write, &inherit, 0)) return lastError("cannot create a pipe");
+    if (!CreatePipe(&read, &write, &inherit, kPipeBytes)) return lastError("cannot create a pipe");
     *ours = Handle(child_reads ? write : read);
     *child = Handle(child_reads ? read : write);
     if (!SetHandleInformation(ours->get(), HANDLE_FLAG_INHERIT, 0)) {
@@ -199,6 +225,11 @@ public:
             return Status(StatusCode::kUnavailable, "the child process does not read its input");
         }
         return Status::Ok();
+    }
+
+    void closeInput() override {
+        std::lock_guard<std::mutex> lock(input_mutex_);
+        input_.reset();
     }
 
     void kill() override {
@@ -325,14 +356,16 @@ Status WindowsChild::launch(ChildOptions options) {
     // 我们这边不留子进程那头，不然它退出了也读不到末尾。
     child_in.reset();
     child_out.reset();
-    reader_ = std::thread([this, lines = LineSplitter(options.max_line_bytes,
-                                                      std::move(options.on_line))]() mutable {
+    reader_ = std::thread([this, on_end = std::move(options.on_end),
+                           lines = LineSplitter(options.max_line_bytes,
+                                                std::move(options.on_line))]() mutable {
         std::vector<char> data(kReadBytes);
         DWORD n = 0;
         while (ReadFile(output_.get(), data.data(), static_cast<DWORD>(data.size()), &n, nullptr)) {
             lines.add(data.data(), n);
         }
         lines.finish();
+        if (on_end) on_end();
     });
     return Status::Ok();
 }
@@ -436,6 +469,11 @@ public:
             return Status(StatusCode::kUnavailable, "the child process does not read its input");
         }
         return Status::Ok();
+    }
+
+    void closeInput() override {
+        std::lock_guard<std::mutex> lock(input_mutex_);
+        input_.reset();
     }
 
     void kill() override {
@@ -558,7 +596,8 @@ Status PosixChild::launch(ChildOptions options) {
     }
     pid_ = pid;
     reader_ = std::thread(
-        [this, lines = LineSplitter(options.max_line_bytes, std::move(options.on_line))]() mutable {
+        [this, on_end = std::move(options.on_end),
+         lines = LineSplitter(options.max_line_bytes, std::move(options.on_line))]() mutable {
             std::vector<char> data(kReadBytes);
             for (;;) {
                 const ssize_t got = ::read(output_.get(), data.data(), data.size());
@@ -567,6 +606,7 @@ Status PosixChild::launch(ChildOptions options) {
                 lines.add(data.data(), static_cast<std::size_t>(got));
             }
             lines.finish();
+            if (on_end) on_end();
         });
     return Status::Ok();
 }
@@ -584,5 +624,4 @@ Status ChildProcess::start(ChildOptions options, std::unique_ptr<ChildProcess>* 
     return st;
 }
 
-}  // namespace station
 }  // namespace oi

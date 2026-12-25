@@ -30,6 +30,7 @@
 #include <vector>
 
 #include "api_json.h"
+#include "child_process.h"
 #include "windows_service.h"
 
 namespace {
@@ -76,10 +77,10 @@ bool hasServiceAdminPrivilege() {
 
 int runProcess(const std::string& exe, const std::vector<std::string>& args,
                const fs::path& cwd = {}) {
-    std::string cmd = oi::station::quoteWindowsArg(exe);
+    std::string cmd = oi::quoteWindowsArg(exe);
     for (const auto& a : args) {
         cmd.push_back(' ');
-        cmd.append(oi::station::quoteWindowsArg(a));
+        cmd.append(oi::quoteWindowsArg(a));
     }
     std::wstring cmd_w = utf8ToWide(cmd);
     const std::wstring cwd_w = cwd.empty() ? std::wstring{} : cwd.wstring();

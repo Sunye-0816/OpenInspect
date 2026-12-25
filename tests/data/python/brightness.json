@@ -1,0 +1,15 @@
+{
+  "format": "openinspect.flow",
+  "version": 1,
+  "name": "平均亮度",
+  "inputs": [{"name": "image", "type": "Image"}],
+  "nodes": [
+    {
+      "id": "gray",
+      "op": "python.brightness",
+      "params": {"timeout_ms": 20000},
+      "inputs": {"image": "input.image"}
+    }
+  ],
+  "outputs": ["gray.measurements"]
+}
