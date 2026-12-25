@@ -69,8 +69,8 @@ D-FINE nano 在 COCO 上比 RF-DETR nano 低约 5 个点（42.8 对 48.0，[D-FI
 | D-FINE 的 COCO 权重 | Apache-2.0 | 只用在 COCO 上从头练的那两个（`ustc-community/dfine-nano-coco`、`dfine-small-coco`）。名字里带 `obj2coco`、`obj365` 的用过 Objects365，**禁止** |
 
 D-FINE 的权重有两件事要 Max 知道：COCO 的标注是 CC BY 4.0，图片是网上各人的照片；骨干先在 ImageNet 上练过，ImageNet 的图片限非商用研究。
-发布方（中科大、百度）都按 Apache-2.0 放出了权重，登记表里 2026-12-07 起就是“允许”，业界普遍这样用，但它和 RF-DETR 官方权重一样有
-“数据集条款管不管得到权重”的疑问。区别在于 RF-DETR 用的 Objects365 写明只限学术，而且官方没答复用没用。
+发布方（中科大、百度）都按 Apache-2.0 放出了权重，登记表里本来就是“允许”，但它和 RF-DETR 官方权重一样有“数据集条款管不管得到权重”的
+疑问，没有定论。区别在于 RF-DETR 用的 Objects365 写明只限学术，而且官方没答复用没用。
 
 ## 界面上是什么样
 
