@@ -73,6 +73,9 @@ void testLicensePolicy() {
     CHECK(evaluateLicense("Apache-2.0 AND LGPL-2.0-or-later AND LGPL-2.1-or-later AND "
                           "LGPL-2.1-only AND MIT AND BSD-3-Clause AND Zlib") ==
           LicenseDecision::kAllowedDynamicOnly);
+    // acquire.gentl（任务 043）加载相机厂商的驱动。
+    CHECK(evaluateLicense("Apache-2.0 AND LGPL-2.0-or-later AND LicenseRef-GenTL-Producer") ==
+          LicenseDecision::kAllowedDynamicOnly);
 }
 
 void testContext() {
