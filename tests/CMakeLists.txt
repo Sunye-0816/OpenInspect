@@ -545,6 +545,11 @@ if(TARGET oi_cli_live)
   target_link_libraries(oi_live_trigger_tests PRIVATE oi_cli_live Threads::Threads)
   add_test(NAME oi_live_trigger_tests COMMAND oi_live_trigger_tests)
   set_tests_properties(oi_live_trigger_tests PROPERTIES TIMEOUT 120)
+
+  add_executable(oi_live_swap_tests cli/test_live_swap.cpp)
+  target_link_libraries(oi_live_swap_tests PRIVATE oi_cli_live Threads::Threads)
+  add_test(NAME oi_live_swap_tests COMMAND oi_live_swap_tests)
+  set_tests_properties(oi_live_swap_tests PROPERTIES TIMEOUT 120)
 endif()
 
 if(TARGET oi_cli_live AND TARGET oi_plugin_example_threshold)
