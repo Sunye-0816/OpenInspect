@@ -2020,3 +2020,53 @@ main {
     font-size: 14px;
     overflow-wrap: anywhere;
 }
+
+.camera-grid {
+    display: grid;
+    flex: 1;
+    min-width: 0;
+    grid-auto-rows: minmax(0, 1fr);
+    gap: 4px;
+}
+.camera-cell {
+    position: relative;
+    display: flex;
+    min-height: 0;
+    overflow: hidden;
+}
+.camera-cell > span,
+.camera-cell > strong {
+    position: absolute;
+    top: 5px;
+    left: 5px;
+    max-width: calc(100% - 10px);
+    padding: 2px 7px;
+    border-radius: 4px;
+    background: #111827cf;
+    color: white;
+    overflow: hidden;
+    white-space: nowrap;
+    text-overflow: ellipsis;
+}
+.camera-cell > strong {
+    top: auto;
+    bottom: 5px;
+    background: #861e1e;
+}
+
+.camera-tabs {
+    display: flex;
+    gap: 4px;
+    flex-wrap: wrap;
+    padding: 4px 0;
+}
+.camera-tabs button {
+    max-width: 100%;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+.camera-tabs button[aria-pressed="true"] {
+    background: #1857a4;
+    color: white;
+    border-color: #1857a4;
+}

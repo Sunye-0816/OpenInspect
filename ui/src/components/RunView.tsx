@@ -7,7 +7,7 @@ import { useCallback, useEffect, useState, useSyncExternalStore } from "react";
 import { useAcceleration } from "../accelerationState";
 import type { LockInfo, RunState } from "../api/types";
 import { gridSize, outputLimit } from "../layout";
-import type { PreviewStore } from "../live/previewStore";
+import { cameraKey, type PreviewStore } from "../live/previewStore";
 import { type LiveStore, NO_LIVE } from "../live/stationLive";
 import { IntegrationBar } from "./IntegrationBar";
 import { type FlowConfigEvent, LiveParamsDrawer } from "./LiveParamsDrawer";
@@ -38,7 +38,12 @@ export function RunView({
     const { acceleration } = useAcceleration();
     const [paramsStation, setParamsStation] = useState<string | null>(null);
     // 工位列表（换行隔开）；还没读到运行状态时为 null。
-    const stationKey = run === null ? null : run.stations.map((s) => s.id).join("\n");
+    const stationKey =
+        run === null
+            ? null
+            : run.stations
+                  .flatMap((s) => [s.id, ...(s.cameras ?? []).map((c) => cameraKey(s.id, c.input))])
+                  .join("\n");
 
     // 换过工位文件以后，不在的工位的图释放掉。
     useEffect(() => {

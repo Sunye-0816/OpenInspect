@@ -545,10 +545,10 @@ export const api = {
     records: (params: URLSearchParams) =>
         request<{ records: RecordSummary[]; more: boolean }>("GET", "/records?" + params),
     record: (id: number) => request<{ record: RecordDetail }>("GET", "/records/" + id),
-    recordRegion: (id: number, x: number, y: number, w: number, h: number) =>
-        requestImage(`/records/${id}/region?x=${x}&y=${y}&w=${w}&h=${h}`),
-    recordImage: (id: number, side: number) =>
-        requestImage(`/records/${id}/image?max_side=${side}`),
+    recordRegion: (id: number, x: number, y: number, w: number, h: number, input?: string) =>
+        requestImage(`/records/${id}/region?x=${x}&y=${y}&w=${w}&h=${h}${inputQuery(input)}`),
+    recordImage: (id: number, side: number, input?: string) =>
+        requestImage(`/records/${id}/image?max_side=${side}${inputQuery(input)}`),
 
     // 3.6：开始、停止都等服务做完才返回（带模型的流程开始要几秒到几十秒），返回运行状态。要 engineer。
     startRun: () => request<RunState>("POST", "/run/start"),
@@ -597,3 +597,7 @@ export const api = {
         }
     },
 };
+
+function inputQuery(input?: string) {
+    return input === undefined ? "" : "&input=" + encodeURIComponent(input);
+}

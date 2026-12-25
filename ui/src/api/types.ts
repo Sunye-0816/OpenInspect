@@ -207,7 +207,23 @@ export interface StationStats {
     save_dropped: number;
 }
 
+// 3.6 几台相机的工位里一台相机的状态。input 是相机名，也是流程输入的名字。
+export interface CameraRun {
+    input: string;
+    state: StationStateName;
+    message: string;
+}
+
+// 3.6 接线触发时按到达时间凑图的情况，单位毫秒。停止以后保留到下次开始，还没量到的为 null。
+export interface Pairing {
+    window_ms: number; // 工位文件里的 pair_window_ms
+    min_interval_ms: number | null; // 同一台相机前后两张最短隔多少
+    max_offset_ms: number | null; // 凑成的一件里，几张图到达时间最多差多少
+}
+
 export interface StationRun {
+    cameras?: CameraRun[]; // 几台相机的工位才有
+    pairing?: Pairing | null; // 同上；不是接线触发时为 null
     id: string;
     state: StationStateName;
     camera_message: string;
@@ -236,8 +252,20 @@ export interface RunState {
     stations: StationRun[];
 }
 
+// 3.8 几台相机的工位，一件里一台相机的图。offset_ms 是比最早到的那张晚多少毫秒。
+export interface PartImage {
+    input: string;
+    frame_id: number;
+    offset_ms: number;
+    width: number;
+    height: number;
+    channels: number;
+    depth: string;
+}
+
 // 3.8 工位留着的一帧（从新到旧列出）。停止运行以后还能取，直到下次开始运行。
 export interface FrameInfo {
+    images?: PartImage[]; // 几台相机的工位才有，外面的字段是主相机的
     seq: number;
     frame_id: number;
     time: string;
@@ -248,7 +276,11 @@ export interface FrameInfo {
 }
 
 // 3.13 列表不带流程输出。
-export interface RecordSummary extends Omit<CycleMessage, "type" | "outputs" | "trigger_id"> {
+export interface RecordSummary extends Omit<
+    CycleMessage,
+    "type" | "outputs" | "trigger_id" | "images"
+> {
+    images?: PartImage[] | null; // 几台相机的工位才有；图没存或已经删了时为 null
     id: number;
     image: Pick<FrameInfo, "width" | "height" | "channels" | "depth"> | null;
 }
@@ -776,6 +808,7 @@ export interface TryRequest {
 export type TryNodeState = "ok" | "error" | "not_run" | "skipped";
 
 export interface TryNodeResult {
+    input?: string | null; // 输出画在哪台相机的图上：没有这一项是一台相机的工位，null 是哪台都不算
     id: string;
     op: string;
     state: TryNodeState;

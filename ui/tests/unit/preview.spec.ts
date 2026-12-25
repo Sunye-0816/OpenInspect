@@ -230,3 +230,57 @@ test("10：原图坐标到画布坐标的换算按整数缩小倍数 k，不被�
     expect(odd).toEqual({ x: 0, y: 0, w: 2049, h: 64, scaleX: 0.5, scaleY: 0.5 });
     expect(odd!.x + 4095 * odd!.scaleX).toBe(2047.5);
 });
+
+test("整件齐了再换图，叠加只画在对应输入上", () => {
+    const frames = manualFrames(),
+        store = new PreviewStore(frames.schedule);
+    const top = fakeCanvas(),
+        side = fakeCanvas();
+    store.attach("box/top", top.canvas);
+    store.attach("box/side", side.canvas);
+    const pose = { type: "Pose2D", value: { x_px: 2, y_px: 1, angle_deg: 0 } };
+    const cycle = (seq: number) =>
+        store.addCycle({
+            type: "cycle",
+            time: "",
+            station: "box",
+            seq,
+            frame_id: seq,
+            part_id: null,
+            trigger_id: null,
+            outcome: "pass",
+            error: null,
+            flow_ms: 1,
+            latency_ms: 1,
+            images: ["top", "side"].map((input) => ({
+                input,
+                width: 4,
+                height: 3,
+                offset_ms: 0,
+                frame_id: seq,
+                channels: 1,
+                depth: "u8",
+            })),
+            outputs: { p: { ...pose, input: "side" }, mixed: { ...pose, input: null } },
+        });
+    const send = (input: string, seq: number) => {
+        const b = new FakeBitmap(seq);
+        store.push({ ...header("box", seq), input }, b as unknown as ImageBitmap);
+        return b;
+    };
+    cycle(1);
+    const first = send("top", 1);
+    cycle(2);
+    send("side", 2);
+    frames.flush();
+    expect(top.drawn).toEqual([]);
+    expect(side.drawn).toEqual([]);
+    send("top", 2);
+    frames.flush();
+    expect(first.closed).toBe(true);
+    expect(send("side", 1).closed).toBe(true);
+    expect(top.drawn).toEqual([2]);
+    expect(side.drawn).toEqual([2]);
+    expect(top.strokes.count).toBe(0);
+    expect(side.strokes.count).toBe(2);
+});

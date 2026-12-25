@@ -12,6 +12,8 @@ import { overlayShapes } from "../live/overlay";
 import { checks, stamp } from "../recordControls";
 import { appendUnique, recordQuery } from "../records";
 import { OUTCOME_TEXT, formatFixed } from "../text";
+import { CameraTabs } from "./CameraTabs";
+import { cameraOutputs } from "../live/previewStore";
 import { TryImageView } from "./TryImageView";
 import { RawOutput } from "./TryOutputs";
 import { TryZoom } from "./TryZoom";
@@ -224,19 +226,16 @@ function Detail({ id, onOffline, onTry }: Actions & { id: number; onOffline: Off
     const [detail, setDetail] = useState<RecordDetail>();
     const [image, setImage] = useState<DecodedImage>();
     const [zoom, setZoom] = useState(false);
-    const loadImage = useCallback((side: number) => api.recordImage(id, side), [id]);
+    const [selected, setSelected] = useState<string>();
+    const input = selected ?? detail?.images?.[0]?.input;
+    const loadImage = useCallback((side: number) => api.recordImage(id, side, input), [id, input]);
     const [error, setError] = useState("");
     useEffect(() => {
         let active = true;
         void api
             .record(id)
-            .then(async ({ record }) => {
-                if (!active) return;
-                setDetail(record);
-                if (record.image) {
-                    const data = await api.recordImage(id, 1024);
-                    if (active) setImage(data);
-                }
+            .then(({ record }) => {
+                if (active) setDetail(record);
             })
             .catch((e) => {
                 if (!active) return;
@@ -247,8 +246,25 @@ function Detail({ id, onOffline, onTry }: Actions & { id: number; onOffline: Off
             active = false;
         };
     }, [id, onOffline]);
+    useEffect(() => {
+        if (!detail?.image) return;
+        let active = true;
+        void loadImage(1024).then(
+            (data) => {
+                if (active) setImage(data);
+            },
+            (e) => {
+                if (!active) return;
+                if (unavailable(e)) onOffline(true);
+                else setError(message(e));
+            },
+        );
+        return () => {
+            active = false;
+        };
+    }, [detail, loadImage, onOffline]);
     if (!detail) return <p className="placeholder">{error || "正在读取…"}</p>;
-    const shapes = overlayShapes(detail.outputs);
+    const shapes = overlayShapes(cameraOutputs(detail.outputs, input));
     return (
         <article className="record-detail">
             <strong>
@@ -266,6 +282,17 @@ function Detail({ id, onOffline, onTry }: Actions & { id: number; onOffline: Off
                     {detail.error.code} · {detail.error.message}
                 </p>
             )}
+            <CameraTabs
+                inputs={detail.images?.map((i) => i.input) ?? []}
+                current={input}
+                select={(name) => {
+                    if (name === input) return;
+                    setImage(undefined);
+                    setZoom(false);
+                    setError("");
+                    setSelected(name);
+                }}
+            />
             {image ? (
                 <TryImageView image={image} shapes={shapes} onZoom={() => setZoom(true)} />
             ) : (
@@ -275,7 +302,7 @@ function Detail({ id, onOffline, onTry }: Actions & { id: number; onOffline: Off
             )}
             {image && onTry && (
                 <button className="primary" onClick={() => onTry(detail)}>
-                    在流程页试跑这张
+                    {input ? "在流程页试跑这一件" : "在流程页试跑这张"}
                 </button>
             )}
             {image && zoom && (

@@ -475,6 +475,7 @@ export class FakeStation {
     private tryInFlight = 0;
     // 取过的图：例如 "frame top 3 160"、"sample 2 1024"（最后是 max_side）。
     recordImage: FakeImage | null = null;
+    recordInputs: string[] = [];
     recordOutputs: Record<string, OutputValue> = {
         "locate.pose": { type: "Pose2D", value: { x_px: 200, y_px: 100 } },
     };
@@ -615,6 +616,13 @@ export class FakeStation {
     releaseFlowLock(station: string): void {
         this.flowLocks.delete(this.pathOf(station));
         this.broadcastLock(station, null);
+    }
+
+    setMulti(inputs = ["top", "side"]) {
+        const s = this.run.stations[0]!;
+        s.cameras = inputs.map((input) => ({ input, state: "running", message: "" }));
+        s.pairing = { window_ms: 50, min_interval_ms: 450, max_offset_ms: 8 };
+        return s;
     }
 
     // 别人开始、停止了运行：改 run，推 run_state（界面收到以后还会再读一次 GET /api/v1/run）。
@@ -1415,8 +1423,22 @@ export class FakeStation {
         };
         if (url.pathname.startsWith("/api/v1/records")) {
             const { type: _, outputs, ...summary } = cycle("top", 7, "fail", this.recordOutputs);
+            const input = url.searchParams.get("input") ?? this.recordInputs[0];
             const row = {
                 ...summary,
+                ...(this.recordInputs.length
+                    ? {
+                          images: this.recordInputs.map((name) => ({
+                              input: name,
+                              frame_id: 7,
+                              width: 800,
+                              height: 600,
+                              channels: 1,
+                              depth: "u8",
+                              offset_ms: 0,
+                          })),
+                      }
+                    : {}),
                 id: 42,
                 part_id: this.recordPartId,
                 time: new Date().toISOString(),
@@ -1465,6 +1487,7 @@ export class FakeStation {
                             seq: 7,
                             frame_id: 7,
                             record: 42,
+                            input,
                             type: "region",
                             x,
                             y,
@@ -1478,7 +1501,11 @@ export class FakeStation {
                         part,
                     ),
                 );
-            } else sendImage({ station: "top", seq: 7, frame_id: 7, record: 42 }, this.recordImage);
+            } else
+                sendImage(
+                    { station: "top", seq: 7, frame_id: 7, record: 42, input },
+                    this.recordImage,
+                );
             return true;
         }
         let m = /^\/api\/v1\/stations\/([^/]+)\/frames$/.exec(url.pathname);

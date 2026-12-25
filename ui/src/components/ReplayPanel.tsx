@@ -12,6 +12,8 @@ import { overlayShapes } from "../live/overlay";
 import { checks, stamp } from "../recordControls";
 import { recordQuery } from "../records";
 import { OUTCOME_TEXT as labels } from "../text";
+import { CameraTabs } from "./CameraTabs";
+import { cameraOutputs } from "../live/previewStore";
 import { TryImageView } from "./TryImageView";
 import { RawOutput } from "./TryOutputs";
 import { TryZoom } from "./TryZoom";
@@ -236,7 +238,9 @@ function Row({ row, station, sent, blocked }: Props & { row: ReplayRow }) {
             for (const node of result.nodes)
                 for (const [name, value] of Object.entries(node.outputs)) {
                     const key = node.id + "." + name;
-                    if (!keys || keys.has(key)) outputs[key] = value;
+                    if (!keys || keys.has(key))
+                        outputs[key] =
+                            node.input === undefined ? value : { ...value, input: node.input };
                 }
             setPair([record, image, { outputs, error: result.error }]);
         } catch (e) {
@@ -266,7 +270,27 @@ function Row({ row, station, sent, blocked }: Props & { row: ReplayRow }) {
 }
 
 function Compare({ pair, close }: { pair: Pair; close: () => void }) {
-    const [record, image, after] = pair;
+    const [record, primary, after] = pair;
+    const [input, select] = useState(record.images?.[0]?.input);
+    const [image, setImage] = useState<DecodedImage | null>(primary);
+    const [problemText, setProblem] = useState("");
+    useEffect(() => {
+        let active = true;
+        setProblem("");
+        if (input === record.images?.[0]?.input) setImage(primary);
+        else
+            void api.recordImage(record.id, 1024, input).then(
+                (data) => {
+                    if (active) setImage(data);
+                },
+                (e) => {
+                    if (active) setProblem(problem(e));
+                },
+            );
+        return () => {
+            active = false;
+        };
+    }, [record, primary, input]);
     const modal = useRef<HTMLDialogElement>(null);
     useEffect(() => {
         modal.current?.showModal();
@@ -282,19 +306,31 @@ function Compare({ pair, close }: { pair: Pair; close: () => void }) {
                 <strong>重跑对比 · #{record.id}</strong>
                 <button onClick={close}>关闭</button>
             </div>
+            <CameraTabs
+                inputs={record.images?.map((i) => i.input) ?? []}
+                current={input}
+                select={(name) => {
+                    if (input !== name) {
+                        setImage(null);
+                        select(name);
+                        setZoom(undefined);
+                    }
+                }}
+            />
+            {problemText && <p className="error">{problemText}</p>}
             <div className="replay-pair">
                 {sides.map(({ title, outputs, error }, i) => {
-                    const shapes = overlayShapes(outputs);
+                    const shapes = overlayShapes(cameraOutputs(outputs, input));
                     return (
                         <section className="try-outputs" key={title}>
                             <h4>{title}</h4>
                             <TryImageView image={image} shapes={shapes} onZoom={() => setZoom(i)} />
-                            {zoom === i && (
+                            {image && zoom === i && (
                                 <TryZoom
                                     title={title}
                                     image={image}
                                     shapes={shapes}
-                                    load={(side) => api.recordImage(record.id, side)}
+                                    load={(side) => api.recordImage(record.id, side, input)}
                                     onClose={() => setZoom(undefined)}
                                 />
                             )}
