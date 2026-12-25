@@ -16,6 +16,7 @@ import { cameraInputs, newFlowContent, parseFlow, stationIds } from "../flow/flo
 import { buildGraph } from "../flow/graph";
 import { cameraRefOf } from "../cameraChoice";
 import { CAPTURE_TEXT, captureOf } from "../captureMode";
+import type { CameraRename } from "../flow/matchCameras";
 import { type MissingFlowMeta, missingFlowMeta } from "../flow/saveErrors";
 import { cameraOf } from "../stationCamera";
 import { CameraDialog } from "./CameraDialog";
@@ -23,6 +24,8 @@ import { CaptureDialog } from "./CaptureDialog";
 import { ConfirmDialog } from "./ConfirmDialog";
 import { ExposureDialog } from "./ExposureDialog";
 import { FlowEditor } from "./FlowEditor";
+
+const NO_RENAMES: readonly CameraRename[] = [];
 
 interface Props {
     // 选中的工位；null 或者工位文件里没有时用第一个。
@@ -227,6 +230,13 @@ export function FlowView(props: Props) {
         [missing, selected, canEdit, stationContent],
     );
     const file = flow.state === "ready" ? flow.file : blank;
+    const cameras = useMemo(
+        () =>
+            new Map(stationIds(stationContent).map((id) => [id, cameraInputs(stationContent, id)])),
+        [stationContent],
+    );
+    // 每个工位在相机窗口里改过、删过哪些相机，流程的输入照着改（matchCameras.ts）。
+    const [renames, setRenames] = useState<ReadonlyMap<string, readonly CameraRename[]>>(new Map());
     useEffect(() => {
         setLiveSharedWith(null);
     }, [selected, file]);
@@ -390,13 +400,14 @@ export function FlowView(props: Props) {
             )}
             {graph !== null && file !== null && operators !== null && (
                 <FlowEditor
-                    cameraNames={cameraInputs(stations.content, selected)}
                     key={`${selected}\n${file.path}`}
                     station={selected}
                     recordId={selected === station ? props.recordId : undefined}
                     file={file}
                     graph={graph}
                     operators={operators}
+                    cameras={cameras}
+                    renames={renames.get(selected) ?? NO_RENAMES}
                     locks={locks}
                     runState={runState}
                     stationFileKey={stationFileKey}
@@ -408,7 +419,10 @@ export function FlowView(props: Props) {
                     onRelogin={onRelogin}
                     onDirtyChange={reportDirty}
                     onEditingChange={handleEditingChange}
-                    onSaved={markStale}
+                    onSaved={() => {
+                        setRenames((all) => new Map(all).set(selected, NO_RENAMES));
+                        markStale();
+                    }}
                     onNeedsReload={markStale}
                     onSharedWithChange={setLiveSharedWith}
                     creating={file === blank}
@@ -436,7 +450,11 @@ export function FlowView(props: Props) {
                     content={stations.content}
                     revision={stations.revision}
                     runState={runState}
-                    onSaved={() => {
+                    onSaved={(rename) => {
+                        if (rename !== undefined)
+                            setRenames((all) =>
+                                new Map(all).set(selected, [...(all.get(selected) ?? []), rename]),
+                            );
                         setCameraOpen(false);
                         markStale();
                     }}

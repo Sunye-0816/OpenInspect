@@ -66,6 +66,17 @@ test("异常分数和简单类型列出来；几何类型、图像和形状不�
     ]);
 });
 
+test("几台相机的工位：测量写明是哪台相机的，几台都有份的不写", () => {
+    const type = "std::vector<Measurement>";
+    const camera = (input?: string | null) =>
+        outputItems({ "m.out": { type, value: [measurement("w", 1)], input } }).map((i) =>
+            i.kind === "measurement" ? i.camera : "",
+        );
+    expect(camera("side")).toEqual(["side"]);
+    expect(camera(null)).toEqual([undefined]);
+    expect(camera()).toEqual([undefined]);
+});
+
 test("太多时只列前几项，超限的排到前面；放得下时照原来的顺序", () => {
     const value = [
         measurement("a", 12.0),
