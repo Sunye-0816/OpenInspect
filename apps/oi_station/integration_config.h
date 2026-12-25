@@ -20,12 +20,15 @@ namespace station {
 
 // 把每件结果推给 MES。
 struct MesConfig {
+    bool tls = false;  // https://
     std::string host;  // 主机名或 IP，IPv6 不带方括号
     int port = 80;
     std::string target;       // 请求行里的路径和查询参数，至少是 "/"
     std::string display_url;  // 给人看的地址，不带查询参数（里面可能有口令）
     std::vector<std::pair<std::string, std::string>> headers;
     std::chrono::milliseconds timeout{5000};
+    // tls 时只认的证书（PEM）。为空时按这台电脑系统里信任的机构检查。
+    std::string certificate;
     // 2xx 的正文里 pointer（JSON Pointer）指的值等于 equals 才算收下。没配时只看状态码。
     struct Success {
         std::string pointer;
@@ -34,15 +37,23 @@ struct MesConfig {
     std::optional<Success> success;
 };
 
+// mes.url 那样的地址，只填 *out 里和地址有关的几项。出错时返回 kInvalidArgument。
+Status parseMesUrl(const std::string& url, MesConfig* out);
+
 // OPC UA 服务器。
 struct OpcUaConfig {
     enum class Anonymous { kNone, kRead, kWrite };
+    // 不加密；加密不加密都能连；只有加密的能连。
+    enum class Security { kNone, kOptional, kRequired };
 
     std::string listen = "127.0.0.1";  // 监听的地址，0.0.0.0 是全部网卡
     int port = 4840;
     // 不登录的客户端能做什么：不让连、只能读、还能写工件编号。
     Anonymous anonymous = Anonymous::kRead;
     int max_measurements = 32;  // 测量值数组的长度
+    Security security = Security::kNone;
+    // 加密的客户端用什么证书都让连。false 时要管理员信任过它的证书。
+    bool trust_any_client = false;
 };
 
 // 用 Modbus TCP 从 PLC 收拍照信号。寄存器都是保持寄存器，地址从 0 数。

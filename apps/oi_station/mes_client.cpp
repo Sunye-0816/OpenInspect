@@ -11,6 +11,7 @@
 #include <utility>
 
 #include "output_json.h"
+#include "tls_client.h"
 #include "utf8_text.h"
 
 namespace oi {
@@ -80,7 +81,10 @@ const Json* findByPointer(const Json& root, Json::json_pointer pointer) {
 }  // namespace
 
 MesClient::MesClient(MesConfig config) : config_(std::move(config)) {
-    client_ = std::make_unique<httplib::Client>(config_.host, config_.port);
+    certificate_problem_ = std::make_shared<std::string>();
+    client_ = config_.tls ? makeTlsClient(config_.host, config_.port, config_.certificate,
+                                          certificate_problem_)
+                          : std::make_unique<httplib::ClientImpl>(config_.host, config_.port);
     client_->set_keep_alive(true);
     client_->set_tcp_nodelay(true);  // 头和正文分两次写，不关 Nagle 每条要多等几十毫秒
     client_->set_path_encode(false);  // 配置里已经是编码好的
@@ -107,7 +111,9 @@ void MesClient::stop() { client_->stop(); }
 MesClient::Reply MesClient::post(const Json& message, std::string* problem) {
     const auto res = client_->Post(config_.target, dumpJson(message), content_type_);
     if (!res) {
-        *problem = "no reply: " + httplib::to_string(res.error());
+        *problem = res.error() == httplib::Error::SSLServerVerification
+                       ? "the certificate of the MES is not trusted: " + *certificate_problem_
+                       : "no reply: " + httplib::to_string(res.error());
         return Reply::kFailed;
     }
     return judge(res->status, res->body, problem);

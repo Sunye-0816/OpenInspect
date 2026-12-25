@@ -57,6 +57,8 @@ Status notSupported() {
 bool tlsSupported() { return false; }
 void initTls() {}
 Status describeCertificate(const std::string&, CertificateInfo*) { return notSupported(); }
+std::string pemFromDer(const unsigned char*, std::size_t) { return ""; }
+std::string derFromPem(const std::string&) { return ""; }
 Status generateCertificate(const CertificateRequest&, CertificateAndKey*) { return notSupported(); }
 Status importPemCertificate(const std::string&, const std::string&, const std::string&,
                             std::chrono::system_clock::time_point, CertificateAndKey*,
@@ -80,12 +82,6 @@ std::string bioText(BIO* bio) {
     char* data = nullptr;
     const long size = BIO_get_mem_data(bio, &data);
     return size > 0 ? std::string(data, static_cast<std::size_t>(size)) : std::string();
-}
-
-std::string certificatePem(X509* cert) {
-    BioPtr bio(BIO_new(BIO_s_mem()));
-    if (!bio || PEM_write_bio_X509(bio.get(), cert) != 1) return "";
-    return bioText(bio.get());
 }
 
 std::string keyPem(EVP_PKEY* key) {
@@ -187,7 +183,7 @@ bool describe(X509* cert, CertificateInfo* out) {
         info.sha256 += digits[digest[i] >> 4];
         info.sha256 += digits[digest[i] & 15];
     }
-    info.pem = certificatePem(cert);
+    info.pem = pemFromX509(cert);
     *out = std::move(info);
     return true;
 }
@@ -311,7 +307,7 @@ Status finishImport(const LoadedCertificate& loaded, std::chrono::system_clock::
     }
     CertificateAndKey pem;
     pem.certificate = info.pem;
-    for (const auto& c : loaded.chain) pem.certificate += certificatePem(c.get());
+    for (const auto& c : loaded.chain) pem.certificate += pemFromX509(c.get());
     pem.private_key = keyPem(key);
     if (pem.private_key.empty()) {
         return Status(StatusCode::kInternal, "cannot write the private key: " + opensslError());
@@ -351,10 +347,18 @@ std::vector<X509Ptr> readCertificates(const std::string& pem) {
     return out;
 }
 
+std::string pemFromX509(X509* certificate) {
+    BioPtr bio(BIO_new(BIO_s_mem()));
+    if (!bio || certificate == nullptr || PEM_write_bio_X509(bio.get(), certificate) != 1) {
+        return "";
+    }
+    return bioText(bio.get());
+}
+
 std::string pemFromDer(const unsigned char* data, std::size_t size) {
     X509Ptr cert(d2i_X509(nullptr, &data, static_cast<long>(size)));
     ERR_clear_error();
-    return cert ? certificatePem(cert.get()) : std::string();
+    return cert ? pemFromX509(cert.get()) : std::string();
 }
 
 std::string derFromPem(const std::string& pem) {
@@ -452,7 +456,7 @@ Status generateCertificate(const CertificateRequest& request, CertificateAndKey*
         addNames(cert.get(), request) && X509_sign(cert.get(), key.get(), EVP_sha256()) > 0;
     if (!ok) return fail();
     CertificateAndKey pem;
-    pem.certificate = certificatePem(cert.get());
+    pem.certificate = pemFromX509(cert.get());
     pem.private_key = keyPem(key.get());
     if (pem.certificate.empty() || pem.private_key.empty()) return fail();
     *out = std::move(pem);

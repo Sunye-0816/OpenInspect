@@ -17,6 +17,7 @@
 
 #include "api_json.h"
 #include "integration_config.h"
+#include "opcua_security.h"
 #include "run_manager.h"
 #include "users_file.h"
 
@@ -40,6 +41,8 @@ struct OpcUaServerOptions {
     std::function<void(const std::string& station, const std::string& part_id)> set_part_id;
     // 给一个拍照信号，同 RunManager::trigger。
     std::function<cli::TriggerReply(const std::string& station, std::uint64_t* trigger_id)> trigger;
+    // 证书和信任的客户端。config.security 不是 kNone 时要有，要比服务器活得久。
+    OpcUaSecurity* security = nullptr;
     // 没启动起来（端口被占用、网卡还没好）时隔多久再试。只有测试会改。
     std::chrono::milliseconds retry{5000};
 };

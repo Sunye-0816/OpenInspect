@@ -18,6 +18,7 @@
 #include "integration_config.h"
 #include "mes_client.h"
 #include "mes_sender.h"
+#include "opcua_security.h"
 #include "opcua_server.h"
 #include "plc_link.h"
 #include "run_manager.h"
@@ -64,6 +65,11 @@ public:
     // 中断正在等的测试，以后的也不再发：服务要退出了，不等 MES 超时。
     void stopTests();
 
+    // OPC UA 的证书和信任的客户端（3.16）。
+    OpcUaSecurity& opcuaSecurity() { return opcua_security_; }
+    // 按现在的设置重新打开 OPC UA 服务器，客户端都断开：换了证书、去掉了信任的客户端以后要这样。
+    void restartOpcUa();
+
     // 运行记录库里有新记录了。
     void recordsWritten();
 
@@ -80,7 +86,7 @@ public:
                    std::chrono::system_clock::time_point time) override;
 
 private:
-    void restartOpcUa(const IntegrationConfig& config);
+    void openOpcUa(const IntegrationConfig& config);
     void restartMes(const IntegrationConfig& config);
     void restartPlc(const IntegrationConfig& config);
     std::shared_ptr<OpcUaServer> opcua() const;
@@ -88,6 +94,7 @@ private:
     std::shared_ptr<PlcLink> plc() const;
 
     const IntegrationOptions options_;
+    OpcUaSecurity opcua_security_;
     std::mutex apply_mutex_;    // 一次只换一份设置，也保护 config_
     IntegrationConfig config_;  // 正在用的
 

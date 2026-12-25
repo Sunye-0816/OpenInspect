@@ -13,7 +13,7 @@
 #include "integration_config.h"
 
 namespace httplib {
-class Client;
+class ClientImpl;
 }
 
 namespace oi {
@@ -41,7 +41,8 @@ private:
     std::string excerpt(const std::string& body) const;
 
     const MesConfig config_;
-    std::unique_ptr<httplib::Client> client_;
+    std::unique_ptr<httplib::ClientImpl> client_;
+    std::shared_ptr<std::string> certificate_problem_;  // 证书没通过检查的原因
     std::string content_type_ = "application/json; charset=utf-8";
     std::vector<std::string> secrets_;  // MES 的应答原样带回来时要遮住的
 };

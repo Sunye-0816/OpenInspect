@@ -195,6 +195,9 @@ struct OpcUaServer::Impl {
     std::map<UA_NodeId, const UserAccount*, NodeIdLess> clients;
     decltype(UA_AccessControl::activateSession) activate = nullptr;  // 库自带的
 
+    std::string applicationUri() const {
+        return "urn:openinspect:" + httplib::encode_uri_component(options.device);
+    }
     void push(Event event) {
         std::lock_guard<std::mutex> lock(mutex);
         if (queue.size() >= kMaxQueued) queue.pop_front();
@@ -208,6 +211,8 @@ struct OpcUaServer::Impl {
     void restore(const Json& run);
     void loop();
     bool open(std::string* problem);
+    // 加上加密的连法。config 里已经有不加密的那一种。
+    UA_StatusCode addEncryption(UA_ServerConfig* config, std::string* problem);
     void close();
 
     void dropRemovedAccounts();
@@ -251,6 +256,8 @@ struct OpcUaServer::Impl {
     static void onLog(void* context, UA_LogLevel level, UA_LogCategory, const char* format,
                       va_list args);
     static void onTick(UA_Server*, void* data);
+    static UA_StatusCode onClientCertificate(const UA_CertificateVerification* pki,
+                                             const UA_ByteString* certificate);
     static UA_StatusCode onLogin(const UA_String* user, const UA_ByteString* password, size_t,
                                  const UA_UsernamePasswordLogin*, void** session, void* context);
     static UA_StatusCode onActivate(UA_Server* server, UA_AccessControl* control,
@@ -395,8 +402,7 @@ bool OpcUaServer::Impl::open(std::string* problem) {
 
         UA_ApplicationDescription& app = config.applicationDescription;
         UA_String_clear(&app.applicationUri);
-        app.applicationUri = UA_STRING_ALLOC(
-            ("urn:openinspect:" + httplib::encode_uri_component(options.device)).c_str());
+        app.applicationUri = UA_STRING_ALLOC(applicationUri().c_str());
         UA_LocalizedText_clear(&app.applicationName);
         app.applicationName = UA_LOCALIZEDTEXT_ALLOC("", ("OpenInspect " + options.device).c_str());
         UA_BuildInfo_clear(&config.buildInfo);
@@ -408,8 +414,12 @@ bool OpcUaServer::Impl::open(std::string* problem) {
         // 默认会收任何证书当登录身份，不加密时没法核对它是谁的，所以不许用证书登录。只去掉这一个函数：客户端照样
         // 可以在建会话时带上证书，那里要用另一个，不查空指针。
         config.sessionPKI.verifyCertificate = nullptr;
-        // 这个版本不加密，密码也是明文（docs/io-opcua.md 的“安全”）。
-        config.allowNonePolicyPassword = true;
+        // 没打开加密时，密码也是明文（docs/io-opcua.md
+        // 的“安全”）。打开以后不加密的连接上也要把密码加密了发。
+        config.allowNonePolicyPassword = c.security == OpcUaConfig::Security::kNone;
+        if (c.security != OpcUaConfig::Security::kNone) code = addEncryption(&config, problem);
+    }
+    if (code == UA_STATUSCODE_GOOD) {
         // 库要求至少给一个账号才让用密码登录；有 onLogin 时不会去比它。
         UA_UsernamePasswordLogin unused{UA_STRING_NULL, UA_STRING_NULL};
         code = UA_AccessControl_defaultWithLoginCallback(
@@ -447,9 +457,62 @@ bool OpcUaServer::Impl::open(std::string* problem) {
     if (code == UA_STATUSCODE_GOOD) code = UA_Server_run_startup(server);
     if (code == UA_STATUSCODE_GOOD) return true;
     std::lock_guard<std::mutex> lock(mutex);
+    if (!problem->empty()) return false;
     *problem = "cannot start on " + endpoint + ": " + UA_StatusCode_name(code) +
                (last_log.empty() ? "" : " (" + last_log + ")");
     return false;
+}
+
+UA_StatusCode OpcUaServer::Impl::addEncryption(UA_ServerConfig* config, std::string* problem) {
+#if defined(UA_ENABLE_ENCRYPTION_OPENSSL)
+    CertificateAndKey pem;
+    const Status st = options.security->serverCertificate(applicationUri(), &pem);
+    if (!st.ok()) {
+        *problem = "no certificate for encryption: " + st.message();
+        return UA_STATUSCODE_BADCERTIFICATEINVALID;
+    }
+    const std::string der = derFromPem(pem.certificate);
+    const UA_ByteString certificate = view(der);
+    const UA_ByteString key = view(pem.private_key);
+    UA_StatusCode code = UA_STATUSCODE_GOOD;
+    for (const auto add : {&UA_ServerConfig_addSecurityPolicyBasic256Sha256,
+                           &UA_ServerConfig_addSecurityPolicyAes128Sha256RsaOaep,
+                           &UA_ServerConfig_addSecurityPolicyAes256Sha256RsaPss}) {
+        if (code == UA_STATUSCODE_GOOD) code = add(config, &certificate, &key);
+    }
+    for (std::size_t i = 0; i < config->securityPoliciesSize; ++i) {
+        const UA_String uri = config->securityPolicies[i].policyUri;
+        if (UA_String_equal(&uri, &UA_SECURITY_POLICY_NONE_URI)) continue;
+        for (const auto mode :
+             {UA_MESSAGESECURITYMODE_SIGN, UA_MESSAGESECURITYMODE_SIGNANDENCRYPT}) {
+            if (code == UA_STATUSCODE_GOOD) code = UA_ServerConfig_addEndpoint(config, uri, mode);
+        }
+    }
+    if (code != UA_STATUSCODE_GOOD) return code;
+    config->secureChannelPKI.context = this;
+    config->secureChannelPKI.verifyCertificate = &Impl::onClientCertificate;
+    if (options.config.security == OpcUaConfig::Security::kRequired) {
+        // 不加密的只能问有哪些连法，所以连法里也不再写它。
+        config->securityPolicyNoneDiscoveryOnly = true;
+        UA_EndpointDescription* first = config->endpoints;  // setMinimal 加的那一种
+        std::rotate(first, first + 1, first + config->endpointsSize);
+        UA_EndpointDescription_clear(&first[--config->endpointsSize]);
+    }
+    return UA_STATUSCODE_GOOD;
+#else
+    (void)config;
+    *problem = "this build has no encryption";
+    return UA_STATUSCODE_BADNOTSUPPORTED;
+#endif
+}
+
+UA_StatusCode OpcUaServer::Impl::onClientCertificate(const UA_CertificateVerification* pki,
+                                                     const UA_ByteString* certificate) {
+    const auto* self = static_cast<const Impl*>(pki->context);
+    if (self->options.config.trust_any_client ||
+        self->options.security->admit(certificate->data, certificate->length))
+        return UA_STATUSCODE_GOOD;
+    return UA_STATUSCODE_BADCERTIFICATEUNTRUSTED;
 }
 
 void OpcUaServer::Impl::close() {
@@ -989,6 +1052,12 @@ Json OpcUaServer::toJson() const {
     j["endpoint"] = impl_->endpoint;
     j["sessions"] = impl_->sessions.load();
     j["error"] = impl_->error.empty() ? Json(nullptr) : Json(impl_->error);
+    const OpcUaConfig& config = impl_->options.config;
+    j["security"] = config.security == OpcUaConfig::Security::kNone       ? "none"
+                    : config.security == OpcUaConfig::Security::kOptional ? "optional"
+                                                                          : "required";
+    j["rejected_clients"] =
+        impl_->options.security != nullptr ? impl_->options.security->rejectedCount() : 0;
     return j;
 }
 
