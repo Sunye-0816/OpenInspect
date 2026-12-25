@@ -93,10 +93,12 @@ public:
                 bool* interface_changed);
     // 删掉文件和登记。
     Status remove(const std::string& name);
-    // 装、删另外的包，参数和返回的见 PackageStore::change()。成了的话把脚本全部重新登记一遍，因为
-    // 原来缺包的能用了，或者反过来。
+    // 装、删另外的包，参数和返回的见 PackageStore::change()。*changed 时已经把脚本重新读了一遍
+    // （原来缺包的能用了，或者反过来），接着要调用 registerRead()，才登记、换上新的包。
     Status changePackages(const std::vector<python::PackageFile>& add, const std::string& remove,
                           python::PackageProblem* problem, bool* changed);
+    // 换上刚读好的，马上就完。
+    void registerRead();
     // 换下来的包没人用了就删掉。注册表以外还拿着旧脚本的（试跑的流程）放开以后调用。
     void sweepPackages() { store_.sweep(); }
 
@@ -107,8 +109,8 @@ private:
         python::ScriptProblem problem;
     };
 
-    // 起 Python，把目录里的脚本全部登记，登记不上的从注册表里去掉。
-    void registerAll();
+    // 起 Python，把目录里的脚本全部读一遍，放进 read_，还不动注册表。
+    void readAll();
     Status notReady() const;  // 为什么现在不能用，kUnavailable
     PythonScriptInfo describe(const std::string& name, const Status& st,
                               const ConfigText& file) const;
@@ -119,6 +121,12 @@ private:
     const Options options_;
     python::PackageStore store_;
     python::Runtime runtime_;  // load()、changePackages() 里定
+    // 读好了还没登记的。
+    struct Read {
+        Status status;  // Python 起不来时是原因
+        python::Versions versions;
+        std::vector<python::ReadScript> scripts;
+    } read_;
 
     mutable std::mutex mutex_;  // 下面的
     std::condition_variable loaded_changed_;

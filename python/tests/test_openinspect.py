@@ -183,6 +183,8 @@ RUN = "    def run(self): pass\n"
         (HEAD + "    params = [oi.Param('run', 1)]\n" + RUN, 2, "same name as A.run"),
         (HEAD + "    params = [oi.Param('timeout_ms', 1)]\n" + RUN, 3, "added by OpenInspect"),
         (HEAD + "    params = [oi.Param('a', '\\udc80')]\n" + RUN, 3, "not valid Unicode"),
+        (HEAD + "    params = [oi.Param('a', 'x', choices=['x', ('y', '\\udc80')])]\n" + RUN, 3,
+         "choice of parameter"),
         ("import sys\nsys.exit(3)\n", 2, "SystemExit: 3"),
     ],
 )

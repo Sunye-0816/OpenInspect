@@ -77,49 +77,52 @@ void PythonScripts::load() {
     if (st.ok()) {
         store_.load();
         store_.sweep();
-        registerAll();
+        readAll();
+        registerRead();
     }
     std::lock_guard<std::mutex> lock(mutex_);
     loaded_ = true;
     loaded_changed_.notify_all();
 }
 
-void PythonScripts::registerAll() {
+void PythonScripts::readAll() {
     runtime_.packages = store_.dir();
-    Status st;
-    python::Versions versions;
-    std::vector<python::ReadScript> read;
+    read_ = Read{};
     try {
         python::ScriptReader reader(runtime_, options_.dir);
         const Using using_reader(this, &reader);
-        st = reader.versions(&versions);
-        if (st.ok()) st = python::registerScripts(&reader, registry_, &read);
+        read_.status = reader.versions(&read_.versions);
+        Registry checked;  // 许可证等检查和真的登记时一样
+        if (read_.status.ok()) {
+            read_.status = python::registerScripts(&reader, &checked, &read_.scripts);
+        }
     } catch (const std::exception& e) {
-        st = Status(StatusCode::kInternal, e.what());
+        read_.status = Status(StatusCode::kInternal, e.what());
     }
+}
+
+void PythonScripts::registerRead() {
+    Read read = std::exchange(read_, Read{});
+    if (!read.status.ok()) read.scripts.clear();
     std::map<std::string, Loaded> scripts;
-    for (python::ReadScript& s : read) {
-        if (st.ok() && !s.script) logError("[python error] " + s.name + ".py: " + s.problem.text());
+    for (python::ReadScript& s : read.scripts) {
+        if (s.script) {
+            registry_->replace(factoryOf(s.script));
+        } else {
+            logError("[python error] " + s.name + ".py: " + s.problem.text());
+        }
         scripts[s.name] = {contentRevision(s.source), std::move(s.script), std::move(s.problem)};
     }
 
     std::lock_guard<std::mutex> lock(mutex_);
-    // 以前登记过的，和这次 Python 半路起不来时已经登记的。
-    for (const auto* names : {&scripts_, &scripts}) {
-        for (const auto& item : *names) {
-            const auto it = scripts.find(item.first);
-            if (!st.ok() || it == scripts.end() || !it->second.script) {
-                registry_->remove(kPrefix + item.first);
-            }
-        }
+    for (const auto& item : scripts_) {
+        const auto it = scripts.find(item.first);
+        if (it == scripts.end() || !it->second.script) registry_->remove(kPrefix + item.first);
     }
-    if (!st.ok()) {
-        scripts.clear();
-        if (!cancelled_) logError("[python error] " + st.message());
-    }
-    state_ = st.ok() ? State::kReady : State::kBroken;
-    error_ = st;
-    versions_ = versions;
+    if (!read.status.ok() && !cancelled_) logError("[python error] " + read.status.message());
+    state_ = read.status.ok() ? State::kReady : State::kBroken;
+    error_ = read.status;
+    versions_ = read.versions;
     packages_ = store_.list();
     scripts_ = std::move(scripts);
 }
@@ -284,7 +287,7 @@ Status PythonScripts::changePackages(const std::vector<python::PackageFile>& add
     *changed = false;
     if (state() != State::kReady) return notReady();
     const Status st = store_.change(runtime_, add, remove, problem, changed);
-    if (*changed) registerAll();
+    if (*changed) readAll();
     return st;
 }
 

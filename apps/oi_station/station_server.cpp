@@ -4379,6 +4379,7 @@ bool StationServer::Impl::changePythonPackages(Response& res, const Identity& wh
     if (!changed) return true;  // 要删的本来就没装
     {
         std::lock_guard<std::mutex> edit(edit_mutex);
+        scripts.registerRead();
         releaseIdleTriedFlow();  // 下次试跑要用新的包
     }
     scripts.sweepPackages();

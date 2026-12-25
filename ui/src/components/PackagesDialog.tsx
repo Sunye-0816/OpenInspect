@@ -30,6 +30,7 @@ export function PackagesDialog({ python, onChanged, onClose }: Props) {
     const [busy, setBusy] = useState(false); // 正在删
     const [error, setError] = useState<string | null>(null);
     const uploads = useRef(new Map<File, string>()); // 传好了还没用的
+    const installing = useRef(false); // 都传完了，服务正在用它们装
     const abort = useRef<AbortController | null>(null);
 
     // 不要了的让服务删掉；删不掉也没关系，服务 24 小时后自己清。
@@ -42,7 +43,7 @@ export function PackagesDialog({ python, onChanged, onClose }: Props) {
     useEffect(
         () => () => {
             abort.current?.abort();
-            [...uploads.current.keys()].forEach(drop);
+            if (!installing.current) [...uploads.current.keys()].forEach(drop);
         },
         [],
     );
@@ -80,6 +81,7 @@ export function PackagesDialog({ python, onChanged, onClose }: Props) {
                 before += file.size;
                 setProgress(before / total);
             }
+            installing.current = true;
             await api.installPackages(files.map((f) => uploads.current.get(f)!));
             uploads.current.clear();
             setFiles([]);
@@ -91,6 +93,7 @@ export function PackagesDialog({ python, onChanged, onClose }: Props) {
             }
             setError(errorText(err));
         }
+        installing.current = false;
         setProgress(null);
     }
 
