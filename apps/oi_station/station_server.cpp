@@ -2026,9 +2026,10 @@ void StationServer::Impl::putTune(const Request& req, Response& res, const Ident
     const Json body = Json::parse(req.body, nullptr, false);
     std::optional<double> exposure;
     std::optional<double> gain;
+    const std::pair<const char*, std::optional<double>*> items[] = {{"exposure", &exposure},
+                                                                    {"gain", &gain}};
     bool ok = body.is_object();
-    for (const auto& [key, value] :
-         {std::make_pair("exposure", &exposure), std::make_pair("gain", &gain)}) {
+    for (const auto& [key, value] : items) {
         if (!ok || !body.contains(key)) continue;
         ok = body[key].is_number();
         if (ok) *value = body[key].get<double>();
