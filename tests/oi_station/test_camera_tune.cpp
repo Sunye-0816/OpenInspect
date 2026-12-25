@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 //
 // 调曝光（docs/api/service-api.md 3.31，任务 042）：真的服务加下面的模拟相机
-// acquire.fake_tune。它像 真相机一样关掉再打开还记得参数，所以查得出放开以后有没有改回原值。
+// acquire.fake_tune。它像真相机一样关掉再打开还记得参数，所以查得出放开以后有没有改回原值。
 #include <algorithm>
 #include <chrono>
 #include <cmath>
@@ -269,7 +269,7 @@ struct Fixture {
     }
 };
 
-bool near(const Json& value, double want) {
+bool isNear(const Json& value, double want) {
     return value.is_number() && std::fabs(value.get<double>() - want) < 1e-9;
 }
 
@@ -299,9 +299,9 @@ void testTune() {
 
     // 只写一个的只改一个；按步长取最近的。
     j = parseBody(f.set("top", id, {{"exposure", 1234.0}}));
-    CHECK(j["id"] == id && near(j["exposure"]["value"], 1230) && near(j["gain"]["value"], 2));
+    CHECK(j["id"] == id && isNear(j["exposure"]["value"], 1230) && isNear(j["gain"]["value"], 2));
     j = parseBody(f.set("top", id, {{"exposure", 500}, {"gain", 6.25}}));
-    CHECK(near(j["exposure"]["value"], 500) && near(j["gain"]["value"], 6.25));
+    CHECK(isNear(j["exposure"]["value"], 500) && isNear(j["gain"]["value"], 6.25));
     for (const char* bad : {"", "[]", "{}", R"({"exposure": "5"})", R"({"exposure": null})"}) {
         checkError(f.cli->Put(Fixture::url("top", id), f.eng, bad, "application/json"), 400,
                    "InvalidArgument", "", bad);
@@ -324,8 +324,10 @@ void testTune() {
     CHECK(shot.ok && shot.header["type"] == "image" && shot.header["station"] == "top");
     CHECK(!shot.header.contains("seq") && !shot.header.contains("frame_id"));
     CHECK(shot.header["width"] == 8 && shot.header["source_height"] == 4);
-    CHECK(near(shot.header["tune"]["exposure"], 500) && near(shot.header["tune"]["gain"], 6.25));
-    CHECK(near(shot.header["tune"]["mean"], 0.4) && near(shot.header["tune"]["saturated"], 0.25));
+    CHECK(isNear(shot.header["tune"]["exposure"], 500) &&
+          isNear(shot.header["tune"]["gain"], 6.25));
+    CHECK(isNear(shot.header["tune"]["mean"], 0.4) &&
+          isNear(shot.header["tune"]["saturated"], 0.25));
     CHECK(shot.pixels.size() == 32 && pixel(shot, 0, 0) == 255 && pixel(shot, 0, 1) == 51);
     checkError(f.shoot("top", id, "?max_side=1"), 400, "InvalidArgument", "", "max_side");
     CHECK(withDevice("modern", [](Device& d) { return d.shots; }) == 1);
@@ -350,7 +352,7 @@ void testCameras() {
     Json j = parseBody(f.set("old", id, {{"exposure", 4000.5}, {"gain", 6.6}}));
     CHECK(j["exposure"]["feature"] == "ExposureTimeAbs" && j["exposure"]["auto"].is_null());
     CHECK(j["exposure"]["min"].is_null() && j["exposure"]["max"].is_null());
-    CHECK(j["exposure"]["auto_feature"].is_null() && near(j["exposure"]["value"], 4000.5));
+    CHECK(j["exposure"]["auto_feature"].is_null() && isNear(j["exposure"]["value"], 4000.5));
     CHECK(j["gain"]["feature"] == "GainRaw" && regsOf("old")["GainRaw"] == "7");
     CHECK(regsOf("old")["TriggerMode"] == "On" && regsOf("old")["TriggerSource"] == "Software");
     CHECK(f.close("old", id) == 204);
@@ -374,7 +376,7 @@ void testCameras() {
     id = j["id"].get<std::string>();
     CHECK(parseImageMessage(f.shoot("pair", id)).header["input"] == "side");
     j = parseBody(f.set("pair", id, {{"gain", 9}}));
-    CHECK(j["gain"]["auto"] == "Off" && near(j["gain"]["value"], 9));
+    CHECK(j["gain"]["auto"] == "Off" && isNear(j["gain"]["value"], 9));
     // 同一个人再打开主相机，这台先放开。
     j = parseBody(f.open("pair", f.eng));
     CHECK(j["input"] == "image" && isOpen("modern") && !isOpen("second"));
