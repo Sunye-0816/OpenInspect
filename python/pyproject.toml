@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "oi-tools"
 version = "0.1.0"
-description = "OpenInspect training and export tools (PyTorch side, never installed on production PCs)"
+description = "OpenInspect training and export tools (oi_tools) and the API for Python operators (openinspect)"
 license = { text = "Apache-2.0" }
 requires-python = ">=3.10"
 dependencies = []
@@ -23,7 +23,8 @@ anomaly = [
     "onnxscript",
 ]
 camera = ["harvesters"]
-dev = ["pytest", "ruff"]
+# numpy and OpenCV are for the tests of openinspect (task 045).
+dev = ["pytest", "ruff", "numpy", "opencv-python-headless"]
 
 [tool.setuptools.packages.find]
-include = ["oi_tools*"]
+include = ["oi_tools*", "openinspect*"]

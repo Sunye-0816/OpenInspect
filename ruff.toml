@@ -5,4 +5,4 @@ target-version = "py310"
 select = ["E", "F", "I", "B", "UP"]
 
 [lint.isort]
-known-first-party = ["oi_tools"]
+known-first-party = ["oi_tools", "openinspect"]
