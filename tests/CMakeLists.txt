@@ -541,6 +541,11 @@ if(TARGET oi_cli_live)
   add_test(NAME oi_live_printer_tests COMMAND oi_live_printer_tests)
   set_tests_properties(oi_live_printer_tests PROPERTIES TIMEOUT 60)
 
+  add_executable(oi_live_multi_camera_tests cli/test_live_multi_camera.cpp cli/fake_cameras.cpp)
+  target_link_libraries(oi_live_multi_camera_tests PRIVATE oi_cli_live Threads::Threads)
+  add_test(NAME oi_live_multi_camera_tests COMMAND oi_live_multi_camera_tests)
+  set_tests_properties(oi_live_multi_camera_tests PROPERTIES TIMEOUT 30)
+
   add_executable(oi_camera_set_tests cli/test_camera_set.cpp cli/fake_cameras.cpp)
   target_link_libraries(oi_camera_set_tests PRIVATE oi_cli_live Threads::Threads)
   add_test(NAME oi_camera_set_tests COMMAND oi_camera_set_tests)
