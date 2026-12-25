@@ -326,7 +326,7 @@ Status LiveRunner::init(const StationFile& station_file, const Registry& registr
             return cleanupAndFail(
                 {StatusCode::kInvalidArgument, "duplicate station id '" + cfg.id + "'"});
         }
-        if (cfg.cameras.empty() || cfg.cameras.size() > 8) {
+        if (cfg.cameras.empty() || cfg.cameras.size() > kMaxStationCameras) {
             return cleanupAndFail({StatusCode::kInvalidArgument,
                                    "station '" + cfg.id + "': expected 1 to 8 cameras"});
         }

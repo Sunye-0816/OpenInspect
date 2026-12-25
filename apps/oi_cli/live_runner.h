@@ -37,6 +37,7 @@ Verdict overallVerdict(const Context& ctx, const std::vector<std::string>& outpu
 // 对不上时返回 kInvalidArgument，信息带工位 ID。oi_station 替换流程前也用它检查。
 Status checkStationInputs(const StationConfig& station, const std::vector<PortDef>& flow_inputs);
 
+// 一件内某台相机的原图。offset_ms 从本件最早到达的一张算起，图像共享底层缓冲区。
 struct CycleImage {
     std::string input;
     std::uint64_t frame_id;
@@ -74,9 +75,11 @@ struct CycleResult {
     // 流程输出（Flow::outputs() 的键和值，按流程里的顺序）。只有 LiveRunOptions::collect_outputs
     // 为 true 时才填；图像等大块数据共享缓冲区，不拷贝像素。流程出错时只有出错前已经写出的那些。
     std::vector<std::pair<std::string, Value>> outputs;
+    // 只有多相机工位填写，按配置顺序排列，首项与主图共享缓冲区。
     std::vector<CycleImage> images{};
 };
 
+// 接线多相机工位的窗口、成功件最大时间差及同相机最短帧间隔，未测到的项为空。
 struct PairingStats {
     int window_ms;
     std::optional<double> max_offset_ms, min_interval_ms;
@@ -95,7 +98,7 @@ struct CameraEvent {
     CameraEventKind kind = CameraEventKind::kWaiting;
     bool is_reconnect = false;  // kConnected 时为 false 表示首次连接，true 表示断线后重连
     std::string message;        // 失败或断开原因（kConnected 时为空）
-    std::string input{};
+    std::string input{};        // 多相机工位的相机名，单相机留空
 };
 
 // 一次拍照信号收没收下（LiveRunner::trigger）。
@@ -129,6 +132,7 @@ struct TriggerEvent {
     TriggerEventKind kind = TriggerEventKind::kNotReady;
     std::uint64_t trigger_id = 0;               // kCaptured、kMissed 时是哪个信号
     TriggerMiss miss = TriggerMiss::kNotReady;  // kMissed 时
+    // 仅多相机工位的 kMissed、kNoImage 事件列出缺图的相机，按配置顺序排列。
     std::vector<std::string> missing{};
 };
 
@@ -149,7 +153,7 @@ struct StationStatsSnapshot {
     TimingSummary flow_ms;                 // 流程耗时（mean / p50 / p95 / max，毫秒）
     TimingSummary latency_ms;              // 端到端延迟（mean / p50 / p95 / max，毫秒）
     double rate_per_sec = 0.0;             // 检测速率（cycles / elapsed_sec）
-    bool multi = false;
+    bool multi = false;  // 多相机工位为真，统计行要显示没拍成的件数
 };
 
 struct LiveCallbacks {
@@ -162,6 +166,7 @@ struct LiveCallbacks {
     // 等信号拍照的工位上发生的事，在工位线程里调用。当场被拒绝的信号不在这里报，看 trigger() 的
     // 返回。回调不得抛异常。
     std::function<void(const TriggerEvent&)> on_trigger_event = nullptr;
+    // 多相机的缺图和窗口提醒。各工位线程可并发调用，回调须线程安全且不能抛异常。
     std::function<void(const std::string&)> on_pairing_log = nullptr;
 };
 
@@ -220,6 +225,7 @@ public:
 
     // 等信号拍照的工位现在能不能收信号；别的工位总是 false。
     bool triggerReady(std::size_t index) const;
+    // init 后可从任意线程读快照。非接线多相机或下标越界时返回空。
     std::optional<PairingStats> pairing(std::size_t index) const;
 
     // 全部工位线程是否均已退出（--cycles 模式下主线程可据此及时结束等待）。

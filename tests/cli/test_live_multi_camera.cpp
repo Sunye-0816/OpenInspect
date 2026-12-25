@@ -220,6 +220,7 @@ void command(int count, int total) {
     }
     line.stop();
     CHECK(!line.runner.pairing(0));
+    CHECK(line.runner.totalStats()[0].dropped_frames == 0);
     CHECK(calls == total - missed &&
           line.runner.totalStats()[0].missed_triggers == static_cast<std::uint64_t>(missed));
     for (int i = 0; i < count; i++) CHECK(line.camera[i].starts == missed + 1);
