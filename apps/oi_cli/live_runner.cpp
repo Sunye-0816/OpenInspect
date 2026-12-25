@@ -18,7 +18,7 @@
 #include <variant>
 #include <vector>
 
-#include "camera_grab_utils.h"
+#include "camera_set.h"
 #include "oi/camera.h"
 #include "oi/flow.h"
 
@@ -30,9 +30,6 @@ using SteadyClock = std::chrono::steady_clock;
 
 // 分段睡眠的最大单段时长（毫秒），保证停止请求在重连、软件触发和等信号期间快速生效。
 constexpr std::int64_t kSleepSliceMs = 20;
-
-// 等信号拍照：一次最多丢这么多帧没人要的旧图。相机不理触发模式、一直出图时也不会丢个没完。
-constexpr int kMaxStaleFrames = 256;
 
 // 单个统计桶保留的耗时样本上限：常规运行和长时间测试下完全精确；24x7 连续运行时用蓄水池抽样
 // 控住内存（每工位约几 MB），同时用在线累加与最大值保持 mean 和 max 始终精确。
@@ -150,80 +147,6 @@ struct StatsBucket {
     }
 };
 
-// 开始采集之前设好相机：先按顺序设工位文件里的参数，等信号拍照的再设成软件触发。
-Status prepareCamera(ICamera& camera, const std::string& station_id, const StationCamera& cam_cfg) {
-    bool user_set_selector = false;
-    for (const auto& feat : cam_cfg.features) {
-        const Status st = camera.setFeature(feat.name, feat.value);
-        if (!st.ok()) {
-            return {st.code(), "station '" + station_id + "': setFeature(" + feat.name + "=" +
-                                   feat.value + "): " + st.message()};
-        }
-        if (feat.name == "TriggerSelector") user_set_selector = true;
-    }
-    if (cam_cfg.trigger == CameraTrigger::kCommand) {
-        const Status st = configureSoftwareTrigger(camera, user_set_selector, false, false);
-        if (!st.ok()) {
-            return {st.code(), "station '" + station_id +
-                                   "': cannot set the camera to software trigger: " + st.message()};
-        }
-    }
-    return Status::Ok();
-}
-
-// 丢掉已经到了的帧。返回错误时相机断开了。
-Status dropArrivedFrames(ICamera& camera) {
-    Frame frame;
-    for (int i = 0; i < kMaxStaleFrames; ++i) {
-        const Status st = camera.grab(0, &frame);
-        if (st.code() == StatusCode::kDeadlineExceeded) break;
-        if (!st.ok()) return st;
-    }
-    return Status::Ok();
-}
-
-// 叫相机拍一张，等它的图。返回 kDeadlineExceeded：等了 timeout_ms 没有图，或者要停止运行了；
-// 别的错误：相机断开了。
-Status shootOnce(ICamera& camera, int timeout_ms, const std::atomic<bool>& stop_requested,
-                 Frame* out) {
-    Status st = dropArrivedFrames(camera);
-    if (!st.ok()) return st;
-    st = camera.executeCommand("TriggerSoftware");
-    if (!st.ok()) return {StatusCode::kUnavailable, "TriggerSoftware failed: " + st.message()};
-    const auto deadline = SteadyClock::now() + std::chrono::milliseconds(timeout_ms);
-    for (;;) {
-        // 一段一段等，停止运行时不用等满。
-        const std::int64_t left_ms =
-            std::chrono::duration_cast<std::chrono::milliseconds>(deadline - SteadyClock::now())
-                .count();
-        const std::int64_t wait_ms = std::min(kSleepSliceMs, std::max<std::int64_t>(left_ms, 0));
-        st = camera.grab(static_cast<int>(wait_ms), out);
-        if (st.code() != StatusCode::kDeadlineExceeded) return st;
-        if (left_ms <= 0 || stop_requested.load(std::memory_order_acquire)) return st;
-    }
-}
-
-bool sleepInterruptibleUntil(const std::atomic<bool>& stop_requested,
-                             SteadyClock::time_point deadline) {
-    while (!stop_requested.load(std::memory_order_acquire)) {
-        const auto now = SteadyClock::now();
-        if (now >= deadline) return true;
-        const auto remaining_us =
-            std::chrono::duration_cast<std::chrono::microseconds>(deadline - now).count();
-        const std::int64_t slice_us =
-            std::min<std::int64_t>(remaining_us > 0 ? remaining_us : 1, kSleepSliceMs * 1000);
-        std::this_thread::sleep_for(std::chrono::microseconds(slice_us));
-    }
-    return false;
-}
-
-void closeCamera(std::unique_ptr<ICamera>* camera) {
-    if (camera != nullptr && *camera != nullptr) {
-        (*camera)->stop();
-        camera->reset();
-    }
-}
-
 }  // namespace
 
 Status checkStationInputs(const StationConfig& station, const std::vector<PortDef>& flow_inputs) {
@@ -282,8 +205,7 @@ struct LiveRunner::StationRuntime {
     StationConfig config;
     std::string input_key;
     std::unique_ptr<Flow> flow;
-    std::unique_ptr<ICameraDriver> driver;
-    std::unique_ptr<ICamera> camera;  // init() 时可能已打开，也可能为 nullptr 等待重试
+    std::unique_ptr<CameraSet> cameras;
     std::thread worker;
 
     // 等信号拍照：一次最多一个信号，从收下到做完都是 kBusy。
@@ -326,10 +248,6 @@ LiveRunner::LiveRunner() = default;
 LiveRunner::~LiveRunner() {
     requestStop();
     wait();
-    // 若 init() 成功但从未调用 start()，析构时显式停机并关闭所有已打开的相机。
-    for (auto& rt : stations_) {
-        closeCamera(&rt->camera);
-    }
 }
 
 Status LiveRunner::init(const StationFile& station_file, const Registry& registry,
@@ -346,9 +264,6 @@ Status LiveRunner::init(const StationFile& station_file, const Registry& registr
     std::vector<CameraEvent> waiting_events;
 
     auto cleanupAndFail = [&built](Status st) -> Status {
-        for (auto& rt : built) {
-            closeCamera(&rt->camera);
-        }
         built.clear();
         return st;
     };
@@ -404,27 +319,9 @@ Status LiveRunner::init(const StationFile& station_file, const Registry& registr
         if (!st.ok()) return cleanupAndFail(st);
         rt->input_key = "input." + cam_cfg.input;
 
-        // 2. 每个工位各自创建一个相机驱动实例，避免重连时跨线程共用同一个驱动实例。
-        st = registry.createCameraDriver(cam_cfg.driver, &rt->driver);
-        if (!st.ok()) {
-            return cleanupAndFail({st.code(), "station '" + cfg.id + "': create camera driver '" +
-                                                  cam_cfg.driver + "' failed: " + st.message()});
-        }
-
-        // 3. 打开相机并按顺序设置参数：open() 失败不退出，交给工位线程重试；setFeature()
-        // 失败报错退出。
-        st = rt->driver->open(cam_cfg.open, &rt->camera);
-        if (!st.ok()) {
-            rt->camera.reset();
-            waiting_events.push_back(
-                {cfg.id, CameraEventKind::kWaiting, /*is_reconnect=*/false, st.message()});
-        } else {
-            st = prepareCamera(*rt->camera, cfg.id, cam_cfg);
-            if (!st.ok()) {
-                closeCamera(&rt->camera);
-                return cleanupAndFail(st);
-            }
-        }
+        rt->cameras = std::make_unique<CameraSet>(rt->config, stop_requested_);
+        st = rt->cameras->init(registry, waiting_events);
+        if (!st.ok()) return cleanupAndFail(st);
 
         built.push_back(std::move(rt));
     }
@@ -578,12 +475,6 @@ const StationConfig& LiveRunner::stationConfig(std::size_t index) const {
     return stations_.at(index)->config;
 }
 
-bool LiveRunner::sleepInterruptibleMs(std::int64_t duration_ms) const {
-    if (duration_ms <= 0) return !stopRequested();
-    return sleepInterruptibleUntil(stop_requested_,
-                                   SteadyClock::now() + std::chrono::milliseconds(duration_ms));
-}
-
 void LiveRunner::emitCameraEvent(const CameraEvent& event) const {
     if (callbacks_.on_camera_event) {
         callbacks_.on_camera_event(event);
@@ -621,23 +512,17 @@ void LiveRunner::runStation(StationRuntime& rt) {
         StationRuntime* runtime;
         ~FinishGuard() {
             runtime->finished_time_ns.store(steadyNowNs(), std::memory_order_release);
-            closeCamera(&runtime->camera);
+            runtime->cameras->close();
             self->active_stations_.fetch_sub(1, std::memory_order_acq_rel);
         }
     } finish_guard{this, &rt};
 
     const StationConfig& cfg = rt.config;
     const StationCamera& cam_cfg = cfg.cameras[0];
-    const bool use_sw_trigger = cam_cfg.software_trigger_interval_ms > 0;
-    const auto sw_interval = std::chrono::milliseconds(cam_cfg.software_trigger_interval_ms);
     const bool on_command = cam_cfg.trigger == CameraTrigger::kCommand;
     std::optional<StationRuntime::Signal> signal;  // 正在做的信号
 
-    bool ever_connected = false;
-    bool camera_started = false;
-    bool has_prev_frame_id = false;
-    bool awaiting_trigger_frame = false;
-    std::uint64_t prev_frame_id = 0;
+    bool connected = false;
     std::uint64_t seq = 0;
 
     auto reachedMaxCycles = [&]() -> bool {
@@ -667,130 +552,49 @@ void LiveRunner::runStation(StationRuntime& rt) {
 
     auto disconnectCamera = [&](const std::string& reason) {
         stopSignals();
-        closeCamera(&rt.camera);
-        camera_started = false;
-        has_prev_frame_id = false;
-        prev_frame_id = 0;
-        awaiting_trigger_frame = false;
-        emitCameraEvent({cfg.id, CameraEventKind::kDisconnected, /*is_reconnect=*/false, reason});
+        rt.cameras->close();
+        connected = false;
+        emitCameraEvent({cfg.id, CameraEventKind::kDisconnected, false, reason});
     };
-
-    auto recordReconnectError = [&](std::unique_ptr<ICamera>* cam, const std::string& reason) {
-        closeCamera(cam);
-        {
+    auto notify = [&](const CameraEvent& ev) {
+        if (ev.kind == CameraEventKind::kReconnectError) {
             std::lock_guard<std::mutex> lock(rt.stats_mutex);
             ++rt.interval.camera_error_count;
             ++rt.total.camera_error_count;
+        } else if (ev.kind == CameraEventKind::kConnected && ev.is_reconnect) {
+            std::lock_guard<std::mutex> lock(rt.stats_mutex);
+            ++rt.interval.reconnect_count;
+            ++rt.total.reconnect_count;
         }
-        emitCameraEvent({cfg.id, CameraEventKind::kReconnectError, ever_connected, reason});
+        emitCameraEvent(ev);
     };
-
-    // init() 里已经打开并设好参数的相机，直接启动采集；启动失败则关掉转入重连循环。
-    if (rt.camera != nullptr && !stopRequested() && !reachedMaxCycles()) {
-        const Status start_st = rt.camera->start();
-        if (start_st.ok()) {
-            camera_started = true;
-            ever_connected = true;
-            emitCameraEvent({cfg.id, CameraEventKind::kConnected, /*is_reconnect=*/false, ""});
-            startSignals();
-        } else {
-            disconnectCamera(start_st.message());
-        }
-    }
-
-    SteadyClock::time_point next_trigger = SteadyClock::now();
 
     Context ctx;
     FlowRunReport report;
     Frame frame;
 
     while (!stopRequested() && !reachedMaxCycles()) {
-        // 1. 相机未打开时按 reconnect_interval_ms 周期重试 open() -> setFeature() -> start()。
-        if (rt.camera == nullptr || !camera_started) {
-            if (!sleepInterruptibleMs(cfg.reconnect_interval_ms)) break;
-            if (reachedMaxCycles()) break;
-
-            std::unique_ptr<ICamera> cam;
-            Status st = rt.driver->open(cam_cfg.open, &cam);
-            if (!st.ok() || cam == nullptr) continue;
-
-            st = prepareCamera(*cam, cfg.id, cam_cfg);
-            if (!st.ok()) {
-                recordReconnectError(&cam, st.message());
-                continue;
-            }
-
-            st = cam->start();
-            if (!st.ok()) {
-                recordReconnectError(&cam,
-                                     "station '" + cfg.id + "': start failed: " + st.message());
-                continue;
-            }
-
-            rt.camera = std::move(cam);
-            camera_started = true;
-            has_prev_frame_id = false;
-            prev_frame_id = 0;
-            next_trigger = SteadyClock::now();
-            awaiting_trigger_frame = false;
-
-            const bool is_reconnect = ever_connected;
-            ever_connected = true;
-            if (is_reconnect) {
-                std::lock_guard<std::mutex> lock(rt.stats_mutex);
-                ++rt.interval.reconnect_count;
-                ++rt.total.reconnect_count;
-            }
-            emitCameraEvent({cfg.id, CameraEventKind::kConnected, is_reconnect, ""});
+        if (!connected) {
+            if (!rt.cameras->connect(notify)) break;
+            connected = true;
             startSignals();
         }
-
-        // 2. 软件触发调度：到点发 TriggerSoftware，落后不补发、下次定在“现在 + 间隔”；
-        //    等待下一触发点时分段睡，让停止请求立即生效。
-        int grab_wait_ms = cfg.grab_timeout_ms;
-        if (use_sw_trigger) {
-            if (!awaiting_trigger_frame && SteadyClock::now() < next_trigger) {
-                if (!sleepInterruptibleUntil(stop_requested_, next_trigger)) break;
-                if (stopRequested() || reachedMaxCycles()) break;
-            }
-
-            if (SteadyClock::now() >= next_trigger) {
-                const Status trig_st = rt.camera->executeCommand("TriggerSoftware");
-                if (!trig_st.ok()) {
-                    disconnectCamera("TriggerSoftware failed: " + trig_st.message());
-                    continue;
-                }
-                next_trigger = SteadyClock::now() + sw_interval;
-                awaiting_trigger_frame = true;
-            }
-
-            const auto rem_us = std::chrono::duration_cast<std::chrono::microseconds>(
-                                    next_trigger - SteadyClock::now())
-                                    .count();
-            const std::int64_t rem_ms = rem_us > 0 ? (rem_us + 999) / 1000 : 1;
-            grab_wait_ms = static_cast<int>(
-                std::min<std::int64_t>(cfg.grab_timeout_ms, std::max<std::int64_t>(1, rem_ms)));
-        }
-
-        // 3. 取图：kDeadlineExceeded 不算错，其它错误关相机转入重连。
         if (on_command) {
             signal = rt.waitSignal();
             if (!signal) {
                 // 没有信号时来的帧不检测；也从这里发现相机断开了。
-                const Status idle_st = dropArrivedFrames(*rt.camera);
+                const Status idle_st = rt.cameras->discard();
                 if (!idle_st.ok()) disconnectCamera(idle_st.message());
                 continue;
             }
             setReady(rt, false);
-            const Status shot_st =
-                shootOnce(*rt.camera, cfg.grab_timeout_ms, stop_requested_, &frame);
+            const Status shot_st = rt.cameras->grab(&frame);
             if (shot_st.code() == StatusCode::kDeadlineExceeded) {
                 if (stopRequested()) break;
                 // 没收到图。重新开始采集：迟到的图不能算到下一个信号上。
                 const std::uint64_t missed_id = signal->id;
                 signal.reset();
-                rt.camera->stop();
-                const Status restart_st = rt.camera->start();
+                const Status restart_st = rt.cameras->restart();
                 // 先能收信号再答复：收到答复马上重拍不会被拒绝。
                 if (restart_st.ok()) rt.setSlot(StationRuntime::Slot::kReady);
                 missSignal(rt, missed_id, TriggerMiss::kNoImage);
@@ -814,22 +618,14 @@ void LiveRunner::runStation(StationRuntime& rt) {
                 callbacks_.on_trigger_event(captured);
             }
         } else {
-            const Status grab_st = rt.camera->grab(grab_wait_ms, &frame);
+            const Status grab_st = rt.cameras->grab(&frame);
             if (grab_st.code() == StatusCode::kDeadlineExceeded) continue;
             if (!grab_st.ok()) {
                 disconnectCamera(grab_st.message());
                 continue;
             }
         }
-        awaiting_trigger_frame = false;
-
-        // 4. 统计丢帧。等信号拍照时每个信号都有自己的答复，不看帧号。
-        std::uint64_t dropped = 0;
-        if (has_prev_frame_id && !on_command) {
-            dropped = countDroppedFrames(prev_frame_id, frame.frame_id);
-        }
-        has_prev_frame_id = true;
-        prev_frame_id = frame.frame_id;
+        const auto dropped = rt.cameras->dropped();
 
         std::string part_id;
         if (options_.take_part_id) {

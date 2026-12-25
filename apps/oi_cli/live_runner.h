@@ -59,9 +59,9 @@ struct CycleResult {
     StatusCode error_code = StatusCode::kOk;
     std::string error_message;  // outcome == kError 时的错误原因
     double flow_ms = 0.0;       // FlowRunReport::total_ms（毫秒）
-    double latency_ms = 0.0;    // 流程完成时 steady_clock - frame.image.timestamp_ns（毫秒）；
-                                // 相机未提供时间戳（timestamp_ns <= 0）时等于 flow_ms
-    Image image;                // 共享底层缓冲区，不拷贝像素数据
+    double latency_ms = 0.0;  // 流程完成时 steady_clock - frame.image.timestamp_ns（毫秒）；
+                              // 相机未提供时间戳（timestamp_ns <= 0）时等于 flow_ms
+    Image image;  // 共享底层缓冲区，不拷贝像素数据
     // 流程输出（Flow::outputs() 的键和值，按流程里的顺序）。只有 LiveRunOptions::collect_outputs
     // 为 true 时才填；图像等大块数据共享缓冲区，不拷贝像素。流程出错时只有出错前已经写出的那些。
     std::vector<std::pair<std::string, Value>> outputs;
@@ -69,9 +69,9 @@ struct CycleResult {
 
 // 相机连接状态变化与相机级错误事件。
 enum class CameraEventKind {
-    kWaiting,         // 启动时 open() 失败，等待相机上线并由工位线程按间隔重试
-    kConnected,       // 相机已连接并完成参数设置与 start()
-    kDisconnected,    // 运行中 grab() / TriggerSoftware / start() 失败，已关闭相机准备重连
+    kWaiting,    // 启动时 open() 失败，等待相机上线并由工位线程按间隔重试
+    kConnected,  // 相机已连接并完成参数设置与 start()
+    kDisconnected,  // 运行中 grab() / TriggerSoftware / start() 失败，已关闭相机准备重连
     kReconnectError,  // 重连时 setFeature() 或 start() 失败，已关闭相机等下一次重试
 };
 
@@ -222,7 +222,6 @@ private:
     struct StationRuntime;
 
     void runStation(StationRuntime& rt);
-    bool sleepInterruptibleMs(std::int64_t duration_ms) const;
     void emitCameraEvent(const CameraEvent& event) const;
     // 下面几个只在工位线程里调用，等信号拍照的工位用。
     void setReady(StationRuntime& rt, bool ready);
