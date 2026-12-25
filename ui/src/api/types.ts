@@ -62,6 +62,7 @@ export interface ParamInfo {
     unit: string;
     choices: ParamChoice[];
     advanced: boolean;
+    needs_stop?: boolean;
 }
 
 export interface OperatorInfo {
@@ -145,6 +146,25 @@ export interface FlowSaved {
     shared_with: string[];
 }
 
+// 3.30 运行中改参数。value 为 null 表示从流程文件里去掉这一项，用默认值。
+export interface FlowParamChange {
+    node: string;
+    param: string;
+    value: unknown;
+}
+
+export interface FlowParamsApplied {
+    station: string;
+    from_seq: number;
+}
+
+export interface FlowParamsSaved {
+    revision: string;
+    backup: string | null;
+    shared_with: string[];
+    applied: FlowParamsApplied[];
+}
+
 // 3.7 锁。锁属于一次登录：同一个人在两个页面上登录也算两个人。每次锁定有唯一编号 id。
 export interface LockInfo {
     id: string;
@@ -198,6 +218,8 @@ export interface StationRun {
     total: StationStats;
     // 用模型的节点这次运行实际用的推理后端；没在运行时为空。
     backends: { node: string; backend: string }[];
+    // 正在跑的流程文件版本（3.6、3.30）；没在运行时为 null。
+    flow_revision?: string | null;
 }
 
 export interface RunError {
