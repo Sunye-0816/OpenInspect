@@ -1355,7 +1355,7 @@ React + TypeScript 写的网页（任务 023 起），用 Vite 编译成 `ui/dis
 | `ui/src/live/` | 实时连接：Web Worker（`liveWorker.ts`）里连 WebSocket、断线重连、把二进制图像解码成 `ImageBitmap`；`runState.ts` 按推送更新运行状态；`stationLive.ts`、`previewStore.ts` 攒着每个工位最近一件的结果和预览图，每一帧画一次；`overlay.ts` 把流程输出画在预览图上；`subscription.ts` 算订阅 |
 | `ui/src/components/` | 顶栏、登录、服务信息、运行画面（`RunView.tsx` 排格子，`StationTile.tsx` 一个工位，`LiveParamsDrawer.tsx` 运行中右侧“调参数”栏）、流程页（`FlowView.tsx` 选工位、读流程，`FlowEditor.tsx` 编辑按钮、锁和撤销记录，`FlowCanvas.tsx` 用 React Flow 画、在画布上改，`OperatorPalette.tsx` 算子列表，`ParamPanel.tsx` 参数面板，`ParamRow.tsx` 流程页与调参数栏共用的单行参数输入，`TryPanel.tsx` 试跑面板，`TryImageView.tsx` 试跑的图和画在上面的结果，`TryZoom.tsx` 铺满窗口放大看，`TryOutputs.tsx` 选中节点的试跑输出，`CameraDialog.tsx` 选相机，`CaptureDialog.tsx` 选拍照方式，`ExposureDialog.tsx` 调曝光）、模型页（`ModelsPage.tsx` 外壳，`ModelsView.tsx` 模型库的列表和详情，`ImportModelDialog.tsx` 导入，`FontsView.tsx` 字模库，`ImportFontDialog.tsx` 导入字模，`TrainingBar.tsx` 训练任务的进度条，`JobLog.tsx` 任务的日志，`TrainView.tsx` 训练记录和详情，`TrainDialog.tsx` 开始训练，`TrainingCurve.tsx` 训练曲线，`DatasetsView.tsx` 数据集，`AddDatasetDialog.tsx` 选文件夹上传，`PrelabelDialog.tsx` 自动标，`AnnotatePage.tsx` 标注页（`AnnotateCanvas.tsx` 中间的图，`AnnotateImages.tsx` 图片列表，`AnnotateClasses.tsx` 类别，`AssistantPanel.tsx`、`AssistBar.tsx` 标注助手），`WeightsView.tsx` 权重，`ConvertDialog.tsx` 转换，`EnvironmentView.tsx` 训练环境，`SetupDialog.tsx` 装训练环境）、对接页（`IntegrationView.tsx`，OPC UA、MES 和 PLC 触发拍照的状态和设置，`WebEncryption.tsx` 网页加密，`WebCertificateDialogs.tsx` 生成、导入网页的证书，`MesCertificateDialog.tsx` 看 MES 的证书，`OpcUaTrustDialog.tsx` OPC UA 的证书和信任的客户端）、账号页（`AccountsView.tsx` 改自己的密码、管别人的账号，`AccountDialogs.tsx` 它的对话框）、确认框（`ConfirmDialog.tsx`）、要填东西的对话框的外壳（`ModalDialog.tsx`） |
 | `ui/src/outputs.ts`、`ui/src/layout.ts`、`ui/src/deviceSize.ts` | 图旁边列哪些输出；格子怎么排；画布的分辨率跟着框的实际像素走 |
-| `ui/src/flow/` | 流程图：读流程文件（`flowFile.ts`），和注册表合成节点、端口和连线（`graph.ts`），没写位置的节点自动排（`layout.ts`），端口类型的颜色和中文名（`portTypes.ts`），改流程的操作（`edit.ts`），撤销和重做（`history.ts`），参数的值和问题（`params.ts`），保存前的检查（`check.ts`），保存出错的说明（`saveErrors.ts`），运行中调参数的纯函数和出错说明（`liveParams.ts`、`liveParamErrors.ts`），试跑结果和样图上传的说明（`tryRun.ts`） |
+| `ui/src/flow/` | 流程图：读流程文件（`flowFile.ts`），和注册表合成节点、端口和连线（`graph.ts`），没写位置的节点自动排（`layout.ts`），端口类型的颜色和中文名（`portTypes.ts`），改流程的操作（`edit.ts`），撤销和重做（`history.ts`），参数的值和问题（`params.ts`），保存前的检查（`check.ts`），输入跟着工位的相机改（`matchCameras.ts`），保存出错的说明（`saveErrors.ts`），运行中调参数的纯函数和出错说明（`liveParams.ts`、`liveParamErrors.ts`），试跑结果和样图上传的说明（`tryRun.ts`） |
 | `ui/src/models.ts`、`ui/src/modelList.ts` | 模型库：选来导入的文件哪个是哪个、名字能不能用、训练报告里要显示的；列表在 `models_changed`、`config_changed`、重新连上时重新读 |
 | `ui/src/training.ts`、`ui/src/trainingJob.ts` | 训练任务：叫什么、做到哪、出错怎么说；最近一个任务，靠 `training_job` 推送更新 |
 | `ui/src/datasets.ts`、`ui/src/datasetUpload.ts` | 数据集：选的文件夹里哪些要传、检查出的问题怎么说；几个文件一起传，断了接着传 |
@@ -1397,6 +1397,9 @@ React + TypeScript 写的网页（任务 023 起），用 Vite 编译成 `ui/dis
   这个工位别的相机在用的那台选不了。新加的相机沿用第一台的拍照方式；原来是连续出图、没选过或者认不出来的，改成每 1000 毫秒定时拍一件。
   新加的相机正被别的工位用着时要勾上确认，那个工位从工位文件里去掉，流程文件留着。版本号按有没有几台相机的工位写 2 或 1，删到一台时
   去掉 `pair_window_ms`、恢复连续出图。
+- 流程的输入跟着相机改（任务 040）：流程的图像输入和工位的相机名字对不上时，流程图上面写明要怎么改，点“改成和相机一样”就锁上流程、
+  改草稿，能撤销，还要点保存。页面记着在相机窗口里改过、删过哪些名字，照着改，线跟着走；重开过页面就不知道了，把多出来的输入和
+  多出来的相机按次序当成改了名，流程只有一个输入时总是接到主相机上。剩下的加上，或者连同接出去的线去掉。别的工位也用这个流程、相机又不一样时服务不让存，只写明是哪几个工位，不给按钮。
 - 调曝光（任务 042）：流程页上点“调曝光”，要先停止运行。一次只发一个请求：有新的值先改（只发最后一次的），再拍一张，一秒最多 10 张。
   曝光的滑块按倍数走，最多拉到 1 秒，更长的在格子里填。存的是相机真正用的值（它会凑到自己的一格上），写进工位文件里这台相机的
   `features`：原来写过的就地换掉，没写过的加在最后，有自动曝光的前面加一条关掉它。没改过的不写。相机断开后重新打开，改过的值会再设一遍。

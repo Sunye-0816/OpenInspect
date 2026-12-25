@@ -36,6 +36,13 @@ import { buildGraph, type FlowGraph, textOutputs } from "../flow/graph";
 import { type History, record, redo, startHistory, undo } from "../flow/history";
 import { freeSpot, HEAD_HEIGHT, NODE_WIDTH, nodeSize, placeNodes } from "../flow/layout";
 import { flowLockOf, lockHolderText, sameLock } from "../flow/locks";
+import {
+    applyInputChanges,
+    type CameraRename,
+    changesText,
+    inputChanges,
+    newInputPositions,
+} from "../flow/matchCameras";
 import { writtenParams } from "../flow/params";
 import { missingFlowMeta, type SaveError, saveErrorOf, saveNeedsReload } from "../flow/saveErrors";
 import { filterTryNodes, reuseNodeKeys } from "../flow/tryRun";
@@ -61,13 +68,16 @@ const RUNNING_NOTE =
 const ARROW_MERGE_MS = 1000;
 
 interface Props {
-    cameraNames: string[];
     recordId?: number;
     station: string;
     file: FlowFileInfo;
     // 文件里的流程画成的图（还没改时画的就是它）。
     graph: FlowGraph;
     operators: ReadonlyMap<string, OperatorInfo>;
+    // 每个工位的相机名（工位文件里相机的 input），第一台是主相机。
+    cameras: ReadonlyMap<string, readonly string[]>;
+    // 打开流程页以后在相机窗口里改过、删过的相机名，流程保存以后清空。
+    renames: readonly CameraRename[];
     locks: readonly LockInfo[];
     // 运行状态；还不知道时为 null。正在运行（包括正在开始、正在停止）时不能保存、试跑（接口文档 3.5、3.11），
     // 可以接着改。
@@ -131,6 +141,8 @@ export function FlowEditor(props: Props) {
         file,
         graph,
         operators,
+        cameras,
+        renames,
         locks,
         runState,
         stationFileKey,
@@ -169,6 +181,7 @@ export function FlowEditor(props: Props) {
     const [savedRevision, setSavedRevision] = useState<string | null>(null);
     const [saving, setSaving] = useState(false);
     const [saveError, setSaveError] = useState<SaveError | null>(null);
+    // 做好了的事（保存好了、输入改好了），绿字显示，再改就收起来。
     const [saved, setSaved] = useState<string | null>(null);
     // 共用的流程：保存前确认。
     const [confirmSave, setConfirmSave] = useState(false);
@@ -251,6 +264,14 @@ export function FlowEditor(props: Props) {
         () => (warningContent === null ? [] : flowWarnings(warningContent, shown)),
         [warningContent, shown],
     );
+
+    // 流程的输入和工位的相机对不上时要怎么改；共用这个流程、相机又不一样的工位（改了也存不上）。
+    const ownCameras = cameras.get(station) ?? [];
+    const mismatch = creating ? null : inputChanges(content ?? file.content, ownCameras, renames);
+    const conflicts = sharedWith.filter((id) => {
+        const names = cameras.get(id) ?? [];
+        return names.length !== ownCameras.length || names.some((n) => !ownCameras.includes(n));
+    });
 
     // 回调可能每次渲染都是新的：放在 ref 里，只在变了、离开时通知。
     const report = useRef(props);
@@ -389,13 +410,28 @@ export function FlowEditor(props: Props) {
     );
     useLeaveWarning(dirty);
 
-    async function begin() {
-        if (!(await start()) || session !== null) return;
+    // 锁上开始改。没锁上时返回 false。
+    async function begin(): Promise<boolean> {
+        if (!(await start())) return false;
+        if (session !== null) return true;
         // 先把自动排的位置写进内容：不然挪一个节点、连一条线，没写位置的节点会跟着重排。
         const base = setPositions(file.content as Json, placeNodes(graph), true);
         const tokens = new Map<string, number>();
         for (const id of nodeIds(base)) tokens.set(id, nextNodeToken.current++);
         setSession({ original: base, history: startHistory({ content: base, tokens }) });
+        return true;
+    }
+
+    // 流程的输入改成和相机一样，没在改时先锁上。改的是草稿，能撤销，还要点保存。
+    async function matchCameras() {
+        if (session === null && !(await begin())) return;
+        apply((c) => {
+            const changes = inputChanges(c, ownCameras, renames);
+            if (changes === null) return c;
+            const next = applyInputChanges(c, ownCameras, changes);
+            return setPositions(next, newInputPositions(graphOf(next, operators), changes.added));
+        });
+        setSaved("流程的输入改好了。看看连线对不对，再点“保存”。");
     }
 
     async function end() {
@@ -853,6 +889,34 @@ export function FlowEditor(props: Props) {
                     {runNote}
                 </p>
             )}
+            {mismatch !== null && (
+                <div className="flow-mismatch" role="status" data-testid="flow-mismatch">
+                    <p>
+                        流程的图像输入和工位的相机对不上，改好才能运行。要改的是：
+                        {changesText(mismatch)}。
+                        {conflicts.length > 0 &&
+                            `工位 ${conflicts.join("、")} 也用这个流程，相机却不一样，改了存不上：` +
+                                "先把它们的相机配成一样，或者在工位文件里让它们各用各的流程文件。"}
+                    </p>
+                    {canEdit && conflicts.length === 0 && blockers.length === 0 && (
+                        <button
+                            type="button"
+                            disabled={
+                                session !== null
+                                    ? !editable
+                                    : otherHolder !== null ||
+                                      edit.state === "acquiring" ||
+                                      reloading ||
+                                      authPaused
+                            }
+                            onClick={() => void matchCameras()}
+                            data-testid="flow-match-cameras"
+                        >
+                            改成和相机一样
+                        </button>
+                    )}
+                </div>
+            )}
             {warnings.length > 0 && (
                 <ul className="flow-warnings" role="status" data-testid="flow-warnings">
                     {warnings.map((w, i) => (
@@ -949,7 +1013,7 @@ export function FlowEditor(props: Props) {
                 )}
                 {trialContent && tryOpen && (
                     <TryPanel
-                        inputs={props.cameraNames}
+                        inputs={ownCameras}
                         selectedNode={picked?.id}
                         station={station}
                         recordId={props.recordId}

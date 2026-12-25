@@ -45,7 +45,7 @@ export interface TryResultSnapshot {
 }
 
 interface Props {
-    inputs: string[]; // 工位文件里的相机名，顺序同文件
+    inputs: readonly string[]; // 工位文件里的相机名，顺序同文件
     selectedNode?: string; // 画布上只选中一个节点时传它的 ID
     recordId?: number;
     station: string;

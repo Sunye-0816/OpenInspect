@@ -25,6 +25,7 @@ import {
     withCamera,
 } from "../cameraChoice";
 import { captureOf } from "../captureMode";
+import type { CameraRename } from "../flow/matchCameras";
 import { camerasOf, inputOf } from "../stationCamera";
 import "../models.css";
 import { saveError, saveStationFile } from "../stationFileSave";
@@ -35,7 +36,8 @@ interface Props {
     content: unknown; // 工位文件的内容
     revision: string;
     runState: RunStateName | null; // 还不知道时为 null
-    onSaved(): void;
+    // rename：这次改了哪台相机的名字，删掉的后一项为 null。
+    onSaved(rename?: CameraRename): void;
     onCancel(): void;
 }
 
@@ -213,7 +215,8 @@ export function CameraDialog({ station, content, revision, runState, onSaved, on
                       : { kind: "edit", primary },
             );
             await saveStationFile(next, revision);
-            onSaved();
+            if (remove) onSaved([original, null]);
+            else onSaved(!adding && input !== original ? [original, input] : undefined);
         } catch (err) {
             setError(saveError(err));
             setBusy(false);

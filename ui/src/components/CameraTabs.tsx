@@ -6,7 +6,7 @@ export function CameraTabs({
     current,
     select,
 }: {
-    inputs: string[];
+    inputs: readonly string[];
     current?: string;
     select: (name: string) => void;
 }) {
