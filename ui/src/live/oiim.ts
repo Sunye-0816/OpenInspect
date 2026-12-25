@@ -13,6 +13,7 @@ export type ImageKind = "preview" | "image" | "region";
 export interface ImageHeader {
     type: ImageKind;
     station: string;
+    input?: string;
     seq: number;
     frame_id: number;
     sample?: number;
@@ -69,6 +70,8 @@ function parseHeader(json: unknown): ImageHeader {
         h.seq = 0;
         h.frame_id = 0;
     }
+    if (h.input !== undefined && typeof h.input !== "string")
+        throw new ImageFormatError("invalid camera input");
     if (typeof h.station !== "string") throw new ImageFormatError("image header has no station");
     for (const key of ["seq", "frame_id", "x", "y"]) {
         if (!isCount(h[key], 0)) throw new ImageFormatError(`bad ${key} in the image header`);

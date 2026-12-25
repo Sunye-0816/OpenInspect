@@ -3,7 +3,7 @@
 //
 // 按推送的消息更新运行状态：welcome 给全量，run_state、camera、stats 改其中一部分。
 
-import type { RunState } from "../api/types";
+import type { RunState, StationStateName } from "../api/types";
 import type { ServerMessage } from "./messages";
 
 export function applyMessage(run: RunState | null, m: ServerMessage): RunState | null {
@@ -26,11 +26,29 @@ export function applyMessage(run: RunState | null, m: ServerMessage): RunState |
         case "camera":
             return {
                 ...run,
-                stations: run.stations.map((s) =>
-                    s.id === m.station
-                        ? { ...s, state: m.station_state, camera_message: m.message }
-                        : s,
-                ),
+                stations: run.stations.map((s) => {
+                    if (s.id !== m.station) return s;
+                    if (!m.input || !s.cameras)
+                        return { ...s, state: m.station_state, camera_message: m.message };
+                    const state: StationStateName =
+                        m.event === "connected"
+                            ? "running"
+                            : m.event === "waiting"
+                              ? "waiting_camera"
+                              : "reconnecting";
+                    const cameras = s.cameras.map((c) =>
+                        c.input === m.input ? { ...c, state, message: m.message } : c,
+                    );
+                    const first = cameras.find(
+                        (c) => c.state === "waiting_camera" || c.state === "reconnecting",
+                    );
+                    return {
+                        ...s,
+                        cameras,
+                        state: m.station_state,
+                        camera_message: first ? first.input + ": " + first.message : "",
+                    };
+                }),
             };
         case "stats":
             return {

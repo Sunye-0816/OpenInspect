@@ -120,6 +120,42 @@ export function App() {
             () => undefined,
         );
     }, []);
+    // stats 不带窗口实测值。只在运行中的接线多相机工位定期读取，不覆盖推送的计数和相机事件。
+    const watchPairing = run?.state === "running" && run.stations.some((s) => s.pairing);
+    useEffect(() => {
+        if (!watchPairing) return;
+        let done = false;
+        let busy = false;
+        const timer = setInterval(async () => {
+            if (busy || document.hidden) return;
+            busy = true;
+            const version = runVersion.current;
+            try {
+                const snapshot = await api.run();
+                if (!done && version === runVersion.current)
+                    setRun(
+                        (r) =>
+                            r && {
+                                ...r,
+                                stations: r.stations.map((s) => {
+                                    const pairing = snapshot.stations.find(
+                                        (x) => x.id === s.id,
+                                    )?.pairing;
+                                    return pairing ? { ...s, pairing } : s;
+                                }),
+                            },
+                    );
+            } catch {
+                /* 连接状态由 WebSocket 显示。 */
+            } finally {
+                busy = false;
+            }
+        }, 2000);
+        return () => {
+            done = true;
+            clearInterval(timer);
+        };
+    }, [watchPairing]);
     const [connection, setConnection] = useState<ConnectionStatus | null>(null);
     const [view, setView] = useState<View>("run");
     const [loginOpen, setLoginOpen] = useState(false);
@@ -267,6 +303,8 @@ export function App() {
             setRun((r) => applyMessage(r, m));
             setLocks((l) => applyLockMessage(l, m));
             liveStore.apply(m);
+            if (m.type === "welcome" || (m.type === "run_state" && m.state === "starting"))
+                previewStore.resetParts();
             if (m.type === "cycle") previewStore.addCycle(m);
             if (m.type === "replay") publishReplay(m.replay);
             if (m.type === "training_job") updateJob(m.job);

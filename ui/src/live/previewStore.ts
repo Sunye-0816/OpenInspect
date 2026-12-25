@@ -85,7 +85,22 @@ export function drawPreview(canvas: HTMLCanvasElement, frame: PreviewImage | nul
     );
 }
 
+export function cameraKey(station: string, input?: string) {
+    return input === undefined ? station : station + "/" + input;
+}
+
+export function cameraOutputs(outputs: CycleMessage["outputs"], input?: string) {
+    return input === undefined
+        ? outputs
+        : Object.fromEntries(Object.entries(outputs).filter(([, o]) => o.input === input));
+}
+
+interface Part {
+    inputs: string[];
+    received: Map<string, PreviewFrame>;
+}
 export class PreviewStore {
+    private readonly parts = new Map<string, Map<number, Part>>();
     private readonly slots = new Map<string, Slot>();
     private readonly sideListeners = new Set<(side: number) => void>();
     private readonly schedule: FrameScheduler;
@@ -98,7 +113,42 @@ export class PreviewStore {
 
     // Worker 送来的一张。同一工位上一张还没画就扔掉它。
     push(header: ImageHeader, bitmap: ImageBitmap): void {
-        const slot = this.slot(header.station);
+        const { station, input, seq } = header;
+        if (input === undefined) {
+            this.enqueue(station, header, bitmap);
+            return;
+        }
+        const list = this.parts.get(station);
+        const part = list?.get(seq);
+        if (!list || !part || !part.inputs.includes(input)) {
+            bitmap.close();
+            return;
+        }
+        part.received.get(input)?.bitmap.close();
+        part.received.set(input, { header, bitmap });
+        if (part.received.size !== part.inputs.length) return;
+        // 所有画布的 pending 同步更新，下一次动画帧一起画。
+        for (const [name, image] of part.received)
+            this.enqueue(cameraKey(station, name), image.header, image.bitmap);
+        part.received.clear();
+        for (const [id, old] of list)
+            if (id <= seq) {
+                this.release(old);
+                list.delete(id);
+            }
+    }
+
+    private release(part: Part) {
+        for (const frame of part.received.values()) frame.bitmap.close();
+    }
+    resetParts(): void {
+        for (const list of this.parts.values())
+            for (const part of list.values()) this.release(part);
+        this.parts.clear();
+    }
+
+    private enqueue(key: string, header: ImageHeader, bitmap: ImageBitmap) {
+        const slot = this.slot(key);
         slot.pending?.bitmap.close();
         slot.pending = { header, bitmap };
         slot.received += 1;
@@ -107,8 +157,27 @@ export class PreviewStore {
 
     // 一件的结果。它的预览图（如果有）随后才到。
     addCycle(m: CycleMessage): void {
-        const outputs = this.slot(m.station).outputs;
-        outputs.set(m.seq, m.outputs);
+        if (!m.images?.length) {
+            this.remember(m.station, m);
+            return;
+        }
+        const list = this.parts.get(m.station) ?? new Map<number, Part>();
+        this.parts.set(m.station, list);
+        const prev = list.get(m.seq);
+        if (prev) this.release(prev);
+        const inputs = m.images.map((img) => img.input);
+        list.set(m.seq, { inputs, received: new Map() });
+        for (const [id, old] of list) {
+            if (list.size <= KEEP_CYCLES) break;
+            this.release(old);
+            list.delete(id);
+        }
+        for (const input of inputs) this.remember(cameraKey(m.station, input), m, input);
+    }
+
+    private remember(key: string, m: CycleMessage, input?: string) {
+        const outputs = this.slot(key).outputs;
+        outputs.set(m.seq, cameraOutputs(m.outputs, input));
         for (const seq of outputs.keys()) {
             if (outputs.size <= KEEP_CYCLES) break;
             outputs.delete(seq);
@@ -145,6 +214,11 @@ export class PreviewStore {
     // 只留这些工位（换过工位文件），别的工位的图释放掉。
     retain(stations: readonly string[]): void {
         const keep = new Set(stations);
+        for (const [id, list] of this.parts)
+            if (!keep.has(id)) {
+                for (const part of list.values()) this.release(part);
+                this.parts.delete(id);
+            }
         for (const [id, slot] of this.slots) {
             if (keep.has(id) || slot.canvas !== null) continue;
             slot.pending?.bitmap.close();
