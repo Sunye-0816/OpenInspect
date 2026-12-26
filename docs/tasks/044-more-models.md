@@ -148,7 +148,7 @@ D-FINE 的权重有两件事要 Max 知道：COCO 的标注是 CC BY 4.0，图�
 
 ## 验收
 
-- [ ] CI 的 Windows 和 Linux 编译、测试通过，合并后 macOS 通过；`python3 tools/check_licenses.py` 通过
+- [x] CI 的 Windows 和 Linux 编译、测试通过，合并后 macOS 通过；`python3 tools/check_licenses.py` 通过
 - [x] 用真权重：20 张合成的良品，没有显卡的电脑上 5 分钟内出良品比对的模型，缺陷图的分数都比良品高
 - [x] D-FINE nano 过了第 4 个 PR 的关口
 - [x] 界面里从传图、训练、流程里选模型到试跑走一遍，试跑的结果和训练报告一致
