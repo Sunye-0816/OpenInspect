@@ -1379,12 +1379,14 @@ oi_station D:/line1/station.json --plugins plugins --ui-dir ui --listen 0.0.0.0 
 
 **权重和开始任务**（接口文档 3.21、3.22，`training_weights.h`、`training_requests.h`）：
 
-- 能用的公开权重写死在 `training_weights.cpp`：地址、文件名、校验值、能不能交付。检测、分割起步用的 DINOv2 的版本和 SHA256 同
-  `python/oi_tools/rfdetr_init.py`；缺陷检测的编码器是 timm 发布的带寄存器的 DINOv2，small、base、large 各一个文件，`patchcore-small` 与
+- 能用的公开权重写死在 `training_weights.cpp`：地址、文件名、校验值、能不能交付。RF-DETR 检测、分割起步用的 DINOv2 的版本和 SHA256 同
+  `python/oi_tools/rfdetr_init.py`；D-FINE 检测起步用的 `d-fine-nano-coco`、`d-fine-small-coco`（`use: "init"`、`tasks: ["detect"]`、按尺寸对应）的版本和 SHA256 同 `python/oi_tools/train_dfine.py` 的 `COCO_WEIGHTS`；缺陷检测的编码器是 timm 发布的带寄存器的 DINOv2，small、base、large 各一个文件，`patchcore-small` 与
   Dinomaly `small` 共用 `dinov2-reg-small`（`anomalyWeights("patchcore-small")` 映射到它）；RF-DETR 官方权重照 rfdetr 自带的清单，
   升级 rfdetr 时一起核对。下好的放在训练目录的 `weights/`，由训练程序核对校验值，对了服务才挪过去，所以文件在就能用。
+- 检测尺寸分训练（`detectVariants()`，含 `d-fine-nano`、`d-fine-small`）与转换（`convertDetectVariants()`，仅 RF-DETR，D-FINE 不能转换）；
+  训练请求核对初始权重与尺寸匹配（RF-DETR 用 `dinov2-small`，D-FINE 用对应尺寸的 COCO 权重），接着训练按 `modelArchitecture(task, variant)` 核对已有模型的 `architecture`。
 - 接口只收名字和编号：路径由服务拼好写进任务文件，请求里带不进路径和命令行。
-- 缺陷检测训练在 `worker.py` 的 `_train_anomaly` 按 `variant` 分发：`patchcore-small` 调 `oi_tools/train_patchcore.py`（选项只有 `size`、
+- 检测与分割训练在 `worker.py` 的 `_train_detection` 按 `variant` 是否以 `d-fine-` 开头分发到 `oi_tools/train_dfine.py` 或 `oi_tools/train_rfdetr.py`（共用参数转换和数据划分）；缺陷检测训练在 `_train_anomaly` 按 `variant` 分发：`patchcore-small` 调 `oi_tools/train_patchcore.py`（选项只有 `size`、
   `batch_size`、`seed`、`device`，不收 `max_steps`、`val_ratio`，没有训练曲线），其余（`small`、`base`、`large`）调 `oi_tools/train_dinomaly.py`
   （按步数算，没有轮和准确度曲线）。两者都不能提前结束、不能接着以前的模型训练，编码器权重都从 `weights/` 里的文件读，训练时不联网：
   anomalib 自己会叫 timm 去下载，所以建模型时把 timm 的地址换成本地文件。
@@ -1513,8 +1515,8 @@ React + TypeScript 写的网页（任务 023 起），用 Vite 编译成 `ui/dis
   坐标都是原图的像素。选了“点选”“找相同”才开助手；开着时先把屏幕上这一块算好，手停下来再算下一张。助手给的画成虚线，收下以前不存。
   找相同的多要一些（把握 0.3 以上的都要来），拖滑块时在界面里筛，不用再问一次。自动标的也画成虚线，改一下、按回车就算确认；确认以后又
   撤销的回到没标，不会留下没人看过的标注。
-- 开始训练（任务 030）：对话框里只有数据集、检测还是分割、尺寸、从哪开始、轮数和名字，其余收在“更多参数”里；参数范围在界面里先查
-  一遍（`trainProblem`），和服务的一样。没下 DINOv2 时就地能下。检测正在运行时按钮变成“停止运行并开始训练”，确认以后先停再开始，
+- 开始训练（任务 030）：对话框里只有数据集、做什么、尺寸、从哪开始、轮数（或步数）和名字，其余收在“更多参数”里；检测的尺寸分 `RF-DETR`（默认 `nano`）和 `D-FINE` 两组（转换对话框仍只列 `MODEL_SIZES`，不含 D-FINE）；参数范围在界面里先查
+  一遍（`trainProblem`），和服务的一样。没下初始权重（DINOv2 或对应尺寸的 D-FINE COCO 权重）时就地能下；接着训练只列相同结构与尺寸的模型。检测正在运行时按钮变成“停止运行并开始训练”，确认以后先停再开始，
   训练完不自动恢复运行。训练记录的列表只放 `train` 任务；正在跑的那个以推送为准。
   训练这几页的端到端测试把 `training.json` 里的 Python 指到假的训练程序 `oi_fake_child`，不联网。
 - 显卡加速（任务 033）：“模型”页的“显卡加速”分页，工程师和管理员看得到，服务说 `unavailable` 时不显示。安装的对话框给出文件的官方和

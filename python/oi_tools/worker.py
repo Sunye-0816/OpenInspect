@@ -27,6 +27,7 @@ from typing import Any
 from oi_tools import (
     anomaly_common,
     dataset_check,
+    train_dfine,
     train_dinomaly,
     train_patchcore,
     training_env,
@@ -423,39 +424,55 @@ def _train_anomaly(job: Mapping[str, Any], out: Path, channel: Channel) -> None:
 
 def _train_detection(job: Mapping[str, Any], out: Path, channel: Channel) -> None:
     options, init, val_dataset = job["options"], job["init"], job["val_dataset"]
-    from_dinov2 = "weights" in init
-    args = argparse.Namespace(
-        data=Path(job["dataset"]["name"]),
-        variant=job["variant"],
-        out=out,
-        init="dinov2" if from_dinov2 else init["checkpoint"],
-        backbone_weights=Path(init["weights"]) if from_dinov2 else None,
-        epochs=options["epochs"],
-        batch_size=options["batch_size"],
-        lr=options["lr"],
-        no_flip=not options["flip"],
-        val_ratio=options["val_ratio"],
-        seed=options["seed"],
-        workers=2,
-        device=options["device"],
-        name=job["name"],
-        license_expr=job["license"],
-        source=job["source"] or "",
-    )
-    validate_args(args)
+    from_weights = "weights" in init
+    is_dfine = job["variant"].startswith("d-fine-")
+    common: dict[str, Any] = {
+        "data": Path(job["dataset"]["name"]),
+        "variant": job["variant"],
+        "out": out,
+        "epochs": options["epochs"],
+        "batch_size": options["batch_size"],
+        "lr": options["lr"],
+        "no_flip": not options["flip"],
+        "val_ratio": options["val_ratio"],
+        "seed": options["seed"],
+        "device": options["device"],
+        "name": job["name"],
+        "license_expr": job["license"],
+        "source": job["source"] or "",
+    }
+    if is_dfine:
+        args = argparse.Namespace(
+            **common,
+            init="coco" if from_weights else init["checkpoint"],
+            coco_weights=Path(init["weights"]) if from_weights else None,
+        )
+        train_dfine.validate_args(args)
+    else:
+        args = argparse.Namespace(
+            **common,
+            init="dinov2" if from_weights else init["checkpoint"],
+            backbone_weights=Path(init["weights"]) if from_weights else None,
+            workers=2,
+        )
+        validate_args(args)
     try:
         split = split_dataset(
             _load_checked(job["dataset"]),
             None if val_dataset is None else _load_checked(val_dataset),
             args.val_ratio,
             args.seed,
-            need_polygons=task_for_variant(args.variant) == "segment",
+            need_polygons=not is_dfine and task_for_variant(args.variant) == "segment",
         )
     except ValueError as exc:
         raise JobError("dataset_invalid", str(exc)) from exc
     source = job["dataset"] if val_dataset is None else val_dataset
     split = split._replace(val_source=(source["name"], Path(source["files"])))
-    train_on(split, args, _DetectionProgress(channel))
+    hooks = _DetectionProgress(channel)
+    if is_dfine:
+        train_dfine.train_on(split, args, hooks)
+    else:
+        train_on(split, args, hooks)
 
 
 def prelabel(job: Mapping[str, Any], out: Path, channel: Channel) -> dict[str, Any]:

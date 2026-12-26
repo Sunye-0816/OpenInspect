@@ -120,7 +120,7 @@ test("下载权重：先确认只能测试，下好了能删；有任务在跑�
     await station.installTraining();
     await openModels(page, station.url(), await station.login());
     await page.getByRole("tab", { name: "权重和转换" }).click();
-    await expect(page.getByTestId("weights").locator("tbody tr")).toHaveCount(17);
+    await expect(page.getByTestId("weights").locator("tbody tr")).toHaveCount(19);
     const nano = row(page, "rf-detr-nano-coco");
     const dinov2 = row(page, "dinov2-small");
     await expect(nano).toContainText("仅测试");
@@ -298,6 +298,9 @@ test("转换自己的 .pth：许可证和来源必填，名字重了改名不重
         buffer: Buffer.alloc(300_000, 7),
     });
     await dialog.getByLabel("训练时用的尺寸").selectOption("seg-nano");
+    await expect(
+        dialog.getByLabel("训练时用的尺寸").locator('option[value^="d-fine-"]'),
+    ).toHaveCount(0);
     await submit.click();
     await expect(dialog.getByRole("alert")).toHaveText("还没填许可证");
     await dialog.getByLabel("许可证").fill("Apache-2.0");

@@ -219,18 +219,51 @@ def load_checkpoint(path: Path, expected_variant: str) -> dict[str, Any]:
     return content
 
 
-def save_checkpoint(path: Path, variant: str, classes: Sequence[str], model: Any) -> None:
-    """写出 D-FINE 检查点（仅张量与基本类型，去掉重复的顶层 class_embed / bbox_embed 键）。"""
+def _write_checkpoint(
+    path: Path, variant: str, classes: Sequence[str], state: Mapping[str, Any]
+) -> None:
+    """原子写出 D-FINE 检查点（先写临时文件再改名，避免中断时留下损坏文件）。"""
     import torch
 
-    torch.save(
-        {
-            "variant": variant,
-            "classes": list(classes),
-            "model": _strip_tied_keys(model.state_dict()),
-        },
-        path,
-    )
+    tmp = path.with_name(f"{path.name}.tmp")
+    try:
+        torch.save(
+            {
+                "variant": variant,
+                "classes": list(classes),
+                "model": dict(state),
+            },
+            tmp,
+        )
+        os.replace(tmp, path)
+    except BaseException:
+        tmp.unlink(missing_ok=True)
+        raise
+
+
+def save_checkpoint(path: Path, variant: str, classes: Sequence[str], model: Any) -> None:
+    """写出 D-FINE 检查点（仅张量与基本类型，去掉重复的顶层 class_embed / bbox_embed 键）。"""
+    _write_checkpoint(path, variant, classes, _strip_tied_keys(model.state_dict()))
+
+
+def _build_augmentation(seed: int) -> Any:
+    """按固定种子构造 Albumentations 增强流水线（A.Compose 2.x 不读取全局随机种子）。"""
+    os.environ.setdefault("NO_ALBUMENTATIONS_UPDATE", "1")
+    import albumentations as A
+
+    return A.Compose([getattr(A, k)(**v) for k, v in augmentation(False).items()], seed=seed)
+
+
+class _CliHooks(TrainingHooks):
+    """命令行训练时每轮打印一行进度；worker.py 传入自己的 hooks，不会重复打印。"""
+
+    def __init__(self, epochs: int) -> None:
+        self._epochs = epochs
+
+    def epoch_finished(self, epoch: int, loss: float | None, val_ap50: float | None) -> None:
+        loss_text = "n/a" if loss is None else f"{loss:.4f}"
+        ap_text = "n/a" if val_ap50 is None else f"{val_ap50:.3f}"
+        _safe_print(f"epoch {epoch}/{self._epochs}: loss {loss_text}, val AP50 {ap_text}")
 
 
 def create_model(
@@ -447,7 +480,7 @@ def train(args: argparse.Namespace) -> dict[str, Any]:
     validate_args(args)
     check_output_dir(args.out)
     split = prepare_split(args.data, args.val_data, args.val_ratio, args.seed, need_polygons=False)
-    return train_on(split, args, TrainingHooks())
+    return train_on(split, args, _CliHooks(args.epochs))
 
 
 def train_on(split: DataSplit, args: argparse.Namespace, hooks: TrainingHooks) -> dict[str, Any]:
@@ -460,8 +493,6 @@ def train_on(split: DataSplit, args: argparse.Namespace, hooks: TrainingHooks) -
         _safe_print(f"note: {note}")
 
     os.environ.setdefault("HF_HUB_OFFLINE", "1")
-    os.environ.setdefault("NO_ALBUMENTATIONS_UPDATE", "1")
-    import albumentations as A
     import numpy as np
     import torch
 
@@ -476,13 +507,22 @@ def train_on(split: DataSplit, args: argparse.Namespace, hooks: TrainingHooks) -
 
     work_dir = args.out.resolve() / WORK_DIR_NAME
     work_dir.mkdir(parents=True)
+    train_bin = work_dir / "train_images.bin"
+    val_bin = work_dir / "val_images.bin"
+    checkpoint = work_dir / "checkpoint.pth"
+    train_cache: _ImageCache | None = None
+    val_cache: _ImageCache | None = None
     try:
         model = create_model(args.variant, len(classes), args.init, args.coco_weights).to(device)
         ema = _ModelEma(model)
-        aug_pipe = A.Compose([getattr(A, k)(**v) for k, v in augmentation(False).items()])
-        train_cache = _ImageCache(work_dir / "train_images.bin", train_images, INPUT_SIZE)
-        val_cache = _ImageCache(work_dir / "val_images.bin", val_images, INPUT_SIZE)
+        aug_pipe = _build_augmentation(args.seed)
+        train_cache = _ImageCache(train_bin, train_images, INPUT_SIZE)
+        val_cache = _ImageCache(val_bin, val_images, INPUT_SIZE)
     except BaseException:
+        if train_cache is not None:
+            train_cache.__exit__(None, None, None)
+        if val_cache is not None:
+            val_cache.__exit__(None, None, None)
         shutil.rmtree(work_dir, ignore_errors=True)
         raise
 
@@ -509,68 +549,79 @@ def train_on(split: DataSplit, args: argparse.Namespace, hooks: TrainingHooks) -
     start = time.perf_counter()
     global_step = finished_epochs = 0
     best_score, best_state, stopped = -1.0, None, False
-    with train_cache, val_cache:
-        for epoch in range(1, args.epochs + 1):
-            model.train()
-            order = list(range(len(train_images)))
-            rng.shuffle(order)
-            loss_sum, batches_done = 0.0, 0
-            for batch_idx in range(batches_per_epoch):
-                indices = order[batch_idx * batch_size : (batch_idx + 1) * batch_size]
-                batch_tensors, batch_targets = [], []
-                for idx in indices:
-                    img_u8 = train_cache.read(idx)
-                    flipped = (not args.no_flip) and (rng.random() < 0.5)
-                    if flipped:
-                        img_u8 = np.ascontiguousarray(img_u8[:, ::-1, :])
-                    img_u8 = aug_pipe(image=img_u8)["image"]
-                    batch_tensors.append(
-                        torch.from_numpy(img_u8).permute(2, 0, 1).to(torch.float32) / 255.0
-                    )
-                    batch_targets.append(
-                        _make_target(train_images[idx], flip=flipped, device=device)
-                    )
-                factor = _lr_factor(global_step, warmup_steps, total_steps)
-                for group, base_lr in zip(optimizer.param_groups, base_lrs, strict=True):
-                    group["lr"] = base_lr * factor
-                optimizer.zero_grad(set_to_none=True)
-                loss = model(
-                    pixel_values=torch.stack(batch_tensors, dim=0).to(device), labels=batch_targets
-                ).loss
-                loss_val = float(loss.detach().item())
-                if not math.isfinite(loss_val):
-                    raise RuntimeError(
-                        f"non-finite loss ({loss_val}) at epoch {epoch}, step {global_step + 1}"
-                    )
-                loss.backward()
-                torch.nn.utils.clip_grad_norm_(model.parameters(), GRAD_CLIP_NORM)
-                optimizer.step()
-                ema.update(model)
-                global_step += 1
-                batches_done += 1
-                loss_sum += loss_val
-                hooks.training(epoch, args.epochs, batches_done / batches_per_epoch)
-                if hooks.should_stop():
-                    stopped = True
+    try:
+        with train_cache, val_cache:
+            for epoch in range(1, args.epochs + 1):
+                model.train()
+                order = list(range(len(train_images)))
+                rng.shuffle(order)
+                loss_sum, batches_done = 0.0, 0
+                for batch_idx in range(batches_per_epoch):
+                    indices = order[batch_idx * batch_size : (batch_idx + 1) * batch_size]
+                    batch_tensors, batch_targets = [], []
+                    for idx in indices:
+                        img_u8 = train_cache.read(idx)
+                        flipped = (not args.no_flip) and (rng.random() < 0.5)
+                        if flipped:
+                            img_u8 = np.ascontiguousarray(img_u8[:, ::-1, :])
+                        img_u8 = aug_pipe(image=img_u8)["image"]
+                        batch_tensors.append(
+                            torch.from_numpy(img_u8).permute(2, 0, 1).to(torch.float32) / 255.0
+                        )
+                        batch_targets.append(
+                            _make_target(train_images[idx], flip=flipped, device=device)
+                        )
+                    factor = _lr_factor(global_step, warmup_steps, total_steps)
+                    for group, base_lr in zip(optimizer.param_groups, base_lrs, strict=True):
+                        group["lr"] = base_lr * factor
+                    optimizer.zero_grad(set_to_none=True)
+                    loss = model(
+                        pixel_values=torch.stack(batch_tensors, dim=0).to(device),
+                        labels=batch_targets,
+                    ).loss
+                    loss_val = float(loss.detach().item())
+                    if not math.isfinite(loss_val):
+                        raise RuntimeError(
+                            f"non-finite loss ({loss_val}) at epoch {epoch}, step {global_step + 1}"
+                        )
+                    loss.backward()
+                    torch.nn.utils.clip_grad_norm_(model.parameters(), GRAD_CLIP_NORM)
+                    optimizer.step()
+                    ema.update(model)
+                    global_step += 1
+                    batches_done += 1
+                    loss_sum += loss_val
+                    hooks.training(epoch, args.epochs, batches_done / batches_per_epoch)
+                    if hooks.should_stop():
+                        stopped = True
+                        break
+                avg_loss = loss_sum / batches_done if batches_done > 0 else None
+                val_ap50 = _evaluate_model(
+                    ema.model, val_cache, val_images, classes, device, max(1, args.batch_size)
+                )
+                finished_epochs += 1
+                hooks.epoch_finished(epoch, avg_loss, val_ap50)
+                score = -1.0 if val_ap50 is None else val_ap50
+                if best_state is None or score >= best_score:
+                    best_score, best_state = score, _strip_tied_keys(ema.model.state_dict())
+                    _write_checkpoint(checkpoint, args.variant, classes, best_state)
+                if stopped:
                     break
-            avg_loss = loss_sum / batches_done if batches_done > 0 else None
-            val_ap50 = _evaluate_model(
-                ema.model, val_cache, val_images, classes, device, max(1, args.batch_size)
-            )
-            finished_epochs += 1
-            hooks.epoch_finished(epoch, avg_loss, val_ap50)
-            score = -1.0 if val_ap50 is None else val_ap50
-            if best_state is None or score >= best_score:
-                best_score, best_state = score, _strip_tied_keys(ema.model.state_dict())
-            if stopped:
-                break
+    except BaseException:
+        # 两个 .bin 在 with 退出时已关闭（Windows 上关闭后才能删除）；还没存出检查点就清掉空目录。
+        train_bin.unlink(missing_ok=True)
+        val_bin.unlink(missing_ok=True)
+        if not checkpoint.exists():
+            shutil.rmtree(work_dir, ignore_errors=True)
+        raise
+    else:
+        train_bin.unlink(missing_ok=True)
+        val_bin.unlink(missing_ok=True)
     seconds = time.perf_counter() - start
     assert best_state is not None
 
     hooks.stage("export")
-    checkpoint = work_dir / "checkpoint.pth"
     best_model = _load_state_into_model(build_config(args.variant, len(classes)), best_state)
-    save_checkpoint(checkpoint, args.variant, classes, best_model)
     export_dir = work_dir / "export"
     export_dir.mkdir(parents=True)
     export_onnx(best_model, export_dir / "model.onnx", len(classes))

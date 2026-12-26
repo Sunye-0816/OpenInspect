@@ -40,9 +40,15 @@ const WeightAsset* findWeightAsset(const std::string& id);
 const WeightAsset& anomalyWeights(const std::string& variant);
 
 // 检测、分割（不含付费许可的检测 XL、2XL）和缺陷检测的模型尺寸。
+// convertDetectVariants 只含能转换的 RF-DETR 检测尺寸（D-FINE 只能训练，不能转换）。
 const std::vector<std::string>& detectVariants();
+const std::vector<std::string>& convertDetectVariants();
 const std::vector<std::string>& segmentVariants();
 const std::vector<std::string>& anomalyVariants();
+
+bool isDFineVariant(const std::string& variant);
+// 任务与尺寸对应的 model.json architecture 字段（接口文档 3.22）。
+std::string modelArchitecture(const std::string& task, const std::string& variant);
 
 // 3.21 的权重对象。
 Json weightJson(const WeightAsset& asset, bool ready);

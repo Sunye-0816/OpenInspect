@@ -7,6 +7,8 @@ import {
     continuable,
     curve,
     DEFAULT_OPTIONS,
+    defaultInitWeights,
+    DFINE_SIZES,
     durationText,
     elapsedText,
     environmentNote,
@@ -15,6 +17,8 @@ import {
     jobModel,
     jobResult,
     jobTitle,
+    MODEL_SIZES,
+    modelArchitecture,
     nextModelName,
     optionsFor,
     progressText,
@@ -69,10 +73,19 @@ test("进度：知道什么写什么", () => {
     expect(progressText(job({ request: patchcore, progress: { remaining_sec: 120 } }))).toBe(
         "正在记良品的特征，还要约 2 分钟",
     );
+    expect(progressText(job({ stage: "evaluate", request: patchcore }))).toBe("正在给每张图算分数");
     expect(progressText(job({ stage: "export", request: patchcore }))).toBe("正在转换");
     expect(
         progressText(job({ request: { kind: "train", task: "anomaly", variant: "small" } })),
     ).toBe("正在训练");
+    expect(
+        progressText(
+            job({
+                stage: "evaluate",
+                request: { kind: "train", task: "anomaly", variant: "small" },
+            }),
+        ),
+    ).toBe("正在验证图上算结果");
     expect(progressText(job({ stopping: true }))).toBe("正在提前结束");
 });
 
@@ -135,15 +148,19 @@ test("新模型的名字比已有的大一版", () => {
     ).toBe("零件A-第11版");
 });
 
-test("能接着训练的模型：任务和尺寸要一样，还要有检查点", () => {
+test("能接着训练的模型：任务、结构和尺寸要一样，还要有检查点", () => {
     const models = [
         model("能"),
         model("没有检查点", { can_continue: false }),
         model("读不了", { meta: null }),
         model("分割", { meta: { task: "segment", architecture: "rf-detr-nano" } }),
         model("小号", { meta: { task: "detect", architecture: "rf-detr-small" } }),
+        model("dfine-n", { meta: { task: "detect", architecture: "d-fine-nano" } }),
+        model("dfine-s", { meta: { task: "detect", architecture: "d-fine-small" } }),
     ];
     expect(continuable(models, "detect", "nano").map((m) => m.name)).toEqual(["能"]);
+    expect(continuable(models, "detect", "d-fine-nano").map((m) => m.name)).toEqual(["dfine-n"]);
+    expect(continuable(models, "detect", "d-fine-small").map((m) => m.name)).toEqual(["dfine-s"]);
 });
 
 test("训练的参数：范围和服务一样", () => {
@@ -251,17 +268,31 @@ test("每种任务只带自己的选项；权重按任务和尺寸找；尺寸�
     expect(variantText("anomaly", "base")).toBe("Dinomaly base");
     expect(variantText("anomaly", "patchcore-small")).toBe("良品比对 small");
     expect(variantText("detect", "nano")).toBe("nano");
+    expect(variantText("detect", "d-fine-nano")).toBe("D-FINE nano");
+    expect(variantText("detect", "d-fine-small")).toBe("D-FINE small");
     expect(variantText("segment", "seg-small")).toBe("seg-small");
+    expect(defaultInitWeights("nano")).toBe("dinov2-small");
+    expect(defaultInitWeights("d-fine-nano")).toBe("d-fine-nano-coco");
+    expect(defaultInitWeights("d-fine-small")).toBe("d-fine-small-coco");
+    expect(modelArchitecture("detect", "nano")).toBe("rf-detr-nano");
+    expect(modelArchitecture("detect", "d-fine-nano")).toBe("d-fine-nano");
+    expect(modelArchitecture("anomaly", "patchcore-small")).toBe("patchcore-small");
+    // 转换对话框用 MODEL_SIZES，里面不能有 D-FINE。
+    expect(MODEL_SIZES.some((s) => s.variant.startsWith("d-fine-"))).toBe(false);
+    expect(DFINE_SIZES.map((s) => [s.variant, s.input, s.ms])).toEqual([
+        ["d-fine-nano", 640, 38],
+        ["d-fine-small", 640, 110],
+    ]);
 
     const weights = (
         id: string,
         use: "init" | "convert",
-        task: string,
+        tasks: string[],
         variant: string | null,
     ) => ({
         id,
         use,
-        tasks: [task],
+        tasks,
         variant,
         license: "Apache-2.0",
         evaluation_only: use === "convert",
@@ -271,12 +302,17 @@ test("每种任务只带自己的选项；权重按任务和尺寸找；尺寸�
         state: "ready" as const,
     });
     const all = [
-        weights("官方", "convert", "detect", "nano"),
-        weights("骨干", "init", "detect", null),
-        weights("小", "init", "anomaly", "small"),
-        weights("大", "init", "anomaly", "large"),
+        weights("官方", "convert", ["detect"], "nano"),
+        weights("骨干", "init", ["detect", "segment"], null),
+        weights("d-fine-nano-coco", "init", ["detect"], "d-fine-nano"),
+        weights("d-fine-small-coco", "init", ["detect"], "d-fine-small"),
+        weights("小", "init", ["anomaly"], "small"),
+        weights("大", "init", ["anomaly"], "large"),
     ];
     expect(initialWeights(all, "detect", "nano")?.id).toBe("骨干");
+    expect(initialWeights(all, "segment", "seg-nano")?.id).toBe("骨干");
+    expect(initialWeights(all, "detect", "d-fine-nano")?.id).toBe("d-fine-nano-coco");
+    expect(initialWeights(all, "detect", "d-fine-small")?.id).toBe("d-fine-small-coco");
     expect(initialWeights(all, "anomaly", "large")?.id).toBe("大");
     expect(initialWeights(all, "anomaly", "patchcore-small")?.id).toBe("小");
     expect(initialWeights(all, "anomaly", "base")).toBeNull();

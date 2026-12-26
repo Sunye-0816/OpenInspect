@@ -246,6 +246,50 @@ def test_train_passes_the_options_on(tmp_path: Path, monkeypatch: pytest.MonkeyP
     assert args2.source == "产线 2"
 
 
+def test_train_dfine(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    calls: list[tuple[Any, Any, Any]] = []
+    monkeypatch.setattr(worker.train_dfine, "train_on", lambda *args: calls.append(args))
+    monkeypatch.setattr(
+        worker,
+        "train_on",
+        lambda *args: pytest.fail("d-fine-* should not call train_rfdetr.train_on"),
+    )
+    coco = tmp_path / "d-fine-nano-coco.safetensors"
+    coco.write_bytes(b"coco")
+    channel, _ = make_channel()
+    worker.train(
+        train_job(tmp_path / "1", variant="d-fine-nano", init={"weights": str(coco)}),
+        tmp_path / "out1",
+        channel,
+    )
+    checkpoint = tmp_path / "checkpoint.pth"
+    checkpoint.touch()
+    worker.train(
+        train_job(
+            tmp_path / "2",
+            variant="d-fine-small",
+            init={"checkpoint": str(checkpoint)},
+            source="产线 3",
+        ),
+        tmp_path / "out2",
+        channel,
+    )
+
+    (split1, args1, hooks1), (split2, args2, _) = calls
+    assert isinstance(hooks1, worker._DetectionProgress)
+    assert split1.classes == ["孔"] and (len(split1.train), len(split1.val)) == (6, 2)
+    assert (args1.variant, args1.init, args1.coco_weights) == ("d-fine-nano", "coco", coco)
+    assert not hasattr(args1, "workers") and not hasattr(args1, "backbone_weights")
+    assert (args1.epochs, args1.batch_size, args1.lr) == (50, 4, 0.0002)
+    assert args1.no_flip and args1.seed == 3 and args1.device == "cuda"
+    assert (args2.variant, args2.init, args2.coco_weights) == (
+        "d-fine-small",
+        str(checkpoint),
+        None,
+    )
+    assert args2.source == "产线 3" and split2.val_source == ("零件A", split2.val[0].path.parent)
+
+
 def test_train_reports_unusable_data(tmp_path: Path) -> None:
     channel, _ = make_channel()
     job = train_job(tmp_path, variant="seg-nano")
@@ -500,8 +544,8 @@ def test_china_mirror() -> None:
 def test_import_without_optional_dependencies() -> None:
     code = (
         "import sys\n"
-        "for mod in ('rfdetr', 'anomalib', 'torch', 'numpy', 'cv2', 'PIL', 'onnx', 'onnxruntime'"
-        "):\n"
+        "for mod in ('rfdetr', 'anomalib', 'transformers', 'albumentations', 'safetensors',"
+        " 'torch', 'numpy', 'cv2', 'PIL', 'onnx', 'onnxruntime'):\n"
         "    sys.modules[mod] = None\n"
         "import oi_tools.worker\n"
     )

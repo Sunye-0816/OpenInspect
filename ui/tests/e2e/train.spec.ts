@@ -414,3 +414,81 @@ test("良品比对：没有步数，不带 max_steps，训练详情和模型结�
             "阈值 0.5 比 2 张良品里分数最高的一张高两成。放几张缺陷图再训练，才有建议阈值。",
     );
 });
+
+test("D-FINE：尺寸分组、下载对应 COCO 权重、列表和详情名字、接着训练只列同结构", async ({
+    page,
+}) => {
+    const violations = watchPolicyViolations(page);
+    await station.addDataset("零件C", BOXES, token);
+    await openTraining(page);
+
+    // 默认还是 RF-DETR nano；检测的尺寸分两组；切到 D-FINE nano 提示下载对应权重。
+    await page.getByRole("button", { name: "开始训练" }).click();
+    await dataset(page).selectOption("零件C");
+    const sizeSelect = dialog(page).getByLabel("尺寸");
+    await expect(sizeSelect).toHaveValue("nano");
+    await expect(sizeSelect.locator("optgroup")).toHaveCount(2);
+    await expect(sizeSelect.locator('optgroup[label="RF-DETR"] option')).toHaveCount(4);
+    await expect(
+        sizeSelect.locator('optgroup[label="D-FINE（快，适合没有显卡的工控机）"] option'),
+    ).toHaveCount(2);
+    await sizeSelect.selectOption("d-fine-nano");
+    await expect(dialog(page).getByLabel("从哪开始").locator('option[value=""]')).toHaveText(
+        "COCO 权重（第一次训练选它）",
+    );
+    await expect(dialog(page)).toContainText("还没下载 D-FINE 的权重（14.6 MB）");
+    await expect(dialog(page).getByRole("button", { name: "开始训练" })).toBeDisabled();
+
+    station.setTrainingScript([{ write: "d-fine-nano-coco.safetensors", text: "weights" }, DONE]);
+    await dialog(page).getByRole("button", { name: "现在下载" }).click();
+    await expect(dialog(page)).toBeHidden();
+    await expect(bar(page)).toContainText("下载权重 d-fine-nano-coco");
+    await bar(page).getByRole("button", { name: "知道了" }).click();
+
+    // 开始训练 D-FINE nano：请求带 d-fine-nano-coco，列表和详情显示 D-FINE nano 和 COCO 权重。
+    const dfineMeta = {
+        ...META,
+        name: "零件C-第1版",
+        architecture: "d-fine-nano",
+        input_width: 640,
+        input_height: 640,
+        mean: [0, 0, 0],
+        std: [1, 1, 1],
+    };
+    station.setTrainingScript([
+        { say: { type: "progress", stage: "train", fraction: 0.2, epoch: 1, epochs: 10 } },
+        ...OUTPUTS,
+        { write: "model.json", text: JSON.stringify(dfineMeta) },
+        DONE,
+    ]);
+    await page.getByRole("button", { name: "开始训练" }).click();
+    await dataset(page).selectOption("零件C");
+    await sizeSelect.selectOption("d-fine-nano");
+    await dialog(page).getByLabel("轮数").fill("10");
+    await dialog(page).getByRole("button", { name: "开始训练" }).click();
+    await expect(page.getByTestId("trainings")).toContainText("D-FINE nano");
+    await expect(page.getByTestId("trainings")).toContainText("做完了");
+    await expect(detail(page)).toContainText("检测，D-FINE nano");
+    await expect(detail(page)).toContainText("从哪开始COCO 权重");
+
+    const jobsRes = await page.request.get(`${station.url()}api/v1/training/jobs`, {
+        headers: { Authorization: `Bearer ${token}` },
+    });
+    expect(jobsRes.ok()).toBe(true);
+    const started = (await jobsRes.json()).jobs.find((j: { kind: string }) => j.kind === "train");
+    expect(started.request.variant).toBe("d-fine-nano");
+    expect(started.request.init).toEqual({ weights: "d-fine-nano-coco" });
+
+    // 接着训练只列同结构同尺寸：RF-DETR nano 和 D-FINE small 都看不到零件C-第1版，D-FINE nano 看得到。
+    await page.getByRole("button", { name: "开始训练" }).click();
+    await dataset(page).selectOption("零件C");
+    const initSelect = dialog(page).getByLabel("从哪开始");
+    await expect(initSelect.locator('option[value="零件C-第1版"]')).toHaveCount(0);
+    await sizeSelect.selectOption("d-fine-nano");
+    await expect(initSelect.locator('option[value="零件C-第1版"]')).toHaveCount(1);
+    await sizeSelect.selectOption("d-fine-small");
+    await expect(initSelect.locator('option[value="零件C-第1版"]')).toHaveCount(0);
+    await expect(dialog(page)).toContainText("还没下载 D-FINE 的权重（39.6 MB）");
+    await dialog(page).getByRole("button", { name: "取消" }).click();
+    expect(violations).toEqual([]);
+});

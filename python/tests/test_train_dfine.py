@@ -149,7 +149,24 @@ def _make_args(data: Path, out: Path, **overrides: Any) -> argparse.Namespace:
     return argparse.Namespace(**{**base, **overrides})
 
 
-def test_train_export_resume_and_early_stop(tmp_path: Path) -> None:
+def test_augmentation_follows_seed() -> None:
+    np = pytest.importorskip("numpy")
+    pytest.importorskip("albumentations")
+
+    img = np.random.default_rng(1).integers(40, 210, size=(64, 64, 3), dtype=np.uint8)
+    pipe_a = td._build_augmentation(seed=42)
+    pipe_b = td._build_augmentation(seed=42)
+    pipe_c = td._build_augmentation(seed=99)
+    out_a = [pipe_a(image=img)["image"] for _ in range(10)]
+    out_b = [pipe_b(image=img)["image"] for _ in range(10)]
+    out_c = [pipe_c(image=img)["image"] for _ in range(10)]
+    assert all(np.array_equal(a, b) for a, b in zip(out_a, out_b, strict=True))
+    assert any(not np.array_equal(a, c) for a, c in zip(out_a, out_c, strict=True))
+
+
+def test_train_export_resume_and_early_stop(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
     np, _, torch, ort = _require_dfine_deps()
 
     data_2cls = _make_tiny_dataset(tmp_path / "数据_二类", ["孔", "划痕"], include_empty=True)
@@ -174,12 +191,14 @@ def test_train_export_resume_and_early_stop(tmp_path: Path) -> None:
         def should_stop(self) -> bool:
             return self._stop_after is not None and len(self.batches) >= self._stop_after
 
-    # 1. 随机参数练一轮并导出（含无目标图）。
+    # 1. 随机参数练一轮并导出（含无目标图）；自定义 hooks 时 train_on 自己不打印每轮摘要。
     hooks = RecordingHooks()
     args1 = _make_args(data_2cls, out1)
     td.validate_args(args1)
     split1 = td.prepare_split(data_2cls, None, args1.val_ratio, args1.seed, need_polygons=False)
+    capsys.readouterr()
     report1 = td.train_on(split1, args1, hooks)
+    assert "epoch 1" not in capsys.readouterr().out
 
     assert hooks.stages == ["prepare", "train", "export", "evaluate"]
     assert len(hooks.batches) >= 1 and len(hooks.epochs) == 1
@@ -218,17 +237,41 @@ def test_train_export_resume_and_early_stop(tmp_path: Path) -> None:
     assert report_same["finished_epochs"] == 1
     assert (out_same / "model.onnx").is_file()
 
-    # 4. 接着训练（类别数不同：3 类）。
+    # 4. 接着训练（类别数不同：3 类）；命令行入口 train() 每轮打印一次轮数、损失、AP50。
     data_3cls = _make_tiny_dataset(
         tmp_path / "数据_三类", ["孔", "划痕", "压伤"], include_empty=False
     )
     out_diff = tmp_path / "模型_不同类别"
     args_diff = _make_args(data_3cls, out_diff, init=str(ckpt1), epochs=1)
+    capsys.readouterr()
     report_diff = td.train(args_diff)
+    cli_lines = [line for line in capsys.readouterr().out.splitlines() if line.startswith("epoch ")]
+    assert len(cli_lines) == 1
+    assert "epoch 1/1: loss " in cli_lines[0] and "val AP50 " in cli_lines[0]
     assert ModelMeta.load(out_diff / "model.json").classes == ["孔", "划痕", "压伤"]
     assert report_diff["finished_epochs"] == 1
 
-    # 5. 导出后 ONNX Runtime 与 PyTorch 逐个对比（构造非退化随机权重，避免 topk 浮点并列）。
+    # 5. 练到一半出错：保留前面最好一轮的 checkpoint.pth，两个 .bin 缓存已关闭并删掉。
+    out_fail = tmp_path / "模型_中途失败"
+    args_fail = _make_args(data_2cls, out_fail, epochs=2, batch_size=2)
+
+    class FailOnEpoch2Hooks(TrainingHooks):
+        def training(self, epoch: int, epochs: int, fraction: float) -> None:
+            if epoch == 2:
+                raise RuntimeError("simulated crash on epoch 2")
+
+    with pytest.raises(RuntimeError, match="simulated crash on epoch 2"):
+        td.train_on(split1, args_fail, FailOnEpoch2Hooks())
+    work_fail = out_fail / WORK_DIR_NAME
+    assert (work_fail / "checkpoint.pth").is_file()
+    assert not (work_fail / "checkpoint.pth.tmp").exists()
+    assert not (work_fail / "train_images.bin").exists()
+    assert not (work_fail / "val_images.bin").exists()
+    assert td.load_checkpoint(work_fail / "checkpoint.pth", "d-fine-nano")["variant"] == (
+        "d-fine-nano"
+    )
+
+    # 6. 导出后 ONNX Runtime 与 PyTorch 逐个对比（构造非退化随机权重，避免 topk 浮点并列）。
     torch.manual_seed(7)
     parity_model = td.create_model("d-fine-nano", 2, "random").eval()
     with torch.no_grad():
