@@ -62,8 +62,8 @@ public:
     // 进程没了返回 kUnavailable，说明里有退出码。
     Status wait(Clock::time_point deadline, Json* reply);
 
-    // run 太久没做完时它说停在哪一行，没说过是空的。
-    std::optional<ScriptProblem> slow() const;
+    // run 太久没做完时它说停在哪一行。还没说的话最多等到 deadline，等不到是空的。
+    std::optional<ScriptProblem> slow(Clock::time_point deadline);
 
     void kill();
 
@@ -72,7 +72,7 @@ private:
     void onLine(const std::string& line);
     void write(Json message);
 
-    mutable std::mutex mutex_;  // 下面到 slow_
+    std::mutex mutex_;  // 下面到 slow_
     std::condition_variable changed_;
     std::int64_t id_ = 0;
     std::optional<Json> reply_;

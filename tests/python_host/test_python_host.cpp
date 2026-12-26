@@ -275,6 +275,16 @@ void testKeptInputsGetNewMemory() {
     }
 }
 
+// 电脑很忙时，停在哪一行可能超时以后才说得出来。
+void testLateLine() {
+    Setup setup("late line");
+    auto op = setup.make("hang, says late");
+    CHECK(op->init({{"timeout_ms", std::int64_t{1000}}}).ok());
+    const oi::Status st = runOnce(op.get(), grayImage(8, 8, 13));
+    CHECK(st.code() == StatusCode::kDeadlineExceeded);
+    CHECK(st.message() == "line 7: run() took longer than 1000 ms");
+}
+
 void testCrashAndHang() {
     for (const std::string what : {"crash", "hang", "close output"}) {
         Setup setup(what);
@@ -511,6 +521,7 @@ int main() {
     testRun();
     testKeptInputsGetNewMemory();
     testCrashAndHang();
+    testLateLine();
     testRestartTakesLongerThanOneRun();
     testBadAnswers();
     testInitFails();

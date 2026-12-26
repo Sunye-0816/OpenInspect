@@ -20,6 +20,7 @@ namespace {
 using Clock = PythonProcess::Clock;
 
 constexpr std::chrono::seconds kInitTime{60};
+constexpr std::chrono::milliseconds kSlowGrace{200};  // 超时了，再等它这么久说停在哪一行
 constexpr std::chrono::seconds kTrimInterval{10};
 constexpr std::uintmax_t kMaxLogBytes = 4 * 1024 * 1024;
 constexpr std::size_t kKeepLogBytes = 1024 * 1024;
@@ -193,7 +194,7 @@ private:
         std::string message;
         if (st.code() == StatusCode::kDeadlineExceeded) {
             message = "run() took longer than " + std::to_string(timeout_.count()) + " ms";
-            if (const auto slow = process_->slow()) {
+            if (const auto slow = process_->slow(Clock::now() + kSlowGrace)) {
                 if (slow->line > 0) message = "line " + std::to_string(slow->line) + ": " + message;
             }
         } else {
