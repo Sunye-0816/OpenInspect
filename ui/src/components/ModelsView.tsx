@@ -25,6 +25,7 @@ import {
 import "../models.css";
 import { saveBlob } from "../saveBlob";
 import { formatNumber, timeText } from "../text";
+import { isPatchCore } from "../training";
 import { AnnotatePage } from "./AnnotatePage";
 import { ConfirmDialog } from "./ConfirmDialog";
 import { ImportModelDialog } from "./ImportModelDialog";
@@ -53,18 +54,20 @@ function sourceText(model: ModelInfo): string {
 interface AnomalyProps {
     result: AnomalyResult;
     suggested: number | null;
+    patchcore: boolean;
 }
 
-// 缺陷检测训练完，在验证图上能不能把良品和缺陷分开。
-function AnomalyResults({ result, suggested }: AnomalyProps) {
+// 缺陷检测训练完，在验证图上（良品比对是全部图上）能不能把良品和缺陷分开。
+function AnomalyResults({ result, suggested, patchcore }: AnomalyProps) {
     const { good, goodMax, defects, samples } = result;
     return (
         <>
-            <h4>训练后在验证图上的结果</h4>
+            <h4>{patchcore ? "训练后的结果" : "训练后在验证图上的结果"}</h4>
             {defects === null ? (
                 <p data-testid="anomaly-result">
-                    数据集里没有缺陷图，不知道能不能把缺陷挑出来。阈值 0.5 是按 {good}{" "}
-                    张验证用的良品图里分数最高的一张定的。放几张缺陷图再训练，才有建议阈值。
+                    {patchcore
+                        ? `数据集里没有缺陷图，不知道能不能把缺陷挑出来。阈值 0.5 比 ${good} 张良品里分数最高的一张高两成。放几张缺陷图再训练，才有建议阈值。`
+                        : `数据集里没有缺陷图，不知道能不能把缺陷挑出来。阈值 0.5 是按 ${good} 张验证用的良品图里分数最高的一张定的。放几张缺陷图再训练，才有建议阈值。`}
                 </p>
             ) : (
                 <p
@@ -76,12 +79,17 @@ function AnomalyResults({ result, suggested }: AnomalyProps) {
                     {scoreText(defects.min)}。
                     {suggested === null
                         ? `阈值用 0.5 时漏检 ${defects.missed} 张、误报 ${defects.falseAlarms} 张。` +
-                          "可以多放些良品图、多练几步，或者换大一点的尺寸再试。"
-                        : `阈值用建议的 ${scoreText(suggested)}，验证图上不漏检也不误报。`}
+                          (patchcore
+                              ? "可以多放些良品图、把输入边长改大，或者改用 Dinomaly 再试。"
+                              : "可以多放些良品图、多练几步，或者换大一点的尺寸再试。")
+                        : `阈值用建议的 ${scoreText(suggested)}，${patchcore ? "这些图" : "验证图"}上不漏检也不误报。`}
                 </p>
             )}
             <details className="problem-images">
-                <summary>验证图的分数（{samples.length} 张，越高越像缺陷）</summary>
+                <summary>
+                    {patchcore ? "每张图的分数" : "验证图的分数"}（{samples.length}{" "}
+                    张，越高越像缺陷）
+                </summary>
                 <ul>
                     {samples.slice(0, MAX_PROBLEM_IMAGES).map((s, i) => (
                         <li key={i}>
@@ -214,7 +222,11 @@ function ModelPanel({ model, canEdit, canAnnotate, onDeleted }: DetailProps) {
                 </>
             )}
             {anomaly !== null && (
-                <AnomalyResults result={anomaly} suggested={model.suggested_threshold} />
+                <AnomalyResults
+                    result={anomaly}
+                    suggested={model.suggested_threshold}
+                    patchcore={isPatchCore(model.meta?.architecture ?? "")}
+                />
             )}
             {problems.length > 0 && (
                 <details className="problem-images">

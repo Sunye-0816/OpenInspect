@@ -602,7 +602,8 @@ rfdetr 的 COCO 预训练模型有 91 个槽位，槽位号就是 COCO 的类别
 - **阈值调节**：调大 `threshold` 更宽松，调小更严格。由于 anomalib 的 `F1AdaptiveThreshold` 可能把 `θ` 定在验证集最低分缺陷图本身（使其归一化后正好落在 `0.5` 附近并在严格 `> 0.5` 下漏检），建议验证时放入少量缺陷图，优先采用 `train_report.json` 给出的 `suggested_threshold`（良品最高原始分与缺陷最低原始分中点换算值），再按产线实测微调；无缺陷图时 `θ` 取验证集良品最高原始分，良品均不超过 `0.5`。
 - **实测耗时**（macOS Apple M2 CPU，Release 构建，ONNX Runtime 1.32.0 CPU 执行提供器，输入 `392 × 392`，`oi_cli bench --warmup 3 --repeat 20`）：
   - `dinomaly-small`：均值 `241.8 ms`，p50 `236.4 ms`，p95 `275.0 ms`；
-  - `dinomaly-base`：均值 `767.6 ms`，p50 `752.0 ms`，p95 `856.2 ms`。
+  - `dinomaly-base`：均值 `767.6 ms`，p50 `752.0 ms`，p95 `856.2 ms`；
+  - `patchcore-small`（随机参数、特征库 `10000`）：均值 `179.3 ms`，p50 `178.3 ms`，p95 `180.4 ms`。
   - CPU 工控机优先选 `small`；更高节拍需求可减小输入尺寸（如 `--size 280`，须为 14 的倍数）或使用后续 GPU 后端。
 - **示例流程**（仓库不包含模型权重，不设 CTest）：
 
@@ -1376,12 +1377,14 @@ oi_station D:/line1/station.json --plugins plugins --ui-dir ui --listen 0.0.0.0 
 **权重和开始任务**（接口文档 3.21、3.22，`training_weights.h`、`training_requests.h`）：
 
 - 能用的公开权重写死在 `training_weights.cpp`：地址、文件名、校验值、能不能交付。检测、分割起步用的 DINOv2 的版本和 SHA256 同
-  `python/oi_tools/rfdetr_init.py`；缺陷检测的编码器是 timm 发布的带寄存器的 DINOv2，small、base、large 各一个文件；RF-DETR 官方权重
-  照 rfdetr 自带的清单，升级 rfdetr 时一起核对。下好的放在训练目录的 `weights/`，由训练程序核对校验值，对了服务才挪过去，所以文件在
-  就能用。
+  `python/oi_tools/rfdetr_init.py`；缺陷检测的编码器是 timm 发布的带寄存器的 DINOv2，small、base、large 各一个文件，`patchcore-small` 与
+  Dinomaly `small` 共用 `dinov2-reg-small`（`anomalyWeights("patchcore-small")` 映射到它）；RF-DETR 官方权重照 rfdetr 自带的清单，
+  升级 rfdetr 时一起核对。下好的放在训练目录的 `weights/`，由训练程序核对校验值，对了服务才挪过去，所以文件在就能用。
 - 接口只收名字和编号：路径由服务拼好写进任务文件，请求里带不进路径和命令行。
-- 缺陷检测训练（`oi_tools/train_dinomaly.py`）按步数算，没有轮、没有准确度曲线，也不能提前结束、不能接着以前的模型训练。编码器
-  从 `weights/` 里的文件读，训练时不联网：anomalib 自己会叫 timm 去下载，所以建模型时把 timm 的地址换成本地文件。
+- 缺陷检测训练在 `worker.py` 的 `_train_anomaly` 按 `variant` 分发：`patchcore-small` 调 `oi_tools/train_patchcore.py`（选项只有 `size`、
+  `batch_size`、`seed`、`device`，不收 `max_steps`、`val_ratio`，没有训练曲线），其余（`small`、`base`、`large`）调 `oi_tools/train_dinomaly.py`
+  （按步数算，没有轮和准确度曲线）。两者都不能提前结束、不能接着以前的模型训练，编码器权重都从 `weights/` 里的文件读，训练时不联网：
+  anomalib 自己会叫 timm 去下载，所以建模型时把 timm 的地址换成本地文件。
 - 训练、转换和检测运行互斥：开始任务和开始运行都拿着 `edit_mutex` 查对方。检查数据集和下载在运行时也能跑，用低优先级。
 - 模型做好以后和导入走同一个函数。训练的时候名字被别人占了就在后面加 `-2`、`-3`，不会白训练。
 

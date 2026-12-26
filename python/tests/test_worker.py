@@ -325,6 +325,53 @@ def test_train_anomaly(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     assert sent[3] == {"type": "history", "step": 10, "loss": 0.75}
 
 
+def test_train_anomaly_patchcore(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    calls: list[tuple[tuple[Any, ...], dict[str, Any]]] = []
+    monkeypatch.setattr(
+        worker.train_patchcore, "train_on_images", lambda *a, **k: calls.append((a, k))
+    )
+    monkeypatch.setattr(
+        worker.train_dinomaly,
+        "train_on_images",
+        lambda *a, **k: pytest.fail("patchcore-small should not call train_dinomaly"),
+    )
+    files = tmp_path / "零件C"
+    for name in ("good/2.png", "good/1.png", "defect/bad.png"):
+        path = files / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.touch()
+    options = {"size": 280, "batch_size": 4, "seed": 2, "device": "cpu"}
+    job = {
+        "kind": "train",
+        "task": "anomaly",
+        "name": "零件C-第1版",
+        "variant": "patchcore-small",
+        "dataset": {"name": "零件C", "files": str(files), "coco": "unused"},
+        "val_dataset": None,
+        "init": {"weights": "w/small.safetensors"},
+        "options": options,
+        "license": "Apache-2.0",
+        "source": "工位 1",
+    }
+    channel, sent = make_channel()
+    assert worker.train(job, tmp_path / "out", channel) == {}
+    assert len(calls) == 1
+    (good, defect, out), named = calls[0]
+    assert [p.name for p in good] == ["1.png", "2.png"] and [p.name for p in defect] == ["bad.png"]
+    assert out == tmp_path / "out" and options.items() <= named.items()
+    assert not ({"max_steps", "val_ratio", "encoder"} & named.keys())
+    assert named["encoder_weights"] == Path("w/small.safetensors")
+    assert (named["data_label"], named["name"], named["source"]) == (
+        "零件C",
+        "零件C-第1版",
+        "工位 1",
+    )
+    named["hooks"].stage("train")
+    channel._sent -= 1
+    named["hooks"].step_finished(1, 2)
+    assert sent[-1]["stage"] == "train" and sent[-1]["fraction"] == pytest.approx(0.02 + 0.5 * 0.88)
+
+
 class _Server(ThreadingHTTPServer):
     ranges: list[str | None]
     cut_after: int | None  # 第一次只给这么多字节就断

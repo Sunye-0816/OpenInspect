@@ -136,7 +136,9 @@ const WeightAsset* findWeightAsset(const std::string& id) {
 }
 
 const WeightAsset& anomalyWeights(const std::string& variant) {
-    return *findWeightAsset("dinov2-reg-" + variant);
+    // patchcore-small 共用 Dinomaly small 的带寄存器 DINOv2 编码器。
+    const std::string encoder = variant == "patchcore-small" ? "small" : variant;
+    return *findWeightAsset("dinov2-reg-" + encoder);
 }
 
 const std::vector<std::string>& detectVariants() {
@@ -151,7 +153,7 @@ const std::vector<std::string>& segmentVariants() {
 }
 
 const std::vector<std::string>& anomalyVariants() {
-    static const std::vector<std::string> variants = {"small", "base", "large"};
+    static const std::vector<std::string> variants = {"small", "base", "large", "patchcore-small"};
     return variants;
 }
 

@@ -20,6 +20,7 @@ import {
     progressText,
     trainProblem,
     valDatasetProblem,
+    variantText,
 } from "../../src/training";
 
 function job(more: Partial<TrainingJob>): TrainingJob {
@@ -64,6 +65,14 @@ test("进度：知道什么写什么", () => {
     expect(progressText(job({ stage: "download", progress: { done_bytes: 5 * 1024 ** 2 } }))).toBe(
         "正在下载，5.0 MB",
     );
+    const patchcore = { kind: "train", task: "anomaly", variant: "patchcore-small" };
+    expect(progressText(job({ request: patchcore, progress: { remaining_sec: 120 } }))).toBe(
+        "正在记良品的特征，还要约 2 分钟",
+    );
+    expect(progressText(job({ stage: "export", request: patchcore }))).toBe("正在转换");
+    expect(
+        progressText(job({ request: { kind: "train", task: "anomaly", variant: "small" } })),
+    ).toBe("正在训练");
     expect(progressText(job({ stopping: true }))).toBe("正在提前结束");
 });
 
@@ -199,15 +208,50 @@ test("单独选的验证数据集：类别、标法要和训练的对得上", ()
     expect(valDatasetProblem("segment", train, labeled({ 划痕: 3 }, false))).toContain("轮廓");
 });
 
-test("每种任务只带自己的选项；权重按任务和尺寸找", () => {
+test("每种任务只带自己的选项；权重按任务和尺寸找；尺寸名字", () => {
     const common = ["batch_size", "val_ratio", "seed", "device"];
-    expect(Object.keys(optionsFor("anomaly", DEFAULT_OPTIONS))).toEqual([
+    expect(Object.keys(optionsFor("anomaly", "small", DEFAULT_OPTIONS))).toEqual([
         ...common,
         "max_steps",
         "size",
     ]);
-    expect(optionsFor("detect", DEFAULT_OPTIONS)).not.toHaveProperty("size");
-    expect(optionsFor("segment", DEFAULT_OPTIONS).epochs).toBe(100);
+    expect(Object.keys(optionsFor("anomaly", "patchcore-small", DEFAULT_OPTIONS))).toEqual([
+        "batch_size",
+        "seed",
+        "device",
+        "size",
+    ]);
+    expect(optionsFor("detect", "nano", DEFAULT_OPTIONS)).not.toHaveProperty("size");
+    expect(optionsFor("segment", "seg-nano", DEFAULT_OPTIONS).epochs).toBe(100);
+
+    // 先选 Dinomaly 把步数填错，换成良品比对时不带 max_steps，能通过检查。
+    const badSteps = { ...DEFAULT_OPTIONS, max_steps: 0 };
+    const anomalyBase = {
+        kind: "train" as const,
+        model: "外观-第1版",
+        task: "anomaly" as const,
+        dataset: "外观",
+    };
+    expect(
+        trainProblem({
+            ...anomalyBase,
+            variant: "small",
+            options: optionsFor("anomaly", "small", badSteps),
+        }),
+    ).toContain("步数");
+    expect(
+        trainProblem({
+            ...anomalyBase,
+            variant: "patchcore-small",
+            options: optionsFor("anomaly", "patchcore-small", badSteps),
+        }),
+    ).toBeNull();
+
+    expect(variantText("anomaly", "small")).toBe("Dinomaly small");
+    expect(variantText("anomaly", "base")).toBe("Dinomaly base");
+    expect(variantText("anomaly", "patchcore-small")).toBe("良品比对 small");
+    expect(variantText("detect", "nano")).toBe("nano");
+    expect(variantText("segment", "seg-small")).toBe("seg-small");
 
     const weights = (
         id: string,
@@ -234,6 +278,7 @@ test("每种任务只带自己的选项；权重按任务和尺寸找", () => {
     ];
     expect(initialWeights(all, "detect", "nano")?.id).toBe("骨干");
     expect(initialWeights(all, "anomaly", "large")?.id).toBe("大");
+    expect(initialWeights(all, "anomaly", "patchcore-small")?.id).toBe("小");
     expect(initialWeights(all, "anomaly", "base")).toBeNull();
 });
 

@@ -23,11 +23,13 @@ import {
     continuable,
     DEFAULT_OPTIONS,
     initialWeights,
+    isPatchCore,
     MODEL_SIZES,
     nextModelName,
     optionsFor,
     trainProblem,
     valDatasetProblem,
+    variantText,
 } from "../training";
 import { updateJob } from "../trainingJob";
 import { ConfirmDialog } from "./ConfirmDialog";
@@ -49,7 +51,9 @@ function sizeOptions(task: Task): { variant: string; text: string }[] {
     if (task === "anomaly") {
         return ANOMALY_SIZES.map(({ variant, ms }) => ({
             variant,
-            text: `${variant}：${speedText(ms)}`,
+            text: isPatchCore(variant)
+                ? `${variantText(task, variant)}：不用训练，10 来张良品就行，${speedText(ms)}`
+                : `${variantText(task, variant)}：${speedText(ms)}`,
         }));
     }
     return MODEL_SIZES.filter((s) => s.task === task).map(({ variant, input, ms }) => ({
@@ -109,6 +113,7 @@ export function TrainDialog({ env, runState, from, onStarted, onCancel }: Props)
     const chosen = usable.find((d) => d.name === pickedDataset);
     const dataset = chosen?.name ?? "";
     const anomaly = task === "anomaly";
+    const patchcore = anomaly && isPatchCore(variant);
     const boxesOnly = chosen?.kind === "labeled" && chosen.summary?.has_polygons !== true;
     const starts = continuable(models ?? [], task, variant);
     const init =
@@ -160,7 +165,7 @@ export function TrainDialog({ env, runState, from, onStarted, onCancel }: Props)
         variant,
         dataset,
         ...(anomaly ? {} : { init }),
-        options: optionsFor(task, options),
+        options: optionsFor(task, variant, options),
     };
 
     async function start(stopFirst: boolean) {
@@ -271,10 +276,21 @@ export function TrainDialog({ env, runState, from, onStarted, onCancel }: Props)
                     </select>
                 </label>
                 <p className="param-note">
-                    越大一般越准，也越慢。毫秒数是在苹果 M2 的处理器上
-                    {anomaly && `、输入 ${DEFAULT_OPTIONS.size} × ${DEFAULT_OPTIONS.size} 时`}
-                    测的，工控机上要实测。
-                    {anomaly && "嫌慢时可以把输入边长改小，不过小缺陷可能看不清。"}
+                    {patchcore ? (
+                        <>
+                            良品比对只看每一小块像不像良品，不管位置：少一个孔、漏装一个件查不出来，这种要用检测数个数。毫秒数是在苹果{" "}
+                            M2 的处理器上、输入 {DEFAULT_OPTIONS.size} × {DEFAULT_OPTIONS.size}{" "}
+                            时测的，工控机上要实测。
+                        </>
+                    ) : (
+                        <>
+                            越大一般越准，也越慢。毫秒数是在苹果 M2 的处理器上
+                            {anomaly &&
+                                `、输入 ${DEFAULT_OPTIONS.size} × ${DEFAULT_OPTIONS.size} 时`}
+                            测的，工控机上要实测。
+                            {anomaly && "嫌慢时可以把输入边长改小，不过小缺陷可能看不清。"}
+                        </>
+                    )}
                 </p>
                 {!anomaly && (
                     <label>
@@ -307,17 +323,19 @@ export function TrainDialog({ env, runState, from, onStarted, onCancel }: Props)
                     </p>
                 )}
                 {anomaly ? (
-                    <label>
-                        步数（一步练一批图）
-                        <input
-                            type="number"
-                            min={1}
-                            max={1000000}
-                            value={shown(options.max_steps)}
-                            disabled={starting}
-                            onChange={(e) => option("max_steps", e.target.valueAsNumber)}
-                        />
-                    </label>
+                    !patchcore && (
+                        <label>
+                            步数（一步练一批图）
+                            <input
+                                type="number"
+                                min={1}
+                                max={1000000}
+                                value={shown(options.max_steps)}
+                                disabled={starting}
+                                onChange={(e) => option("max_steps", e.target.valueAsNumber)}
+                            />
+                        </label>
+                    )
                 ) : (
                     <label>
                         轮数
@@ -347,6 +365,7 @@ export function TrainDialog({ env, runState, from, onStarted, onCancel }: Props)
                     <MoreOptions
                         env={env}
                         anomaly={anomaly}
+                        patchcore={patchcore}
                         options={options}
                         others={usable.filter((d) => d.name !== dataset && d.kind === "labeled")}
                         option={option}
@@ -391,6 +410,7 @@ export function TrainDialog({ env, runState, from, onStarted, onCancel }: Props)
 interface MoreProps {
     env: TrainingEnvironment;
     anomaly: boolean;
+    patchcore: boolean;
     options: TrainOptions;
     others: DatasetInfo[]; // 能拿来验证的别的数据集
     option<K extends keyof TrainOptions>(key: K, value: TrainOptions[K]): void;
@@ -398,7 +418,7 @@ interface MoreProps {
 
 const shown = (v: number) => (Number.isNaN(v) ? "" : v);
 
-function MoreOptions({ env, anomaly, options, others, option }: MoreProps) {
+function MoreOptions({ env, anomaly, patchcore, options, others, option }: MoreProps) {
     return (
         <div className="more-options">
             <label>
@@ -450,7 +470,7 @@ function MoreOptions({ env, anomaly, options, others, option }: MoreProps) {
                     </label>
                 </>
             )}
-            {(anomaly || options.val_dataset === null) && (
+            {!patchcore && (anomaly || options.val_dataset === null) && (
                 <label>
                     {anomaly ? "留出多少良品图做验证（%）" : "留出多少（%）"}
                     <input
