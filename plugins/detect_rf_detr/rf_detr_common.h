@@ -92,10 +92,11 @@ oi::Status readIntParam(const oi::Params& params, const std::string& name, std::
 // 解析 RF-DETR 算子的 6 个共用参数。
 oi::Status parseCommonParams(const oi::Params& params, CommonParams* out);
 
-// 从 model_path 同目录读取 model.json，核对 task、architecture 前缀、resize 与权重许可证。
+// 从 model_path 同目录读取 model.json，核对 task、允许的 architecture 前缀（后缀非空）、resize 与
+// 权重许可证。
 oi::Status loadAndCheckModelMeta(const std::string& model_path, const std::string& expected_task,
-                                 const std::string& required_arch_prefix, oi::ModelMeta* out_meta,
-                                 std::string* out_meta_path);
+                                 const std::vector<std::string>& allowed_arch_prefixes,
+                                 oi::ModelMeta* out_meta, std::string* out_meta_path);
 
 // 通过宿主注册表创建推理后端并调用 backend->load() 加载模型。
 oi::Status createAndLoadBackend(const oi::Registry* registry, const char* op_name,

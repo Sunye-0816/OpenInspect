@@ -224,8 +224,10 @@ void testInfo(const oi::Registry& reg) {
     if (!op) return;
     const oi::OperatorInfo info = op->info();
     CHECK(info.name == "detect.rf_detr");
+    CHECK(info.label == "目标检测");
     CHECK(info.version == "0.2.0");
     CHECK(info.license == "Apache-2.0 AND Zlib");
+    CHECK(contains(info.summary, "RF-DETR") && contains(info.summary, "D-FINE"));
     CHECK(contains(info.summary, "0.5"));
     CHECK(info.inputs.size() == 1 && info.inputs[0].name == "image" &&
           info.inputs[0].type == "Image");
@@ -679,12 +681,22 @@ void testInitAndRunErrors(const oi::Registry& reg, const fs::path& root) {
     createAndInit(reg, {{"model_path", seg_onnx}}, &st);
     CHECK(st.code() == oi::StatusCode::kInvalidArgument);
 
-    // architecture 不以 rf-detr- 开头。
+    // architecture 不以 rf-detr- 或 d-fine- 开头（或后缀为空）均报错。
     const std::string arch_onnx = writeModelDir(
         root / fs::u8path("错误测试_结构"),
-        makeMetaJson(4, 4, 3, "rgb", "[0,0,0]", "[1,1,1]", R"(["a"])", 10, "detect", "d-fine-m"));
+        makeMetaJson(4, 4, 3, "rgb", "[0,0,0]", "[1,1,1]", R"(["a"])", 10, "detect", "yolo-x"));
     createAndInit(reg, {{"model_path", arch_onnx}}, &st);
     CHECK(st.code() == oi::StatusCode::kInvalidArgument);
+    CHECK(contains(st.message(), "rf-detr-") && contains(st.message(), "d-fine-"));
+
+    for (const char* empty_suffix : {"rf-detr-", "d-fine-"}) {
+        const std::string empty_onnx =
+            writeModelDir(root / fs::u8path(std::string("错误测试_空后缀_") + empty_suffix),
+                          makeMetaJson(4, 4, 3, "rgb", "[0,0,0]", "[1,1,1]", R"(["a"])", 10,
+                                       "detect", empty_suffix));
+        createAndInit(reg, {{"model_path", empty_onnx}}, &st);
+        CHECK(st.code() == oi::StatusCode::kInvalidArgument);
+    }
 
     // 许可证被拒（AGPL-3.0-only -> kPermissionDenied）。
     const std::string agpl_onnx =
@@ -767,6 +779,35 @@ void testSegmentModelHint(const oi::Registry& reg, const fs::path& root) {
     createAndInit(reg, {{"model_path", seg_onnx}}, &st);
     CHECK(st.code() == oi::StatusCode::kInvalidArgument);
     CHECK(contains(st.message(), "segment.rf_detr"));
+}
+
+void testDFineModelNoEmptySlots(const oi::Registry& reg, const fs::path& root) {
+    // d-fine-nano：无空类别槽位，mean 全 0、std 全 1，按同套解码输出全部类别。
+    const std::string meta = makeMetaJson(4, 4, 3, "rgb", "[0.0, 0.0, 0.0]", "[1.0, 1.0, 1.0]",
+                                          R"(["hole", "scratch"])", 300, "detect", "d-fine-nano");
+    const std::string onnx = writeModelDir(root / fs::u8path("dfine_模型"), meta);
+    setFakeShape(1, 3, 4, 4, 2, 2);
+    g_fake.next_outputs[0].data = {0.5f, 0.5f, 0.2f, 0.4f, 0.25f, 0.75f, 0.1f, 0.2f};
+    g_fake.next_outputs[1].data = {2.0f, -5.0f, -5.0f, 1.0f};
+
+    oi::Status st;
+    auto op = createAndInit(reg, {{"model_path", onnx}, {"score_threshold", 0.5}}, &st);
+    CHECK(st.ok());
+    if (!st.ok()) return;
+
+    oi::Image img = oi::Image::allocate(100, 50, 3, oi::PixelDepth::kU8);
+    oi::Context ctx;
+    ctx.set("in.image", img);
+    CHECK(op->run(ctx, {"in.image"}, {"det.detections", "det.count"}).ok());
+    const auto* dets = ctx.get<std::vector<oi::Detection>>("det.detections");
+    const auto* count = ctx.get<std::int64_t>("det.count");
+    CHECK(dets != nullptr && count != nullptr && *count == 2 && dets->size() == 2);
+    if (dets != nullptr && dets->size() == 2) {
+        CHECK((*dets)[0].class_id == 0 && (*dets)[0].class_name == "hole");
+        CHECK((*dets)[1].class_id == 1 && (*dets)[1].class_name == "scratch");
+        CHECK(near((*dets)[0].box.cx, 49.5, 1e-5) && near((*dets)[0].box.width, 20.0, 1e-5));
+        CHECK(near((*dets)[1].box.cx, 24.5, 1e-5) && near((*dets)[1].box.cy, 37.0, 1e-5));
+    }
 }
 
 std::string jsonEscape(const std::string& s) {
@@ -1037,6 +1078,7 @@ int main() {
     testDecodeAndRepeatability(reg, root);
     testInitAndRunErrors(reg, root);
     testSegmentModelHint(reg, root);
+    testDFineModelNoEmptySlots(reg, root);
     testModelReuseAndNeedsStop(reg, root);
 
     fs::remove_all(root, ec);

@@ -22,19 +22,20 @@ namespace {
 
 constexpr char kOpName[] = "detect.rf_detr";
 constexpr char kOpVersion[] = "0.2.0";
-constexpr char kArchPrefix[] = "rf-detr-";
+constexpr char kRfDetrArchPrefix[] = "rf-detr-";
+constexpr char kDFineArchPrefix[] = "d-fine-";
 
 class DetectRfDetrOp : public oi::IOperator {
 public:
     oi::OperatorInfo info() const override {
         oi::OperatorInfo i;
         i.name = kOpName;
-        i.label = "目标检测（RF-DETR）";
+        i.label = "目标检测";
         i.version = kOpVersion;
         i.license = kPluginLicense;
         i.summary =
-            "Run an exported RF-DETR object detection model via the host inference backend. "
-            "Reads model.json next to model_path, preprocesses U8/U16/F32 images per "
+            "Run an exported RF-DETR or D-FINE object detection model via the host inference "
+            "backend. Reads model.json next to model_path, preprocesses U8/U16/F32 images per "
             "docs/ARCHITECTURE.md, and decodes top-K sigmoid scores strictly above "
             "score_threshold (dropping empty class slots). Outputs Region::Kind::kRect boxes in "
             "OpenInspect pixel-center coordinates: normalized (cx, cy, w, h) is scaled to source "
@@ -81,7 +82,8 @@ public:
                 auto fresh = std::make_shared<LoadedModel>();
                 fresh->key = key;
                 std::string meta_path;
-                st = loadAndCheckModelMeta(common.model_path, "detect", kArchPrefix, &fresh->meta,
+                st = loadAndCheckModelMeta(common.model_path, "detect",
+                                           {kRfDetrArchPrefix, kDFineArchPrefix}, &fresh->meta,
                                            &meta_path);
                 if (!st.ok()) return st;
 
