@@ -60,7 +60,7 @@ OpenInspect 界面的“模型”页里点，训练完模型自动放进模型�
 
 **训练缺陷检测时**，上面的要求一样，另外：
 
-- 良品图的数量也没有准数，起步先准备 100 张左右。正常的变化（批次、摆放、灯光）都要拍到，没拍到的上了产线容易被当成缺陷。
+- 良品图的数量也没有准数。用 Dinomaly 起步先准备 100 张左右；用良品比对，十几张就能先用起来（两种怎么选见第 6 节）。正常的变化（批次、摆放、灯光）都要拍到，没拍到的上了产线容易被当成缺陷。
 - 最好放几张缺陷图，每种缺陷来几张。它们不用来训练，只用来看能不能把缺陷挑出来、定阈值。
 - 良品图里不能混进坏件，混进去的缺陷模型就当成正常的了。
 - 零件在图里的位置和大小尽量固定。
@@ -392,6 +392,22 @@ suggested score_threshold for the flow: 0.38
 ```
 
 `threshold_table` 是 0.1 到 0.9 各个阈值下的漏检和误报，`problem_images` 是漏了、误报了的图。
+
+没有显卡的工控机要跑得快时，用 D-FINE。下面两个参数和上面不同，没有 `--backbone-weights`，其它参数、输出都一样：
+
+```powershell
+C:\temp\oi-train-venv\Scripts\python.exe -m oi_tools.train_dfine `
+  --data D:\数据\法兰_标注 `
+  --variant d-fine-nano `
+  --coco-weights D:\下载\dfine-nano-coco\model.safetensors `
+  --out D:\oi-models\flange-dfine-v1
+```
+
+- `--variant`：`d-fine-nano` 或 `d-fine-small`。
+- `--coco-weights`：初始权重，工具不会自己下载，先从
+  [dfine-nano-coco](https://huggingface.co/ustc-community/dfine-nano-coco/blob/066438d3d8f0da137a37b38fdf3368fd4afceced/model.safetensors)
+  或 [dfine-small-coco](https://huggingface.co/ustc-community/dfine-small-coco/blob/f79e65b5fbb33ceb9d3ebba042955d7410c608f8/model.safetensors)
+  下载，尺寸要和 `--variant` 一样。工具会核对 SHA256，别的文件不收。接着上次的模型训练时不用它，照上面填 `--init` 和 `--license`。
 
 ### 训练缺陷检测
 

@@ -241,11 +241,6 @@ def _write_checkpoint(
         raise
 
 
-def save_checkpoint(path: Path, variant: str, classes: Sequence[str], model: Any) -> None:
-    """写出 D-FINE 检查点（仅张量与基本类型，去掉重复的顶层 class_embed / bbox_embed 键）。"""
-    _write_checkpoint(path, variant, classes, _strip_tied_keys(model.state_dict()))
-
-
 def _build_augmentation(seed: int) -> Any:
     """按固定种子构造 Albumentations 增强流水线（A.Compose 2.x 不读取全局随机种子）。"""
     os.environ.setdefault("NO_ALBUMENTATIONS_UPDATE", "1")
