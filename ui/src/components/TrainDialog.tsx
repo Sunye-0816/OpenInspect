@@ -373,7 +373,9 @@ export function TrainDialog({ env, runState, from, onStarted, onCancel }: Props)
                 </details>
                 {env.devices.length === 0 && (
                     <p className="param-note">
-                        这台电脑上没有找到能用的显卡，会用处理器训练，非常慢，适合先拿几十张图试一遍。
+                        {patchcore
+                            ? "这台电脑上没有找到能用的显卡，会用处理器，良品比对不训练，几分钟就好。"
+                            : "这台电脑上没有找到能用的显卡，会用处理器训练，非常慢，适合先拿几十张图试一遍。"}
                     </p>
                 )}
                 {error !== null && (

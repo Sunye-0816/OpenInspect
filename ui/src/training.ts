@@ -242,10 +242,13 @@ export function durationText(sec: number): string {
 export function progressText(job: TrainingJob): string {
     if (job.stopping) return "正在提前结束";
     const p = job.progress ?? {};
+    const patchcore = job.kind === "train" && isPatchCore(requested(job, "variant"));
     const stage =
-        job.stage === "train" && job.kind === "train" && isPatchCore(requested(job, "variant"))
+        patchcore && job.stage === "train"
             ? "正在记良品的特征"
-            : (STAGE_TEXT[job.stage ?? ""] ?? "正在跑");
+            : patchcore && job.stage === "evaluate"
+              ? "正在给每张图算分数"
+              : (STAGE_TEXT[job.stage ?? ""] ?? "正在跑");
     const parts = [stage];
     if (p.epoch !== undefined && p.epochs !== undefined) {
         parts.push(`第 ${p.epoch} / ${p.epochs} 轮`);

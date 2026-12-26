@@ -69,10 +69,19 @@ test("进度：知道什么写什么", () => {
     expect(progressText(job({ request: patchcore, progress: { remaining_sec: 120 } }))).toBe(
         "正在记良品的特征，还要约 2 分钟",
     );
+    expect(progressText(job({ stage: "evaluate", request: patchcore }))).toBe("正在给每张图算分数");
     expect(progressText(job({ stage: "export", request: patchcore }))).toBe("正在转换");
     expect(
         progressText(job({ request: { kind: "train", task: "anomaly", variant: "small" } })),
     ).toBe("正在训练");
+    expect(
+        progressText(
+            job({
+                stage: "evaluate",
+                request: { kind: "train", task: "anomaly", variant: "small" },
+            }),
+        ),
+    ).toBe("正在验证图上算结果");
     expect(progressText(job({ stopping: true }))).toBe("正在提前结束");
 });
 
