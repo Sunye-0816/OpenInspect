@@ -45,11 +45,10 @@ Json result(const Json& value) { return say({{"type", "result"}, {"result", valu
 
 const Json kWait = {{"wait", "stop"}};
 
-Json modelFiles(const std::string& variant) {
-    const Json meta = {
-        {"name", "x"},         {"task", "detect"},   {"architecture", "rf-detr-" + variant},
-        {"license", "MIT"},    {"input_width", 384}, {"input_height", 384},
-        {"classes", {"划痕"}}, {"schema_version", 2}};
+Json modelFiles(const std::string& architecture, int size = 384) {
+    const Json meta = {{"name", "x"},         {"task", "detect"},    {"architecture", architecture},
+                       {"license", "MIT"},    {"input_width", size}, {"input_height", size},
+                       {"classes", {"划痕"}}, {"schema_version", 2}};
     return Json::array({write("model.onnx", "onnx"), write("model.json", meta.dump()),
                         write("checkpoint.pth", "pth"),
                         write("train_report.json", "{\"suggested_threshold\": 0.4}"),
@@ -197,15 +196,19 @@ void testServer() {
           j["weights"]["algorithm"] == "sha256" && j["upload"].is_string());
     CHECK(fs::is_empty(f.data_dir / "uploads"));
     j = parseBody(cli.Get(kTraining + "/weights", f.eng))["weights"];
-    CHECK(j.size() == 17 && j[0]["id"] == "dinov2-small" && j[0]["state"] == "ready" &&
-          j[0]["variant"].is_null() && j[1]["id"] == "dinov2-reg-small" &&
-          j[1]["tasks"] == Json({"anomaly"}) && j[4]["state"] == "missing" &&
-          j[4]["size_bytes"].is_null() && j[4]["evaluation_only"] == true &&
-          j[4]["download_url"].get<std::string>().rfind("https://", 0) == 0 &&
-          !j[4].contains("gated"));
-    CHECK(j[14]["id"] == "sam2.1-tiny" && j[14]["use"] == "annotate" && !j[14].contains("gated"));
-    CHECK(j[16]["id"] == "sam3" && j[16]["gated"] == true &&
-          j[16]["license"] == "LicenseRef-Meta-SAM" && j[16]["license_url"].is_string());
+    CHECK(j.size() == 19 && j[0]["id"] == "dinov2-small" && j[0]["state"] == "ready" &&
+          j[0]["variant"].is_null() && j[1]["id"] == "d-fine-nano-coco" &&
+          j[1]["variant"] == "d-fine-nano" && j[1]["tasks"] == Json({"detect"}) &&
+          j[1]["size_bytes"] == 15278996 && j[1]["evaluation_only"] == false &&
+          j[2]["id"] == "d-fine-small-coco" && j[2]["variant"] == "d-fine-small" &&
+          j[2]["size_bytes"] == 41497620 && j[3]["id"] == "dinov2-reg-small" &&
+          j[3]["tasks"] == Json({"anomaly"}) && j[6]["state"] == "missing" &&
+          j[6]["size_bytes"].is_null() && j[6]["evaluation_only"] == true &&
+          j[6]["download_url"].get<std::string>().rfind("https://", 0) == 0 &&
+          !j[6].contains("gated"));
+    CHECK(j[16]["id"] == "sam2.1-tiny" && j[16]["use"] == "annotate" && !j[16].contains("gated"));
+    CHECK(j[18]["id"] == "sam3" && j[18]["gated"] == true &&
+          j[18]["license"] == "LicenseRef-Meta-SAM" && j[18]["license_url"].is_string());
 
     // 训练：任务不合适的数据集、别的模型的起点。
     Json changed = train;
@@ -223,7 +226,7 @@ void testServer() {
     Json script = Json::array(
         {say({{"type", "progress"}, {"stage", "train"}, {"fraction", 0.5}, {"epoch", 1}}),
          say({{"type", "history"}, {"epoch", 1}, {"loss", 3.5}}), kWait});
-    for (const auto& step : modelFiles("nano")) script.push_back(step);
+    for (const auto& step : modelFiles("rf-detr-nano")) script.push_back(step);
     id = f.start(train, script);
     checkError(cli.Post("/api/v1/run/start", f.eng), 409, "FailedPrecondition", "job_running",
                "run while training");
@@ -254,7 +257,7 @@ void testServer() {
     changed["variant"] = "small";
     f.refused(changed, 400, "InvalidArgument", "cannot_continue");
     changed["variant"] = "nano";
-    script = modelFiles("nano");
+    script = modelFiles("rf-detr-nano");
     script.insert(script.begin(), kWait);
     script.insert(script.begin(), say({{"type", "history"}, {"epoch", 1}}));
     script.insert(script.begin(), say({{"type", "progress"}, {"stage", "train"}}));
@@ -275,6 +278,35 @@ void testServer() {
     CHECK(f.waitForEnd(id)["result"] ==
           Json({{"model", longest.substr(0, 62 * std::string("件").size()) + "-2"}}));
 
+    // D-FINE：用自己的 COCO 权重；接着训练按 architecture 认结构（不加 rf-detr-
+    // 前缀），不同结构拒绝。
+    Json dfine = {{"kind", "train"},  {"model", "dfine-1"},
+                  {"task", "detect"}, {"variant", "d-fine-nano"},
+                  {"dataset", "a"},   {"init", {{"weights", "d-fine-nano-coco"}}}};
+    f.refused(dfine, 409, "FailedPrecondition", "weights_missing");
+    writeFile(f.training / "weights" / "d-fine-nano-coco.safetensors", "dfine-coco");
+    id = f.start(dfine, modelFiles("d-fine-nano", 640));
+    j = f.waitForEnd(id);
+    CHECK(j["state"] == "done" && j["result"] == Json({{"model", "dfine-1"}}));
+    j = f.workerFile(id);
+    CHECK(j["variant"] == "d-fine-nano" &&
+          fileText(fs::u8path(j["init"]["weights"].get<std::string>())) == "dfine-coco");
+    Json dfine_cont = dfine;
+    dfine_cont["model"] = "dfine-2";
+    dfine_cont["init"] = {{"model", "零件A"}};
+    f.refused(dfine_cont, 400, "InvalidArgument", "cannot_continue");
+    dfine_cont["init"] = {{"model", "dfine-1"}};
+    dfine_cont["variant"] = "d-fine-small";
+    f.refused(dfine_cont, 400, "InvalidArgument", "cannot_continue");
+    dfine_cont["variant"] = "nano";
+    f.refused(dfine_cont, 400, "InvalidArgument", "cannot_continue");
+    dfine_cont["variant"] = "d-fine-nano";
+    id = f.start(dfine_cont, modelFiles("d-fine-nano", 640));
+    j = f.waitForEnd(id);
+    CHECK(j["state"] == "done" && j["result"] == Json({{"model", "dfine-2"}}) &&
+          j["request"]["license"] == "MIT");
+    CHECK(fileText(fs::u8path(f.workerFile(id)["init"]["checkpoint"].get<std::string>())) == "pth");
+
     // 缺陷检测：数据集要是良品图的，用哪个编码器看尺寸；不能提前结束。
     Json anomaly = {{"kind", "train"},    {"model", "缺陷"}, {"task", "anomaly"},
                     {"variant", "small"}, {"dataset", "a"},  {"options", {{"max_steps", 10}}}};
@@ -293,7 +325,7 @@ void testServer() {
     f.refused(anomaly, 409, "FailedPrecondition", "weights_missing");
     f.refused(patchcore, 409, "FailedPrecondition", "weights_missing");
     writeFile(f.training / "weights" / "dinov2-reg-small.safetensors", "encoder");
-    script = modelFiles("nano");
+    script = modelFiles("rf-detr-nano");
     script.insert(script.begin(), kWait);
     script.insert(script.begin(), say({{"type", "history"}, {"step", 1}, {"loss", 1.5}}));
     script.insert(script.begin(), say({{"type", "progress"}, {"stage", "train"}}));
@@ -352,7 +384,7 @@ void testServer() {
                   {"upload", checkpoint},
                   {"license", "MIT"},
                   {"source", "旧电脑"}},
-                 modelFiles("nano"));
+                 modelFiles("rf-detr-nano"));
     CHECK(f.waitForEnd(id)["result"] == Json({{"model", "d"}}));
     j = f.workerFile(id);
     CHECK(j["checkpoint"].is_string() && j["accept_evaluation_only"] == false &&

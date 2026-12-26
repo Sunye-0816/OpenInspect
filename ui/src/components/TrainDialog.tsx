@@ -22,7 +22,10 @@ import {
     ANOMALY_SIZES,
     continuable,
     DEFAULT_OPTIONS,
+    defaultInitWeights,
+    DFINE_SIZES,
     initialWeights,
+    isDFine,
     isPatchCore,
     MODEL_SIZES,
     nextModelName,
@@ -35,7 +38,7 @@ import { updateJob } from "../trainingJob";
 import { ConfirmDialog } from "./ConfirmDialog";
 import { ModalDialog } from "./ModalDialog";
 
-const FROM_DINOV2 = { weights: "dinov2-small" };
+const defaultInit = (variant: string) => ({ weights: defaultInitWeights(variant) });
 
 type Task = TrainRequest["task"];
 const TASKS: { task: Task; text: string; kind: DatasetInfo["kind"] }[] = [
@@ -46,20 +49,41 @@ const TASKS: { task: Task; text: string; kind: DatasetInfo["kind"] }[] = [
 
 const speedText = (ms: number | null) => (ms === null ? "耗时没测过" : `约 ${ms} 毫秒一张`);
 
-// 尺寸下拉框里的几项。
-function sizeOptions(task: Task): { variant: string; text: string }[] {
+interface SizeOption {
+    variant: string;
+    text: string;
+}
+
+// 尺寸下拉框里的几项；检测分 RF-DETR 和 D-FINE 两组，默认仍是 RF-DETR nano。
+function sizeGroups(task: Task): { label: string | null; items: SizeOption[] }[] {
     if (task === "anomaly") {
-        return ANOMALY_SIZES.map(({ variant, ms }) => ({
-            variant,
-            text: isPatchCore(variant)
-                ? `${variantText(task, variant)}：不用训练，10 来张良品就行，${speedText(ms)}`
-                : `${variantText(task, variant)}：${speedText(ms)}`,
-        }));
+        return [
+            {
+                label: null,
+                items: ANOMALY_SIZES.map(({ variant, ms }) => ({
+                    variant,
+                    text: isPatchCore(variant)
+                        ? `${variantText(task, variant)}：不用训练，10 来张良品就行，${speedText(ms)}`
+                        : `${variantText(task, variant)}：${speedText(ms)}`,
+                })),
+            },
+        ];
     }
-    return MODEL_SIZES.filter((s) => s.task === task).map(({ variant, input, ms }) => ({
+    const rfdetr = MODEL_SIZES.filter((s) => s.task === task).map(({ variant, input, ms }) => ({
         variant,
         text: `${variant}：输入 ${input} × ${input}，${speedText(ms)}`,
     }));
+    if (task !== "detect") return [{ label: null, items: rfdetr }];
+    return [
+        { label: "RF-DETR", items: rfdetr },
+        {
+            label: "D-FINE（快，适合没有显卡的工控机）",
+            items: DFINE_SIZES.map(({ variant, input, ms }) => ({
+                variant,
+                text: `${variantText(task, variant)}：输入 ${input} × ${input}，${speedText(ms)}`,
+            })),
+        },
+    ];
 }
 
 interface Props {
@@ -77,10 +101,11 @@ export function TrainDialog({ env, runState, from, onStarted, onCancel }: Props)
     const { models } = useModels();
     const [datasets, setDatasets] = useState<DatasetInfo[] | null>(null);
     const [weights, setWeights] = useState<WeightsInfo[]>([]);
+    const initialVariant = from?.variant ?? "nano";
     const [pickedDataset, setDataset] = useState(from?.dataset ?? "");
     const [task, setTask] = useState<Task>(from?.task ?? "detect");
-    const [variant, setVariant] = useState(from?.variant ?? "nano");
-    const [pickedInit, setInit] = useState(from?.init ?? FROM_DINOV2);
+    const [variant, setVariant] = useState(initialVariant);
+    const [pickedInit, setInit] = useState(from?.init ?? defaultInit(initialVariant));
     const [pickedOptions, setOptions] = useState<TrainOptions>({
         ...DEFAULT_OPTIONS,
         ...from?.options,
@@ -114,11 +139,12 @@ export function TrainDialog({ env, runState, from, onStarted, onCancel }: Props)
     const dataset = chosen?.name ?? "";
     const anomaly = task === "anomaly";
     const patchcore = anomaly && isPatchCore(variant);
+    const dfine = isDFine(variant);
     const boxesOnly = chosen?.kind === "labeled" && chosen.summary?.has_polygons !== true;
     const starts = continuable(models ?? [], task, variant);
     const init =
         "model" in pickedInit && !starts.some((m) => m.name === pickedInit.model)
-            ? FROM_DINOV2
+            ? defaultInit(variant)
             : pickedInit;
     const options = usable.some((d) => d.name === pickedOptions.val_dataset)
         ? pickedOptions
@@ -128,16 +154,17 @@ export function TrainDialog({ env, runState, from, onStarted, onCancel }: Props)
         : usable.find((d) => d.name === options.val_dataset && d.name !== dataset);
     const name = typedName ?? (dataset === "" ? "" : nextModelName(dataset, models ?? []));
     const running = runState !== null && runState !== "stopped";
-    const dinov2 = initialWeights(weights, task, variant);
-    const missingDinov2 = (anomaly || "weights" in init) && dinov2?.state === "missing";
+    const neededWeights = initialWeights(weights, task, variant);
+    const missingWeights = (anomaly || "weights" in init) && neededWeights?.state === "missing";
 
     const option = <K extends keyof TrainOptions>(key: K, value: TrainOptions[K]) =>
         setOptions((o) => ({ ...o, [key]: value }));
 
     function chooseTask(next: Task) {
+        const nextVariant = sizeGroups(next)[0]?.items[0]?.variant ?? "";
         setTask(next);
-        setVariant(sizeOptions(next)[0]?.variant ?? "");
-        setInit(FROM_DINOV2);
+        setVariant(nextVariant);
+        setInit(defaultInit(nextVariant));
     }
 
     // 良品图只能训练缺陷检测，标好的图只能训练检测和分割：跟着数据集换。
@@ -196,13 +223,13 @@ export function TrainDialog({ env, runState, from, onStarted, onCancel }: Props)
         else void start(false);
     }
 
-    async function fetchDinov2() {
-        if (dinov2 === null) return;
+    async function fetchWeights() {
+        if (neededWeights === null) return;
         setError(null);
         try {
             const { job } = await api.startTrainingJob({
                 kind: "fetch_weights",
-                weights: dinov2.id,
+                weights: neededWeights.id,
                 accept_evaluation_only: false,
             });
             updateJob(job);
@@ -264,15 +291,28 @@ export function TrainDialog({ env, runState, from, onStarted, onCancel }: Props)
                         value={variant}
                         disabled={starting}
                         onChange={(e) => {
-                            setVariant(e.target.value);
-                            setInit(FROM_DINOV2);
+                            const next = e.target.value;
+                            setVariant(next);
+                            setInit(defaultInit(next));
                         }}
                     >
-                        {sizeOptions(task).map((s) => (
-                            <option key={s.variant} value={s.variant}>
-                                {s.text}
-                            </option>
-                        ))}
+                        {sizeGroups(task).map((group) =>
+                            group.label === null ? (
+                                group.items.map((s) => (
+                                    <option key={s.variant} value={s.variant}>
+                                        {s.text}
+                                    </option>
+                                ))
+                            ) : (
+                                <optgroup key={group.label} label={group.label}>
+                                    {group.items.map((s) => (
+                                        <option key={s.variant} value={s.variant}>
+                                            {s.text}
+                                        </option>
+                                    ))}
+                                </optgroup>
+                            ),
+                        )}
                     </select>
                 </label>
                 <p className="param-note">
@@ -300,11 +340,15 @@ export function TrainDialog({ env, runState, from, onStarted, onCancel }: Props)
                             disabled={starting}
                             onChange={(e) =>
                                 setInit(
-                                    e.target.value === "" ? FROM_DINOV2 : { model: e.target.value },
+                                    e.target.value === ""
+                                        ? defaultInit(variant)
+                                        : { model: e.target.value },
                                 )
                             }
                         >
-                            <option value="">DINOv2（第一次训练选它）</option>
+                            <option value="">
+                                {dfine ? "COCO 权重（第一次训练选它）" : "DINOv2（第一次训练选它）"}
+                            </option>
                             {starts.map((m) => (
                                 <option key={m.name} value={m.name}>
                                     接着“{m.name}”训练
@@ -313,11 +357,13 @@ export function TrainDialog({ env, runState, from, onStarted, onCancel }: Props)
                         </select>
                     </label>
                 )}
-                {missingDinov2 && (
+                {missingWeights && (
                     <p className="error">
-                        还没下载 DINOv2
-                        {dinov2.size_bytes !== null && `（${sizeText(dinov2.size_bytes)}）`}。
-                        <button type="button" onClick={() => void fetchDinov2()}>
+                        还没下载 {dfine ? "D-FINE 的权重" : "DINOv2"}
+                        {neededWeights.size_bytes !== null &&
+                            `（${sizeText(neededWeights.size_bytes)}）`}
+                        。
+                        <button type="button" onClick={() => void fetchWeights()}>
                             现在下载
                         </button>
                     </p>
@@ -390,7 +436,7 @@ export function TrainDialog({ env, runState, from, onStarted, onCancel }: Props)
                     <button
                         type="submit"
                         className="primary"
-                        disabled={starting || missingDinov2 || datasets === null}
+                        disabled={starting || missingWeights || datasets === null}
                     >
                         {running ? "停止运行并开始训练" : "开始训练"}
                     </button>

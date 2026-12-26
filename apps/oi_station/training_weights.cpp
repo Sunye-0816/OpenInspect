@@ -27,6 +27,26 @@ WeightAsset official(const std::string& task, const std::string& variant, const 
     return a;
 }
 
+// D-FINE 在 COCO 上从头训练的权重，版本和 SHA256 同 python/oi_tools/train_dfine.py 的
+// COCO_WEIGHTS。
+WeightAsset dfineCoco(const std::string& id, const std::string& variant,
+                      const std::string& repository, const std::string& revision,
+                      std::uint64_t size_bytes, const std::string& sha256) {
+    WeightAsset a;
+    a.id = id;
+    a.use = "init";
+    a.tasks = {"detect"};
+    a.variant = variant;
+    a.license = "Apache-2.0";
+    a.page = "https://huggingface.co/ustc-community/" + repository;
+    a.url = a.page + "/resolve/" + revision + "/model.safetensors";
+    a.file = id + ".safetensors";
+    a.size_bytes = size_bytes;
+    a.algorithm = "sha256";
+    a.digest = sha256;
+    return a;
+}
+
 // 缺陷检测的编码器：timm 发布的带寄存器的 DINOv2，和 python/oi_tools/train_dinomaly.py 的 ENCODERS
 // 一致。
 WeightAsset anomalyEncoder(const std::string& variant, const std::string& revision,
@@ -86,6 +106,12 @@ std::vector<WeightAsset> makeAssets() {
     sam3.license_url = "https://github.com/facebookresearch/sam3/blob/main/LICENSE";
     return {
         dinov2,
+        dfineCoco("d-fine-nano-coco", "d-fine-nano", "dfine-nano-coco",
+                  "066438d3d8f0da137a37b38fdf3368fd4afceced", 15278996,
+                  "19e06bdc873da819920a8d373b879721a5b9759d822f8213220bb09abbdab58b"),
+        dfineCoco("d-fine-small-coco", "d-fine-small", "dfine-small-coco",
+                  "f79e65b5fbb33ceb9d3ebba042955d7410c608f8", 41497620,
+                  "a144baff3a27bfd538fe37b11fa8d4fca5744b8c054b5301e7c699a1379cd18f"),
         anomalyEncoder("small", "c04b5193082a8d5b0c4856c7937384a48136c5de", 88245200,
                        "dca70548ecd7b03ffba6172c4db403014511b5ee6073f9fca72ba9e6e602a25d"),
         anomalyEncoder("base", "3b06466a5548c52b8b98822e1390987695fcbf82", 346344168,
@@ -142,6 +168,12 @@ const WeightAsset& anomalyWeights(const std::string& variant) {
 }
 
 const std::vector<std::string>& detectVariants() {
+    static const std::vector<std::string> variants = {"nano",  "small",       "medium",
+                                                      "large", "d-fine-nano", "d-fine-small"};
+    return variants;
+}
+
+const std::vector<std::string>& convertDetectVariants() {
     static const std::vector<std::string> variants = {"nano", "small", "medium", "large"};
     return variants;
 }
@@ -155,6 +187,15 @@ const std::vector<std::string>& segmentVariants() {
 const std::vector<std::string>& anomalyVariants() {
     static const std::vector<std::string> variants = {"small", "base", "large", "patchcore-small"};
     return variants;
+}
+
+bool isDFineVariant(const std::string& variant) { return variant.rfind("d-fine-", 0) == 0; }
+
+std::string modelArchitecture(const std::string& task, const std::string& variant) {
+    if (task == "anomaly") {
+        return variant == "patchcore-small" ? variant : "dinomaly-" + variant;
+    }
+    return isDFineVariant(variant) ? variant : "rf-detr-" + variant;
 }
 
 Json weightJson(const WeightAsset& asset, bool ready) {

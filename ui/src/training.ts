@@ -33,6 +33,12 @@ export const MODEL_SIZES = [
     { task: "segment", variant: "seg-2xlarge", input: 768, ms: 1500 },
 ] as const;
 
+// D-FINE 只能训练，不能从检查点转换：输入固定 640 × 640，毫秒数是苹果 M2 上 ONNX Runtime 的均值。
+export const DFINE_SIZES = [
+    { variant: "d-fine-nano", input: 640, ms: 38 },
+    { variant: "d-fine-small", input: 640, ms: 110 },
+] as const;
+
 // 缺陷检测的尺寸：Dinomaly 是编码器大小，patchcore-small 是良品比对，输入边长另外选；
 // 毫秒数是输入 392 时测的，也在苹果 M2 的处理器上。
 export const ANOMALY_SIZES = [
@@ -42,16 +48,35 @@ export const ANOMALY_SIZES = [
     { variant: "patchcore-small", ms: 179 },
 ] as const;
 
+export function isDFine(name: string): boolean {
+    return name.startsWith("d-fine-");
+}
+
 export function isPatchCore(name: string): boolean {
     return name.startsWith("patchcore-");
 }
 
-// 尺寸给界面看的名字：缺陷检测标明算法，其它任务照原样。
+// 任务和尺寸对应的 model.json architecture（接口文档 3.22）。
+export function modelArchitecture(task: string, variant: string): string {
+    if (task === "anomaly") {
+        return isPatchCore(variant) ? variant : `dinomaly-${variant}`;
+    }
+    return isDFine(variant) ? variant : `rf-detr-${variant}`;
+}
+
+// 检测、分割从头训练默认用的初始权重 ID（接口文档 3.21）。
+export function defaultInitWeights(variant: string): string {
+    return isDFine(variant) ? `${variant}-coco` : "dinov2-small";
+}
+
+// 尺寸给界面看的名字：缺陷检测和 D-FINE 标明算法，RF-DETR 照原样。
 export function variantText(task: string, variant: string): string {
-    if (task !== "anomaly") return variant;
-    return isPatchCore(variant)
-        ? `良品比对 ${variant.slice("patchcore-".length)}`
-        : `Dinomaly ${variant}`;
+    if (task === "anomaly") {
+        return isPatchCore(variant)
+            ? `良品比对 ${variant.slice("patchcore-".length)}`
+            : `Dinomaly ${variant}`;
+    }
+    return isDFine(variant) ? `D-FINE ${variant.slice("d-fine-".length)}` : variant;
 }
 
 export const DEFAULT_OPTIONS: TrainOptions = {
@@ -90,14 +115,14 @@ export function initialWeights(
     variant: string,
 ): WeightsInfo | null {
     const target =
-        task === "anomaly" && isPatchCore(variant) ? variant.slice("patchcore-".length) : variant;
+        task === "anomaly" && isPatchCore(variant)
+            ? variant.slice("patchcore-".length)
+            : isDFine(variant) || task === "anomaly"
+              ? variant
+              : null;
     return (
-        weights.find(
-            (w) =>
-                w.use === "init" &&
-                w.tasks.includes(task) &&
-                (w.variant === null || w.variant === target),
-        ) ?? null
+        weights.find((w) => w.use === "init" && w.tasks.includes(task) && w.variant === target) ??
+        null
     );
 }
 
@@ -114,15 +139,15 @@ export function nextModelName(dataset: string, models: readonly ModelInfo[]): st
     return `${prefix}${last + 1}版`;
 }
 
-// 能接着训练的模型：任务和尺寸一样，还带着检查点。
+// 能接着训练的模型：任务、结构和尺寸一样，还带着检查点。
 export function continuable(
     models: readonly ModelInfo[],
     task: string,
     variant: string,
 ): ModelInfo[] {
+    const architecture = modelArchitecture(task, variant);
     return models.filter(
-        (m) =>
-            m.can_continue && m.meta?.task === task && m.meta.architecture === `rf-detr-${variant}`,
+        (m) => m.can_continue && m.meta?.task === task && m.meta.architecture === architecture,
     );
 }
 

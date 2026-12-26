@@ -14,6 +14,7 @@ import {
     curve,
     DEFAULT_OPTIONS,
     elapsedText,
+    isDFine,
     isPatchCore,
     jobFailure,
     jobModel,
@@ -104,7 +105,9 @@ function TrainPanel({ job, blocked, onOpenModel, onAgain }: PanelProps) {
                 <dd>
                     {request.init !== undefined && "model" in request.init
                         ? request.init.model
-                        : "DINOv2"}
+                        : isDFine(request.variant)
+                          ? "COCO 权重"
+                          : "DINOv2"}
                 </dd>
                 <dt>参数</dt>
                 <dd>

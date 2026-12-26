@@ -860,7 +860,8 @@ Status TrainingService::prepareTrain(const TrainingEnvironment& env, DatasetStor
             *reason = "model_not_found";
             return Status(StatusCode::kNotFound, "no model named '" + from + "'");
         }
-        const std::string architecture = "rf-detr-" + request["variant"].get<std::string>();
+        const std::string architecture =
+            modelArchitecture(task, request["variant"].get<std::string>());
         if (!model.can_continue || !model.meta.is_object() ||
             stringOr(model.meta, "architecture", "") != architecture) {
             *reason = "cannot_continue";

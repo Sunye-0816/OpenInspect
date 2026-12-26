@@ -35,8 +35,37 @@ void testWeights() {
     }
     CHECK(ids.size() == oi::station::weightAssets().size() && files.size() == ids.size());
     CHECK(variants.size() ==
-          oi::station::detectVariants().size() + oi::station::segmentVariants().size());
+          oi::station::convertDetectVariants().size() + oi::station::segmentVariants().size());
     CHECK(oi::station::findWeightAsset("nope") == nullptr);
+    const auto* dfine_nano = oi::station::findWeightAsset("d-fine-nano-coco");
+    CHECK(dfine_nano != nullptr && dfine_nano->use == "init" &&
+          dfine_nano->tasks == std::vector<std::string>{"detect"} &&
+          dfine_nano->variant == "d-fine-nano" && dfine_nano->license == "Apache-2.0" &&
+          !dfine_nano->evaluation_only && dfine_nano->file == "d-fine-nano-coco.safetensors" &&
+          dfine_nano->page == "https://huggingface.co/ustc-community/dfine-nano-coco" &&
+          dfine_nano->url ==
+              "https://huggingface.co/ustc-community/dfine-nano-coco/resolve/"
+              "066438d3d8f0da137a37b38fdf3368fd4afceced/model.safetensors" &&
+          dfine_nano->size_bytes == 15278996u && dfine_nano->algorithm == "sha256" &&
+          dfine_nano->digest == "19e06bdc873da819920a8d373b879721a5b9759d822f8213220bb09abbdab58b");
+    const auto* dfine_small = oi::station::findWeightAsset("d-fine-small-coco");
+    CHECK(dfine_small != nullptr && dfine_small->use == "init" &&
+          dfine_small->tasks == std::vector<std::string>{"detect"} &&
+          dfine_small->variant == "d-fine-small" && dfine_small->license == "Apache-2.0" &&
+          !dfine_small->evaluation_only && dfine_small->file == "d-fine-small-coco.safetensors" &&
+          dfine_small->page == "https://huggingface.co/ustc-community/dfine-small-coco" &&
+          dfine_small->url ==
+              "https://huggingface.co/ustc-community/dfine-small-coco/resolve/"
+              "f79e65b5fbb33ceb9d3ebba042955d7410c608f8/model.safetensors" &&
+          dfine_small->size_bytes == 41497620u && dfine_small->algorithm == "sha256" &&
+          dfine_small->digest ==
+              "a144baff3a27bfd538fe37b11fa8d4fca5744b8c054b5301e7c699a1379cd18f");
+    CHECK(oi::station::modelArchitecture("detect", "nano") == "rf-detr-nano");
+    CHECK(oi::station::modelArchitecture("detect", "d-fine-nano") == "d-fine-nano");
+    CHECK(oi::station::modelArchitecture("detect", "d-fine-small") == "d-fine-small");
+    CHECK(oi::station::modelArchitecture("segment", "seg-nano") == "rf-detr-seg-nano");
+    CHECK(oi::station::modelArchitecture("anomaly", "small") == "dinomaly-small");
+    CHECK(oi::station::modelArchitecture("anomaly", "patchcore-small") == "patchcore-small");
     for (const auto& variant : oi::station::anomalyVariants()) {
         const auto& a = oi::station::anomalyWeights(variant);
         const std::string expected_variant = variant == "patchcore-small" ? "small" : variant;
@@ -146,10 +175,46 @@ void testRequests() {
     CHECK(bad(with("task", "other")) && bad(with("variant", "seg-nano")) &&
           bad(with("variant", "xlarge")) && bad(with("init", nullptr)) &&
           bad(with("init", {{"weights", "rf-detr-nano-coco"}})) &&
+          bad(with("init", {{"weights", "d-fine-nano-coco"}})) &&
+          bad(with("init", {{"weights", "d-fine-small-coco"}})) &&
           bad(with("init", {{"weights", "dinov2-small"}, {"model", "b"}})) &&
           bad(with("license", 1)) && bad(with("source", std::string(501, 'x'))) &&
           bad(with("options", 1)));
     CHECK(ok(with("init", {{"model", "b"}})));
+    // D-FINE：只能训练、不能转换；初始权重必须与尺寸匹配，两个方向配错都返回 400。
+    Json dfine = {{"kind", "train"},    {"model", "a"},
+                  {"task", "detect"},   {"variant", "d-fine-nano"},
+                  {"dataset", "零件A"}, {"init", {{"weights", "d-fine-nano-coco"}}}};
+    CHECK(ok(dfine));
+    dfine["variant"] = "d-fine-small";
+    CHECK(bad(dfine));
+    dfine["init"] = {{"weights", "d-fine-small-coco"}};
+    CHECK(ok(dfine));
+    dfine["init"] = {{"weights", "dinov2-small"}};
+    CHECK(bad(dfine));
+    dfine["variant"] = "d-fine-nano";
+    dfine["init"] = {{"weights", "dinov2-small"}};
+    CHECK(bad(dfine));
+    dfine["init"] = {{"weights", "d-fine-small-coco"}};
+    CHECK(bad(dfine));
+    dfine["init"] = {{"model", "b"}};
+    CHECK(ok(dfine));
+    CHECK(bad({{"kind", "train"},
+               {"model", "a"},
+               {"task", "segment"},
+               {"variant", "seg-nano"},
+               {"dataset", "零件A"},
+               {"init", {{"weights", "d-fine-nano-coco"}}}}));
+    CHECK(bad({{"kind", "convert"},
+               {"model", "a"},
+               {"variant", "d-fine-nano"},
+               {"upload", "1"},
+               {"license", "Apache-2.0"},
+               {"source", "旧电脑"}}));
+    CHECK(bad({{"kind", "convert"},
+               {"model", "a"},
+               {"variant", "d-fine-small"},
+               {"weights", "d-fine-small-coco"}}));
     for (const Json& options : std::vector<Json>{{{"epochs", 1}, {"batch_size", 256}},
                                                  {{"lr", 0.5}, {"val_ratio", 0.99}},
                                                  {{"flip", false}, {"val_dataset", "b"}},

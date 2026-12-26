@@ -202,7 +202,7 @@ Json parseTrain(const Json& body, Reader* reader) {
 Json parseConvert(Reader* reader) {
     Json out;
     out["model"] = reader->modelName();
-    std::vector<std::string> variants = detectVariants();
+    std::vector<std::string> variants = convertDetectVariants();
     variants.insert(variants.end(), segmentVariants().begin(), segmentVariants().end());
     out["variant"] = reader->choice("variant", variants);
     const bool own = reader->has("upload");
@@ -365,8 +365,12 @@ Status parseJobRequest(const Json& body, Json* out, std::string* reason) {
         if (reader.status().ok() && fields.contains("init") && fields["init"].contains("weights")) {
             const WeightAsset* asset =
                 findWeightAsset(fields["init"]["weights"].get<std::string>());
+            const std::string variant = fields["variant"].get<std::string>();
+            const bool variant_ok =
+                asset != nullptr &&
+                (isDFineVariant(variant) ? asset->variant == variant : asset->variant.empty());
             if (asset == nullptr || asset->use != "init" ||
-                !contains(asset->tasks, fields["task"].get<std::string>())) {
+                !contains(asset->tasks, fields["task"].get<std::string>()) || !variant_ok) {
                 reader.fail("these weights cannot be used to start this training");
             }
         }
