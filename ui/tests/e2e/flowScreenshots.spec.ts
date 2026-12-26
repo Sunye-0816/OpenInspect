@@ -193,7 +193,7 @@ const OPERATORS: OperatorInfo[] = [
     operator("measure.intersect_line_line", "两线交点", [], []),
     operator("measure.circle_centers", "取圆心", [], []),
     operator("calib.to_world", "位姿换算到毫米", [], []),
-    operator("detect.rf_detr", "目标检测（RF-DETR）", [IMAGE], []),
+    operator("detect.rf_detr", "目标检测", [IMAGE], []),
     operator("anomaly.dinomaly", "缺陷检测", [IMAGE], []),
 ];
 

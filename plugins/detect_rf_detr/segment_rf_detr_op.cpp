@@ -136,7 +136,7 @@ public:
                 auto fresh = std::make_shared<LoadedModel>();
                 fresh->key = key;
                 std::string meta_path;
-                st = loadAndCheckModelMeta(common.model_path, "segment", kSegArchPrefix,
+                st = loadAndCheckModelMeta(common.model_path, "segment", {kSegArchPrefix},
                                            &fresh->meta, &meta_path);
                 if (!st.ok()) return st;
 

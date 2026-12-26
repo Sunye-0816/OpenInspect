@@ -478,9 +478,9 @@ rfdetr 的 COCO 预训练模型有 91 个槽位，槽位号就是 COCO 的类别
 
 ## 目标检测（detect.rf_detr）
 
-`detect.rf_detr`（`plugins/detect_rf_detr/`，依赖 OpenCV `oi::cv_bridge` 与 `opencv_imgproc`，许可证 `Apache-2.0 AND Zlib`）是阶段二的第一个深度学习检测算子：编译时不依赖 ONNX Runtime，运行前由宿主（`oi::Flow`）通过 `setHost()` 传入注册表，在 `init()` 中调用 `Registry::createBackend` 创建推理后端并加载模型。
+`detect.rf_detr`（`plugins/detect_rf_detr/`，界面名“目标检测”，依赖 OpenCV `oi::cv_bridge` 与 `opencv_imgproc`，许可证 `Apache-2.0 AND Zlib`）是阶段二的目标检测算子，同时支持 **RF-DETR**（`rf-detr-*`，不含分割的 `rf-detr-seg-*`）与 **D-FINE**（`d-fine-*`）两种模型：编译时不依赖 ONNX Runtime，运行前由宿主（`oi::Flow`）通过 `setHost()` 传入注册表，在 `init()` 中调用 `Registry::createBackend` 创建推理后端并加载模型。
 
-- **模型目录**：包含导出的 `model.onnx` 与同目录的 `model.json`（格式版本 2）。`init()` 读取 `model.json` 并校验 `task == "detect"`、`architecture` 以 `"rf-detr-"` 开头、`resize == "stretch"`，且用 `oi::evaluateLicense` 检查 `model.json` 声明的权重许可证（不合规时返回 `kPermissionDenied`）。
+- **模型目录**：包含导出的 `model.onnx` 与同目录的 `model.json`（格式版本 2）。`init()` 读取 `model.json` 并校验 `task == "detect"`、`architecture` 以 `"rf-detr-"`（不含 `"rf-detr-seg-"`）或 `"d-fine-"` 开头且后缀非空、`resize == "stretch"`，且用 `oi::evaluateLicense` 检查 `model.json` 声明的权重许可证（不合规时返回 `kPermissionDenied`）。
 - **参数**：
   - `model_path`（必填字符串）：`model.onnx` 路径（以 `_path` 结尾，在流程文件中按流程文件所在目录解析相对路径）；
   - `backend`（字符串，默认 `"auto"`）：传给 `Registry::createBackend` 的后端名；
@@ -491,7 +491,10 @@ rfdetr 的 COCO 预训练模型有 91 个槽位，槽位号就是 COCO 的类别
 - **输入与输出**：输入 `image`（`Image`，支持 U8 / U16 / F32，1 / 3 / 4 通道）；输出 `detections`（`std::vector<Detection>`，按得分降序、同分按展平下标 `q * C + c` 升序排列，已丢弃空类别槽位）和 `count`（`std::int64_t`）。输入张量、输出张量与缩放中间图像均在 `init()` 中预分配并在 `run()` 中复用。
 - **框的坐标约定**：模型输出归一化的 `(cx, cy, w, h)` 先换算为原图像素坐标 `(x1, y1, x2, y2)` 并裁剪到 `[0, width] × [0, height]`（与 `rfdetr` 输出一致），再按 OpenInspect 左上角像素中心为原点的坐标系转为 `Region::Kind::kRect`：`cx = (x1 + x2) / 2 - 0.5`、`cy = (y1 + y2) / 2 - 0.5`、`width = x2 - x1`、`height = y2 - y1`。
 - **导出模型**：一般在界面的“模型”页里下载权重、转换。用命令行时，在开发机上安装 `python[detect]` 后，使用 `python3 -m oi_tools.export_rfdetr --variant <nano|small|medium|large> --out <输出目录>`（自训练检查点另传 `--checkpoint <路径> --license <SPDX>`）生成 `model.onnx` 和 `model.json`。
-- **用自己的图片训练**：一般在界面的“模型”页里训练，用的也是下面的工具：`python3 -m oi_tools.train_rfdetr --data <标注目录> --variant <尺寸> --out <输出目录>`（安装 `python[detect-train]`，检测和分割通用）。读 COCO JSON 或 YOLO txt，从 DINOv2 ViT-S/14 骨干（Apache-2.0）加随机的检测头开始训练，直接写出 `model.onnx`、`model.json` 和 `train_report.json`（按上面的预处理和后处理规则算的漏检、误报、AP50 和建议阈值）。训练时图片的缩放也按“预处理约定”，不带抗锯齿。步骤见 `docs/train-models.md`。
+- **用自己的图片训练（RF-DETR）**：一般在界面的“模型”页里训练，用的也是下面的工具：`python3 -m oi_tools.train_rfdetr --data <标注目录> --variant <尺寸> --out <输出目录>`（安装 `python[detect-train]`，检测和分割通用）。读 COCO JSON 或 YOLO txt，从 DINOv2 ViT-S/14 骨干（Apache-2.0）加随机的检测头开始训练，直接写出 `model.onnx`、`model.json` 和 `train_report.json`（按上面的预处理和后处理规则算的漏检、误报、AP50 和建议阈值）。训练时图片的缩放也按“预处理约定”，不带抗锯齿。步骤见 `docs/train-models.md`。
+- **D-FINE（`d-fine-nano`、`d-fine-small`）**：面向没有独立显卡的工控机，固定 `640 × 640` 输入、0~1 RGB（`mean` 全 0、`std` 全 1）、输出 `dets [1, 300, 4]` 与 `labels [1, 300, 类别数]`（无空类别槽位），直接复用 `detect.rf_detr` 的预处理与解码，算子名不变、旧流程照常可用。
+  - **训练与导出**：`python3 -m oi_tools.train_dfine --data <标注目录> --variant d-fine-nano|d-fine-small --coco-weights <权重文件> --out <输出目录>`（与 `train_rfdetr` 共用 `oi_tools/detection_training.py` 的数据划分、增强配置、ONNX 评估与报告）。模型基于 `transformers` 的 `DFineForObjectDetection`，结构参数写死并设 `HF_HUB_OFFLINE=1` 不联网；初始权重仅接受经 SHA256 核对的 Apache-2.0 COCO 从头训练权重（`ustc-community/dfine-{nano,small}-coco`，拒绝 Objects365 权重），不自动下载。训练用 AdamW（骨干 `lr`、其余 `2×lr`、梯度裁剪 `0.1`、第 1 轮预热后余弦降到 5%）和指数滑动平均（`0.98 × (1 − e^(−步数/20))`，含 BatchNorm 统计量），图像先按 `load_and_preprocess_image` 拉伸为 `640 × 640` uint8 存在工作目录按批读，检查点去掉与 `model.decoder.*` 重复的 `class_embed.`/`bbox_embed.` 键以支持类别数变化后续训，按 opset 17（`dynamo=False`）导出静态形状单文件 `model.onnx`。
+  - **Mac M2 CPU 实测耗时**（Release 构建，输入 `640 × 640`，随机参数，`oi_cli bench --warmup 5 --repeat 50`，`device="cpu"`、`precision="fp32"`）：`d-fine-nano` 为 `infer.onnxruntime` 均值 `38.2 ms`（p95 `38.7 ms`）、`infer.openvino` 均值 `43.1 ms`（p95 `45.0 ms`）；`d-fine-small` 为 `infer.onnxruntime` 均值 `109.6 ms`（p95 `116.7 ms`）、`infer.openvino` 均值 `118.1 ms`（p95 `131.0 ms`）。
 - **权重许可证状态**：仅支持 Apache-2.0 许可的 `nano`、`small`、`medium`、`large` 四个尺寸（`atto`/`femto`/`pico`/`xlarge`/`2xlarge` 为 PML 付费许可，已排除）。官方预训练 COCO 权重在 `third_party/dependencies.json` 中状态为 `pending`（因论文含 Objects365 预训练），仅用于本地开发、测试与对比，不随产品发布，也不用于初始化随产品发布的模型。
 
 ## 实例分割（segment.rf_detr）

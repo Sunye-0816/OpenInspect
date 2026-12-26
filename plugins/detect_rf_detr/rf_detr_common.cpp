@@ -177,8 +177,8 @@ oi::Status parseCommonParams(const oi::Params& params, CommonParams* out) {
 }
 
 oi::Status loadAndCheckModelMeta(const std::string& model_path, const std::string& expected_task,
-                                 const std::string& required_arch_prefix, oi::ModelMeta* out_meta,
-                                 std::string* out_meta_path) {
+                                 const std::vector<std::string>& allowed_arch_prefixes,
+                                 oi::ModelMeta* out_meta, std::string* out_meta_path) {
     const fs::path onnx_path = fs::u8path(model_path);
     const fs::path meta_path = onnx_path.parent_path() / "model.json";
     const std::string meta_path_u8 = meta_path.u8string();
@@ -202,16 +202,26 @@ oi::Status loadAndCheckModelMeta(const std::string& model_path, const std::strin
                 "model.json architecture \"" + meta.architecture +
                     "\" is a segmentation model (use segment.rf_detr)"};
     }
-    if (meta.architecture.size() <= required_arch_prefix.size() ||
-        meta.architecture.rfind(required_arch_prefix, 0) != 0) {
+    const bool arch_ok = std::any_of(allowed_arch_prefixes.begin(), allowed_arch_prefixes.end(),
+                                     [&](const std::string& prefix) {
+                                         return meta.architecture.size() > prefix.size() &&
+                                                meta.architecture.rfind(prefix, 0) == 0;
+                                     });
+    if (!arch_ok) {
+        std::string expected_prefixes;
+        for (std::size_t i = 0; i < allowed_arch_prefixes.size(); ++i) {
+            if (i > 0) expected_prefixes += (i + 1 == allowed_arch_prefixes.size() ? " or " : ", ");
+            expected_prefixes += "\"" + allowed_arch_prefixes[i] + "\"";
+        }
         std::string hint;
         if (expected_task == "segment" && meta.architecture.size() > 8 &&
-            meta.architecture.rfind("rf-detr-", 0) == 0) {
+            (meta.architecture.rfind("rf-detr-", 0) == 0 ||
+             meta.architecture.rfind("d-fine-", 0) == 0)) {
             hint = " (use detect.rf_detr for detection models)";
         }
-        return {oi::StatusCode::kInvalidArgument, "model.json architecture must start with \"" +
-                                                      required_arch_prefix + "\", got \"" +
-                                                      meta.architecture + "\"" + hint};
+        return {oi::StatusCode::kInvalidArgument,
+                "model.json architecture must start with " + expected_prefixes +
+                    " (with non-empty suffix), got \"" + meta.architecture + "\"" + hint};
     }
     if (meta.resize != "stretch") {
         return {oi::StatusCode::kInvalidArgument,

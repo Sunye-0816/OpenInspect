@@ -21,7 +21,7 @@ function param(p: Partial<ParamInfo> & Pick<ParamInfo, "name" | "label" | "type"
 
 const DETECT: OperatorInfo = {
     name: "detect.rf_detr",
-    label: "目标检测（RF-DETR）",
+    label: "目标检测",
     version: "1.0.0",
     license: "Apache-2.0",
     summary: "",
