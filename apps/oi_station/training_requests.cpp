@@ -120,25 +120,28 @@ void addFraction(const Json& options, const char* name, double missing, double m
     (*out)[name] = value;
 }
 
-Json parseOptions(const Json& body, bool anomaly, Reader* reader) {
+Json parseOptions(const Json& body, bool anomaly, const std::string& variant, Reader* reader) {
     const Json options = reader->has("options") ? body["options"] : Json::object();
     if (!options.is_object()) {
         reader->fail("options must be an object");
         return Json::object();
     }
+    const bool patchcore = anomaly && variant == "patchcore-small";
     const std::vector<std::string> known =
-        anomaly ? std::vector<std::string>{"max_steps", "size", "batch_size",
-                                           "val_ratio", "seed", "device"}
-                : std::vector<std::string>{"epochs",    "batch_size",  "lr",   "flip",
-                                           "val_ratio", "val_dataset", "seed", "device"};
+        patchcore ? std::vector<std::string>{"size", "batch_size", "seed", "device"}
+        : anomaly ? std::vector<std::string>{"max_steps", "size", "batch_size",
+                                             "val_ratio", "seed", "device"}
+                  : std::vector<std::string>{"epochs",    "batch_size",  "lr",   "flip",
+                                             "val_ratio", "val_dataset", "seed", "device"};
     for (const auto& item : options.items()) {
         if (!contains(known, item.key())) {
-            reader->fail("options." + item.key() + " is not supported for this task");
+            reader->fail("options." + item.key() + " is not supported for " +
+                         (patchcore ? "variant " + variant : "this task"));
         }
     }
     Json out;
     if (anomaly) {
-        addInteger(options, "max_steps", 5000, 1, 1000000, &out, reader);
+        if (!patchcore) addInteger(options, "max_steps", 5000, 1, 1000000, &out, reader);
         addInteger(options, "size", 392, 112, 1008, &out, reader);
         if (reader->status().ok() && out["size"].get<int>() % 14 != 0) {
             reader->fail("options.size must be a multiple of 14");
@@ -152,7 +155,7 @@ Json parseOptions(const Json& body, bool anomaly, Reader* reader) {
         out["flip"] = options.contains("flip") ? options["flip"] : Json(true);
         if (!out["flip"].is_boolean()) reader->fail("options.flip must be true or false");
     }
-    addFraction(options, "val_ratio", 0.2, 1.0, &out, reader);
+    if (!patchcore) addFraction(options, "val_ratio", 0.2, 1.0, &out, reader);
     if (!anomaly) {
         out["val_dataset"] = options.contains("val_dataset") ? options["val_dataset"] : Json();
         if (!out["val_dataset"].is_null() && !out["val_dataset"].is_string()) {
@@ -174,9 +177,10 @@ Json parseTrain(const Json& body, Reader* reader) {
     const std::string task = reader->choice("task", {"detect", "segment", "anomaly"});
     const bool anomaly = task == "anomaly";
     out["task"] = task;
-    out["variant"] = reader->choice("variant", anomaly             ? anomalyVariants()
-                                               : task == "segment" ? segmentVariants()
-                                                                   : detectVariants());
+    const std::string variant = reader->choice("variant", anomaly             ? anomalyVariants()
+                                                          : task == "segment" ? segmentVariants()
+                                                                              : detectVariants());
+    out["variant"] = variant;
     out["dataset"] = reader->text("dataset", true);
     if (anomaly) {
         if (reader->has("init")) reader->fail("init is not supported for this task");
@@ -188,7 +192,7 @@ Json parseTrain(const Json& body, Reader* reader) {
         if (!valid) reader->fail("init must be {\"weights\": \"...\"} or {\"model\": \"...\"}");
         out["init"] = init;
     }
-    out["options"] = parseOptions(body, anomaly, reader);
+    out["options"] = parseOptions(body, anomaly, variant, reader);
     // license 的默认值要看是不是接着别的模型训练，由 TrainingService 填。
     out["license"] = reader->text("license", false);
     out["source"] = reader->text("source", false);

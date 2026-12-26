@@ -33,12 +33,26 @@ export const MODEL_SIZES = [
     { task: "segment", variant: "seg-2xlarge", input: 768, ms: 1500 },
 ] as const;
 
-// 缺陷检测（Dinomaly）的尺寸是编码器的大小，输入边长另外选；毫秒数是输入 392 时测的，也在苹果 M2 的处理器上。
+// 缺陷检测的尺寸：Dinomaly 是编码器大小，patchcore-small 是良品比对，输入边长另外选；
+// 毫秒数是输入 392 时测的，也在苹果 M2 的处理器上。
 export const ANOMALY_SIZES = [
     { variant: "small", ms: 242 },
     { variant: "base", ms: 768 },
     { variant: "large", ms: null },
+    { variant: "patchcore-small", ms: 179 },
 ] as const;
+
+export function isPatchCore(name: string): boolean {
+    return name.startsWith("patchcore-");
+}
+
+// 尺寸给界面看的名字：缺陷检测标明算法，其它任务照原样。
+export function variantText(task: string, variant: string): string {
+    if (task !== "anomaly") return variant;
+    return isPatchCore(variant)
+        ? `良品比对 ${variant.slice("patchcore-".length)}`
+        : `Dinomaly ${variant}`;
+}
 
 export const DEFAULT_OPTIONS: TrainOptions = {
     batch_size: 8,
@@ -53,14 +67,20 @@ export const DEFAULT_OPTIONS: TrainOptions = {
     size: 392,
 };
 
-// 只留这种任务有的选项。
+// 只留这种任务和尺寸有的选项。
 export function optionsFor(
     task: TrainRequest["task"],
+    variant: string,
     { epochs, lr, flip, val_dataset, max_steps, size, ...common }: TrainOptions,
 ): Partial<TrainOptions> {
-    return task === "anomaly"
-        ? { ...common, max_steps, size }
-        : { ...common, epochs, lr, flip, val_dataset };
+    if (task === "anomaly") {
+        if (isPatchCore(variant)) {
+            const { batch_size, seed, device } = common;
+            return { batch_size, seed, device, size };
+        }
+        return { ...common, max_steps, size };
+    }
+    return { ...common, epochs, lr, flip, val_dataset };
 }
 
 // 从头训练这个尺寸要先下好的权重。
@@ -69,12 +89,14 @@ export function initialWeights(
     task: string,
     variant: string,
 ): WeightsInfo | null {
+    const target =
+        task === "anomaly" && isPatchCore(variant) ? variant.slice("patchcore-".length) : variant;
     return (
         weights.find(
             (w) =>
                 w.use === "init" &&
                 w.tasks.includes(task) &&
-                (w.variant === null || w.variant === variant),
+                (w.variant === null || w.variant === target),
         ) ?? null
     );
 }
@@ -220,7 +242,11 @@ export function durationText(sec: number): string {
 export function progressText(job: TrainingJob): string {
     if (job.stopping) return "正在提前结束";
     const p = job.progress ?? {};
-    const parts = [STAGE_TEXT[job.stage ?? ""] ?? "正在跑"];
+    const stage =
+        job.stage === "train" && job.kind === "train" && isPatchCore(requested(job, "variant"))
+            ? "正在记良品的特征"
+            : (STAGE_TEXT[job.stage ?? ""] ?? "正在跑");
+    const parts = [stage];
     if (p.epoch !== undefined && p.epochs !== undefined) {
         parts.push(`第 ${p.epoch} / ${p.epochs} 轮`);
     }

@@ -301,3 +301,116 @@ test("缺陷检测：选良品图的数据集就换过去，按步数训练，�
     await model.getByText("验证图的分数（4 张").click();
     await expect(model).toContainText("bad-2.png缺陷 0.870");
 });
+
+test("良品比对：没有步数，不带 max_steps，训练详情和模型结果对", async ({ page }, testInfo) => {
+    await page.setViewportSize({ width: 1366, height: 900 });
+    await station.addDataset("外壳", { images: 20, good_images: 16, defect_images: 4 }, token);
+    station.setTrainingScript([{ write: "dinov2-reg-small.safetensors", text: "weights" }, DONE]);
+    await openTraining(page);
+    await page.getByRole("button", { name: "开始训练" }).click();
+    await dataset(page).selectOption("外壳");
+    await dialog(page).getByLabel("步数").fill("0");
+    await dialog(page).getByLabel("尺寸").selectOption("patchcore-small");
+    await expect(dialog(page).getByLabel("步数")).toHaveCount(0);
+    await expect(dialog(page)).toContainText("少一个孔");
+    await dialog(page).getByText("更多参数").click();
+    await expect(dialog(page).getByLabel("留出多少")).toHaveCount(0);
+    await expect(dialog(page)).toContainText("还没下载 DINOv2（84.2 MB）");
+    await page.screenshot({ path: testInfo.outputPath("patchcore-1-dialog.png") });
+    await dialog(page).getByRole("button", { name: "现在下载" }).click();
+    await expect(bar(page)).toContainText("下载权重 dinov2-reg-small");
+    await bar(page).getByRole("button", { name: "知道了" }).click();
+
+    // 先填错 Dinomaly 的步数再换成良品比对，能开始；options 里没有 max_steps / val_ratio。
+    station.setTrainingScript([
+        { say: { type: "progress", stage: "train", fraction: 0.3, remaining_sec: 120 } },
+        { wait: "never" },
+    ]);
+    await page.getByRole("button", { name: "开始训练" }).click();
+    await dataset(page).selectOption("外壳");
+    await dialog(page).getByLabel("步数").fill("0");
+    await dialog(page).getByLabel("尺寸").selectOption("patchcore-small");
+    await dialog(page).getByText("更多参数").click();
+    await dialog(page).getByLabel("批大小").fill("4");
+    await dialog(page).getByRole("button", { name: "开始训练" }).click();
+    await expect(page.getByTestId("train-progress")).toHaveText("正在记良品的特征，还要约 2 分钟");
+    await expect(page.getByTestId("trainings")).toContainText("良品比对 small");
+    await expect(detail(page)).toContainText("缺陷检测，良品比对 small");
+    await expect(detail(page)).toContainText("输入 392 × 392，批大小 4");
+    await expect(detail(page).locator(".training-curve")).toHaveCount(0);
+    await page.screenshot({ path: testInfo.outputPath("patchcore-2-detail.png") });
+
+    const jobsRes = await page.request.get(`${station.url()}api/v1/training/jobs`, {
+        headers: { Authorization: `Bearer ${token}` },
+    });
+    expect(jobsRes.ok()).toBe(true);
+    const started = (await jobsRes.json()).jobs.find((j: { kind: string }) => j.kind === "train");
+    expect(started.request.variant).toBe("patchcore-small");
+    expect(started.request.options).toEqual({
+        size: 392,
+        batch_size: 4,
+        seed: 0,
+        device: "auto",
+    });
+
+    await bar(page).getByRole("button", { name: "取消" }).click();
+    await page.getByTestId("confirm-dialog").getByRole("button", { name: "取消任务" }).click();
+
+    // 做完后看模型库结果：标题、无缺陷图和分不开的文案都不提验证图和步数。
+    const sample = (filename: string, label: string, score: number) => ({ filename, label, score });
+    const meta = {
+        ...META,
+        task: "anomaly",
+        architecture: "patchcore-small",
+        input_width: 392,
+        input_height: 392,
+        classes: [],
+    };
+    const overlapReport = {
+        suggested_threshold: null,
+        validation_samples: [
+            sample("ok-1.png", "good", 0.42),
+            sample("ok-2.png", "good", 0.55),
+            sample("bad-1.png", "defect", 0.48),
+        ],
+    };
+    station.setTrainingScript([
+        { write: "model.onnx", text: "onnx" },
+        { write: "train_report.json", text: JSON.stringify(overlapReport) },
+        { write: "model.json", text: JSON.stringify({ ...meta, name: "外壳-第1版" }) },
+        DONE,
+    ]);
+    await detail(page).getByRole("button", { name: "改参数再训练" }).click();
+    await expect(dialog(page).getByLabel("尺寸")).toHaveValue("patchcore-small");
+    await expect(dialog(page).getByLabel("步数")).toHaveCount(0);
+    await dialog(page).getByRole("button", { name: "开始训练" }).click();
+    await detail(page).getByRole("button", { name: "看模型" }).click();
+    const model = page.getByRole("complementary", { name: "模型详情" });
+    await expect(model.getByRole("heading", { name: "训练后的结果" })).toBeVisible();
+    await expect(page.getByTestId("anomaly-result")).toHaveText(
+        "良品和缺陷分不开：2 张良品最高 0.550，1 张缺陷最低 0.480。" +
+            "阈值用 0.5 时漏检 1 张、误报 1 张。可以多放些良品图、把输入边长改大，或者改用 Dinomaly 再试。",
+    );
+    await model.getByText("每张图的分数（3 张").click();
+    await expect(model).toContainText("bad-1.png缺陷 0.480");
+    await page.screenshot({ path: testInfo.outputPath("patchcore-3-model.png") });
+
+    // 没有缺陷图时的文案：比良品最高分高两成，不提验证用的良品图。
+    const goodOnlyReport = {
+        validation_samples: [sample("ok-1.png", "good", 0.31), sample("ok-2.png", "good", 0.417)],
+    };
+    station.setTrainingScript([
+        { write: "model.onnx", text: "onnx" },
+        { write: "train_report.json", text: JSON.stringify(goodOnlyReport) },
+        { write: "model.json", text: JSON.stringify({ ...meta, name: "外壳-第2版" }) },
+        DONE,
+    ]);
+    await page.getByRole("tab", { name: "训练", exact: true }).click();
+    await detail(page).getByRole("button", { name: "改参数再训练" }).click();
+    await dialog(page).getByRole("button", { name: "开始训练" }).click();
+    await detail(page).getByRole("button", { name: "看模型" }).click();
+    await expect(page.getByTestId("anomaly-result")).toHaveText(
+        "数据集里没有缺陷图，不知道能不能把缺陷挑出来。" +
+            "阈值 0.5 比 2 张良品里分数最高的一张高两成。放几张缺陷图再训练，才有建议阈值。",
+    );
+});

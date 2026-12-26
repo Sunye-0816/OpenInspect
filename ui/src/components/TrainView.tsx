@@ -14,10 +14,12 @@ import {
     curve,
     DEFAULT_OPTIONS,
     elapsedText,
+    isPatchCore,
     jobFailure,
     jobModel,
     JOB_STATE_TEXT,
     progressText,
+    variantText,
 } from "../training";
 import { type LatestJob, updateJob } from "../trainingJob";
 import { ConfirmDialog } from "./ConfirmDialog";
@@ -48,8 +50,9 @@ function TrainPanel({ job, blocked, onOpenModel, onAgain }: PanelProps) {
     const failure = jobFailure(job);
     const model = jobModel(job);
     const request = requestOf(job);
-    const { epochs, max_steps, batch_size } = { ...DEFAULT_OPTIONS, ...request.options };
+    const { epochs, max_steps, size, batch_size } = { ...DEFAULT_OPTIONS, ...request.options };
     const anomaly = request.task === "anomaly";
+    const patchcore = anomaly && isPatchCore(request.variant);
     const [unit, total] = anomaly ? (["步", max_steps] as const) : (["轮", epochs] as const);
 
     // 每跑完一轮（缺陷检测是 1%）、换了一步时重新读，拿曲线上的点。
@@ -95,7 +98,7 @@ function TrainPanel({ job, blocked, onOpenModel, onAgain }: PanelProps) {
                 <dd>{request.dataset}</dd>
                 <dt>模型</dt>
                 <dd>
-                    {taskText(request.task)}，{request.variant}
+                    {taskText(request.task)}，{variantText(request.task, request.variant)}
                 </dd>
                 <dt>从哪开始</dt>
                 <dd>
@@ -105,7 +108,9 @@ function TrainPanel({ job, blocked, onOpenModel, onAgain }: PanelProps) {
                 </dd>
                 <dt>参数</dt>
                 <dd>
-                    {total} {unit}，批大小 {batch_size}
+                    {patchcore
+                        ? `输入 ${size} × ${size}，批大小 ${batch_size}`
+                        : `${total} ${unit}，批大小 ${batch_size}`}
                 </dd>
                 <dt>{running ? "已经跑了" : "用时"}</dt>
                 <dd>{elapsedText(job, Date.now())}</dd>
@@ -260,7 +265,9 @@ export function TrainView({ env, latest, runState, phase, blocked, onOpenModel }
                                             </button>
                                         </td>
                                         <td>{requestOf(j).dataset}</td>
-                                        <td>{requestOf(j).variant}</td>
+                                        <td>
+                                            {variantText(requestOf(j).task, requestOf(j).variant)}
+                                        </td>
                                         <td>{JOB_STATE_TEXT[j.state]}</td>
                                         <td>{j.started_by}</td>
                                         <td>{timeText(j.started_at).slice(0, 16)}</td>

@@ -24,7 +24,14 @@ from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
-from oi_tools import anomaly_common, dataset_check, train_dinomaly, training_env, weight_download
+from oi_tools import (
+    anomaly_common,
+    dataset_check,
+    train_dinomaly,
+    train_patchcore,
+    training_env,
+    weight_download,
+)
 from oi_tools.detection_data import DetectionDataset, load_coco
 from oi_tools.export_rfdetr import (
     UnsafeCheckpointError,
@@ -386,23 +393,31 @@ def _train_anomaly(job: Mapping[str, Any], out: Path, channel: Channel) -> None:
     """只用良品图训练；有缺陷图时只用来定阈值和算结果。"""
     options, dataset = job["options"], job["dataset"]
     files = Path(dataset["files"])
+    good = dataset_check.image_files(files / "good")
+    defect = dataset_check.image_files(files / "defect")
+    common: dict[str, Any] = {
+        "data_label": dataset["name"],
+        "size": options["size"],
+        "batch_size": options["batch_size"],
+        "seed": options["seed"],
+        "name": job["name"],
+        "license_expr": job["license"],
+        "source": job["source"] or "",
+        "device": options["device"],
+        "encoder_weights": Path(job["init"]["weights"]),
+        "hooks": _AnomalyProgress(channel),
+    }
+    if job["variant"] == "patchcore-small":
+        train_patchcore.train_on_images(good, defect, out, **common)
+        return
     train_dinomaly.train_on_images(
-        dataset_check.image_files(files / "good"),
-        dataset_check.image_files(files / "defect"),
+        good,
+        defect,
         out,
-        data_label=dataset["name"],
         encoder=job["variant"],
-        size=options["size"],
         max_steps=options["max_steps"],
-        batch_size=options["batch_size"],
         val_ratio=options["val_ratio"],
-        seed=options["seed"],
-        name=job["name"],
-        license_expr=job["license"],
-        source=job["source"] or "",
-        device=options["device"],
-        encoder_weights=Path(job["init"]["weights"]),
-        hooks=_AnomalyProgress(channel),
+        **common,
     )
 
 

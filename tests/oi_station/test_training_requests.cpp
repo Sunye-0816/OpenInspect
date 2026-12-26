@@ -39,9 +39,11 @@ void testWeights() {
     CHECK(oi::station::findWeightAsset("nope") == nullptr);
     for (const auto& variant : oi::station::anomalyVariants()) {
         const auto& a = oi::station::anomalyWeights(variant);
-        CHECK(a.use == "init" && a.variant == variant &&
+        const std::string expected_variant = variant == "patchcore-small" ? "small" : variant;
+        CHECK(a.use == "init" && a.variant == expected_variant &&
               a.tasks == std::vector<std::string>{"anomaly"} && a.size_bytes > 0);
     }
+    CHECK(oi::station::anomalyWeights("patchcore-small").id == "dinov2-reg-small");
 }
 
 void testRequests() {
@@ -192,6 +194,33 @@ void testRequests() {
     CHECK(ok(anomaly));
     anomaly["init"] = {{"weights", "dinov2-small"}};
     CHECK(bad(anomaly));
+
+    // 良品比对：只有 4 个默认选项；不支持 max_steps、val_ratio、init 和 convert。
+    Json patchcore = {{"kind", "train"},
+                      {"model", "a"},
+                      {"task", "anomaly"},
+                      {"variant", "patchcore-small"},
+                      {"dataset", "b"}};
+    CHECK(ok(patchcore) && !out.contains("init") &&
+          out["options"] ==
+              Json({{"size", 392}, {"batch_size", 8}, {"seed", 0}, {"device", "auto"}}));
+    patchcore["options"] = {{"size", 448}, {"batch_size", 4}, {"seed", 3}, {"device", "cpu"}};
+    CHECK(ok(patchcore) && out["options"] == patchcore["options"]);
+    for (const Json& bad_opt : std::vector<Json>{{{"max_steps", 100}}, {{"val_ratio", 0.2}}}) {
+        patchcore["options"] = bad_opt;
+        const oi::Status st = parseJobRequest(patchcore, &out, &reason);
+        CHECK(st.code() == StatusCode::kInvalidArgument && reason.empty() &&
+              st.message().find("patchcore-small") != std::string::npos);
+    }
+    patchcore.erase("options");
+    patchcore["init"] = {{"weights", "dinov2-reg-small"}};
+    CHECK(bad(patchcore));
+    CHECK(bad({{"kind", "convert"},
+               {"model", "a"},
+               {"variant", "patchcore-small"},
+               {"upload", "1"},
+               {"license", "Apache-2.0"},
+               {"source", "旧电脑"}}));
 }
 
 void testAssistantRequests() {

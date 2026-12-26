@@ -285,7 +285,13 @@ void testServer() {
     CHECK(f.waitForEnd(f.start({{"kind", "check_dataset"}, {"dataset", "g"}}, kCheckOk))["state"] ==
           "done");
     anomaly["dataset"] = "g";
+    Json patchcore = {{"kind", "train"},
+                      {"model", "良品比对"},
+                      {"task", "anomaly"},
+                      {"variant", "patchcore-small"},
+                      {"dataset", "g"}};
     f.refused(anomaly, 409, "FailedPrecondition", "weights_missing");
+    f.refused(patchcore, 409, "FailedPrecondition", "weights_missing");
     writeFile(f.training / "weights" / "dinov2-reg-small.safetensors", "encoder");
     script = modelFiles("nano");
     script.insert(script.begin(), kWait);
@@ -298,6 +304,20 @@ void testServer() {
     j = f.workerFile(id);
     CHECK(j["task"] == "anomaly" && j["options"]["max_steps"] == 10 &&
           j["dataset"]["name"] == "g" &&
+          fileText(fs::u8path(j["init"]["weights"].get<std::string>())) == "encoder");
+    CHECK(cli.Delete(f.path(id), f.eng)->status == 204);
+
+    // 良品比对：共用 dinov2-reg-small，没有步数和验证比例，没有曲线，不能提前结束。
+    id = f.start(patchcore, Json::array({say({{"type", "progress"}, {"stage", "train"}}), kWait}));
+    CHECK(waitUntil([&] { return f.job(id)["stage"] == "train"; }));
+    CHECK(f.job(id)["history"].is_array() && f.job(id)["history"].empty());
+    checkError(cli.Post(f.path(id) + "/stop", f.eng), 409, "FailedPrecondition", "cannot_stop",
+               "stop a patchcore training");
+    j = f.workerFile(id);
+    CHECK(j["task"] == "anomaly" && j["variant"] == "patchcore-small" &&
+          j["dataset"]["name"] == "g" &&
+          j["options"] ==
+              Json({{"size", 392}, {"batch_size", 8}, {"seed", 0}, {"device", "auto"}}) &&
           fileText(fs::u8path(j["init"]["weights"].get<std::string>())) == "encoder");
     CHECK(cli.Delete(f.path(id), f.eng)->status == 204);
 
