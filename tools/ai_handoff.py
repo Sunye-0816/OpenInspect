@@ -184,6 +184,10 @@ def agent(role, repo, prompt, run, label, review=False):
             if output["status"] != "SUCCESS":
                 raise Blocked(f"Antigravity 状态为 {output['status']}")
             response = output["response"]
+            if not isinstance(response, str) or not response.strip():
+                raise Blocked("Antigravity 未返回完整报告；可能为权限不足或网络故障")
+            if "auto-denied" in result.stderr:
+                raise Blocked("Antigravity 有未获授权的命令；停止而不是跳过检查")
         except (KeyError, ValueError, TypeError) as exc:
             raise Blocked("Antigravity 返回内容不符合预期") from exc
     else:
@@ -320,6 +324,25 @@ def run_task(source, spec, run):
                 "调度器已在此独立克隆重跑指定验收命令并通过。请检查其覆盖范围和结果，"
                 "如需额外验证但只读模式不允许，报告 BLOCKED。\n"
             )
+            if reviewer == "antigravity":
+                # Plan 模式的 shell 审批在 headless 下不可交互。提供调度器的独立执行证据，
+                # 让 reviewer 通过读取源码审查，不降低权限。
+                diff = git(review, "diff", "--no-ext-diff", "--no-textconv", base, head)
+                if len(diff) > 60000:
+                    raise Blocked("审查补丁超出试点输入范围，请拆小 PR")
+                logs = [
+                    (run / f"review-{attempt}-check-{idx}.log").read_text(
+                        encoding="utf-8", errors="replace"
+                    )[-1500:]
+                    for idx in range(len(spec["checks"]))
+                ]
+                prompt += (
+                    "\nAntigravity 审查使用 plan 只读模式。不运行终端命令或调用外部服务；"
+                    "调度器已在独立克隆运行验收并核对提交，以下是准确差异与独立验收输出。"
+                    "你可用文件读取工具查看相关源码。若必须补充命令才能确认，请返回 BLOCKED，"
+                    "不要尝试需要授权的命令。只输出符合 schema 的 JSON。"
+                    f"\n<diff>\n{diff}\n</diff>\n<check_logs>\n{logs!r}\n</check_logs>"
+                )
             response = agent(reviewer, review, prompt, run, f"reviewer-{attempt}", review=True)
             if git(review, "rev-parse", "HEAD") != head or git(review, "status", "--porcelain"):
                 raise Blocked("审查工作树被修改，该审查无效")
@@ -357,6 +380,117 @@ def run_task(source, spec, run):
         raise
 
 
+def github_cli():
+    installed = Path.home() / ".local/bin/gh"
+    return shutil.which("gh") or (str(installed) if installed.is_file() else None)
+
+
+def publish(source, run, result):
+    """仅在 Max 明确选择发布时创建新分支及 Draft PR；绝不自动合并。"""
+    gh = github_cli()
+    if not gh:
+        raise Blocked("GitHub CLI 缺失；候选仍在本地，安装并登录 gh 后用 publish 重试。")
+    cmd([gh, "auth", "status", "--hostname", "github.com"], source)
+    remote = git(source, "remote", "get-url", "origin")
+    if remote != "https://github.com/Sunye-0816/OpenInspect.git":
+        raise Blocked("发布目标必须是明确的 OpenInspect 官方仓库")
+    spec = validate_spec(json.loads((run / "task.json").read_text(encoding="utf-8")))
+    worker = run / "worker"
+    head, base = result["head"], result["base"]
+    branch = f"{BRANCH_PREFIX[spec['owner']]}/{spec['slug']}"
+    if (
+        result["status"] != "LOCAL_CANDIDATE"
+        or result["branch"] != branch
+        or result["reviewer"] != ROLES[spec["owner"]]
+        or verdict(json.dumps(result["review"]))["verdict"] != "PASS"
+        or current_base(source) != base
+        or git(worker, "rev-parse", "HEAD") != head
+        or git(worker, "status", "--porcelain")
+    ):
+        raise Blocked("本地候选已过期或不完整，不能发布")
+    gate_paths(changed_paths(worker, base), spec["paths"])
+    ref = f"refs/heads/{branch}"
+    existing = git(source, "ls-remote", "origin", ref).split()
+    if existing and existing[0] != head:
+        raise Blocked("同名远端分支已有其他提交，拒绝覆盖")
+    repo = "Sunye-0816/OpenInspect"
+    # 既有同 head 分支可用于恢复中断的发布；绝不覆盖现存分支。
+    if not existing:
+        git(worker, "push", f"--force-with-lease={ref}:", remote, f"{head}:{ref}")
+    found = json.loads(
+        cmd(
+            [
+                gh,
+                "pr",
+                "list",
+                "-R",
+                repo,
+                "--head",
+                branch,
+                "--state",
+                "all",
+                "--json",
+                "url,headRefOid,baseRefOid,state,isDraft",
+            ],
+            source,
+        ).stdout
+    )
+    if found:
+        if len(found) != 1 or found[0]["headRefOid"] != head or found[0]["state"] != "OPEN":
+            raise Blocked("已有其他 PR 或 PR 已关闭，拒绝重复发布")
+        url = found[0]["url"]
+    else:
+        body = (
+            f"双 AI 本地候选。开发：{spec['owner']}；独立审查：{result['reviewer']}。"
+            f"\n\nHead: {head}\nBase: {base}\n"
+            "两套指定验收和独立审查已通过。仍须验证 GitHub CI 和 Max 审批；"
+            "完整证据留在本机，不上传日志。"
+        )
+        url = cmd(
+            [
+                gh,
+                "pr",
+                "create",
+                "-R",
+                repo,
+                "--head",
+                branch,
+                "--base",
+                "main",
+                "--title",
+                f"feat(handoff): {spec['slug']}",
+                "--body",
+                body,
+                "--draft",
+            ],
+            source,
+        ).stdout.strip()
+    view = json.loads(
+        cmd(
+            [
+                gh,
+                "pr",
+                "view",
+                url,
+                "-R",
+                repo,
+                "--json",
+                "headRefOid,baseRefOid,state,isDraft,url",
+            ],
+            source,
+        ).stdout
+    )
+    if (
+        view["headRefOid"] != head
+        or view["baseRefOid"] != base
+        or not view["isDraft"]
+        or view["state"] != "OPEN"
+    ):
+        raise Blocked("远端 PR 状态或基准改变；保留 Draft，需人工核对")
+    ledger(run, "published", head=head, base=base, url=view["url"])
+    return {**result, "status": "DRAFT_PR_CI_PENDING", "pr": view["url"]}
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     sub = parser.add_subparsers(dest="command", required=True)
@@ -365,17 +499,33 @@ def main():
     run.add_argument("--repo", type=Path, required=True)
     run.add_argument("--task", type=Path, required=True)
     run.add_argument("--run-dir", type=Path, required=True)
+    run.add_argument("--publish", action="store_true", help="本地通过后创建 Draft PR")
+    pub = sub.add_parser("publish")
+    pub.add_argument("--repo", type=Path, required=True)
+    pub.add_argument("--run-dir", type=Path, required=True)
     args = parser.parse_args()
     if args.command == "doctor":
         found = {role: executable(role) for role in ROLES}
         print(json.dumps(found, indent=2))
         return 0 if all(found.values()) else 1
     try:
-        spec = json.loads(args.task.read_text(encoding="utf-8"))
-        result = run_task(args.repo.resolve(), spec, args.run_dir.resolve())
+        source, folder = args.repo.resolve(), args.run_dir.resolve()
+        if args.command == "publish":
+            result = json.loads((folder / "result.json").read_text(encoding="utf-8"))
+            result = publish(source, folder, result)
+        else:
+            if args.publish:
+                gh = github_cli()
+                if not gh:
+                    raise Blocked("先安装并登录 GitHub CLI，再使用 --publish；否则使用本地模式。")
+                cmd([gh, "auth", "status", "--hostname", "github.com"], source)
+            spec = json.loads(args.task.read_text(encoding="utf-8"))
+            result = run_task(source, spec, folder)
+            if args.publish:
+                result = publish(source, folder, result)
         print(json.dumps(result, ensure_ascii=False, indent=2))
         return 0
-    except (Blocked, subprocess.TimeoutExpired, OSError, ValueError, TypeError) as exc:
+    except (Blocked, subprocess.TimeoutExpired, OSError, ValueError, TypeError, KeyError) as exc:
         print(f"BLOCKED: {exc}", file=sys.stderr)
         return 1
 

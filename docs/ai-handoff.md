@@ -33,7 +33,7 @@ python3 tools/ai_handoff.py run --repo ~/Projects/OpenInspect --task ~/handoff-t
 
 ## 发布与边界
 
-LOCAL_CANDIDATE 不是可合并 PR：需要发布准确 head 的分支、挂接 Draft PR，核对远端 base/head 与必需 CI。此版本不自动上传代码，也不自动回复 GitHub；等 Max 验收试点并选定 GitHub 认证方式后再接入发布与事件触发。只有明确授权的任务可启动，运行过程没有第三位 AI。不要将测试日志或客户图像等私人数据发布到公开 PR。
+LOCAL_CANDIDATE 不是可合并 PR：需要发布准确 head 的分支、挂接 Draft PR，核对远端 base/head 与必需 CI。默认不上传代码。Max 同意发布时，可在已登录 GitHub CLI （PATH 或 `~/.local/bin/gh` 可找到） 的环境中为上述 run 命令添加 `--publish`，本地通过后自动创建 Draft PR。已有本地候选可执行 `python3 tools/ai_handoff.py publish --repo ~/Projects/OpenInspect --run-dir ~/handoff-runs/pilot-001`。同名分支不同 head 时拒绝覆盖；相同 head 可恢复发布。已核验本机 gh 登录和读取 GitHub；自动发布分支与 Draft 流程的离线测试通过，未用一次性测试内容创建垃圾 PR。此入口不自动监听任意 GitHub 事件。只有明确授权的任务可启动，运行过程没有第三位 AI。不要将测试日志或客户图像等私人数据发布到公开 PR。
 
 ## 首次试点结果（2026-12-30）
 
