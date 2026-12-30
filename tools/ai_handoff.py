@@ -5,20 +5,33 @@
 import argparse
 import json
 import os
-from pathlib import Path
 import re
 import shutil
 import subprocess
 import sys
+from pathlib import Path
 
 ROLES = {"codex": "antigravity", "antigravity": "codex"}
 BRANCH_PREFIX = {"codex": "codex", "antigravity": "agy"}
 PROTECTED = (
-    ".github/", "AGENTS.md", "CLAUDE.md", "GEMINI.md", "core/include/oi/",
-    "core/src/license_policy.cpp", "third_party/", "python/oi_tools/model_meta.py",
-    "CMakeLists.txt", "vcpkg.json", "cmake/", "docs/api/service-api.md",
-    "ui/package.json", "ui/package-lock.json", "ui/.npmrc", "tools/check_licenses.py",
-    "tools/ai_handoff.py", "tools/test_ai_handoff.py",
+    ".github/",
+    "AGENTS.md",
+    "CLAUDE.md",
+    "GEMINI.md",
+    "core/include/oi/",
+    "core/src/license_policy.cpp",
+    "third_party/",
+    "python/oi_tools/model_meta.py",
+    "CMakeLists.txt",
+    "vcpkg.json",
+    "cmake/",
+    "docs/api/service-api.md",
+    "ui/package.json",
+    "ui/package-lock.json",
+    "ui/.npmrc",
+    "tools/check_licenses.py",
+    "tools/ai_handoff.py",
+    "tools/test_ai_handoff.py",
 )
 SCHEMA = {
     "type": "object",
@@ -38,7 +51,11 @@ class Blocked(RuntimeError):
 
 def cmd(args, cwd, timeout=180, check=True):
     result = subprocess.run(
-        args, cwd=cwd, capture_output=True, text=True, timeout=timeout,
+        args,
+        cwd=cwd,
+        capture_output=True,
+        text=True,
+        timeout=timeout,
         stdin=subprocess.DEVNULL,
     )
     if check and result.returncode:
@@ -81,12 +98,22 @@ def validate_spec(spec):
     if not isinstance(spec["paths"], list) or not spec["paths"]:
         raise Blocked("必须列明允许修改的路径。")
     for path in spec["paths"]:
-        if not isinstance(path, str) or not path or Path(path).is_absolute() or ".." in Path(path).parts or path in {".", "/"}:
+        if (
+            not isinstance(path, str)
+            or not path
+            or Path(path).is_absolute()
+            or ".." in Path(path).parts
+            or path in {".", "/"}
+        ):
             raise Blocked("不允许绝对路径、父目录或整个仓库作为修改范围。")
     if not isinstance(spec["checks"], list) or not spec["checks"]:
         raise Blocked("必须给出至少一条可独立重跑的验收命令。")
     for argv in spec["checks"]:
-        if not isinstance(argv, list) or not argv or not all(isinstance(a, str) and a for a in argv):
+        if (
+            not isinstance(argv, list)
+            or not argv
+            or not all(isinstance(a, str) and a for a in argv)
+        ):
             raise Blocked("验收命令必须是参数数组，不得使用 shell 字符串。")
     return spec
 
@@ -95,8 +122,7 @@ def executable(role):
     if role == "codex":
         return shutil.which("codex")
     return shutil.which("agy") or (
-        str(Path.home() / ".local/bin/agy")
-        if (Path.home() / ".local/bin/agy").is_file() else None
+        str(Path.home() / ".local/bin/agy") if (Path.home() / ".local/bin/agy").is_file() else None
     )
 
 
@@ -115,16 +141,34 @@ def agent(role, repo, prompt, run, label, review=False):
     schema.write_text(json.dumps(SCHEMA), encoding="utf-8")
     if role == "codex":
         final = run / f"{label}.final"
-        args = [program, "-a", "never", "exec", "--sandbox",
-                "read-only" if review else "workspace-write", "--ephemeral",
-                "--color", "never", "-o", str(final)]
+        args = [
+            program,
+            "-a",
+            "never",
+            "exec",
+            "--sandbox",
+            "read-only" if review else "workspace-write",
+            "--ephemeral",
+            "--color",
+            "never",
+            "-o",
+            str(final),
+        ]
         if review:
             args += ["--output-schema", str(schema)]
         args += [prompt]
     else:
-        args = [program, "--no-server", "--sandbox", "--mode",
-                "plan" if review else "auto", "--print-timeout", "20m",
-                "--output-format", "json"]
+        args = [
+            program,
+            "--no-server",
+            "--sandbox",
+            "--mode",
+            "plan" if review else "auto",
+            "--print-timeout",
+            "20m",
+            "--output-format",
+            "json",
+        ]
         if review:
             args += ["--json-schema", str(schema)]
         args += ["-p", prompt]
@@ -157,7 +201,9 @@ def checks(repo, spec, run, label):
         (run / log).write_text(result.stdout + "\n" + result.stderr, encoding="utf-8")
         ledger(run, "check", label=label, argv=argv, exit=result.returncode, log=log)
         if result.returncode:
-            return f"验收命令 {argv!r} 失败，日志 {log}: {result.stdout[-700:]} {result.stderr[-700:]}"
+            return (
+                f"验收命令 {argv!r} 失败，日志 {log}: {result.stdout[-700:]} {result.stderr[-700:]}"
+            )
     return ""
 
 
@@ -171,7 +217,9 @@ def verdict(response):
     if data["verdict"] not in ("PASS", "ISSUES", "BLOCKED"):
         raise Blocked("审查报告结论不合法")
     for key in ("evidence", "issues"):
-        if not isinstance(data[key], list) or not all(isinstance(v, str) and v.strip() for v in data[key]):
+        if not isinstance(data[key], list) or not all(
+            isinstance(v, str) and v.strip() for v in data[key]
+        ):
             raise Blocked("审查报告证据格式不合法")
     if data["verdict"] == "PASS" and (not data["evidence"] or data["issues"]):
         raise Blocked("PASS 必须有证据且不能有阻塞问题")
@@ -199,7 +247,9 @@ def run_task(source, spec, run):
         base = current_base(source)
         branch = f"{BRANCH_PREFIX[spec['owner']]}/{spec['slug']}"
         owner, reviewer = spec["owner"], ROLES[spec["owner"]]
-        (run / "task.json").write_text(json.dumps(spec, ensure_ascii=False, indent=2), encoding="utf-8")
+        (run / "task.json").write_text(
+            json.dumps(spec, ensure_ascii=False, indent=2), encoding="utf-8"
+        )
         ledger(run, "start", base=base, branch=branch, owner=owner, reviewer=reviewer)
         worker = run / "worker"
         git(source, "clone", "--no-hardlinks", "--local", str(source), str(worker))
@@ -230,8 +280,16 @@ def run_task(source, spec, run):
             git(worker, "add", "-A")
             if not git(worker, "diff", "--cached", "--name-only"):
                 raise Blocked("未产生新补丁；拒绝重复审查")
-            git(worker, "-c", "user.name=OpenInspect Handoff", "-c", "user.email=handoff@localhost",
-                "commit", "-m", f"test(handoff): {spec['slug']} round {attempt}")
+            git(
+                worker,
+                "-c",
+                "user.name=OpenInspect Handoff",
+                "-c",
+                "user.email=handoff@localhost",
+                "commit",
+                "-m",
+                f"test(handoff): {spec['slug']} round {attempt}",
+            )
             head = git(worker, "rev-parse", "HEAD")
             patch = git(worker, "diff", base, head)
             if patch in visited:
@@ -265,8 +323,11 @@ def run_task(source, spec, run):
             response = agent(reviewer, review, prompt, run, f"reviewer-{attempt}", review=True)
             if git(review, "rev-parse", "HEAD") != head or git(review, "status", "--porcelain"):
                 raise Blocked("审查工作树被修改，该审查无效")
-            if (git(worker, "rev-parse", "HEAD") != head or git(worker, "status", "--porcelain")
-                    or current_base(source) != base):
+            if (
+                git(worker, "rev-parse", "HEAD") != head
+                or git(worker, "status", "--porcelain")
+                or current_base(source) != base
+            ):
                 raise Blocked("审查期间提交或基准变化，该审查无效")
             data = verdict(response)
             ledger(run, "review", base=base, head=head, reviewer=reviewer, **data)
@@ -275,10 +336,19 @@ def run_task(source, spec, run):
             if data["verdict"] == "ISSUES":
                 feedback = "\n".join(data["issues"])
                 continue
-            result = {"status": "LOCAL_CANDIDATE", "head": head, "base": base,
-                      "branch": branch, "owner": owner, "reviewer": reviewer,
-                      "review": data, "worktree": str(worker)}
-            (run / "result.json").write_text(json.dumps(result, ensure_ascii=False, indent=2), encoding="utf-8")
+            result = {
+                "status": "LOCAL_CANDIDATE",
+                "head": head,
+                "base": base,
+                "branch": branch,
+                "owner": owner,
+                "reviewer": reviewer,
+                "review": data,
+                "worktree": str(worker),
+            }
+            (run / "result.json").write_text(
+                json.dumps(result, ensure_ascii=False, indent=2), encoding="utf-8"
+            )
             ledger(run, "candidate", head=head, base=base)
             return result
         raise Blocked("已达到三轮上限，未取得独立审查通过")

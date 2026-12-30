@@ -35,6 +35,10 @@ python3 tools/ai_handoff.py run --repo ~/Projects/OpenInspect --task ~/handoff-t
 
 LOCAL_CANDIDATE 不是可合并 PR：需要发布准确 head 的分支、挂接 Draft PR，核对远端 base/head 与必需 CI。此版本不自动上传代码，也不自动回复 GitHub；等 Max 验收试点并选定 GitHub 认证方式后再接入发布与事件触发。只有明确授权的任务可启动，运行过程没有第三位 AI。不要将测试日志或客户图像等私人数据发布到公开 PR。
 
+## 首次试点结果（2026-12-30）
+
+Mac 实测 Antigravity CLI 1.6.6 开发、Codex CLI 0.167.1 审查：在独立克隆新增单行测试文档，开发/审查验收均通过，审查还逐字节验证了内容及唯一改动。候选 head `fc831a58010a64a191a7bbf9bcc314db6c0ed98e`，基准 `0ed7dc7735c47266452d9ca7d0d46c8e47187fdd`。试点未推到远程，不代表实际产品功能验证。离线测试覆盖阻塞后返修、新基准失效、重复补丁、文件范围及审查报告校验。
+
 本地调度器使用模型 CLI 的正常沙箱模式，不设权限全放行，也不保存密钥。模型的报告仍需结合日志、实际 diff 和真实运行验证；有限范围的本地测试不能替代工业相机、GPU、PLC、MES 或 Windows 实机验收。
 
 参考：[PStack autopilot-stack](https://github.com/cursor/plugins/blob/main/pstack/skills/poteto-mode/playbooks/autopilot-stack.md)，[Antigravity CLI headless](https://antigravity.google/docs/cli/headless/)。
