@@ -1,44 +1,58 @@
 # Codex 与 Antigravity 双 AI 交接试点
 
-目标：Max 给出一次任务授权后，由一个 AI 开发，另一个 AI 独立审查；问题自动返还原负责人，最多三轮。试点不监听任意 PR 评论，不自审，不自动合并、标记 Ready 或改变 CI。GitHub PR 和 Windows 实机验收仍按 AGENTS.md 执行。
+Max 明确批准一个任务后，由一方开发、另一方独立审查。每次最多三轮，问题交回原负责人。当前版本只生成本地候选，适用于能用固定文本条件验收的小改动。两种方向都有离线回归测试，修订后的真实 CLI 联调仍待验证。
 
-## 本机启动
+**Draft PR #398 仍待单独批准。** 本次契约、调度器、测试和文档合在一份差异中，已超过 AGENTS.md 第 6 节约 600 行的建议规模。合并前须由 Max 单独批准契约变更，并明确同意本次把这些改动放在同一个超出建议规模的 PR 中。授权修复审查问题不代表批准合并。新 head 或基准变化后，须重新独立审查、验证必需 CI，再交 Max 决定。调度器不批准契约、不标记 Ready、不合并。
 
-要求：Mac 上已登录的 Codex CLI、Google Antigravity CLI（`agy`，可放在 `~/.local/bin/agy`）、Git、Python 3.9 以上。无需安装第三方 Python 包。CLI 登录失败、权限不足、额度耗尽或超时均停止并留证，不关闭沙箱或跳过审批。
+## 启动前
+
+- 使用 Python ≥ 3.10、系统 Git 和已登录的 Codex CLI、Antigravity CLI（`agy`）。无需安装第三方 Python 包。离线测试使用临时仓库、模拟代理和模拟发布端，不需要登录。
+- 实际启动仅限具备 `/usr/bin/sandbox-exec` 的 Mac。由 Max 选择可信的调度器、解释器、CLI、独立源克隆及私有运行目录的父目录。源克隆应有真实的 `.git/` 目录，origin 为 `https://github.com/Sunye-0816/OpenInspect.git`。先由维护者同步 `origin/main`。调度器只核对远程引用，不更新源仓库。
+- 任务文件由 Max 在仓库外提供。启动者须人工确认授权，调度器无法验证 JSON 的作者或审批人。不得把评论、补丁或代理生成的任务直接交给调度器。每次指定一个全新的仓库外运行目录，不能复用旧目录或通过符号链接指回源仓库。只在不含敏感资料的受控环境试用。
 
 ```sh
-python3 tools/ai_handoff.py doctor
-python3 tools/test_ai_handoff.py
+python3.12 tools/ai_handoff.py doctor
+python3.12 tools/test_ai_handoff.py
 ```
 
-Max 在仓库以外新建一份任务 JSON，指定经过确认的具体任务、负责人、可改路径、可独立运行的验收命令。验收命令直接执行，不使用 shell，不接受来自 PR 评论的任意指令。
+`doctor` 仅查找 CLI 路径。它不验证登录、额度、沙箱兼容性或远端权限。
+
+## 任务与验收
+
+例如，保存以下内容到 `~/handoff-task.json`。
 
 ```json
 {
-  "task": "在 docs/ai-handoff-pilot.md 添加一行试点说明：Develop once, review independently.",
+  "task": "在 docs/ai-handoff-pilot.md 添加一行试点说明，末尾保留换行。",
   "owner": "antigravity",
   "slug": "handoff-pilot",
   "paths": ["docs/ai-handoff-pilot.md"],
-  "checks": [["python3", "-c", "from pathlib import Path; assert 'Develop once, review independently.' in Path('docs/ai-handoff-pilot.md').read_text()"]]
+  "checks": [["text-equals", "docs/ai-handoff-pilot.md", "Develop once, review independently.\n"]]
 }
 ```
 
-先确认主仓库的 origin/main 引用与 GitHub 当前 main 一致，再执行：
-
 ```sh
-python3 tools/ai_handoff.py run --repo ~/Projects/OpenInspect --task ~/handoff-task.json --run-dir ~/handoff-runs/pilot-001
+python3.12 tools/ai_handoff.py run --repo ~/Projects/OpenInspect --task ~/handoff-task.json --run-dir ~/handoff-runs/pilot-001
 ```
 
-每个运行目录不可复用，含独立开发克隆、独立审查克隆、完整测试与模型日志、events.jsonl 及通过时的 result.json。两种角色可对调。开发 AI 不负责 Git 提交；调度器在检查范围后创建独立提交。审查 AI 不得写入审查克隆，调度器重跑验收命令。仅在审查返回结构化 PASS、两套验收均通过、head 与 base 未变化时产出 LOCAL_CANDIDATE。ISSUES 回发原开发者；BLOCKED、重复补丁、越权、超时、基准更新都停止。禁止模型、密钥或契约文件进入自动流程。
+- `owner` 可填 `antigravity` 或 `codex`。允许范围使用仓库相对路径，按完整路径分段匹配。调度器规范化 `./`、重复斜线和末尾斜线，拒绝仓库根、上级目录、反斜线及绝对路径。契约路径按大小写不敏感匹配。试点还拦截隐藏配置、嵌套的代理指令、整个 `cmake/` 和 `third_party/` 等目录，以及常见模型、密钥扩展名。这些规则无法识别伪装的敏感内容。
+- 每条验收为三个字符串，依次为 `text-equals`（全文相等）或 `text-contains`（包含）、范围内的规范文件路径、非空预期文本。文件须为 UTF-8，换行也参与比较。旧版任意命令数组会在启动前被拒绝。
+- **验收由宿主调度器执行，模型 CLI 的沙箱不覆盖它。** 宿主只运行固定的 Python 文本比较程序，使用 `-I -S -B`，从标准输入读取文件字节，任务字段只作为数据。不会执行任务指定的命令、导入开发副本的模块或运行其中的测试。需要构建、产品测试或其他命令时，另行安排可信隔离验证，证据不足必须 BLOCKED。
 
-## 发布与边界
+## 隔离与证据
 
-LOCAL_CANDIDATE 不是可合并 PR：需要发布准确 head 的分支、挂接 Draft PR，核对远端 base/head 与必需 CI。默认不上传代码。Max 同意发布时，可在已登录 GitHub CLI （PATH 或 `~/.local/bin/gh` 可找到） 的环境中为上述 run 命令添加 `--publish`，本地通过后自动创建 Draft PR。已有本地候选可执行 `python3 tools/ai_handoff.py publish --repo ~/Projects/OpenInspect --run-dir ~/handoff-runs/pilot-001`。同名分支不同 head 时拒绝覆盖；相同 head 可恢复发布。已核验本机 gh 登录和读取 GitHub；自动发布分支与 Draft 流程的离线测试通过，未用一次性测试内容创建垃圾 PR。此入口不自动监听任意 GitHub 事件。只有明确授权的任务可启动，运行过程没有第三位 AI。不要将测试日志或客户图像等私人数据发布到公开 PR。
+1. 在保留 CLI 原有沙箱和审批限制的基础上，调度器还通过 macOS 限制直接文件写入。开发 CLI 仅可写当轮 `edit-N/` 和临时目录，审查 CLI 仅可写临时目录。启动前用同一配置测试拒写。系统不支持、嵌套沙箱冲突、权限不足或探针失败均停止，不降级重试。这层限制不隔离读取、网络、其他系统服务或同一账号下的其他进程，也无法证明模型不会受提示注入影响。不得通过放宽沙箱让 CLI 通过。
+2. 宿主不在 `edit-N/` 执行 Git。只把通过范围检查的普通文件内容和删除项带回私有 `worker/`。拒绝符号链接、硬链接、子模块和特殊文件。Git 元数据放在工作树之外，使用进程内指纹和固定的 gitfile 核对，禁用钩子、fsmonitor、外部差异工具、textconv 和全局 Git 配置。运行目录中的日志或 JSON 不足以重建这份信任。
+3. 开发验收记录当时的 HEAD 和待提交的 tree。提交后核对分支、HEAD、tree 和工作树。再从准确 head 单独检出 `review-N/` 重跑验收。独立验收污染工作树时，在调用审查者前停止。审查前后核对准确提交、基准和两份工作树。重复补丁、越权或基准变化均停止。
+4. 审查提示将补丁和独立验收记录编码为不可信 JSON 数据。补丁超过 60,000 字节或完整提示超过 100,000 字节时停止，不截尾。Antigravity 使用 plan 模式，不要求其运行终端命令。审查者须区分亲自核对的内容和调度器提供的证据。ISSUES 交回开发者，BLOCKED 停止。
+5. `events.jsonl` 记录各轮角色、基准、提交、验收及阻塞原因。每条 `*-check-*.log` 记录执行者、工作目录、输入路径、实际参数、退出码、输出和是否完整。代理和验收超时保留已捕获的 `.stdout`、`.stderr`，超时验收没有成功退出码。只有两处验收与独立审查通过才生成 `result.json`，状态为 `LOCAL_CANDIDATE`。日志、代理临时目录和补丁可能包含隐私数据，保留在本机，不上传。
 
-## 首次试点结果（2026-12-30）
+## 发布与恢复
 
-Mac 实测 Antigravity CLI 1.6.6 开发、Codex CLI 0.167.1 审查：在独立克隆新增单行测试文档，开发/审查验收均通过，审查还逐字节验证了内容及唯一改动。候选 head `fc831a58010a64a191a7bbf9bcc314db6c0ed98e`，基准 `0ed7dc7735c47266452d9ca7d0d46c8e47187fdd`。试点未推到远程，不代表实际产品功能验证。角色互换时 Codex 完成开发，Antigravity 首次审查被 headless 命令审批拦截。未放宽权限；改为提供独立检出的实际差异和验收结果后，同一候选 `823d4ed453cd89818305035d5326e1092844f0a0` 的审查复测 PASS。期间一次 Google 用户信息请求 EOF 后如实重试。两次均未发布试点文档。离线测试覆盖阻塞后返修、新基准失效、重复补丁、文件范围、审查报告及 Draft 发布防覆盖校验。
+`run --publish` 和 `publish` 均在联网、启动代理或创建分支之前返回 BLOCKED。当前没有生产发布传输实现。离线测试覆盖同名分支防覆盖、同 head 恢复、官方同仓库分支、目标 main、准确基准和 OPEN Draft 身份。模拟创建后立即记录 `pr_created` 和 URL，复核失败再记带 URL 的 `blocked`。未用真实 GitHub 验证推送租约、gh 字段或创建流程。
 
-本地调度器使用模型 CLI 的正常沙箱模式，不设权限全放行，也不保存密钥。模型的报告仍需结合日志、实际 diff 和真实运行验证；有限范围的本地测试不能替代工业相机、GPU、PLC、MES 或 Windows 实机验收。
+如旧流程中断，保留运行目录。由维护者查看事件和远端现状，核对官方仓库、开发者、分支、head、base、PR 地址及 Draft 状态。身份不明或基准变化时停止，不覆盖分支、不重复创建。任何实际发布都要另获授权。Windows 工控机、GPU、相机、PLC、MES 等现场验收仍由 Max 按项目要求安排。
 
-参考：[PStack autopilot-stack](https://github.com/cursor/plugins/blob/main/pstack/skills/poteto-mode/playbooks/autopilot-stack.md)，[Antigravity CLI headless](https://antigravity.google/docs/cli/headless/)。
+## 旧版试点记录（2026-12-30）
+
+旧版曾在 Mac 用 Antigravity CLI 1.6.6 开发、Codex CLI 0.167.1 审查一行文档，候选 `fc831a58010a64a191a7bbf9bcc314db6c0ed98e`，基准 `0ed7dc7735c47266452d9ca7d0d46c8e47187fdd`。反向试点首次审查被命令审批拦截，后来仅对同一候选 `823d4ed453cd89818305035d5326e1092844f0a0` 补做了审查。两次均未发布。这些记录不能证明修订后任一方向完成了真实端到端验证。

@@ -83,6 +83,7 @@ Codex 默认负责规划、架构及 Antigravity 的独立审查；Antigravity �
 | `core/include/oi/*.h` | 数据结构、算子接口、推理后端接口、插件 ABI |
 | `core/src/license_policy.cpp` + `third_party/license_policy.json` | 许可证白名单（两处必须一致） |
 | `third_party/dependencies.json` | 第三方组件登记表 |
+| `tools/check_licenses.py`、`tools/ai_handoff.py`、`tools/test_ai_handoff.py` | 许可证检查、双 AI 调度器及其回归测试。调度器还会保守地拦截部分非契约路径，不能据此扩大契约清单。 |
 | `python/oi_tools/model_meta.py` + `core/include/oi/model_meta.h` | `model.json` 格式，C++ 和 Python 共用（两处必须一致） |
 | `AGENTS.md`、`CLAUDE.md`、`.github/`、根 `CMakeLists.txt`、`vcpkg.json`、`cmake/OiOnnxRuntime.cmake`、`cmake/OiOpenVINO.cmake`、`cmake/OiTensorRT.cmake`、`cmake/OiAravis.cmake`、`cmake/OiOpenSSL.cmake`、`cmake/OiInstall.cmake`、`cmake/OiTrainingTools.cmake`、`cmake/OiOcrModels.cmake`、`cmake/OiPythonRuntime.cmake`、`cmake/vcpkg-triplets/`、`cmake/vcpkg-ports/` | 协作规则、CI、构建和安装规则、ONNX Runtime、OpenVINO、TensorRT for RTX、OpenSSL、uv、文字识别模型和 Python 运行环境的版本和 SHA256、LGPL 库的链接方式 |
 | `docs/api/service-api.md` | 检测服务 `oi_station` 的 HTTP 和 WebSocket 接口，服务和界面共用 |
