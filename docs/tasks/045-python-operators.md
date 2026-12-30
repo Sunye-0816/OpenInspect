@@ -199,7 +199,7 @@ Python、numpy、OpenCV 本身都是宽松的许可，但它们的官方包里�
 ## 验收
 
 - [x] CI 的 Windows 和 Linux 编译、测试通过；`python3 tools/check_licenses.py` 通过
-- [ ] 全部合并后 macOS 通过
+- [x] 全部合并后 macOS 通过
 - [x] 上面那个 `dark_spots.py`：在界面里新建、拖进流程、试跑、连续运行，结果和直接用 Python 跑的一样
 - [x] 500 万像素黑白图，除去脚本自己的时间，来回一次在 CI 的 Windows 机器上不超过 3 毫秒（中位数）：实测 0.30 毫秒，见 ADR 0002
 - [x] 脚本崩溃、死循环时服务不停，别的工位不少一件，下一件恢复正常：两个工位跑 20 秒，一个反复崩溃、卡死，另一个每秒 10 件一件不少
@@ -207,6 +207,11 @@ Python、numpy、OpenCV 本身都是宽松的许可，但它们的官方包里�
 - [x] 不勾“Python 算子”装出来的软件和现在一样，接口报 `unavailable`
 - [x] 安装包装好以后，不联网也能用；服务是系统账号时，脚本读不到账号文件
 - [ ] （不挡合并）Max 在现场用真实零件写一个
+
+### 验收依据（2026-12-30）
+
+- #390 的自动试装测试覆盖内置运行环境、本地 wheel、低权限和保留脚本。#391 修复忙时挂起脚本的位置提示。合并后 [19ea8c8](https://github.com/Sunye-0816/OpenInspect/actions/runs/51883262100) 和 [0ed7dc7](https://github.com/Sunye-0816/OpenInspect/actions/runs/51961812321) 的 macOS 三项均通过。
+- 0ed7dc7 的 [Windows 基础作业](https://github.com/Sunye-0816/OpenInspect/actions/runs/51961812271/job/160656553656) 另测 2448×2048 单通道图往返中位数 0.2197 ms。现场真实脚本和离线部署另验。
 
 ## 待确认（Max）
 

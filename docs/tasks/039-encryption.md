@@ -90,11 +90,16 @@
 
 ## 验收
 
-- [ ] CI 的 Windows 和 Linux 编译、测试通过，合并后 macOS 通过；开和不开 `OI_WITH_OPENSSL` 都编得过
-- [ ] `python3 tools/check_licenses.py` 通过，安装包能打出来、试装通过
-- [ ] 旧的数据目录直接升级，网页、MES、OPC UA 不改设置照样能用
-- [ ] 界面在 1366×768 和 1920×1080 上放得下
+- [x] CI 的 Windows 和 Linux 编译、测试通过，合并后 macOS 通过；开和不开 `OI_WITH_OPENSSL` 都编得过
+- [x] `python3 tools/check_licenses.py` 通过，安装包能打出来、试装通过
+- [x] 旧的数据目录直接升级，网页、MES、OPC UA 不改设置照样能用
+- [x] 界面在 1366×768 和 1920×1080 上放得下
 - [ ] （不挡合并）现场用真的 PLC、MES 各连一次
+
+### 验收依据（2026-12-30）
+
+- #333 验证 OpenSSL 开关两种构建。0ed7dc7 的 [CI](https://github.com/Sunye-0816/OpenInspect/actions/runs/51961812271) 覆盖两种分辨率和 HTTPS 登录，后续 [macOS](https://github.com/Sunye-0816/OpenInspect/actions/runs/51961812321) 三项通过。[19ea8c8 的安装包](https://github.com/Sunye-0816/OpenInspect/actions/runs/51883279230) 自动试装通过。
+- Mac 隔离复测：由加密改动前的 6717a928 生成 18 条模拟记录。复制两份原数据目录，分别交给 0ed7dc7 的普通构建和 OpenSSL 3.5.10 构建。两组均保留旧记录，网页资源和原账号可用。每组新增 11 件均送达模拟 MES，抽查两次 OPC UA 运行序号，均与 MES 匹配。工位、流程、对接、账号四个文件的摘要不变。此项只验证旧数据格式兼容，Windows 现场原地升级和真实对接另验。
 
 ## 待确认
 

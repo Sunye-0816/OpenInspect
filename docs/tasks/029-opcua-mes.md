@@ -144,11 +144,16 @@
 ## 验收
 
 - [ ] CI 三个平台编译、测试通过；Linux 上 ASan、TSan 通过
-- [ ] `python3 tools/check_licenses.py` 通过
-- [ ] 假相机连续跑 1 万件，中途停掉假 MES 再恢复、重启一次服务：MES 收到全部记录，顺序不乱
-- [ ] MES 连不上、OPC UA 有客户端在读时，`latency_ms` 的 p95 增加不到 1 ms
-- [ ] 用 open62541 以外的客户端连上 OPC UA，读结果、写编号
+- [x] `python3 tools/check_licenses.py` 通过
+- [x] 假相机连续跑 1 万件，中途停掉假 MES 再恢复、重启一次服务：MES 收到全部记录，顺序不乱
+- [x] MES 连不上、OPC UA 有客户端在读时，`latency_ms` 的 p95 增加不到 1 ms
+- [x] 用 open62541 以外的客户端连上 OPC UA，读结果、写编号
 - [ ] （不挡合并）Max 用现场的 PLC、MES 各验证一次
+
+### 验收依据（2026-12-30）
+
+- 0ed7dc7 的 [CI](https://github.com/Sunye-0816/OpenInspect/actions/runs/51961812271) 和 [macOS](https://github.com/Sunye-0816/OpenInspect/actions/runs/51961812321) 已通过。第一项保留未勾选：#202、#337 记录了同进程测试时 open62541 的线程和锁顺序告警，见 [测试说明](../../tests/oi_station/test_opcua.cpp#L8)。还缺 Linux TSan 的干净结果。
+- #216 模拟 MES 断开、服务重启后 10,024 条按序收齐。#202 用 asyncua 3.0.1 连读 2,800 次并登录写入中文工件号；MES 不通、OPC UA 有客户端读取时，延迟 p95 和关闭对接时均约 0.17 ms。该组数据只覆盖当时的未加密配置。
 
 ## 待确认（不影响先做上面这些）
 

@@ -93,12 +93,17 @@ GenTL 常见的做法是用 GenICam 官方的参考实现（GenApi、`GenTL.h`�
 ## 验收
 
 - [x] CI 的 Windows 和 Linux 编译、测试通过
-- [ ] 合并前在分支上手动跑一次 macOS，合并后 `main` 上的 macOS 通过
+- [x] 合并前在分支上手动跑一次 macOS，合并后 `main` 上的 macOS 通过
 - [x] `python3 tools/check_licenses.py` 通过
 - [x] 模拟的厂商驱动：每张图的内容、帧号都对，拔掉再插能接着出图；一个坏的 `.cti` 不影响别的
 - [x] 在云端用一个真的厂商驱动（不是我们写的）找相机、取图通过
 - [x] 界面在 1366×768 和 1920×1080 上放得下
 - [ ] （不挡合并）Max 在现场装上相机厂商的软件，用真相机选相机、连续跑、调一次曝光
+
+### 验收依据（2026-12-30）
+
+- [合并前手动运行](https://github.com/Sunye-0816/OpenInspect/actions/runs/51808274256) 通过，对应分支提交 3bf2f5b5；#377 后续做过变基和 MSVC 修正。#382 当次主线有作业未获运行器，后续 [19ea8c8](https://github.com/Sunye-0816/OpenInspect/actions/runs/51883262100) 和 [0ed7dc7](https://github.com/Sunye-0816/OpenInspect/actions/runs/51961812321) 的 macOS 均三项通过。
+- #377、#379 使用真实厂商驱动配合模拟相机。实体相机选择、连续取图及曝光仍需现场验证。
 
 ## 待确认
 
