@@ -1,5 +1,3 @@
-# Claude Code 入口
+# 历史入口
 
-本仓库的全部约定写在 AGENTS.md（Claude、Antigravity 和 Codex 共用同一份），这里只负责引入：
-
-@AGENTS.md
+当前协作成员为 Codex 与 Antigravity。统一项目规则见 AGENTS.md。
