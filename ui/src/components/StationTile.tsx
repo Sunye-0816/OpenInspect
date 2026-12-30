@@ -21,6 +21,7 @@ import {
     STATION_STATE_TEXT,
     timeText,
 } from "../text";
+import { LatencyLabel } from "./LatencyLabel";
 import { PreviewCanvas } from "./PreviewCanvas";
 
 interface Props {
@@ -279,11 +280,12 @@ export const StationTile = memo(function StationTile({
                             value={p95(timing, "flow_ms")}
                             testId="flow-p95"
                         />
-                        <Counter
-                            label="延迟 p95"
-                            value={p95(timing, "latency_ms")}
-                            testId="latency-p95"
-                        />
+                        <div className="counter latency-counter">
+                            <dt>
+                                <LatencyLabel p95 />
+                            </dt>
+                            <dd data-testid="latency-p95">{p95(timing, "latency_ms")}</dd>
+                        </div>
                     </dl>
                 </div>
             </div>

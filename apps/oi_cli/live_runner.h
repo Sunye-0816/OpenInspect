@@ -72,9 +72,9 @@ struct CycleResult {
     StatusCode error_code = StatusCode::kOk;
     std::string error_message;  // outcome == kError 时的错误原因
     double flow_ms = 0.0;       // FlowRunReport::total_ms（毫秒）
-    double latency_ms = 0.0;  // 流程完成时 steady_clock - frame.image.timestamp_ns（毫秒）；
-                              // 相机未提供时间戳（timestamp_ns <= 0）时等于 flow_ms
-    Image image;  // 共享底层缓冲区，不拷贝像素数据
+    double latency_ms = 0.0;    // 本件最早的图像时间戳到流程结束（毫秒）。GenTL 从整帧通知起算；
+                                // 单相机无时间戳时等于 flow_ms，多相机为缺时间戳的帧补上取图时刻。
+    Image image;                // 共享底层缓冲区，不拷贝像素数据
     // 流程输出（Flow::outputs() 的键和值，按流程里的顺序）。只有 LiveRunOptions::collect_outputs
     // 为 true 时才填；图像等大块数据共享缓冲区，不拷贝像素。流程出错时只有出错前已经写出的那些。
     std::vector<std::pair<std::string, Value>> outputs;
@@ -156,7 +156,7 @@ struct StationStatsSnapshot {
     std::uint64_t missed_triggers = 0;     // 没拍成的信号数，当场被拒绝的也算
     std::uint64_t timing_count = 0;        // 参与耗时统计的成功次数
     TimingSummary flow_ms;                 // 流程耗时（mean / p50 / p95 / max，毫秒）
-    TimingSummary latency_ms;              // 端到端延迟（mean / p50 / p95 / max，毫秒）
+    TimingSummary latency_ms;              // 图像延迟（mean / p50 / p95 / max，毫秒）
     double rate_per_sec = 0.0;             // 检测速率（cycles / elapsed_sec）
     bool multi = false;  // 多相机工位为真，统计行要显示没拍成的件数
 };

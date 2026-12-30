@@ -226,6 +226,25 @@ void command(int count, int total) {
     for (int i = 0; i < count; i++) CHECK(line.camera[i].starts == missed + 1);
 }
 
+// 侧相机时间戳比主相机早 100 ms。延迟从两者中最早的时刻算起，与相机排列无关。
+void earliestImageLatency() {
+    Line line(2, false);
+    line.cfg.pair_window_ms = 500;
+    line.start();
+    CHECK(until([&] { return line.camera[1].reads >= 2; }));
+    const auto now = fake::nowNs();
+    const auto first = now - 100'000'000;
+    line.camera[0].send(1, now);
+    line.camera[1].send(1, first);
+    CHECK(line.next().part == 1);
+    const auto after = fake::nowNs();
+    line.stop();
+    const auto stats = line.runner.totalStats();
+    CHECK(stats.front().timing_count == 1);
+    CHECK(stats.front().latency_ms.max >= 100.0);
+    CHECK(stats.front().latency_ms.max <= static_cast<double>(after - first) / 1e6);
+}
+
 void wired(int total) {
     Line line(3, false);
     line.cfg.pair_window_ms = 50;
@@ -364,6 +383,7 @@ int main(int argc, char**) {
         CHECK(!st.ok() && st.message().find("box/cam1") != std::string::npos);
     }
     command(2, 210);
+    earliestImageLatency();
     command(8, argc > 1 ? 10000 : 210);
     wired(argc > 1 ? 10000 : 200);
     restartFailure(true);

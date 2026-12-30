@@ -489,6 +489,12 @@ void testGrab(oi::Registry& registry) {
                 CHECK(frame.device_timestamp > last_ts);
                 // 假相机的时钟就是本机的，拿来核对换算：到达时间在拍照之后，差得不多。
                 const auto taken = static_cast<std::int64_t>(frame.device_timestamp);
+                if (i == 0) {
+                    // GenTL 在整帧通知之后才给图像打时间戳，不能拿设备的拍摄时刻代替。
+                    const auto event_ns = fake->get(index, "first_event_ns");
+                    CHECK(event_ns >= taken);
+                    CHECK(frame.image.timestamp_ns >= event_ns);
+                }
                 CHECK(frame.image.timestamp_ns >= taken &&
                       frame.image.timestamp_ns - taken < 2'000'000'000);
                 last = frame.frame_id;

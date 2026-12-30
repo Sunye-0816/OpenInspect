@@ -91,6 +91,19 @@ test("工程师开始运行：每格都出图，判定和计数在变；停止�
     expect(await count(gray, "pass")).toBeGreaterThan(0);
     await expect(gray.getByTestId("rate")).toHaveText(/^\d+\.\d 件$/);
     await expect(gray.getByTestId("flow-p95")).toHaveText(/^\d+\.\d ms$/);
+    await expect(gray.getByTestId("latency-p95")).toHaveText(/^\d+\.\d ms$/);
+    await expect(color.getByTestId("latency-p95")).toHaveText("—");
+    const latency = gray.getByRole("button", { name: "延迟 p95 说明" });
+    await latency.click();
+    const note = page.getByRole("dialog", { name: "延迟计时范围" });
+    await expect(note).toContainText("最早的图像时间戳");
+    await expect(note).toContainText("GenTL");
+    await expect(note).toContainText("整帧");
+    await expect(note).toContainText("不含此前的传图时间");
+    await expect(note).toContainText("出错的件不参与统计");
+    await expect(note).toContainText("触发到结果");
+    await page.keyboard.press("Escape");
+    await expect(note).toBeHidden();
 
     await page.getByRole("button", { name: "停止运行" }).click();
     await expect(page.getByTestId("run-state")).toHaveText("已停止", { timeout: 20_000 });
@@ -101,6 +114,7 @@ test("工程师开始运行：每格都出图，判定和计数在变；停止�
     await page.waitForTimeout(1500);
     await expect(gray.getByTestId("total")).toHaveText(stopped ?? "");
     await expect(gray.getByTestId("rate")).toHaveText("—");
+    await expect(gray.getByTestId("latency-p95")).toHaveText(/^\d+\.\d ms$/);
     // 停下以后最后一件的判定和图还在。
     await expect(gray.getByTestId("verdict")).toHaveText(/^(OK|NG)$/);
     expect(await canvasHasImage(gray)).toBe(true);

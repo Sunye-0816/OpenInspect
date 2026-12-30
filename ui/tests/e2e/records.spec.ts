@@ -11,6 +11,43 @@ async function openRecords(page: Page) {
     await page.getByRole("button", { name: "记录", exact: true }).click({ timeout: 3000 });
 }
 
+test.describe("触摸屏上的延迟说明", () => {
+    test.use({ hasTouch: true, viewport: { width: 1366, height: 768 } });
+
+    test("六个工位和记录详情都能点开、关闭", async ({ page }) => {
+        const fake = await FakeStation.start(["top", "side", "a", "b", "c", "d"]);
+        try {
+            await page.goto(fake.url());
+            await fake.accept();
+            const help = page.getByRole("dialog", { name: "延迟计时范围" });
+            const buttons = page.getByRole("button", { name: "延迟 p95 说明" });
+            await expect(buttons).toHaveCount(6);
+            for (const button of await buttons.all()) {
+                const box = await button.boundingBox();
+                expect(box?.width).toBeGreaterThanOrEqual(44);
+                expect(box?.height).toBeGreaterThanOrEqual(44);
+            }
+            await buttons.last().tap();
+            await expect(help).toContainText("等待其他相机");
+            await help.getByRole("button", { name: "关闭" }).tap();
+            await expect(help).toBeHidden();
+            await openRecords(page);
+            await page.locator("[data-record]").first().tap();
+            const button = page.getByRole("button", { name: "延迟说明" });
+            await expect(button).toBeVisible();
+            const box = await button.boundingBox();
+            expect(box?.width).toBeGreaterThanOrEqual(44);
+            expect(box?.height).toBeGreaterThanOrEqual(44);
+            await button.tap();
+            await expect(help).toBeVisible();
+            await help.getByRole("button", { name: "关闭" }).tap();
+            await expect(help).toBeHidden();
+        } finally {
+            await fake.dispose();
+        }
+    });
+});
+
 test("真服务查询运行记录、翻到底、筛 NG 和库不可用", async ({ page }) => {
     const s = patternStation("top", 1);
     s.features.AcquisitionFrameRate = "100";
@@ -69,6 +106,15 @@ test("假服务显示图、叠加和缺失提示，操作工看不到试跑按�
         await openRecords(page);
         const row = page.locator("[data-record]").first();
         await row.click();
+        const detail = page.locator(".record-detail");
+        await expect(detail).toContainText("48.1 ms");
+        await detail.getByRole("button", { name: "延迟说明" }).click();
+        const note = page.getByRole("dialog", { name: "延迟计时范围" });
+        await expect(note).toContainText("GenTL");
+        await expect(note).toContainText("流程结束");
+        await expect(note).not.toContainText("p95");
+        await note.getByRole("button", { name: "关闭" }).click();
+        await expect(note).toBeHidden();
         await expect(page.getByTestId("try-image")).toHaveAttribute("data-shapes", "1");
         await expect(page.getByText("在流程页试跑这张")).toHaveCount(0);
         fake.recordImage = null;
