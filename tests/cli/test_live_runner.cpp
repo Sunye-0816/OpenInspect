@@ -517,6 +517,40 @@ void testStartupErrorsAndCleanup(const oi::Registry& registry) {
     }
 }
 
+// 注入过去的图像时间戳，用运行前和回调时的时刻夹住实际耗时，不依赖固定的调度速度。
+void testImageLatency(const oi::Registry& registry) {
+    FakeCameraBroker::instance().reset();
+    auto cam = FakeCameraBroker::instance().addCamera("Timing");
+    const auto timestamp = steadyNowNs() - 100'000'000;
+    cam->script.push_back({GrabAction::Kind::kFrame, 1, makeBrightU8(6, timestamp), false});
+    auto unstamped = makeBrightU8(6);
+    unstamped.timestamp_ns = 0;
+    cam->script.push_back({GrabAction::Kind::kFrame, 2, unstamped, false});
+
+    oi::StationFile sf;
+    sf.stations.push_back(makeStation("timing", cliDataPath("count_bright.json"), "Timing"));
+    oi::cli::LiveRunner runner;
+    oi::cli::LiveCallbacks cb;
+    const auto before = steadyNowNs();
+    int seen = 0;
+    cb.on_cycle = [&](const oi::cli::CycleResult& r) {
+        CHECK(r.outcome == oi::cli::CycleOutcome::kPass);
+        if (++seen == 1) {
+            CHECK(r.latency_ms >= static_cast<double>(before - timestamp) / 1e6);
+            CHECK(r.latency_ms <= static_cast<double>(steadyNowNs() - timestamp) / 1e6);
+        } else {
+            CHECK(r.latency_ms == r.flow_ms);
+        }
+    };
+    const bool started = runner.init(sf, registry, std::move(cb), {2}).ok() && runner.start().ok();
+    CHECK(started);
+    if (!started) return;
+    CHECK(waitUntil([&] { return runner.allFinished(); }));
+    runner.requestStop();
+    runner.wait();
+    CHECK(seen == 2);
+}
+
 void testNormalCyclesVerdictsAndStats(const oi::Registry& registry) {
     FakeCameraBroker::instance().reset();
     auto cam_pass = FakeCameraBroker::instance().addCamera("CamPass");
@@ -1246,6 +1280,7 @@ int main() {
     CHECK(registry.addCameraDriver(&createFakeCameraDriver).ok());
 
     testStartupErrorsAndCleanup(registry);
+    testImageLatency(registry);
     testNormalCyclesVerdictsAndStats(registry);
     testCollectOutputs(registry);
     testTimeoutAndDroppedFrames(registry);

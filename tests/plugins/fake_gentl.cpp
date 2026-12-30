@@ -1031,6 +1031,12 @@ Error EventGetData(Handle handle, void* data, std::size_t* size, std::uint64_t t
     if (*size < sizeof(event)) return misuse(kBufferTooSmall, "the event buffer is too small");
     std::memcpy(data, &event, sizeof(event));
     *size = sizeof(event);
+    // 只记第一帧，后续事件不能覆盖测试尚未读到的时刻。
+    if (buffer->block == 0) {
+        stream->camera->counters["first_event_ns"] =
+            std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now().time_since_epoch())
+                .count();
+    }
     return kSuccess;
 }
 

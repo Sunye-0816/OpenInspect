@@ -13,6 +13,7 @@ import { checks, stamp } from "../recordControls";
 import { appendUnique, recordQuery } from "../records";
 import { OUTCOME_TEXT, formatFixed } from "../text";
 import { CameraTabs } from "./CameraTabs";
+import { LatencyLabel } from "./LatencyLabel";
 import { cameraOutputs } from "../live/previewStore";
 import { TryImageView } from "./TryImageView";
 import { RawOutput } from "./TryOutputs";
@@ -275,7 +276,8 @@ function Detail({ id, onOffline, onTry }: Actions & { id: number; onOffline: Off
             </div>
             {detail.part_id !== null && <div>工件编号 {detail.part_id}</div>}
             <div>
-                流程 {formatFixed(detail.flow_ms)} ms　延迟 {formatFixed(detail.latency_ms)} ms
+                流程 {formatFixed(detail.flow_ms)} ms　
+                <LatencyLabel /> {formatFixed(detail.latency_ms)} ms
             </div>
             {detail.error && (
                 <p className="error">

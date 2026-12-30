@@ -9,7 +9,7 @@
 
 让检测机能连续工作：`oi_cli live <工位文件>` 按工位文件打开相机、加载流程，每个工位一个线程，相机每出一帧就跑一次流程，
 结果由流程里的输出节点（例如 `io.modbus_tcp`）写给 PLC。相机断了自动重连，按需存 NG 图，定时打印节拍和 OK/NG 统计，
-Ctrl+C 停止。做完以后，阶段一的“采集 → 检测 → 输出 PLC”能在现场连起来跑，Max 也能用它测含采图和传图的实际节拍。
+Ctrl+C 停止。做完以后，阶段一的“采集 → 检测 → 输出 PLC”能在现场连起来跑，配合外部计时核对含采图和传图的实际节拍。
 
 ## 要做
 
@@ -41,7 +41,8 @@ Ctrl+C 停止。做完以后，阶段一的“采集 → 检测 → 输出 PLC�
     `ctx.set("input.<input>", frame.image)`，`flow.run(ctx, &report)`。
 - **总判定**：和 `oi_cli run` 同一个规则。把 `main.cpp` 里的判定逻辑抽成共用函数，`run` 和 `live` 都用它。
 - **耗时**：`flow_ms` 是 `report.total_ms`；`latency_ms` 是流程跑完时的 `steady_clock` 减 `frame.image.timestamp_ns`。
-  GigE 相机的 `timestamp_ns` 是收到这一帧第一个包的时刻（#60），所以 `latency_ms` 包含传图、排队和处理的时间。
+  多相机用本件最早的图像时间戳。直连通常从图像头包起算，厂商 GenTL 驱动从整帧通知起算。
+  完整节拍另测，见[图像延迟从哪里开始算](../ARCHITECTURE.md#图像延迟从哪里开始算)。
 - 停止请求（Ctrl+C、`--cycles`、`--duration`）在 `grab_timeout_ms` 加一点余量内生效；退出前 `stop()` 相机。
 
 ### 3. 统计
