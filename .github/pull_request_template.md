@@ -4,7 +4,6 @@
 
 ## 作者
 
-- [ ] Claude
 - [ ] Antigravity
 - [ ] Codex
 - [ ] Max

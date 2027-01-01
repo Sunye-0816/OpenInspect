@@ -37,6 +37,7 @@ jobs:
       - run: pip install -e "python[dev]"
       - run: ruff check python tools
       - run: pytest -q python/tests
+      - run: python tools/test_ai_handoff.py
 
   # 界面（ui/，任务 023）。npm 依赖的许可证由 license 作业按 ui/package-lock.json 检查。界面是网页，和平台无关，
   # 只在 Linux 上跑。下面的 npm 脚本用 --if-present：ui/package.json 里加了哪个脚本，CI 就自动跑上哪个。
